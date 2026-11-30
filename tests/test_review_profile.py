@@ -1526,6 +1526,36 @@ def test_agy_check_blocks_on_an_unexpected_error(
     assert FAKE_SECRET not in captured.out + captured.err
 
 
+@pytest.mark.parametrize("policy", ["inactive", "active"])
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("agy-check", f"--settings={FAKE_SECRET}"),
+        ("agy-check", "--settings", FAKE_SECRET),
+        ("agy-check", FAKE_SECRET, "--", "--model", "m"),
+        (f"--settings={FAKE_SECRET}", "agy-check"),
+        (f"--settings={FAKE_SECRET}", "agy-check", "--", "--model", "m"),
+        ("agy-check", f"--help={FAKE_SECRET}"),
+        ("agy-check", "--model", "m", "--help"),
+        ("agy-check", "--help"),
+        ("agy-check", "-h"),
+        ("agy-check", "--h"),
+    ],
+)
+def test_agy_check_blocks_arguments_outside_the_split_without_repeating_them(
+    active: ActivePolicy,
+    capsys: pytest.CaptureFixture[str],
+    policy: str,
+    argv: tuple[str, ...],
+) -> None:
+    active.store(agy_section("business-sign-in", "automated"))
+    status, out, err = active.run(*argv) if policy == "active" else run(capsys, *argv)
+    assert status == 2
+    assert json.loads(out) == {"decision": "blocked", "reason": "invalid-arguments"}
+    assert "agy launch blocked:" in err
+    assert FAKE_SECRET not in out + err
+
+
 def test_a_newer_profile_with_unknown_agy_settings_blocks_agy(
     active: ActivePolicy,
 ) -> None:
@@ -1881,11 +1911,18 @@ def test_unclear_settings_arguments_block(
     os.mkfifo(fifo)
     binary = tmp_path / "binary.json"
     binary.write_bytes(b"\xff")
+    # Readable from here, but agy may start in another directory.
+    relative = "launch.json"
+    (tmp_path / relative).write_text(gemini)
+    monkeypatch.chdir(tmp_path)
+    assert active.check("--settings", str(tmp_path / relative))[0] == 0
     for launch in (
         ("--settings",),
         ("--settings=",),
         ("--settings", "--model"),
         ("--settings", "~/settings.json"),
+        ("--settings", relative),
+        (f"--settings={relative}",),
         ("--settings", str(tmp_path / FAKE_SECRET)),
         ("--settings", str(tmp_path)),
         ("--settings", str(fifo)),
@@ -1897,6 +1934,13 @@ def test_unclear_settings_arguments_block(
         ("--print", f"--settings={gemini}"),
         ("-p", "--settings", gemini),
         ("--", "--settings", gemini),
+        # agy may stop reading flags at a positional argument.
+        ("prompt", f"--settings={gemini}"),
+        ("-", f"--settings={gemini}"),
+        ("--sandbox", "prompt", "--settings", gemini),
+        ("--model=m", "prompt", "--settings", gemini),
+        ("--model", "m", "prompt", "--settings", gemini),
+        ("--settings", gemini, "prompt", "--settings", gemini),
     ):
         assert active.blocked(*launch) == "route-undetermined", launch
 
@@ -2009,7 +2053,8 @@ def test_agy_enable_saves_the_plan_and_mode_after_confirmation(
     assert ("accept the risk" in phrase) is (plan == "consumer")
     status, output = active.enable_in_terminal(plan, phrase)
     assert status == 0, output
-    assert "agy policy notice, version 1" in output
+    shown, prompt, _ = output.replace("\r\n", "\n").partition("To turn on automation")
+    assert prompt and active.load().agy_notice() in shown
     assert FAKE_SECRET not in output
     stored = active.stored()
     section = stored["agy"]
@@ -2043,17 +2088,61 @@ def test_reenabling_consumer_automation_needs_a_new_acknowledgement(
 
 
 class FakeTerminal:
-    def __init__(self, typed: str, on_read: Any = None) -> None:
+    def __init__(self, typed: str, on_read: Any = None, tty: bool = True) -> None:
         self.typed = typed
         self.on_read = on_read
+        self.tty = tty
 
     def isatty(self) -> bool:
-        return True
+        return self.tty
 
     def readline(self) -> str:
         if self.on_read:
             self.on_read()
         return self.typed
+
+
+@pytest.mark.parametrize("plan", AGY_PLANS)
+@pytest.mark.parametrize("stdin_tty", [True, False])
+def test_agy_enable_needs_both_streams_to_be_terminals(
+    active: ActivePolicy,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    plan: str,
+    stdin_tty: bool,
+) -> None:
+    select_route(plan, monkeypatch)
+    active.store(agy_section(plan, "manual"), min_reader_version=7)
+    before = active.profile.read_bytes()
+    module = active.load()
+    reads: list[bool] = []
+    typed = FakeTerminal(module.agy_phrase(plan), lambda: reads.append(True), stdin_tty)
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "stdin", typed)
+        patch.setattr(sys.stdout, "isatty", lambda: not stdin_tty, raising=False)
+        status = module.main(["agy-enable", "--plan", plan])
+    assert status == 1
+    assert "needs a terminal" in capsys.readouterr().err
+    assert reads == []
+    assert active.profile.read_bytes() == before
+
+
+def test_accepting_a_newer_notice_records_its_version(
+    active: ActivePolicy,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    active.store(agy_section("consumer", "automated"))
+    active.notice_version = 2
+    assert active.blocked() == "acknowledgement-outdated"
+    module = active.load()
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "stdin", FakeTerminal(module.agy_phrase("consumer")))
+        patch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
+        assert module.main(["agy-enable", "--plan", "consumer"]) == 0
+    assert "notice, version 2" in capsys.readouterr().out
+    assert active.stored()["agy"]["risk_ack"]["notice_version"] == 2
+    assert active.check()[0] == 0
 
 
 def test_agy_enable_checks_the_route_and_profile_before_saving(

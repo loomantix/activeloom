@@ -1367,33 +1367,43 @@ def _agy_settings_overrides(launch_args: list[str]) -> list[str]:
     """The text of each --settings argument: inline JSON, or the file it names."""
     unclear = undetermined(
         "the --settings launch argument is ambiguous",
-        "put --settings=VALUE first, with inline JSON or a readable regular file",
+        "put --settings=VALUE first, with inline JSON or a regular file's absolute path",
     )
     overrides = []
     index = 0
+    positional = False
     while index < len(launch_args):
         arg = launch_args[index]
-        if not AGY_SETTINGS_FLAG_RE.match(arg):
-            index += 1
-            continue
         before = launch_args[index - 1] if index else ""
         # After `--`, or after a flag that may take a value, this text may be a
         # value (such as a prompt) rather than the flag.
         might_be_value = (
             before.startswith("-") and "=" not in before and before not in AGY_SWITCHES
         )
+        if not AGY_SETTINGS_FLAG_RE.match(arg):
+            # agy may stop reading flags at its first positional argument.
+            if not might_be_value and (arg == "-" or not arg.startswith("-")):
+                positional = True
+            index += 1
+            continue
         flag, inline, value = arg.partition("=")
-        if flag != "--settings" or "--" in launch_args[:index] or might_be_value:
+        if (
+            flag != "--settings"
+            or "--" in launch_args[:index]
+            or might_be_value
+            or positional
+        ):
             raise unclear
         index += 1
         if not inline:
             value = launch_args[index] if index < len(launch_args) else ""
             index += 1
-        if not value or value.startswith(("-", "~")):
-            raise unclear
         if value.lstrip().startswith("{"):
             overrides.append(value)
             continue
+        # agy may start in another directory, so a relative path is ambiguous.
+        if not os.path.isabs(value):
+            raise unclear
         text = _read_agy_settings(Path(value), "the --settings file")
         if text is None:
             raise unclear
@@ -1508,10 +1518,17 @@ def agy_decision(launch_args: list[str]) -> dict[str, Any]:
 
 
 def command_agy_check(args: argparse.Namespace) -> None:
-    if not AGY_POLICY_ACTIVE:
+    if args.launch_args is not None and not AGY_POLICY_ACTIVE:
         print(json.dumps({"decision": "policy-inactive"}))
         return
     try:
+        if args.launch_args is None:
+            raise AgyBlocked(
+                "invalid-arguments",
+                "agy-check was not called as agy-check -- ARGS",
+                "put every agy launch argument after --",
+                EXIT_INVALID,
+            )
         report = agy_decision(args.launch_args)
     except AgyBlocked as error:
         blocked = error
@@ -1666,11 +1683,13 @@ HANDLERS = {
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    launch_args: list[str] = []
-    if argv[:1] == ["agy-check"] and "--" in argv:
-        # Split here: argparse versions differ in how they treat `--`.
-        split = argv.index("--")
-        argv, launch_args = argv[:split], argv[split + 1 :]
+    launch_args: list[str] | None = []
+    before = argv[: argv.index("--")] if "--" in argv else argv
+    if next((arg for arg in before if not arg.startswith("-")), None) == "agy-check":
+        # Keep launch arguments away from argparse: its errors repeat them, and
+        # --help exits 0. None marks arguments outside the `--` split.
+        launch_args = argv[2:] if before == ["agy-check"] else None
+        argv = ["agy-check"]
     args = parser().parse_args(argv)
     args.launch_args = launch_args
     try:
