@@ -2177,7 +2177,7 @@ Run \`review-ledger ${command} --help\` for details; use only the flags it lists
 Run \`review-ledger <subcommand> --help\` for its flags.`;
 }
 
-// ../../node_modules/.pnpm/@babel+parser@8.1.2/node_modules/@babel/parser/lib/index.js
+// ../../node_modules/.pnpm/@babel+parser@8.1.3/node_modules/@babel/parser/lib/index.js
 var Position = class {
   constructor(line, col, index) {
     this.line = void 0;
@@ -5721,7 +5721,7 @@ var flow = (superClass) => class FlowParserMixin extends superClass {
       node.callee = base;
       node.arguments = super.parseCallExpressionArguments();
       base = this.finishNode(node, "CallExpression");
-    } else if (base.type === "Identifier" && base.name === "async" && this.match(43)) {
+    } else if (this.match(43) && this.atPossibleAsyncArrow(base)) {
       const state = this.state.clone();
       const arrow = this.tryParse((abort) => this.parseAsyncArrowWithTypeParameters(startLoc) || abort(), state);
       if (!arrow.error && !arrow.aborted) return arrow.node;
@@ -7044,6 +7044,7 @@ var TypeScriptScopeHandler = class extends ScopeHandler {
 var BaseParser = class {
   sawUnambiguousESM = false;
   ambiguousScriptDifferentAst = false;
+  classHeritageStart = -1;
   noArrowAt = /* @__PURE__ */ new Set();
   sourceToOffsetPos(sourcePos) {
     return sourcePos + this.startIndex;
@@ -7689,10 +7690,20 @@ function readCodePoint(input, pos, lineStart, curLine, throwOnInvalid, errors) {
   let code2;
   if (ch === 123) {
     ++pos;
+    const rightCurlyBracePos = input.indexOf("}", pos);
+    if (rightCurlyBracePos === -1) {
+      if (throwOnInvalid) {
+        errors.invalidEscapeSequence(pos, lineStart, curLine);
+      }
+      return {
+        code: null,
+        pos
+      };
+    }
     ({
       code: code2,
       pos
-    } = readHexChar(input, pos, lineStart, curLine, input.indexOf("}", pos) - pos, true, throwOnInvalid, errors));
+    } = readHexChar(input, pos, lineStart, curLine, rightCurlyBracePos - pos, true, throwOnInvalid, errors));
     ++pos;
     if (code2 !== null && code2 > 1114111) {
       if (throwOnInvalid) {
@@ -10384,7 +10395,8 @@ var ExpressionParser = class extends LValParser {
           break;
         }
       }
-      elts.push(this.parseExprListItem(7, false, refExpressionErrors, allowPlaceholder));
+      const elt = this.parseExprListItem(7, false, refExpressionErrors, allowPlaceholder);
+      if (elt !== null) elts.push(elt);
     }
     return elts;
   }
@@ -10529,7 +10541,7 @@ var ExpressionParser = class extends LValParser {
       }
       default:
         if (tokenIsIdentifier(type)) {
-          if (this.isContextual(126) && this.lookaheadInLineCharCode() === 123) {
+          if (this.isContextual(126) && this.state.start !== this.classHeritageStart && this.lookaheadInLineCharCode() === 123) {
             return this.parseModuleExpression();
           }
           const {
@@ -10842,7 +10854,9 @@ var ExpressionParser = class extends LValParser {
   }
   parseNewOrNewTarget() {
     const node = this.startNode();
+    const isClassHeritageStart = this.state.start === this.classHeritageStart;
     this.next();
+    if (isClassHeritageStart) this.classHeritageStart = this.state.start;
     if (this.match(12)) {
       const meta = this.createIdentifier(this.startNodeAtNode(node), "new");
       this.next();
@@ -10975,14 +10989,11 @@ var ExpressionParser = class extends LValParser {
     const prop = this.startNodeAt(decoratorsStartLoc);
     let isAsync = false;
     let isAccessor = false;
-    let startLoc;
     if (decorators.length) {
       prop.decorators = decorators;
     }
     prop.method = false;
-    if (refExpressionErrors) {
-      startLoc = this.state.startLoc;
-    }
+    const startLoc = this.state.startLoc;
     let isGenerator = this.eat(51);
     this.parsePropertyNamePrefixOperator(prop);
     const containsEsc = this.state.containsEsc;
@@ -11235,7 +11246,8 @@ var ExpressionParser = class extends LValParser {
           break;
         }
       }
-      elts.push(this.parseExprListItem(close, allowEmpty, refExpressionErrors));
+      const elt = this.parseExprListItem(close, allowEmpty, refExpressionErrors);
+      if (elt !== null || allowEmpty) elts.push(elt);
     }
     return elts;
   }
@@ -12217,6 +12229,7 @@ var StatementParser = class extends ExpressionParser {
         this.raise(Errors.LabelRedeclaration, expr, {
           labelName: maybeName
         });
+        break;
       }
     }
     const kind = tokenIsLoop(this.state.type) ? 1 : this.match(67) ? 2 : null;
@@ -12731,6 +12744,7 @@ var StatementParser = class extends ExpressionParser {
   parseClassSuper(node) {
     if (this.eat(77)) {
       this.state.canStartArrow = false;
+      this.classHeritageStart = this.state.start;
       node.superClass = this.parseExprSubscripts();
     } else {
       node.superClass = null;
@@ -16748,7 +16762,9 @@ var placeholders = (superClass) => class PlaceholdersParserMixin extends superCl
     node.specifiers = [];
     if (!this.isContextual(95) && !this.match(8)) {
       node.source = this.finishPlaceholder(placeholder, "StringLiteral");
+      this.maybeParseImportAttributes(node);
       this.semicolon();
+      this.sawUnambiguousESM = true;
       return this.finishNode(node, "ImportDeclaration");
     }
     const specifier = this.startNodeAtNode(placeholder);
@@ -16759,9 +16775,7 @@ var placeholders = (superClass) => class PlaceholdersParserMixin extends superCl
       if (!hasStarImport) this.parseNamedOrFilteredImportSpecifiers(node);
     }
     this.expectContextual(95);
-    node.source = this.parseImportSource();
-    this.semicolon();
-    return this.finishNode(node, "ImportDeclaration");
+    return super.parseImportSourceAndAttributes(node);
   }
   parseImportSource() {
     return this.parsePlaceholder("StringLiteral") || super.parseImportSource();
