@@ -1526,6 +1526,16 @@ def test_agy_check_blocks_on_an_unexpected_error(
     assert FAKE_SECRET not in captured.out + captured.err
 
 
+def test_ambiguous_saved_policy_blocks(active: ActivePolicy) -> None:
+    active.store(agy_section("business-sign-in", "automated"))
+    assert active.check()[0] == 0
+    text = active.profile.read_text().replace(
+        '"orchestration":', '"orchestration": "manual", "orchestration":'
+    )
+    active.profile.write_text(text)
+    assert active.blocked() == "check-failed"
+
+
 @pytest.mark.parametrize("policy", ["inactive", "active"])
 @pytest.mark.parametrize(
     "argv",
@@ -1940,6 +1950,8 @@ def test_unclear_settings_arguments_block(
         ("--sandbox", "prompt", "--settings", gemini),
         ("--model=m", "prompt", "--settings", gemini),
         ("--model", "m", "prompt", "--settings", gemini),
+        ("--unknown-option", "prompt", "--settings", gemini),
+        ("--settings", '{"modelProvider":"gemini","extra":Infinity}'),
         ("--settings", gemini, "prompt", "--settings", gemini),
     ):
         assert active.blocked(*launch) == "route-undetermined", launch
@@ -1959,6 +1971,7 @@ def test_unclear_settings_arguments_block(
         '{"modelProvider": "gemini", "MODELPROVIDER": ""}',
         '{"modelProvider": "gemini", "modelProvider": ""}',
         '{"modelProvider": "gemini"} // comment',
+        '{"modelProvider": "gemini", "extra": NaN}',
     ],
 )
 @pytest.mark.parametrize("plan", ["consumer", "api-key"])

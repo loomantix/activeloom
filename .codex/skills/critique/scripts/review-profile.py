@@ -601,8 +601,9 @@ def load_profile() -> dict[str, Any] | None:
     if not path.exists():
         return None
     try:
-        document = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        text = path.read_text(encoding="utf-8")
+        document = _agy_json(text) if AGY_POLICY_ACTIVE else json.loads(text)
+    except (OSError, ValueError) as error:
         _fail(f"review profile is unreadable: {path}: {error}")
     profile = validate_profile(document, tolerate_foreign=True)
     if isinstance(document, dict):
@@ -1314,6 +1315,14 @@ def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return dict(pairs)
 
 
+def _invalid_constant(_: str) -> NoReturn:
+    raise ValueError("non-JSON numeric constant")
+
+
+def _agy_json(text: str) -> Any:
+    return json.loads(text, object_pairs_hook=_unique_keys, parse_constant=_invalid_constant)
+
+
 def _agy_provider(text: str, label: str) -> tuple[bool, str | None]:
     """Whether one settings source sets modelProvider, and what it selects."""
     unclear = undetermined(
@@ -1321,7 +1330,7 @@ def _agy_provider(text: str, label: str) -> tuple[bool, str | None]:
         f"make {label} a JSON object whose modelProvider is absent or set to gemini",
     )
     try:
-        settings = json.loads(text, object_pairs_hook=_unique_keys)
+        settings = _agy_json(text)
     except (ValueError, RecursionError):
         raise unclear from None
     if not isinstance(settings, dict):
@@ -1359,6 +1368,10 @@ AGY_SWITCHES = (
     "--disable-slash-commands",
     "--sandbox",
 )
+AGY_VALUE_OPTIONS = (
+    "--model", "--effort", "--mode", "--add-dir", "--output-format",
+    "--print-timeout", "--print", "-p",
+)
 # claude-cli-invocations:end
 AGY_SETTINGS_FLAG_RE = re.compile(r"--?settings(?:=|\Z)", re.IGNORECASE)
 
@@ -1371,28 +1384,22 @@ def _agy_settings_overrides(launch_args: list[str]) -> list[str]:
     )
     overrides = []
     index = 0
-    positional = False
+    ambiguous_prefix = False
     while index < len(launch_args):
         arg = launch_args[index]
-        before = launch_args[index - 1] if index else ""
-        # After `--`, or after a flag that may take a value, this text may be a
-        # value (such as a prompt) rather than the flag.
-        might_be_value = (
-            before.startswith("-") and "=" not in before and before not in AGY_SWITCHES
-        )
         if not AGY_SETTINGS_FLAG_RE.match(arg):
-            # agy may stop reading flags at its first positional argument.
-            if not might_be_value and (arg == "-" or not arg.startswith("-")):
-                positional = True
             index += 1
+            if arg in AGY_VALUE_OPTIONS and index < len(launch_args):
+                if not launch_args[index].startswith("-"):
+                    index += 1
+                    continue
+            if arg not in AGY_SWITCHES and not (arg.startswith("-") and "=" in arg):
+                # A positional argument or an option of uncertain arity makes
+                # the interpretation of any later --settings uncertain.
+                ambiguous_prefix = True
             continue
         flag, inline, value = arg.partition("=")
-        if (
-            flag != "--settings"
-            or "--" in launch_args[:index]
-            or might_be_value
-            or positional
-        ):
+        if flag != "--settings" or ambiguous_prefix:
             raise unclear
         index += 1
         if not inline:
