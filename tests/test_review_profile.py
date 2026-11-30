@@ -1937,6 +1937,22 @@ def test_unclear_agy_settings_block(
         assert active.blocked() == "route-undetermined"
 
 
+def test_inaccessible_settings_lookup_blocks(
+    active: ActivePolicy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    active.store(agy_section("business-sign-in", "automated"))
+    settings = agy_user_settings("{}")
+    lstat = os.lstat
+
+    def deny_settings(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        if Path(path) == settings:
+            raise PermissionError
+        return lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", deny_settings)
+    assert active.blocked() == "route-undetermined"
+
+
 def test_route_checks_read_only_the_named_settings(
     active: ActivePolicy, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2079,6 +2095,13 @@ def test_agy_enable_checks_the_route_and_profile_before_saving(
     # A policy saved while the prompt was open wins; other settings are kept.
     phrase = module.agy_phrase("consumer")
 
+    def change_route() -> None:
+        agy_user_settings('{"modelProvider":"gemini"}')
+
+    assert enable("consumer", FakeTerminal(phrase, change_route))[0] == 1
+    assert active.profile.read_bytes() == before
+    agy_user_settings("{}")
+
     def change(assignment: str) -> Any:
         return lambda: active.load().main(["set", assignment])
 
@@ -2105,6 +2128,7 @@ def test_agy_notice_is_one_versioned_draft(active: ActivePolicy) -> None:
         "do not settle",
         "Confirming a route does not make a use compliant",
         "its own cautious choice",
+        "schema 7 reader for the shared profile",
         "not legal advice",
         "/terms",
         "/docs/faq",

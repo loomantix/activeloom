@@ -1247,7 +1247,8 @@ AGY_NOTICE_SOURCES = (
 AGY_WHY = (
     "agy has its own gate because Google's pages restrict third-party and wrapped "
     "use of it. The gate follows the agy program, whichever model it runs. "
-    "It does not affect Claude or Codex."
+    "Saving manual mode requires a schema 7 reader for the shared profile, "
+    "including when older checkouts try to use Claude or Codex."
 )
 AGY_NOTICE_BODY = f"""\
 {AGY_WHY}
@@ -1338,7 +1339,9 @@ def _read_agy_settings(path: Path, label: str) -> str | None:
     """Read one settings file. None means no such file; anything unclear blocks."""
     unclear = undetermined(f"{label} cannot be read", f"fix or remove {label}")
     try:
-        if not os.path.lexists(path):
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
             return None
         # A pipe would hang here, or be drained before agy could read it.
         if not stat.S_ISREG(path.stat().st_mode):
@@ -1532,6 +1535,13 @@ def agy_phrase(plan: str) -> str:
     return f"{phrase} and accept the risk" if plan == "consumer" else phrase
 
 
+def require_enable_route(plan: str) -> None:
+    try:
+        check_agy_route(plan, [])
+    except AgyBlocked as error:
+        raise ProfileError(error.message("agy-enable"), error.status) from None
+
+
 def command_agy_enable(args: argparse.Namespace) -> None:
     """The only writer of `automated`. A terminal does not prove who typed."""
     if not AGY_POLICY_ACTIVE:
@@ -1547,10 +1557,7 @@ def command_agy_enable(args: argparse.Namespace) -> None:
         )
     before = require_profile().get("agy")
     refuse_foreign_write()
-    try:
-        check_agy_route(plan, [])
-    except AgyBlocked as error:
-        raise ProfileError(error.message("agy-enable"), error.status) from None
+    require_enable_route(plan)
     phrase = agy_phrase(plan)
     print(f"{agy_notice()}\n\nPlan to confirm: {plan}")
     print(f"To turn on automation, type exactly:\n{phrase}\n> ", end="", flush=True)
@@ -1568,6 +1575,7 @@ def command_agy_enable(args: argparse.Namespace) -> None:
             "agy-enable again",
             EXIT_REFUSED,
         )
+    require_enable_route(plan)
     document["agy"] = {"plan": plan, "orchestration": "automated"}
     document["confirmed_at"] = now()
     if plan == "consumer":
