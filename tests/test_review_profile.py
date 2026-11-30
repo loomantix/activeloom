@@ -5,7 +5,12 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import pty
+import select
 import stat
+import subprocess
+import sys
+import time
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -1211,3 +1216,900 @@ def test_storing_reviewer_launch_keeps_the_profile_readable_by_older_readers(
 
     assert run(capsys, "set", "gemini.reviewer.launch=pane")[0] == 0
     assert json.loads(profile.read_text())["schema_version"] == 6
+
+
+# --- agy policy ----------------------------------------------------------------
+#
+# The policy ships off. These tests turn it on in a temporary copy of the helper
+# with schema 7, as activation will. HOME and the profile are always temporary,
+# agy itself is never started, and the secret is fake.
+
+AGY_PLANS = ("consumer", "api-key", "adc", "business-sign-in")
+FAKE_SECRET = "fake-secret-value-for-tests"
+ACK = {"notice_version": 1, "accepted_at": "2026-01-01T00:00:00Z"}
+
+
+def agy_section(plan: str, orchestration: str) -> dict[str, Any]:
+    section: dict[str, Any] = {"plan": plan, "orchestration": orchestration}
+    if (plan, orchestration) == ("consumer", "automated"):
+        section["risk_ack"] = dict(ACK)
+    return section
+
+
+class ActivePolicy:
+    """A temporary copy of the helper with the policy on and schema 7."""
+
+    def __init__(
+        self, directory: Path, profile: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        self.profile = profile
+        self.capsys = capsys
+        self.notice_version = 1
+        directory.mkdir()
+        self.script = directory / "review-profile.py"
+        text = (SOURCE / "review-profile.py").read_text()
+        for off, on in (
+            ("\nAGY_POLICY_ACTIVE = False\n", "\nAGY_POLICY_ACTIVE = True\n"),
+            ("\nSCHEMA_VERSION = 6\n", "\nSCHEMA_VERSION = 7\n"),
+        ):
+            assert text.count(off) == 1
+            text = text.replace(off, on)
+        self.script.write_text(text)
+        defaults = json.loads((SOURCE / "review-profile.defaults.json").read_text())
+        defaults["schema_version"] = 7
+        (directory / "review-profile.defaults.json").write_text(json.dumps(defaults))
+
+    def load(self) -> ModuleType:
+        spec = importlib.util.spec_from_file_location("active_profile", self.script)
+        assert spec and spec.loader
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        setattr(module, "AGY_NOTICE_VERSION", self.notice_version)
+        return module
+
+    def run(self, *argv: str) -> tuple[int, str, str]:
+        status = self.load().main(list(argv))
+        captured = self.capsys.readouterr()
+        return status, captured.out, captured.err
+
+    def check(self, *launch_args: str) -> tuple[int, dict[str, Any]]:
+        status, out, err = self.run("agy-check", "--", *launch_args)
+        assert FAKE_SECRET not in out + err
+        report = dict(json.loads(out))
+        if status:
+            assert report["decision"] == "blocked"
+            assert "agy launch blocked:" in err
+            assert "Why: " in err and "Next: " in err
+            assert "notice, version 1" in err or self.notice_version != 1
+        else:
+            assert report["decision"] == "allowed"
+        return status, report
+
+    def blocked(self, *launch_args: str) -> str:
+        status, report = self.check(*launch_args)
+        assert status != 0
+        return str(report["reason"])
+
+    def store(self, section: Any, **fields: object) -> None:
+        write_profile(self.profile, schema_version=7, agy=section, **fields)
+
+    def stored(self) -> dict[str, Any]:
+        return dict(json.loads(self.profile.read_text()))
+
+    def enable_in_terminal(self, plan: str, phrase: str) -> tuple[int, str]:
+        master, slave = pty.openpty()
+        process = subprocess.Popen(
+            [sys.executable, "-I", str(self.script), "agy-enable", "--plan", plan],
+            stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
+        )
+        os.close(slave)
+        output = b""
+        answered = False
+        deadline = time.monotonic() + 20
+        try:
+            while time.monotonic() < deadline:
+                if not select.select([master], [], [], 0.1)[0]:
+                    continue
+                try:
+                    chunk = os.read(master, 4096)
+                except OSError:  # Linux reports EIO once the terminal closes.
+                    break
+                if not chunk:
+                    break
+                output += chunk
+                if not answered and output.endswith(b"\n> "):
+                    os.write(master, phrase.encode() + b"\n")
+                    answered = True
+            return process.wait(timeout=10), output.decode()
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+            os.close(master)
+
+
+@pytest.fixture
+def active(
+    tmp_path: Path,
+    profile: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> ActivePolicy:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    for name in ("GEMINI_API_KEY", "AGY_ADC_AUTH"):
+        monkeypatch.delenv(name, raising=False)
+    return ActivePolicy(tmp_path / "active", profile, capsys)
+
+
+def agy_user_settings(text: str) -> Path:
+    path = Path(os.environ["HOME"]) / ".gemini/antigravity-cli/settings.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+def select_route(plan: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    if plan == "api-key":
+        agy_user_settings('{"modelProvider": "gemini"}')
+        monkeypatch.setenv("GEMINI_API_KEY", FAKE_SECRET)
+    elif plan == "adc":
+        monkeypatch.setenv("AGY_ADC_AUTH", "true")
+
+
+def test_agy_policy_ships_off_and_nothing_outside_the_code_turns_it_on(
+    profile: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = load()
+    assert module.AGY_POLICY_ACTIVE is False
+    assert module.SCHEMA_VERSION == 6
+    for value in ("1", "true"):
+        monkeypatch.setenv("AGY_POLICY_ACTIVE", value)
+        monkeypatch.setenv("ACTIVELOOM_AGY_POLICY_ACTIVE", value)
+        assert load().AGY_POLICY_ACTIVE is False
+
+    inactive = (0, {"decision": "policy-inactive"})
+
+    def check() -> tuple[int, Any]:
+        status, out, _ = run(capsys, "agy-check", "--", "--model", "m")
+        return status, json.loads(out)
+
+    assert check() == inactive
+    assert run(capsys, "init", "--accept-defaults")[0] == 0
+    before = profile.read_bytes()
+    assert run(capsys, "set", "agy.plan=consumer")[0] == 2
+    assert run(capsys, "set", "agy.orchestration=automated")[0] == 2
+    assert run(capsys, "check", "--need", "agy")[0] == 2
+    for plan in AGY_PLANS:
+        status, _, err = run(capsys, "agy-enable", "--plan", plan)
+        assert status == 1
+        assert "policy-inactive" in err
+    assert profile.read_bytes() == before
+    for command in ("show", "check"):
+        assert "agy" not in json.loads(run(capsys, command)[1])
+
+    source = profile.with_name("source.json")
+    document = json.loads(before)
+    for orchestration in ("manual", "automated"):
+        document["agy"] = agy_section("api-key", orchestration)
+        source.write_text(json.dumps(document))
+        assert run(capsys, "init", "--replace", "--from-file", str(source))[0] == 2
+        assert profile.read_bytes() == before
+    # A profile cannot turn it on either, whatever schema it claims.
+    for version in (6, 7):
+        write_profile(profile, schema_version=version, agy=agy_section("adc", "manual"))
+        assert check() == inactive
+
+
+@pytest.mark.parametrize("plan", AGY_PLANS)
+@pytest.mark.parametrize("orchestration", ["manual", "automated"])
+def test_every_valid_agy_policy_loads(
+    active: ActivePolicy,
+    monkeypatch: pytest.MonkeyPatch,
+    plan: str,
+    orchestration: str,
+) -> None:
+    section = agy_section(plan, orchestration)
+    active.store(section)
+    assert json.loads(active.run("show")[1])["agy"] == section
+    assert active.run("check", "--need", "agy")[0] == 0
+    select_route(plan, monkeypatch)
+    if orchestration == "manual":
+        assert active.blocked() == "manual"
+        return
+    status, report = active.check("--model", "m", "--print", "prompt")
+    assert status == 0
+    checked = plan in ("api-key", "adc")
+    assert report == {
+        "decision": "allowed",
+        "plan": plan,
+        "orchestration": "automated",
+        "route": "configuration-checked" if checked else "declared-not-verified",
+    }
+    # An unrelated write keeps the policy exactly as it was confirmed.
+    assert active.run("set", "claude.effort=high")[0] == 0
+    assert active.stored()["agy"] == section
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        None,
+        [],
+        {},
+        {"plan": "consumer"},
+        {"orchestration": "manual"},
+        {"plan": FAKE_SECRET, "orchestration": "manual"},
+        {"plan": "enterprise", "orchestration": "manual"},
+        {"plan": ["adc"], "orchestration": "manual"},
+        {"plan": "adc", "orchestration": FAKE_SECRET},
+        {"plan": "adc", "orchestration": "manual", FAKE_SECRET: True},
+        {"plan": "consumer", "orchestration": "automated"},
+        {"plan": "consumer", "orchestration": "manual", "risk_ack": ACK},
+        *(
+            {"plan": plan, "orchestration": mode, "risk_ack": ACK}
+            for plan in AGY_PLANS[1:]
+            for mode in ("manual", "automated")
+        ),
+        *(
+            {"plan": "consumer", "orchestration": "automated", "risk_ack": ack}
+            for ack in (
+                None,
+                True,
+                {},
+                {"notice_version": 1},
+                {"accepted_at": ACK["accepted_at"]},
+                {**ACK, "extra": 1},
+                {**ACK, "notice_version": True},
+                {**ACK, "notice_version": 0},
+                {**ACK, "notice_version": "1"},
+                {**ACK, "accepted_at": None},
+                {**ACK, "accepted_at": FAKE_SECRET},
+            )
+        ),
+    ],
+)
+def test_invalid_agy_policies_are_rejected_and_block(
+    active: ActivePolicy, section: Any
+) -> None:
+    active.store(section)
+    before = active.profile.read_bytes()
+    assert active.blocked() == "check-failed"
+    status, out, err = active.run("set", "claude.effort=high")
+    assert status == 2
+    assert FAKE_SECRET not in out + err
+    assert active.profile.read_bytes() == before
+
+
+def test_unanswered_and_unreadable_profiles_block_only_agy(
+    active: ActivePolicy, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    assert active.check()[0] == 3
+    assert active.blocked() == "unanswered"
+    for version in range(1, 8):
+        write_profile(active.profile, schema_version=version)
+        before = active.profile.read_bytes()
+        # Launch placement, sign-in settings and credentials are never an answer.
+        select_route("api-key", monkeypatch)
+        assert active.blocked() == "unanswered"
+        assert active.run("resolve", "--engine", "codex")[0] == 0
+        assert active.run("resolve", "--engine", "gemini")[0] == 0
+        assert active.profile.read_bytes() == before
+    write_profile(active.profile, schema_version=6, agy=agy_section("adc", "manual"))
+    assert active.blocked() == "check-failed"
+    for content in (b"{not json", b"\xff\xfe", FAKE_SECRET.encode()):
+        active.profile.write_bytes(content)
+        assert active.check()[0] == 2
+    active.profile.unlink()
+    active.profile.mkdir()
+    assert active.blocked() == "check-failed"
+    active.profile.rmdir()
+    active.profile.symlink_to(tmp_path / "elsewhere.json")
+    assert active.blocked() == "check-failed"
+    monkeypatch.setenv("ACTIVELOOM_REVIEW_PROFILE", "relative.json")
+    assert active.blocked() == "check-failed"
+
+
+def test_agy_check_blocks_on_an_unexpected_error(
+    active: ActivePolicy, capsys: pytest.CaptureFixture[str]
+) -> None:
+    module = active.load()
+
+    def broken() -> None:
+        raise RuntimeError(FAKE_SECRET)
+
+    setattr(module, "load_profile", broken)
+    assert module.main(["agy-check"]) == 2
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["reason"] == "check-failed"
+    assert FAKE_SECRET not in captured.out + captured.err
+
+
+def test_a_newer_profile_with_unknown_agy_settings_blocks_agy(
+    active: ActivePolicy,
+) -> None:
+    for section in (
+        {**agy_section("business-sign-in", "automated"), "limit": 1},
+        {
+            **agy_section("consumer", "automated"),
+            "risk_ack": {**ACK, "scope": "x"},
+        },
+    ):
+        write_profile(active.profile, schema_version=8, agy=section)
+        assert active.blocked() == "profile-newer"
+        assert active.run("resolve", "--engine", "claude")[0] == 0
+        assert active.run("set", "agy.orchestration=manual")[0] == 1
+
+
+def test_set_saves_only_whole_manual_policies(active: ActivePolicy) -> None:
+    assert active.run("init", "--accept-defaults")[0] == 0
+    before = active.profile.read_bytes()
+    # Without a plan, this would be a partial policy.
+    assert active.run("set", "agy.orchestration=manual")[0] == 2
+    assert active.run("set", "agy.plan=enterprise")[0] == 2
+    for refused in ("agy.risk_ack=1", "agy.risk_ack.notice_version=1", "agy.other=1"):
+        assert active.run("set", "agy.plan=consumer", refused)[0] == 2
+    repo = ("--repo", "example/project")
+    for assignment in ("agy.plan=consumer", "agy.orchestration=manual"):
+        status, _, err = active.run("set", *repo, assignment)
+        assert status == 2
+        assert "global only" in err
+    assert active.profile.read_bytes() == before
+
+    for assignments in (
+        ("agy.plan=adc",),
+        ("agy.plan=adc", "agy.orchestration=manual"),
+        ("agy.orchestration=manual", "agy.plan=adc"),
+    ):
+        active.profile.write_bytes(before)
+        assert active.run("set", *assignments)[0] == 0
+        assert active.stored()["agy"] == agy_section("adc", "manual")
+    assert active.stored()["schema_version"] == 7
+
+
+@pytest.mark.parametrize("old", AGY_PLANS)
+@pytest.mark.parametrize("new", AGY_PLANS)
+def test_saving_a_plan_resets_automation_and_acknowledgement(
+    active: ActivePolicy, old: str, new: str
+) -> None:
+    active.store(agy_section(old, "automated"))
+    before = active.profile.read_bytes()
+    assert active.run("set", "agy.orchestration=automated")[0] == 1
+    assert active.run("set", f"agy.plan={new}", "agy.orchestration=automated")[0] == 1
+    assert active.profile.read_bytes() == before
+    assert active.run("set", f"agy.plan={new}")[0] == 0
+    assert active.stored()["agy"] == agy_section(new, "manual")
+
+    active.store(agy_section(old, "automated"))
+    assert active.run("set", "agy.orchestration=manual")[0] == 0
+    assert active.stored()["agy"] == agy_section(old, "manual")
+
+
+def test_init_leaves_agy_unanswered_and_cannot_save_automated(
+    active: ActivePolicy, tmp_path: Path
+) -> None:
+    status, _, err = active.run("init", "--accept-defaults")
+    assert status == 0
+    assert "unanswered" in err
+    assert "agy" not in active.stored()
+    before = active.profile.read_bytes()
+    replace = ("init", "--replace")
+    assert (
+        active.run(*replace, "--accept-defaults", "agy.orchestration=automated")[0] == 1
+    )
+    source = tmp_path / "source.json"
+    for plan in AGY_PLANS:
+        document = {**json.loads(before), "agy": agy_section(plan, "automated")}
+        source.write_text(json.dumps(document))
+        assert active.run(*replace, "--from-file", str(source))[0] == 1
+        assert active.profile.read_bytes() == before
+    assert active.run(*replace, "--accept-defaults", "agy.plan=consumer")[0] == 0
+    assert active.stored()["agy"] == agy_section("consumer", "manual")
+
+
+def test_check_reports_an_unanswered_agy_policy_separately(
+    active: ActivePolicy,
+) -> None:
+    status, out, _ = active.run("check", "--need", "agy")
+    assert status == 3
+    assert json.loads(out)["configured"] is False
+    assert active.run("init", "--accept-defaults")[0] == 0
+    status, out, _ = active.run("check")
+    report = json.loads(out)
+    assert status == 0
+    assert report["complete"] is True and report["missing"] == []
+    assert report["agy"] == {"answered": False}
+    status, out, _ = active.run("check", "--need", "agy")
+    report = json.loads(out)
+    assert status == 3
+    assert report["complete"] is False
+    assert report["missing"] == ["agy.plan", "agy.orchestration"]
+    # Runs that never start agy are unaffected.
+    assert "agy" not in json.loads(active.run("check", "--need", "claude")[1])
+
+    assert active.run("set", "agy.plan=consumer")[0] == 0
+    status, out, _ = active.run("check", "--need", "agy")
+    assert status == 0
+    assert json.loads(out)["agy"] == {
+        "answered": True, "plan": "consumer", "orchestration": "manual",
+    }
+
+
+def test_reader_floors_combine_and_drop_independently(active: ActivePolicy) -> None:
+    def floor() -> int | None:
+        value = active.stored().get("min_reader_version")
+        assert value is None or isinstance(value, int)
+        return value
+
+    def automate() -> None:
+        # Stands in for agy-enable, which needs a terminal.
+        module = active.load()
+        document = module.load_profile()
+        document["agy"] = agy_section("adc", "automated")
+        module.save_profile(document)
+
+    assert active.run("init", "--accept-defaults")[0] == 0
+    assert floor() is None
+    assert active.run("silent", "--add", "client/*")[0] == 0
+    assert floor() == 5
+    status, _, err = active.run("set", "agy.plan=adc")
+    assert status == 0
+    assert "cannot use any engine, including Claude and Codex" in err
+    assert floor() == 7
+    # An unrelated write neither repeats the warning nor lowers the floor.
+    assert "any engine" not in active.run("set", "claude.effort=high")[2]
+    assert floor() == 7
+    automate()
+    assert floor() == 5
+    assert active.run("silent", "--remove", "client/*")[0] == 0
+    assert floor() is None
+
+    assert active.run("set", "agy.orchestration=manual")[0] == 0
+    assert active.run("silent", "--add", "client/*")[0] == 0
+    assert active.run("silent", "--remove", "client/*")[0] == 0
+    assert floor() == 7
+    automate()
+    assert floor() is None
+
+    # A floor this helper did not set is never lowered.
+    active.store(agy_section("adc", "manual"), min_reader_version=6)
+    assert active.run("set", "claude.effort=high")[0] == 0
+    assert floor() == 7
+    active.store(agy_section("adc", "automated"), min_reader_version=6)
+    assert active.run("set", "claude.effort=high")[0] == 0
+    assert floor() == 6
+
+
+def test_schema_6_refuses_manual_and_reads_automated(
+    active: ActivePolicy, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The shipped module, with the policy off, is the schema 6 reader.
+    assert load().SCHEMA_VERSION == 6
+    assert active.run("init", "--accept-defaults")[0] == 0
+    assert active.stored()["schema_version"] == 2
+    assert "min_reader_version" not in active.stored()
+    assert run(capsys, "resolve", "--engine", "gemini")[0] == 0
+    assert run(capsys, "set", "claude.effort=high")[0] == 0
+
+    for plan in AGY_PLANS:
+        assert active.run("set", f"agy.plan={plan}")[0] == 0
+        for engine in ("claude", "codex", "gemini"):
+            status, _, err = run(capsys, "resolve", "--engine", engine)
+            assert status == 2
+            assert "sync this checkout" in err
+
+        module = active.load()
+        document = module.load_profile()
+        document["agy"] = agy_section(plan, "automated")
+        module.save_profile(document)
+        capsys.readouterr()
+        assert active.stored()["schema_version"] == 7
+        assert "min_reader_version" not in active.stored()
+        for engine in ("claude", "codex", "gemini"):
+            assert run(capsys, "resolve", "--engine", engine)[0] == 0
+        before = active.profile.read_bytes()
+        assert run(capsys, "set", "claude.effort=low")[0] == 1
+        assert active.profile.read_bytes() == before
+
+
+def test_manual_overrides_global_and_repository_pane_launch(
+    active: ActivePolicy,
+) -> None:
+    repo = ("--repo", "example/project")
+    assert active.run("init", "--accept-defaults", "gemini.reviewer.launch=pane")[0] == 0
+    assert active.run("set", *repo, "gemini.reviewer.launch=pane")[0] == 0
+
+    def resolve(engine: str, *argv: str) -> dict[str, Any]:
+        status, out, err = active.run("resolve", "--engine", engine, *argv)
+        assert status == 0, err
+        return dict(json.loads(out))
+
+    assert resolve("gemini", *repo)["launch"] == "pane"
+    assert "launch_reason" not in resolve("gemini")
+    assert active.run("set", "agy.plan=adc")[0] == 0
+    for scope in ((), repo):
+        assert resolve("gemini", *scope)["launch"] == "user"
+        assert "agy policy is manual" in resolve("gemini", *scope)["launch_reason"]
+        shown = json.loads(active.run("show", *scope)[1])["launch"]
+        assert shown == {"claude": "pane", "codex": "pane", "gemini": "user"}
+        assert resolve("claude", *scope)["launch"] == "pane"
+        assert "launch_reason" not in resolve("claude", *scope)
+    # The stored placement is kept for when the policy changes.
+    assert active.stored()["engines"]["gemini"]["launch"] == "pane"
+
+
+def test_agy_check_reads_the_saved_profile_live_despite_run_pins(
+    active: ActivePolicy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ACTIVELOOM_REVIEW_MODEL", "gemini-pinned")
+    monkeypatch.setenv("ACTIVELOOM_REVIEW_EFFORT", "high")
+    assert active.run("launch-args", "--engine", "gemini")[0] == 0
+    assert active.blocked() == "unanswered"
+    active.store(agy_section("business-sign-in", "automated"))
+    before = active.profile.read_bytes()
+    assert active.check()[0] == 0
+    assert active.profile.read_bytes() == before
+    assert active.run("set", "agy.orchestration=manual")[0] == 0
+    assert active.blocked() == "manual"
+
+
+def test_consumer_acknowledgement_expires_when_the_notice_changes(
+    active: ActivePolicy,
+) -> None:
+    active.store(agy_section("consumer", "automated"))
+    assert active.check()[0] == 0
+    active.notice_version = 2
+    assert active.blocked() == "acknowledgement-outdated"
+    # It blocks agy only; the profile itself stays valid.
+    assert active.run("resolve", "--engine", "claude")[0] == 0
+    # A newer checkout's acknowledgement covers this older notice.
+    active.notice_version = 1
+    section = agy_section("consumer", "automated")
+    section["risk_ack"]["notice_version"] = 2
+    active.store(section)
+    assert active.check()[0] == 0
+    # Other plans store no acknowledgement, so a new notice does not block them.
+    active.notice_version = 2
+    active.store(agy_section("business-sign-in", "automated"))
+    assert active.check()[0] == 0
+
+
+@pytest.mark.parametrize("plan", AGY_PLANS)
+@pytest.mark.parametrize("route", ["none", "api-key", "adc", "both"])
+def test_agy_check_requires_the_route_the_plan_names(
+    active: ActivePolicy, monkeypatch: pytest.MonkeyPatch, plan: str, route: str
+) -> None:
+    active.store(agy_section(plan, "automated"))
+    if route in ("api-key", "both"):
+        select_route("api-key", monkeypatch)
+    if route in ("adc", "both"):
+        select_route("adc", monkeypatch)
+    expected = plan if plan in ("api-key", "adc") else "none"
+    if route == "both":
+        assert active.blocked() == "route-conflict"
+    elif route == expected:
+        assert active.check()[0] == 0
+    else:
+        assert active.blocked() == "route-mismatch"
+
+
+def test_api_key_needs_both_the_provider_and_a_nonempty_key(
+    active: ActivePolicy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    active.store(agy_section("api-key", "automated"))
+    agy_user_settings('{"modelProvider": "gemini"}')
+    for value in (None, "", "  "):
+        if value is not None:
+            monkeypatch.setenv("GEMINI_API_KEY", value)
+        assert active.blocked() == "route-mismatch"
+    monkeypatch.setenv("GEMINI_API_KEY", FAKE_SECRET)
+    assert active.check()[0] == 0
+    agy_user_settings("{}")
+    assert active.blocked() == "route-mismatch"
+    # On its own the key selects nothing, so it does not contradict other plans.
+    active.store(agy_section("business-sign-in", "automated"))
+    assert active.check()[0] == 0
+
+
+@pytest.mark.parametrize("value", ["", "1", "TRUE", "false", FAKE_SECRET])
+@pytest.mark.parametrize("plan", AGY_PLANS)
+def test_undocumented_adc_values_block_every_plan(
+    active: ActivePolicy, monkeypatch: pytest.MonkeyPatch, plan: str, value: str
+) -> None:
+    active.store(agy_section(plan, "automated"))
+    select_route(plan, monkeypatch)
+    monkeypatch.setenv("AGY_ADC_AUTH", value)
+    assert active.blocked() == "route-undetermined"
+
+
+def test_settings_argument_is_part_of_the_route(
+    active: ActivePolicy, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    gemini = '{"modelProvider": "gemini", "note": "%s"}' % FAKE_SECRET
+    cleared = '{"modelProvider": ""}'
+    unrelated = '{"enableTerminalSandbox": false}'
+    settings = tmp_path / "launch.json"
+    settings.write_text(gemini)
+    active.store(agy_section("api-key", "automated"))
+    monkeypatch.setenv("GEMINI_API_KEY", FAKE_SECRET)
+
+    # No user settings: --settings alone selects the provider.
+    for launch in (
+        ("--settings", gemini),
+        (f"--settings={gemini}",),
+        ("--settings", str(settings)),
+        ("--model", "m", f"--settings={settings}", "--print", "prompt"),
+        ("--dangerously-skip-permissions", "--settings", gemini),
+        ("--settings", gemini, "--settings", gemini),
+    ):
+        assert active.check(*launch)[0] == 0, launch
+    assert active.blocked("--settings", unrelated) == "route-mismatch"
+
+    # The user file selects Gemini: an override that differs, or that would drop
+    # the provider if it replaced the file, leaves the route unknown.
+    agy_user_settings(gemini)
+    assert active.check("--settings", gemini)[0] == 0
+    for launch in (
+        ("--settings", cleared),
+        ("--settings", unrelated),
+        ("--settings", gemini, "--settings", cleared),
+        ("--settings", cleared, "--settings", gemini),
+    ):
+        assert active.blocked(*launch) == "route-undetermined", launch
+
+    agy_user_settings(cleared)
+    assert active.blocked("--settings", gemini) == "route-undetermined"
+
+    active.store(agy_section("consumer", "automated"))
+    agy_user_settings("{}")
+    assert active.check("--settings", unrelated)[0] == 0
+    assert active.blocked("--settings", gemini) == "route-mismatch"
+    active.store(agy_section("adc", "automated"))
+    monkeypatch.setenv("AGY_ADC_AUTH", "true")
+    assert active.check("--settings", unrelated)[0] == 0
+    assert active.blocked("--settings", gemini) == "route-conflict"
+
+
+def test_unclear_settings_arguments_block(
+    active: ActivePolicy, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    active.store(agy_section("api-key", "automated"))
+    monkeypatch.setenv("GEMINI_API_KEY", FAKE_SECRET)
+    gemini = '{"modelProvider": "gemini"}'
+    fifo = tmp_path / "settings.fifo"
+    os.mkfifo(fifo)
+    binary = tmp_path / "binary.json"
+    binary.write_bytes(b"\xff")
+    for launch in (
+        ("--settings",),
+        ("--settings=",),
+        ("--settings", "--model"),
+        ("--settings", "~/settings.json"),
+        ("--settings", str(tmp_path / FAKE_SECRET)),
+        ("--settings", str(tmp_path)),
+        ("--settings", str(fifo)),
+        ("--settings", str(binary)),
+        ("--settings", "{" + FAKE_SECRET),
+        ("-settings", gemini),
+        (f"--Settings={gemini}",),
+        # These may be a prompt or a positional argument, not the flag.
+        ("--print", f"--settings={gemini}"),
+        ("-p", "--settings", gemini),
+        ("--", "--settings", gemini),
+    ):
+        assert active.blocked(*launch) == "route-undetermined", launch
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "[]",
+        "{" + FAKE_SECRET,
+        '{"modelProvider": null}',
+        '{"modelProvider": false}',
+        '{"modelProvider": ["gemini"]}',
+        '{"modelProvider": "%s"}' % FAKE_SECRET,
+        '{"modelprovider": "gemini"}',
+        '{"modelProvider": "gemini", "MODELPROVIDER": ""}',
+        '{"modelProvider": "gemini", "modelProvider": ""}',
+        '{"modelProvider": "gemini"} // comment',
+    ],
+)
+@pytest.mark.parametrize("plan", ["consumer", "api-key"])
+def test_unclear_agy_settings_block(
+    active: ActivePolicy, monkeypatch: pytest.MonkeyPatch, plan: str, text: str
+) -> None:
+    active.store(agy_section(plan, "automated"))
+    monkeypatch.setenv("GEMINI_API_KEY", FAKE_SECRET)
+    path = agy_user_settings(text)
+    assert active.blocked() == "route-undetermined"
+    path.unlink()
+    path.symlink_to(path.with_name("missing.json"))
+    assert active.blocked() == "route-undetermined"
+    path.unlink()
+    path.mkdir()
+    assert active.blocked() == "route-undetermined"
+    path.rmdir()
+    for home in ("", "relative"):
+        monkeypatch.setenv("HOME", home)
+        assert active.blocked() == "route-undetermined"
+
+
+def test_route_checks_read_only_the_named_settings(
+    active: ActivePolicy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    active.store(agy_section("business-sign-in", "automated"))
+    settings = agy_user_settings("{}")
+    (settings.parent / "oauth_creds.json").write_text(FAKE_SECRET)
+    opened: list[Path] = []
+    read_text = Path.read_text
+
+    def record(path: Path, *args: Any, **kwargs: Any) -> str:
+        opened.append(path)
+        return read_text(path, *args, **kwargs)
+
+    module = active.load()
+    monkeypatch.setattr(Path, "read_text", record)
+    assert module.main(["agy-check"]) == 0
+    assert opened == [active.profile, settings]
+
+
+@pytest.mark.parametrize("plan", AGY_PLANS)
+def test_agy_enable_refuses_without_a_terminal_or_the_exact_phrase(
+    active: ActivePolicy, monkeypatch: pytest.MonkeyPatch, plan: str
+) -> None:
+    select_route(plan, monkeypatch)
+    active.store(agy_section(plan, "manual"), min_reader_version=7)
+    before = active.profile.read_bytes()
+    phrase = active.load().agy_phrase(plan)
+    piped = subprocess.run(
+        [sys.executable, "-I", str(active.script), "agy-enable", "--plan", plan],
+        input=phrase + "\n", capture_output=True, text=True, timeout=20,
+    )
+    assert piped.returncode == 1
+    assert "terminal" in piped.stderr
+    other = active.load().agy_phrase("adc" if plan != "adc" else "api-key")
+    wrong = [other, f"{phrase} {FAKE_SECRET}"]
+    if plan == "consumer":
+        # Naming the plan is not enough: the phrase must also accept the risk.
+        wrong.append("enable automated agy on consumer")
+    for typed in wrong:
+        status, output = active.enable_in_terminal(plan, typed)
+        assert status == 1, output
+        assert "did not match" in output
+    assert active.profile.read_bytes() == before
+
+
+@pytest.mark.parametrize("plan", AGY_PLANS)
+def test_agy_enable_saves_the_plan_and_mode_after_confirmation(
+    active: ActivePolicy, monkeypatch: pytest.MonkeyPatch, plan: str
+) -> None:
+    select_route(plan, monkeypatch)
+    assert active.run("init", "--accept-defaults")[0] == 0
+    phrase = active.load().agy_phrase(plan)
+    assert plan in phrase
+    assert ("accept the risk" in phrase) is (plan == "consumer")
+    status, output = active.enable_in_terminal(plan, phrase)
+    assert status == 0, output
+    assert "agy policy notice, version 1" in output
+    assert FAKE_SECRET not in output
+    stored = active.stored()
+    section = stored["agy"]
+    assert stored["schema_version"] == 7
+    assert "min_reader_version" not in stored
+    ack = section.pop("risk_ack", None)
+    assert section == {"plan": plan, "orchestration": "automated"}
+    if plan == "consumer":
+        assert ack == {"notice_version": 1, "accepted_at": stored["confirmed_at"]}
+    else:
+        assert ack is None
+    assert active.check()[0] == 0
+
+
+def test_reenabling_consumer_automation_needs_a_new_acknowledgement(
+    active: ActivePolicy,
+) -> None:
+    phrase = active.load().agy_phrase("consumer")
+    for leave in ("agy.orchestration=manual", "agy.plan=adc"):
+        active.store(agy_section("consumer", "automated"))
+        assert active.run("set", leave)[0] == 0
+        assert "risk_ack" not in active.stored()["agy"]
+        assert active.enable_in_terminal("consumer", "no")[0] == 1
+        assert active.blocked() == "manual"
+        assert active.enable_in_terminal("consumer", phrase)[0] == 0
+        assert active.stored()["agy"]["risk_ack"]["accepted_at"] != ACK["accepted_at"]
+    # Accepting again also replaces an acknowledgement that is still stored.
+    active.store(agy_section("consumer", "automated"))
+    assert active.enable_in_terminal("consumer", phrase)[0] == 0
+    assert active.stored()["agy"]["risk_ack"]["accepted_at"] != ACK["accepted_at"]
+
+
+class FakeTerminal:
+    def __init__(self, typed: str, on_read: Any = None) -> None:
+        self.typed = typed
+        self.on_read = on_read
+
+    def isatty(self) -> bool:
+        return True
+
+    def readline(self) -> str:
+        if self.on_read:
+            self.on_read()
+        return self.typed
+
+
+def test_agy_enable_checks_the_route_and_profile_before_saving(
+    active: ActivePolicy,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    module = active.load()
+
+    def enable(plan: str, terminal: FakeTerminal) -> tuple[int, str]:
+        with monkeypatch.context() as patch:
+            patch.setattr(sys, "stdin", terminal)
+            patch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
+            status = module.main(["agy-enable", "--plan", plan])
+        captured = capsys.readouterr()
+        assert FAKE_SECRET not in captured.out + captured.err
+        return int(status), captured.err
+
+    def unexpected() -> None:
+        raise AssertionError("asked for confirmation before the checks passed")
+
+    assert enable("adc", FakeTerminal("", unexpected))[0] == 3
+    assert active.run("init", "--accept-defaults")[0] == 0
+    before = active.profile.read_bytes()
+    assert enable(FAKE_SECRET, FakeTerminal("", unexpected))[0] == 2
+    for plan in ("api-key", "adc"):
+        status, err = enable(plan, FakeTerminal("", unexpected))
+        assert status == 1
+        assert "agy-enable blocked" in err
+    assert active.profile.read_bytes() == before
+
+    def interrupt() -> None:
+        raise KeyboardInterrupt
+
+    assert enable("consumer", FakeTerminal("", interrupt))[0] == 1
+    assert enable("consumer", FakeTerminal(""))[0] == 1
+    assert active.profile.read_bytes() == before
+
+    # A policy saved while the prompt was open wins; other settings are kept.
+    phrase = module.agy_phrase("consumer")
+
+    def change(assignment: str) -> Any:
+        return lambda: active.load().main(["set", assignment])
+
+    status, err = enable("consumer", FakeTerminal(phrase, change("agy.plan=adc")))
+    assert status == 1
+    assert "changed while waiting" in err
+    assert active.stored()["agy"] == agy_section("adc", "manual")
+    status, _ = enable("consumer", FakeTerminal(phrase, change("claude.effort=max")))
+    assert status == 0
+    assert active.stored()["agy"]["orchestration"] == "automated"
+    assert active.stored()["engines"]["claude"]["effort"] == "max"
+
+
+def test_agy_notice_is_one_versioned_draft(active: ActivePolicy) -> None:
+    status, out, _ = active.run("agy-notice")
+    assert status == 0
+    text = " ".join(out.split())
+    assert text.startswith("agy policy notice, version 1 (DRAFT: not yet checked")
+    for required in (
+        "is not supported under consumer plans",
+        "suspension or termination",
+        "does NOT make the use compliant",
+        "cannot see your agreement",
+        "do not settle",
+        "Confirming a route does not make a use compliant",
+        "its own cautious choice",
+        "not legal advice",
+        "/terms",
+        "/docs/faq",
+    ):
+        assert required in text, required
+    # Blocks carry the same version and draft marker.
+    err = active.run("agy-check")[2]
+    assert out.splitlines()[0] in err

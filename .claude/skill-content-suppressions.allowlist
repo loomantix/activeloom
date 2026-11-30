@@ -65,3 +65,7 @@ aaeaf3ba081d352d0cdac34e8da9371f2277df76ea30564b694989dfb8308d3a  .codex/skills/
 92dfa733970404a6176e572d4c11fa1ce2465b32956443013c2fad8f1d9e2451  .claude/skills/critique/scripts/review-ledger.js  cred-env-deref  JavaScript template literal `${token}` in bundled @babel/parser error message; not a shell dereference.
 92dfa733970404a6176e572d4c11fa1ce2465b32956443013c2fad8f1d9e2451  .codex/skills/critique/scripts/review-ledger.js  cred-env-deref  JavaScript template literal `${token}` in bundled @babel/parser error message; not a shell dereference.
 
+# --- printed documentation links ---
+66b388a28480b333ab12c2ebc9b32d9805da8023c3471f90b5ff34c4219f93f3  prompts/skills/review-setup/scripts/review-profile.py  off-allowlist-url  Base of the Google documentation links that the agy policy notice prints for the user to open; the helper makes no network request.
+66b388a28480b333ab12c2ebc9b32d9805da8023c3471f90b5ff34c4219f93f3  .claude/skills/critique/scripts/review-profile.py  off-allowlist-url  Base of the Google documentation links that the agy policy notice prints for the user to open; the helper makes no network request. Byte-identical copy, bound to its own path.
+66b388a28480b333ab12c2ebc9b32d9805da8023c3471f90b5ff34c4219f93f3  .codex/skills/critique/scripts/review-profile.py  off-allowlist-url  Base of the Google documentation links that the agy policy notice prints for the user to open; the helper makes no network request. Byte-identical copy, bound to its own path.
