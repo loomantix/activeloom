@@ -1009,6 +1009,13 @@ def command_init(args: argparse.Namespace) -> None:
             _fail("the source file must hold a JSON object")
         document = {**source, "schema_version": SCHEMA_VERSION}
         document.setdefault("defaults_version", defaults["defaults_version"])
+        if (
+            AGY_POLICY_ACTIVE
+            and document.get("min_reader_version") == AGY_MANUAL_MIN_READER
+        ):
+            # An imported floor says nothing about this profile's readers.
+            # save_profile sets it again, with the warning, if it is needed.
+            del document["min_reader_version"]
     else:
         document = json.loads(
             json.dumps(
@@ -1691,11 +1698,12 @@ HANDLERS = {
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     launch_args: list[str] | None = []
-    before = argv[: argv.index("--")] if "--" in argv else argv
-    if next((arg for arg in before if not arg.startswith("-")), None) == "agy-check":
+    # Look past `--` too: argparse may drop a leading one and run the command.
+    if next((arg for arg in argv if not arg.startswith("-")), None) == "agy-check":
         # Keep launch arguments away from argparse: its errors repeat them, and
         # --help exits 0. None marks arguments outside the `--` split.
-        launch_args = argv[2:] if before == ["agy-check"] else None
+        split = argv[0] == "agy-check" and argv[1:2] in ([], ["--"])
+        launch_args = argv[2:] if split else None
         argv = ["agy-check"]
     args = parser().parse_args(argv)
     args.launch_args = launch_args

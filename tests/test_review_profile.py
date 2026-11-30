@@ -1526,6 +1526,17 @@ def test_agy_check_blocks_on_an_unexpected_error(
     assert FAKE_SECRET not in captured.out + captured.err
 
 
+def test_repeated_profile_keys_still_load_while_the_policy_is_off(
+    profile: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for version in range(1, 7):
+        write_profile(profile, schema_version=version)
+        text = profile.read_text()
+        profile.write_text(text.replace("{", '{"confirmed_at": "repeated", ', 1))
+        for engine in ("claude", "codex", "gemini"):
+            assert run(capsys, "resolve", "--engine", engine)[0] == 0
+
+
 def test_ambiguous_saved_policy_blocks(active: ActivePolicy) -> None:
     active.store(agy_section("business-sign-in", "automated"))
     assert active.check()[0] == 0
@@ -1550,6 +1561,11 @@ def test_ambiguous_saved_policy_blocks(active: ActivePolicy) -> None:
         ("agy-check", "--help"),
         ("agy-check", "-h"),
         ("agy-check", "--h"),
+        ("--", "agy-check"),
+        ("--", "agy-check", "--help"),
+        ("--", "agy-check", f"--settings={FAKE_SECRET}"),
+        ("--", "agy-check", "--", f"--settings={FAKE_SECRET}"),
+        ("--", "--", "agy-check", f"--settings={FAKE_SECRET}"),
     ],
 )
 def test_agy_check_blocks_arguments_outside_the_split_without_repeating_them(
@@ -1646,6 +1662,29 @@ def test_init_leaves_agy_unanswered_and_cannot_save_automated(
         assert active.profile.read_bytes() == before
     assert active.run(*replace, "--accept-defaults", "agy.plan=consumer")[0] == 0
     assert active.stored()["agy"] == agy_section("consumer", "manual")
+
+
+def test_importing_manual_warns_even_when_the_source_has_its_floor(
+    active: ActivePolicy, tmp_path: Path
+) -> None:
+    source = tmp_path / "source.json"
+    assert active.run("init", "--accept-defaults", "agy.plan=adc")[0] == 0
+    assert active.stored()["min_reader_version"] == 7
+    source.write_bytes(active.profile.read_bytes())
+    active.profile.unlink()
+    for replace in ((), ("--replace",)):
+        status, _, err = active.run("init", *replace, "--from-file", str(source))
+        assert status == 0
+        assert "cannot use any engine, including Claude and Codex" in err
+        assert active.stored()["min_reader_version"] == 7
+        # The next import replaces a profile that has no floor.
+        assert active.run("init", "--replace", "--accept-defaults")[0] == 0
+        assert "min_reader_version" not in active.stored()
+    # A floor this helper did not set still survives an import.
+    document = {**active.stored(), "min_reader_version": 6}
+    source.write_text(json.dumps(document))
+    assert active.run("init", "--replace", "--from-file", str(source))[0] == 0
+    assert active.stored()["min_reader_version"] == 6
 
 
 def test_check_reports_an_unanswered_agy_policy_separately(
@@ -1777,6 +1816,14 @@ def test_manual_overrides_global_and_repository_pane_launch(
         assert "launch_reason" not in resolve("claude", *scope)
     # The stored placement is kept for when the policy changes.
     assert active.stored()["engines"]["gemini"]["launch"] == "pane"
+    active.store(
+        agy_section("adc", "automated"),
+        **{key: active.stored()[key] for key in ("engines", "order", "repos")},
+    )
+    for scope in ((), repo):
+        assert resolve("gemini", *scope)["launch"] == "pane"
+        assert "launch_reason" not in resolve("gemini", *scope)
+        assert json.loads(active.run("show", *scope)[1])["launch"]["gemini"] == "pane"
 
 
 def test_agy_check_reads_the_saved_profile_live_despite_run_pins(
@@ -1950,7 +1997,9 @@ def test_unclear_settings_arguments_block(
         ("--sandbox", "prompt", "--settings", gemini),
         ("--model=m", "prompt", "--settings", gemini),
         ("--model", "m", "prompt", "--settings", gemini),
+        ("a=b", "--settings", gemini),
         ("--unknown-option", "prompt", "--settings", gemini),
+        ("--unknown-option", "--settings", gemini),
         ("--settings", '{"modelProvider":"gemini","extra":Infinity}'),
         ("--settings", gemini, "prompt", "--settings", gemini),
     ):
