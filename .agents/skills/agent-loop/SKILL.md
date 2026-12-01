@@ -190,10 +190,11 @@ round's review hooks, so a Lean review past its two-round cap runs it as the
 convergence round instead of stopping. Any other round, and a resumed run, leaves
 it unset.
 
-GitHub moves a PR's head shortly after a push, not with it. After publishing a
-fresh-base merge, the wrapper reads the PR head up to five times, two seconds
-apart, before it stops as `uncertain-mutation`. Any other change to the PR stops
-it at once.
+GitHub moves a PR's head shortly after a push, not with it, and its base with
+it. After publishing a fresh-base merge, the wrapper reads the PR head up to
+five times, two seconds apart, before it stops as `uncertain-mutation`. While
+the head lags, a PR base that is an ancestor of the base just merged is the same
+lag. Any other change to the PR stops it at once.
 
 The wrapper pins `GH_REPO` from the current checkout before any
 repository-scoped GitHub operation. Setup, worker, and validation hooks cannot
