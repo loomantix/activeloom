@@ -221,8 +221,15 @@ def lagging_pr_head(remote_head):
     reads_file = state / 'pr-head-lag-reads'
     reads = int(reads_file.read_text()) if reads_file.exists() else 0
     if reads >= lag:
+        (state / 'pr-stale-base').unlink(missing_ok=True)
         return remote_head
     reads_file.write_text(str(reads + 1))
+    if os.environ.get('AGENT_PR_BASE_LAGS_WITH_HEAD'):
+        # The base the PR had before the merge: the merged base's parent.
+        stale = subprocess.run(
+            ['git', 'rev-parse', parents[2] + '^'], capture_output=True, text=True,
+        ).stdout.strip()
+        (state / 'pr-stale-base').write_text(stale)
     return parents[1]
 def endpoint_pr_number(pattern):
     # A batch opens one PR per issue, so the stub cannot serve a single
@@ -324,6 +331,9 @@ elif args[:2] == ['pr', 'view']:
         if base_oid_file.exists():
             base_head = base_oid_file.read_text().strip()
         base_oid = os.environ.get('AGENT_PR_BASE_OID', base_head)
+        stale_base = state / 'pr-stale-base'
+        if stale_base.exists():
+            base_oid = stale_base.read_text().strip()
         draft = os.environ.get(
             'AGENT_PR_IS_DRAFT',
             'false' if (state / 'pr-ready').exists() else 'true',
@@ -1828,3 +1838,30 @@ def test_fresh_base_push_waits_for_the_pr_head_to_catch_up(
     assert result.returncode == 0, result.stderr + result.stdout
     assert (consumer[3] / "pr-head-lag-reads").read_text() == "2"
     assert "PR head is" not in result.stderr
+
+
+def test_fresh_base_push_waits_while_the_pr_base_lags_with_its_head(
+    consumer: tuple[Path, Path, Path, Path], tmp_path: Path
+) -> None:
+    clean = _config_v3(tmp_path).split("claude_review_hook = ", 1)[1].split("\n", 1)[0]
+    advance = (
+        'if [ ! -e "$AGENT_STATE_DIR/first-advance" ]; then '
+        'touch "$AGENT_STATE_DIR/first-advance"; '
+        'clone="$AGENT_STATE_DIR/base-clone"; '
+        '/usr/bin/git clone -q "$(git remote get-url origin)" "$clone"; '
+        "/usr/bin/git -C \"$clone\" -c user.name=Test -c user.email=test@example.invalid "
+        "commit -q --allow-empty -m 'chore: advance base'; "
+        '/usr/bin/git -C "$clone" push -q origin main; fi; '
+    )
+    result = _run(
+        consumer,
+        ["--issues", "53"],
+        issues=[_issue(53)],
+        config=_config_v3(tmp_path, claude_review_hook=advance + clean),
+        extra_env={"AGENT_PR_HEAD_LAG_READS": "2", "AGENT_PR_BASE_LAGS_WITH_HEAD": "1"},
+        timeout=90,
+    )
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert (consumer[3] / "pr-head-lag-reads").read_text() == "2"
+    assert "PR identity, state, head, or base branch changed" not in result.stderr

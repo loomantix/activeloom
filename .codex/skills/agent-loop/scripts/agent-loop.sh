@@ -3194,7 +3194,11 @@ attest_pr_state() {
         return 1
     fi
     if [ -n "$expected_sha" ] && [ "$head_sha" != "$expected_sha" ]; then
-        if [ -n "$expected_base" ] && [ "$base_sha" != "$expected_base" ]; then
+        # GitHub moves a PR's base with its head, so right after a push of a base
+        # merge it can still report the base the PR had before: an ancestor of the
+        # one just merged. That is the same lag; any other base is a real change.
+        if [ -n "$expected_base" ] && [ "$base_sha" != "$expected_base" ] && \
+           ! git merge-base --is-ancestor "$base_sha" "$expected_base" 2>/dev/null; then
             echo "PR identity, state, head, or base branch changed $phase" >&2
             return 1
         fi

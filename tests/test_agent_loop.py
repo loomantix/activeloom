@@ -260,8 +260,18 @@ def lagging_pr_head(remote_head):
     reads_file = state / 'pr-head-lag-reads'
     reads = int(reads_file.read_text()) if reads_file.exists() else 0
     if reads >= lag:
+        (state / 'pr-stale-base').unlink(missing_ok=True)
         return remote_head
     reads_file.write_text(str(reads + 1))
+    lagging_base = os.environ.get('AGENT_PR_BASE_LAGS_WITH_HEAD')
+    if lagging_base:
+        # The base the PR had before the merge (the merged base's parent), or
+        # with 'unrelated' an existing commit outside the base's history.
+        stale = subprocess.run(
+            ['git', 'rev-parse', parents[1] if lagging_base == 'unrelated' else parents[2] + '^'],
+            capture_output=True, text=True,
+        ).stdout.strip()
+        (state / 'pr-stale-base').write_text(stale)
     return parents[1]
 if args[:2] == ['api', 'user']:
     actor_file = state / 'gh-actor'
@@ -357,7 +367,9 @@ elif args[:2] == ['pr', 'view']:
             os.environ.get('AGENT_PR_HEAD_OID', lagging_pr_head(remote_head)),
             os.environ.get('AGENT_PR_BASE_REF_NAME', base_name),
             (
-                os.environ['AGENT_PR_BASE_OID_WHEN_HEAD_LAGS']
+                (state / 'pr-stale-base').read_text().strip()
+                if (state / 'pr-stale-base').exists()
+                else os.environ['AGENT_PR_BASE_OID_WHEN_HEAD_LAGS']
                 if (state / 'pr-head-lag-reads').exists()
                 and 'AGENT_PR_BASE_OID_WHEN_HEAD_LAGS' in os.environ
                 else os.environ.get('AGENT_PR_BASE_OID', base_head)
@@ -2496,6 +2508,58 @@ def test_fresh_base_push_waits_for_the_pr_head_to_catch_up(
     assert (consumer[3] / "pr-head-lag-reads").read_text() == "2"
     assert "PR head is" not in result.stderr
     assert (consumer[3] / "pr-ready").exists()
+
+
+def test_fresh_base_push_waits_while_the_pr_base_lags_with_its_head(
+    consumer: tuple[Path, Path, Path, Path], tmp_path: Path
+) -> None:
+    # Until GitHub catches up with a pushed base merge, it reports the PR's
+    # previous head and previous base together; that is lag, not a moved base.
+    result = _run(
+        consumer,
+        ["--issues", "104"],
+        issues=[_issue(104)],
+        config=_config_v3(
+            tmp_path, claude_review_hook=_claude_hook_advancing_base_once(tmp_path)
+        ),
+        extra_env={
+            "REMOTE_PATH": str(consumer[1]),
+            "AGENT_PR_HEAD_LAG_READS": "2",
+            "AGENT_PR_BASE_LAGS_WITH_HEAD": "1",
+        },
+        timeout=90,
+    )
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert (consumer[3] / "pr-head-lag-reads").read_text() == "2"
+    assert "PR identity, state, head, or base branch changed" not in result.stderr
+    assert (consumer[3] / "pr-ready").exists()
+
+
+def test_fresh_base_push_stops_immediately_on_an_unrelated_base_during_head_lag(
+    consumer: tuple[Path, Path, Path, Path], tmp_path: Path
+) -> None:
+    # Only an ancestor of the merged base is lag. A real commit outside the
+    # base's history is a changed PR, even though it exists locally.
+    result = _run(
+        consumer,
+        ["--issues", "105"],
+        issues=[_issue(105)],
+        config=_config_v3(
+            tmp_path, claude_review_hook=_claude_hook_advancing_base_once(tmp_path)
+        ),
+        extra_env={
+            "REMOTE_PATH": str(consumer[1]),
+            "AGENT_PR_HEAD_LAG_READS": "99",
+            "AGENT_PR_BASE_LAGS_WITH_HEAD": "unrelated",
+        },
+        timeout=90,
+    )
+
+    assert result.returncode != 0
+    assert (consumer[3] / "pr-head-lag-reads").read_text() == "1"
+    assert "PR identity, state, head, or base branch changed" in result.stderr
+    assert "PR head is" not in result.stderr
 
 
 def test_fresh_base_push_stops_when_the_pr_head_never_catches_up(
