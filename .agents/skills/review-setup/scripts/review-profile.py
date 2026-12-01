@@ -1166,9 +1166,12 @@ def command_silent(args: argparse.Namespace) -> None:
 def command_resolve(args: argparse.Namespace) -> None:
     settings = resolve(args.engine, args.repo, args.role)
     if AGY_POLICY_ACTIVE and CLIS[args.engine] == "agy" and settings["source"] == "run-pinned":
-        # Pins supply the model and effort. Placement follows the live profile.
-        document = load_profile() or {}
-        settings.update(reviewer_launch(document, effective(document, args.repo), args.engine))
+        # Pins supply the model and effort. Placement follows the live profile,
+        # so without a profile there is none to report.
+        document = load_profile()
+        if document is not None:
+            merged = effective(document, args.repo)
+            settings.update(reviewer_launch(document, merged, args.engine))
     print(json.dumps(settings, sort_keys=True))
 
 

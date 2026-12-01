@@ -1227,6 +1227,16 @@ def test_storing_reviewer_launch_keeps_the_profile_readable_by_older_readers(
 AGY_PLANS = ("consumer", "api-key", "adc", "business-sign-in")
 LEAK_MARKER = "fake-secret-value-for-tests"
 ACK = {"notice_version": 1, "accepted_at": "2026-01-01T00:00:00Z"}
+BLOCK_STATUS = {
+    "manual": 1,
+    "acknowledgement-outdated": 1,
+    "route-conflict": 1,
+    "route-mismatch": 1,
+    "route-undetermined": 1,
+    "check-failed": 2,
+    "profile-newer": 2,
+    "unanswered": 3,
+}
 
 
 def agy_section(plan: str, orchestration: str) -> dict[str, Any]:
@@ -1287,8 +1297,9 @@ class ActivePolicy:
 
     def blocked(self, *launch_args: str) -> str:
         status, report = self.check(*launch_args)
-        assert status != 0
-        return str(report["reason"])
+        reason = str(report["reason"])
+        assert status == BLOCK_STATUS[reason], reason
+        return reason
 
     def store(self, section: Any, **fields: object) -> None:
         write_profile(self.profile, schema_version=7, agy=section, **fields)
@@ -1396,6 +1407,11 @@ def test_agy_policy_ships_off_and_nothing_outside_the_code_turns_it_on(
         source.write_text(json.dumps(document))
         assert run(capsys, "init", "--replace", "--from-file", str(source))[0] == 2
         assert profile.read_bytes() == before
+    del document["agy"]
+    document["min_reader_version"] = 7
+    source.write_text(json.dumps(document))
+    assert run(capsys, "init", "--replace", "--from-file", str(source))[0] == 2
+    assert profile.read_bytes() == before
     # A profile cannot turn it on either, whatever schema it claims.
     for version in (6, 7):
         write_profile(profile, schema_version=version, agy=agy_section("adc", "manual"))
@@ -1902,6 +1918,60 @@ def test_agy_check_reads_the_saved_profile_live_despite_run_pins(
     assert "agy policy is manual" in resolved["launch_reason"]
 
 
+PINNED_GEMINI = {
+    "engine": "gemini",
+    "model": "gemini-pinned",
+    "effort": "high",
+    "source": "run-pinned",
+}
+
+
+@pytest.mark.parametrize("text", [None, "{"])
+def test_pinned_resolve_ignores_the_profile_while_the_policy_is_off(
+    profile: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    text: str | None,
+) -> None:
+    monkeypatch.setenv("ACTIVELOOM_REVIEW_MODEL", "gemini-pinned")
+    monkeypatch.setenv("ACTIVELOOM_REVIEW_EFFORT", "high")
+    if text is not None:
+        profile.parent.mkdir()
+        profile.write_text(text)
+    status, out, err = run(capsys, "resolve", "--engine", "gemini")
+    assert status == 0, err
+    assert json.loads(out) == PINNED_GEMINI
+
+
+def test_pinned_resolve_reports_only_a_saved_reviewer_placement(
+    active: ActivePolicy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ACTIVELOOM_REVIEW_MODEL", "gemini-pinned")
+    monkeypatch.setenv("ACTIVELOOM_REVIEW_EFFORT", "high")
+
+    def resolve(*argv: str) -> dict[str, Any]:
+        status, out, err = active.run("resolve", "--engine", "gemini", *argv)
+        assert status == 0, err
+        return dict(json.loads(out))
+
+    assert resolve() == PINNED_GEMINI
+    assert active.run("init", "--accept-defaults")[0] == 0
+    document = active.stored()
+    document["schema_version"] = 7
+    document["agy"] = agy_section("business-sign-in", "automated")
+    document["repos"] = {"example/repo": {"engines": {"gemini": {"launch": "user"}}}}
+    active.profile.write_text(json.dumps(document))
+    assert resolve() == {**PINNED_GEMINI, "launch": "pane"}
+    override = resolve("--repo", "example/repo")
+    assert override == {**PINNED_GEMINI, "launch": "user"}
+
+    worker = ("gemini.worker.model=gemini-worker", "gemini.worker.effort=high")
+    assert active.run("set", "agy.orchestration=manual", *worker)[0] == 0
+    resolved = resolve("--role", "worker")
+    assert resolved["role"] == "worker"
+    assert not {"launch", "launch_reason"} & set(resolved)
+
+
 def test_consumer_acknowledgement_expires_when_the_notice_changes(
     active: ActivePolicy,
 ) -> None:
@@ -2019,6 +2089,36 @@ def test_settings_argument_is_part_of_the_route(
     assert active.blocked("--settings", gemini) == "route-conflict"
 
 
+def test_each_known_flag_keeps_a_later_settings_argument_clear(
+    active: ActivePolicy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    active.store(agy_section("api-key", "automated"))
+    monkeypatch.setenv("GEMINI_API_KEY", LEAK_MARKER)
+    settings = ("--settings", '{"modelProvider": "gemini"}')
+    # Listed here, not read from the helper, so moving a flag fails.
+    for switch in (
+        "--continue",
+        "--dangerously-skip-permissions",
+        "--disable-slash-commands",
+        "--sandbox",
+    ):
+        assert active.check(switch, *settings)[0] == 0, switch
+        assert active.blocked(switch, "prompt", *settings) == "route-undetermined", switch
+    for option in (
+        "--model",
+        "--effort",
+        "--mode",
+        "--add-dir",
+        "--output-format",
+        "--print-timeout",
+        "--print",
+        "-p",
+    ):
+        assert active.check(option, "value", *settings)[0] == 0, option
+        blocked = active.blocked(option, "value", "prompt", *settings)
+        assert blocked == "route-undetermined", option
+
+
 def test_unclear_settings_arguments_block(
     active: ActivePolicy, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -2120,23 +2220,48 @@ def test_inaccessible_settings_lookup_blocks(
     assert active.blocked() == "route-undetermined"
 
 
+# Audit hooks see every Python-level open, and cannot be removed, so this runs
+# in a child process.
+AUDITED_CHECK = """
+import json, os, runpy, sys
+events = []
+def record(event, args):
+    if event == "open" and isinstance(args[0], (str, bytes)):
+        path = os.path.abspath(os.fsdecode(args[0]))
+        if path.startswith(os.environ["HOME"] + os.sep):
+            events.append(path)
+    elif event in ("subprocess.Popen", "os.system", "os.posix_spawn", "os.exec",
+                   "os.fork", "socket.connect", "socket.getaddrinfo"):
+        events.append(event)
+script = sys.argv[1]
+sys.argv = [script, "agy-check"]
+sys.addaudithook(record)
+try:
+    runpy.run_path(script, run_name="__main__")
+except SystemExit as stop:
+    status = stop.code or 0
+else:
+    status = 0
+print(json.dumps({"status": status, "events": events}))
+"""
+
+
+@pytest.mark.parametrize("plan", AGY_PLANS)
 def test_route_checks_read_only_the_named_settings(
-    active: ActivePolicy, monkeypatch: pytest.MonkeyPatch
+    active: ActivePolicy, monkeypatch: pytest.MonkeyPatch, plan: str
 ) -> None:
-    active.store(agy_section("business-sign-in", "automated"))
+    active.store(agy_section(plan, "automated"))
     settings = agy_user_settings("{}")
+    select_route(plan, monkeypatch)
     (settings.parent / "oauth_creds.json").write_text(LEAK_MARKER)
-    opened: list[Path] = []
-    read_text = Path.read_text
-
-    def record(path: Path, *args: Any, **kwargs: Any) -> str:
-        opened.append(path)
-        return read_text(path, *args, **kwargs)
-
-    module = active.load()
-    monkeypatch.setattr(Path, "read_text", record)
-    assert module.main(["agy-check"]) == 0
-    assert opened == [active.profile, settings]
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", AUDITED_CHECK, str(active.script)],
+        capture_output=True, text=True, timeout=20,
+    )
+    assert LEAK_MARKER not in result.stdout + result.stderr
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout.splitlines()[-1])
+    assert report == {"status": 0, "events": [str(settings)]}
 
 
 @pytest.mark.parametrize("plan", AGY_PLANS)
@@ -2208,6 +2333,25 @@ def test_reenabling_consumer_automation_needs_a_new_acknowledgement(
     active.store(agy_section("consumer", "automated"))
     assert active.enable_in_terminal("consumer", phrase)[0] == 0
     assert active.stored()["agy"]["risk_ack"]["accepted_at"] != ACK["accepted_at"]
+
+
+@pytest.mark.parametrize("plan", [plan for plan in AGY_PLANS if plan != "consumer"])
+def test_enabling_another_plan_drops_the_consumer_acknowledgement(
+    active: ActivePolicy, monkeypatch: pytest.MonkeyPatch, plan: str
+) -> None:
+    phrases = active.load().agy_phrase
+    active.store(agy_section("consumer", "automated"))
+    with monkeypatch.context() as route:
+        select_route(plan, route)
+        status, output = active.enable_in_terminal(plan, phrases(plan))
+        assert status == 0, output
+    assert active.stored()["agy"] == agy_section(plan, "automated")
+    agy_user_settings("{}")
+    status, output = active.enable_in_terminal("consumer", phrases("consumer"))
+    assert status == 0, output
+    stored = active.stored()
+    assert stored["agy"]["risk_ack"]["accepted_at"] == stored["confirmed_at"]
+    assert stored["confirmed_at"] != ACK["accepted_at"]
 
 
 class FakeTerminal:
