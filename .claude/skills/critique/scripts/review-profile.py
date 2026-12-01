@@ -602,7 +602,10 @@ def load_profile() -> dict[str, Any] | None:
         return None
     try:
         text = path.read_text(encoding="utf-8")
-        document = _agy_json(text) if AGY_POLICY_ACTIVE else json.loads(text)
+        document = json.loads(text)
+        if AGY_POLICY_ACTIVE and isinstance(document, dict) and "agy" in document:
+            # Only a saved policy needs unambiguous JSON; other profiles still load.
+            document = _agy_json(text)
     except (OSError, ValueError) as error:
         _fail(f"review profile is unreadable: {path}: {error}")
     profile = validate_profile(document, tolerate_foreign=True)

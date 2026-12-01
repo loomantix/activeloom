@@ -1511,19 +1511,68 @@ def test_unanswered_and_unreadable_profiles_block_only_agy(
     assert active.blocked() == "check-failed"
 
 
+@pytest.mark.parametrize("plan", AGY_PLANS)
+@pytest.mark.parametrize(
+    "setting",
+    [
+        {"launch": "pane"},
+        {"launch": "user"},
+        {"availability": "available"},
+        {"availability": "unavailable"},
+    ],
+)
+def test_engine_and_sign_in_settings_never_answer_the_policy(
+    active: ActivePolicy,
+    monkeypatch: pytest.MonkeyPatch,
+    setting: dict[str, str],
+    plan: str,
+) -> None:
+    engines = {**REVIEWER_V1, "gemini": {**REVIEWER_V1["gemini"], **setting}}
+    write_profile(active.profile, schema_version=6, engines=engines)
+    before = active.profile.read_bytes()
+    select_route(plan, monkeypatch)
+    assert active.check() == (3, {"decision": "blocked", "reason": "unanswered"})
+    assert active.profile.read_bytes() == before
+
+
+@pytest.mark.parametrize("error", ["RuntimeError", "ProfileError"])
 def test_agy_check_blocks_on_an_unexpected_error(
-    active: ActivePolicy, capsys: pytest.CaptureFixture[str]
+    active: ActivePolicy, capsys: pytest.CaptureFixture[str], error: str
 ) -> None:
     module = active.load()
+    error_type = getattr(module, error, RuntimeError)
 
     def broken() -> None:
-        raise RuntimeError(LEAK_MARKER)
+        raise error_type(LEAK_MARKER)
 
     setattr(module, "load_profile", broken)
     assert module.main(["agy-check"]) == 2
     captured = capsys.readouterr()
     assert json.loads(captured.out)["reason"] == "check-failed"
     assert LEAK_MARKER not in captured.out + captured.err
+
+
+def test_agy_check_never_repeats_an_invalid_stored_model(active: ActivePolicy) -> None:
+    claude = {"model": f"invalid {LEAK_MARKER}", "effort": "high"}
+    active.store(
+        agy_section("business-sign-in", "automated"),
+        engines={**REVIEWER_V1, "claude": claude},
+    )
+    assert active.blocked() == "check-failed"
+
+
+def test_repeated_keys_without_a_policy_still_load_while_it_is_on(
+    active: ActivePolicy,
+) -> None:
+    for version in range(1, 8):
+        write_profile(active.profile, schema_version=version)
+        text = active.profile.read_text()
+        active.profile.write_text(
+            text.replace("{", '{"confirmed_at": "repeated", ', 1)
+        )
+        for engine in ("claude", "codex", "gemini"):
+            assert active.run("resolve", "--engine", engine)[0] == 0
+        assert active.blocked() == "unanswered"
 
 
 def test_repeated_profile_keys_still_load_while_the_policy_is_off(
@@ -1543,6 +1592,12 @@ def test_ambiguous_saved_policy_blocks(active: ActivePolicy) -> None:
     text = active.profile.read_text().replace(
         '"orchestration":', '"orchestration": "manual", "orchestration":'
     )
+    active.profile.write_text(text)
+    assert active.blocked() == "check-failed"
+    # A repeated section is ambiguous too, whichever copy comes last.
+    active.store(agy_section("business-sign-in", "automated"))
+    manual = json.dumps(agy_section("business-sign-in", "manual"))
+    text = active.profile.read_text().replace("{", '{"agy": ' + manual + ", ", 1)
     active.profile.write_text(text)
     assert active.blocked() == "check-failed"
 
