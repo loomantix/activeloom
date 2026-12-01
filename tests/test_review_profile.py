@@ -1225,7 +1225,7 @@ def test_storing_reviewer_launch_keeps_the_profile_readable_by_older_readers(
 # agy itself is never started, and the secret is fake.
 
 AGY_PLANS = ("consumer", "api-key", "adc", "business-sign-in")
-FAKE_SECRET = "fake-secret-value-for-tests"
+LEAK_MARKER = "fake-secret-value-for-tests"
 ACK = {"notice_version": 1, "accepted_at": "2026-01-01T00:00:00Z"}
 
 
@@ -1274,7 +1274,7 @@ class ActivePolicy:
 
     def check(self, *launch_args: str) -> tuple[int, dict[str, Any]]:
         status, out, err = self.run("agy-check", "--", *launch_args)
-        assert FAKE_SECRET not in out + err
+        assert LEAK_MARKER not in out + err
         report = dict(json.loads(out))
         if status:
             assert report["decision"] == "blocked"
@@ -1353,7 +1353,7 @@ def agy_user_settings(text: str) -> Path:
 def select_route(plan: str, monkeypatch: pytest.MonkeyPatch) -> None:
     if plan == "api-key":
         agy_user_settings('{"modelProvider": "gemini"}')
-        monkeypatch.setenv("GEMINI_API_KEY", FAKE_SECRET)
+        monkeypatch.setenv("GEMINI_API_KEY", LEAK_MARKER)
     elif plan == "adc":
         monkeypatch.setenv("AGY_ADC_AUTH", "true")
 
@@ -1440,11 +1440,11 @@ def test_every_valid_agy_policy_loads(
         {},
         {"plan": "consumer"},
         {"orchestration": "manual"},
-        {"plan": FAKE_SECRET, "orchestration": "manual"},
+        {"plan": LEAK_MARKER, "orchestration": "manual"},
         {"plan": "enterprise", "orchestration": "manual"},
         {"plan": ["adc"], "orchestration": "manual"},
-        {"plan": "adc", "orchestration": FAKE_SECRET},
-        {"plan": "adc", "orchestration": "manual", FAKE_SECRET: True},
+        {"plan": "adc", "orchestration": LEAK_MARKER},
+        {"plan": "adc", "orchestration": "manual", LEAK_MARKER: True},
         {"plan": "consumer", "orchestration": "automated"},
         {"plan": "consumer", "orchestration": "manual", "risk_ack": ACK},
         *(
@@ -1465,7 +1465,7 @@ def test_every_valid_agy_policy_loads(
                 {**ACK, "notice_version": 0},
                 {**ACK, "notice_version": "1"},
                 {**ACK, "accepted_at": None},
-                {**ACK, "accepted_at": FAKE_SECRET},
+                {**ACK, "accepted_at": LEAK_MARKER},
             )
         ),
     ],
@@ -1478,7 +1478,7 @@ def test_invalid_agy_policies_are_rejected_and_block(
     assert active.blocked() == "check-failed"
     status, out, err = active.run("set", "claude.effort=high")
     assert status == 2
-    assert FAKE_SECRET not in out + err
+    assert LEAK_MARKER not in out + err
     assert active.profile.read_bytes() == before
 
 
@@ -1498,7 +1498,7 @@ def test_unanswered_and_unreadable_profiles_block_only_agy(
         assert active.profile.read_bytes() == before
     write_profile(active.profile, schema_version=6, agy=agy_section("adc", "manual"))
     assert active.blocked() == "check-failed"
-    for content in (b"{not json", b"\xff\xfe", FAKE_SECRET.encode()):
+    for content in (b"{not json", b"\xff\xfe", LEAK_MARKER.encode()):
         active.profile.write_bytes(content)
         assert active.check()[0] == 2
     active.profile.unlink()
@@ -1517,13 +1517,13 @@ def test_agy_check_blocks_on_an_unexpected_error(
     module = active.load()
 
     def broken() -> None:
-        raise RuntimeError(FAKE_SECRET)
+        raise RuntimeError(LEAK_MARKER)
 
     setattr(module, "load_profile", broken)
     assert module.main(["agy-check"]) == 2
     captured = capsys.readouterr()
     assert json.loads(captured.out)["reason"] == "check-failed"
-    assert FAKE_SECRET not in captured.out + captured.err
+    assert LEAK_MARKER not in captured.out + captured.err
 
 
 def test_repeated_profile_keys_still_load_while_the_policy_is_off(
@@ -1551,21 +1551,21 @@ def test_ambiguous_saved_policy_blocks(active: ActivePolicy) -> None:
 @pytest.mark.parametrize(
     "argv",
     [
-        ("agy-check", f"--settings={FAKE_SECRET}"),
-        ("agy-check", "--settings", FAKE_SECRET),
-        ("agy-check", FAKE_SECRET, "--", "--model", "m"),
-        (f"--settings={FAKE_SECRET}", "agy-check"),
-        (f"--settings={FAKE_SECRET}", "agy-check", "--", "--model", "m"),
-        ("agy-check", f"--help={FAKE_SECRET}"),
+        ("agy-check", f"--settings={LEAK_MARKER}"),
+        ("agy-check", "--settings", LEAK_MARKER),
+        ("agy-check", LEAK_MARKER, "--", "--model", "m"),
+        (f"--settings={LEAK_MARKER}", "agy-check"),
+        (f"--settings={LEAK_MARKER}", "agy-check", "--", "--model", "m"),
+        ("agy-check", f"--help={LEAK_MARKER}"),
         ("agy-check", "--model", "m", "--help"),
         ("agy-check", "--help"),
         ("agy-check", "-h"),
         ("agy-check", "--h"),
         ("--", "agy-check"),
         ("--", "agy-check", "--help"),
-        ("--", "agy-check", f"--settings={FAKE_SECRET}"),
-        ("--", "agy-check", "--", f"--settings={FAKE_SECRET}"),
-        ("--", "--", "agy-check", f"--settings={FAKE_SECRET}"),
+        ("--", "agy-check", f"--settings={LEAK_MARKER}"),
+        ("--", "agy-check", "--", f"--settings={LEAK_MARKER}"),
+        ("--", "--", "agy-check", f"--settings={LEAK_MARKER}"),
     ],
 )
 def test_agy_check_blocks_arguments_outside_the_split_without_repeating_them(
@@ -1579,7 +1579,7 @@ def test_agy_check_blocks_arguments_outside_the_split_without_repeating_them(
     assert status == 2
     assert json.loads(out) == {"decision": "blocked", "reason": "invalid-arguments"}
     assert "agy launch blocked:" in err
-    assert FAKE_SECRET not in out + err
+    assert LEAK_MARKER not in out + err
 
 
 def test_a_newer_profile_with_unknown_agy_settings_blocks_agy(
@@ -1890,7 +1890,7 @@ def test_api_key_needs_both_the_provider_and_a_nonempty_key(
         if value is not None:
             monkeypatch.setenv("GEMINI_API_KEY", value)
         assert active.blocked() == "route-mismatch"
-    monkeypatch.setenv("GEMINI_API_KEY", FAKE_SECRET)
+    monkeypatch.setenv("GEMINI_API_KEY", LEAK_MARKER)
     assert active.check()[0] == 0
     agy_user_settings("{}")
     assert active.blocked() == "route-mismatch"
@@ -1899,7 +1899,7 @@ def test_api_key_needs_both_the_provider_and_a_nonempty_key(
     assert active.check()[0] == 0
 
 
-@pytest.mark.parametrize("value", ["", "1", "TRUE", "false", FAKE_SECRET])
+@pytest.mark.parametrize("value", ["", "1", "TRUE", "false", LEAK_MARKER])
 @pytest.mark.parametrize("plan", AGY_PLANS)
 def test_undocumented_adc_values_block_every_plan(
     active: ActivePolicy, monkeypatch: pytest.MonkeyPatch, plan: str, value: str
@@ -1913,13 +1913,13 @@ def test_undocumented_adc_values_block_every_plan(
 def test_settings_argument_is_part_of_the_route(
     active: ActivePolicy, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    gemini = '{"modelProvider": "gemini", "note": "%s"}' % FAKE_SECRET
+    gemini = '{"modelProvider": "gemini", "note": "%s"}' % LEAK_MARKER
     cleared = '{"modelProvider": ""}'
     unrelated = '{"enableTerminalSandbox": false}'
     settings = tmp_path / "launch.json"
     settings.write_text(gemini)
     active.store(agy_section("api-key", "automated"))
-    monkeypatch.setenv("GEMINI_API_KEY", FAKE_SECRET)
+    monkeypatch.setenv("GEMINI_API_KEY", LEAK_MARKER)
 
     # No user settings: --settings alone selects the provider.
     for launch in (
@@ -1962,7 +1962,7 @@ def test_unclear_settings_arguments_block(
     active: ActivePolicy, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     active.store(agy_section("api-key", "automated"))
-    monkeypatch.setenv("GEMINI_API_KEY", FAKE_SECRET)
+    monkeypatch.setenv("GEMINI_API_KEY", LEAK_MARKER)
     gemini = '{"modelProvider": "gemini"}'
     fifo = tmp_path / "settings.fifo"
     os.mkfifo(fifo)
@@ -1980,11 +1980,11 @@ def test_unclear_settings_arguments_block(
         ("--settings", "~/settings.json"),
         ("--settings", relative),
         (f"--settings={relative}",),
-        ("--settings", str(tmp_path / FAKE_SECRET)),
+        ("--settings", str(tmp_path / LEAK_MARKER)),
         ("--settings", str(tmp_path)),
         ("--settings", str(fifo)),
         ("--settings", str(binary)),
-        ("--settings", "{" + FAKE_SECRET),
+        ("--settings", "{" + LEAK_MARKER),
         ("-settings", gemini),
         (f"--Settings={gemini}",),
         # These may be a prompt or a positional argument, not the flag.
@@ -2011,11 +2011,11 @@ def test_unclear_settings_arguments_block(
     [
         "",
         "[]",
-        "{" + FAKE_SECRET,
+        "{" + LEAK_MARKER,
         '{"modelProvider": null}',
         '{"modelProvider": false}',
         '{"modelProvider": ["gemini"]}',
-        '{"modelProvider": "%s"}' % FAKE_SECRET,
+        '{"modelProvider": "%s"}' % LEAK_MARKER,
         '{"modelprovider": "gemini"}',
         '{"modelProvider": "gemini", "MODELPROVIDER": ""}',
         '{"modelProvider": "gemini", "modelProvider": ""}',
@@ -2028,7 +2028,7 @@ def test_unclear_agy_settings_block(
     active: ActivePolicy, monkeypatch: pytest.MonkeyPatch, plan: str, text: str
 ) -> None:
     active.store(agy_section(plan, "automated"))
-    monkeypatch.setenv("GEMINI_API_KEY", FAKE_SECRET)
+    monkeypatch.setenv("GEMINI_API_KEY", LEAK_MARKER)
     path = agy_user_settings(text)
     assert active.blocked() == "route-undetermined"
     path.unlink()
@@ -2064,7 +2064,7 @@ def test_route_checks_read_only_the_named_settings(
 ) -> None:
     active.store(agy_section("business-sign-in", "automated"))
     settings = agy_user_settings("{}")
-    (settings.parent / "oauth_creds.json").write_text(FAKE_SECRET)
+    (settings.parent / "oauth_creds.json").write_text(LEAK_MARKER)
     opened: list[Path] = []
     read_text = Path.read_text
 
@@ -2093,7 +2093,7 @@ def test_agy_enable_refuses_without_a_terminal_or_the_exact_phrase(
     assert piped.returncode == 1
     assert "terminal" in piped.stderr
     other = active.load().agy_phrase("adc" if plan != "adc" else "api-key")
-    wrong = [other, f"{phrase} {FAKE_SECRET}"]
+    wrong = [other, f"{phrase} {LEAK_MARKER}"]
     if plan == "consumer":
         # Naming the plan is not enough: the phrase must also accept the risk.
         wrong.append("enable automated agy on consumer")
@@ -2117,7 +2117,7 @@ def test_agy_enable_saves_the_plan_and_mode_after_confirmation(
     assert status == 0, output
     shown, prompt, _ = output.replace("\r\n", "\n").partition("To turn on automation")
     assert prompt and active.load().agy_notice() in shown
-    assert FAKE_SECRET not in output
+    assert LEAK_MARKER not in output
     stored = active.stored()
     section = stored["agy"]
     assert stored["schema_version"] == 7
@@ -2220,7 +2220,7 @@ def test_agy_enable_checks_the_route_and_profile_before_saving(
             patch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
             status = module.main(["agy-enable", "--plan", plan])
         captured = capsys.readouterr()
-        assert FAKE_SECRET not in captured.out + captured.err
+        assert LEAK_MARKER not in captured.out + captured.err
         return int(status), captured.err
 
     def unexpected() -> None:
@@ -2229,7 +2229,7 @@ def test_agy_enable_checks_the_route_and_profile_before_saving(
     assert enable("adc", FakeTerminal("", unexpected))[0] == 3
     assert active.run("init", "--accept-defaults")[0] == 0
     before = active.profile.read_bytes()
-    assert enable(FAKE_SECRET, FakeTerminal("", unexpected))[0] == 2
+    assert enable(LEAK_MARKER, FakeTerminal("", unexpected))[0] == 2
     for plan in ("api-key", "adc"):
         status, err = enable(plan, FakeTerminal("", unexpected))
         assert status == 1
