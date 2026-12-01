@@ -1164,7 +1164,12 @@ def command_silent(args: argparse.Namespace) -> None:
 
 
 def command_resolve(args: argparse.Namespace) -> None:
-    print(json.dumps(resolve(args.engine, args.repo, args.role), sort_keys=True))
+    settings = resolve(args.engine, args.repo, args.role)
+    if AGY_POLICY_ACTIVE and CLIS[args.engine] == "agy" and settings["source"] == "run-pinned":
+        # Pins supply the model and effort. Placement follows the live profile.
+        document = load_profile() or {}
+        settings.update(reviewer_launch(document, effective(document, args.repo), args.engine))
+    print(json.dumps(settings, sort_keys=True))
 
 
 def command_launch_args(args: argparse.Namespace) -> None:

@@ -1894,6 +1894,12 @@ def test_agy_check_reads_the_saved_profile_live_despite_run_pins(
     assert active.profile.read_bytes() == before
     assert active.run("set", "agy.orchestration=manual")[0] == 0
     assert active.blocked() == "manual"
+    status, out, err = active.run("resolve", "--engine", "gemini")
+    assert status == 0, err
+    resolved = json.loads(out)
+    assert (resolved["model"], resolved["effort"]) == ("gemini-pinned", "high")
+    assert resolved["launch"] == "user"
+    assert "agy policy is manual" in resolved["launch_reason"]
 
 
 def test_consumer_acknowledgement_expires_when_the_notice_changes(
