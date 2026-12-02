@@ -227,7 +227,8 @@ def test_herdr_reference_states_how_herd_skills_choose_engines_under_the_agy_pol
     assert "the Google pages ActiveLoom read do not address agy driving other CLIs" in driver
     assert "agy-notice" in driver
     assert "2. Start no agy session." in driver
-    assert "use the first engine in `review-profile.py order --tier deep` that is not `gemini`" in driver
+    assert "use the first engine in `review-profile.py order --tier deep --repo <owner/repo>` that is not `gemini`" in driver
+    assert "`review-profile.py show --repo <owner/repo>` does not mark unavailable" in driver
     assert "`using <engine> in place of agy`. With none, block." in driver
     for default in ("a herder", "a build with null `builds.engines`", "an `hgrill` or `hpromote` driver"):
         assert default in driver
@@ -264,6 +265,7 @@ SKILL_ENGINE_RULES = {
     ),
     "hpromote": (
         "the first engine in the user's deep review order that is not this session's engine",
+        "If the recipe has no `risk_review` step, skip reviewer selection.",
         "Choose it before Phase 1 under herdr.md's",
         "it stays this promotion's risk reviewer, delta reviews included",
         "For the default, leave an ineligible Gemini out, take the next engine and say why; with none left, block.",
