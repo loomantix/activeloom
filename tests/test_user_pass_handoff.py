@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import shlex
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -365,3 +366,60 @@ def test_cli_parses_flag_shaped_launch_arguments(
     assert namespace.handler is controller._user_handoff
     assert namespace.launch_arg == ["--settings", "/tmp/settings.json"]
     assert namespace.env == ["LOOM_REVIEW_TELEMETRY_STORE=issue"]
+
+
+def test_manual_agy_policy_routes_a_pane_placed_gemini_pass_to_the_user(
+    controller: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """Under manual, a per-repository launch=pane still becomes a user pass."""
+    from tests.test_herd_config import AgyHerd
+
+    agy = AgyHerd(tmp_path, monkeypatch, capsys)
+    settings = tmp_path / "agy-settings.json"
+    settings.write_text('{"enableTerminalSandbox": false}')
+    agy.user.write_text(json.dumps({"schema_version": 1, "engines": {"gemini": {
+        "launch_args": ["--settings", str(settings)],
+        "permission_off_args": ["--dangerously-skip-permissions"]}}}))
+    repo = ("--repo", "example/repo")
+
+    def placement() -> dict[str, Any]:
+        result = agy.helper("resolve", "--engine", "gemini", *repo)
+        assert result.returncode == 0, result.stderr
+        return dict(json.loads(result.stdout))
+
+    agy.store("business-sign-in", "automated")
+    assert agy.helper("set", *repo, "gemini.reviewer.launch=pane").returncode == 0
+    assert placement()["launch"] == "pane"
+    assert agy.run("user-args", "--engine", "gemini", "--path", str(agy.user))[0] == 0
+
+    agy.store("business-sign-in", "manual")
+    assert agy.helper("set", *repo, "gemini.reviewer.launch=pane").returncode == 0
+    resolved = placement()
+    assert resolved["launch"] == "user"
+    assert "manual" in resolved["launch_reason"]
+    status, _, err = agy.run("user-args", "--engine", "gemini", "--path", str(agy.user))
+    assert status == 6 and "[manual]" in err
+    # Pins keep the model and effort; placement still follows the live policy.
+    monkeypatch.setenv("ACTIVELOOM_REVIEW_MODEL", "pinned-model")
+    monkeypatch.setenv("ACTIVELOOM_REVIEW_EFFORT", "low")
+    pinned = placement()
+    assert (pinned["model"], pinned["effort"], pinned["launch"]) == ("pinned-model", "low", "user")
+
+    status, out, _ = agy.run("user-args", "--engine", "gemini", "--for-user", "--path", str(agy.user))
+    assert status == 0
+    wire(controller, monkeypatch, [clean_pass(0, "claude"), clean_pass(1, "codex")])
+    worktree = tmp_path / "worktree"
+    pin = worktree / ".agents/skills/critique/scripts/review-ledger.version"
+    pin.parent.mkdir(parents=True)
+    pin.write_text("1.18.0\n")
+    block = render(controller, capsys, args(
+        worktree, model=pinned["model"], effort=pinned["effort"],
+        launch_arg=json.loads(out)))
+    assert launch_line(block) == [
+        "cd", str(worktree), "&&", "agy", "--model", "pinned-model", "--effort", "low",
+        "--settings", str(settings), "--dangerously-skip-permissions",
+    ]
+    assert "USER PASS: example/repo#7 gemini r1" in block

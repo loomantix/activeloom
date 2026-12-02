@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
+import stat
 import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -1466,3 +1470,416 @@ def test_dialog_rule_limits_folder_trust_to_same_repository_exact_head_worktrees
     for term in ("primary checkout", "worktree_root", "exact head", "same repository", "not a fork", "clean"):
         assert term in rule
     assert "does not cover trusting any other folder" in rule
+
+
+# --- agy policy gate ------------------------------------------------------------------
+# A temporary skills root holds this helper beside a copy of the profile helper
+# with the agy policy on. Profiles are temporary, agy never starts, the herdr on
+# PATH is a fake that records every call, and the secret is fake.
+
+AGY_LEAK = "fake-secret-value-for-tests"
+PROFILE_HELPER = ROOT / "prompts/skills/review-setup/scripts"
+AGENT = "pr7-gemini"
+PANE = "w1:p7"
+FAKE_HERDR = """#!/usr/bin/env python3
+import json, os, sys
+here = os.path.dirname(os.path.abspath(__file__))
+with open(os.path.join(here, "herdr.log"), "a") as log:
+    log.write(json.dumps(sys.argv[1:]) + "\\n")
+if sys.argv[1:3] == ["agent", "list"]:
+    with open(os.path.join(here, "agents.json")) as rows:
+        print(json.dumps({"result": {"agents": json.load(rows)}}))
+"""
+
+
+class AgyHerd:
+    """The herd helper and an active-policy profile helper in one temporary root."""
+
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+        self.tmp, self.capsys = tmp_path, capsys
+        skills = tmp_path / "skills"
+        herd_dir = skills / "hreview/scripts"
+        self.profile_dir = skills / "review-setup/scripts"
+        herd_dir.mkdir(parents=True)
+        self.profile_dir.mkdir(parents=True)
+        (herd_dir / "herd-config.py").write_text((SOURCE / "herd-config.py").read_text())
+        text = (PROFILE_HELPER / "review-profile.py").read_text()
+        for off, on in (("\nAGY_POLICY_ACTIVE = False\n", "\nAGY_POLICY_ACTIVE = True\n"),
+                        ("\nSCHEMA_VERSION = 6\n", "\nSCHEMA_VERSION = 7\n")):
+            assert text.count(off) == 1
+            text = text.replace(off, on)
+        (self.profile_dir / "review-profile.py").write_text(text)
+        defaults = json.loads((PROFILE_HELPER / "review-profile.defaults.json").read_text())
+        defaults["schema_version"] = 7
+        (self.profile_dir / "review-profile.defaults.json").write_text(json.dumps(defaults))
+        spec = importlib.util.spec_from_file_location("herd_config_agy", herd_dir / "herd-config.py")
+        assert spec and spec.loader
+        self.module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.module)
+
+        self.bin = tmp_path / "bin"
+        self.bin.mkdir()
+        fake = self.bin / "herdr"
+        fake.write_text(FAKE_HERDR)
+        fake.chmod(0o755)
+        self.agents([])
+        self.profile = tmp_path / "config/review-profile.json"
+        self.user = tmp_path / "herd.json"
+        self.user.write_text(json.dumps({"schema_version": 1}))
+        self.scratch = tmp_path / "scratch"
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("PATH", f"{self.bin}{os.pathsep}{os.environ['PATH']}")
+        monkeypatch.setenv("ACTIVELOOM_REVIEW_PROFILE", str(self.profile))
+        monkeypatch.setenv("HERDR_PANE_ID", PANE)
+        for name in ("AGY_ADC_AUTH", "GEMINI_API_KEY", "ACTIVELOOM_REVIEW_MODEL", "ACTIVELOOM_REVIEW_EFFORT"):
+            monkeypatch.delenv(name, raising=False)
+        self.monkeypatch = monkeypatch
+
+    # -- profile ---------------------------------------------------------------
+    def helper(self, *argv: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([sys.executable, "-I", str(self.profile_dir / "review-profile.py"), *argv],
+                              capture_output=True, text=True, check=False)
+
+    def store(self, plan: str | None, orchestration: str | None = None) -> None:
+        """Save a profile whose agy policy is unanswered, or plan + orchestration."""
+        if self.profile.exists():
+            self.profile.unlink()
+        assert self.helper("init", "--accept-defaults").returncode == 0
+        if plan is None:
+            return
+        if orchestration == "manual":
+            result = self.helper("set", f"agy.plan={plan}")
+            assert result.returncode == 0, result.stderr
+            return
+        document = json.loads(self.profile.read_text())
+        document["schema_version"] = 7
+        document["agy"] = {"plan": plan, "orchestration": "automated"}
+        if plan == "consumer":
+            document["agy"]["risk_ack"] = {"notice_version": 1, "accepted_at": "2026-01-01T00:00:00Z"}
+        self.profile.write_text(json.dumps(document))
+
+    def select_api_key(self) -> None:
+        settings = Path(os.environ["HOME"]) / ".gemini/antigravity-cli/settings.json"
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text('{"modelProvider": "gemini"}')
+        self.monkeypatch.setenv("GEMINI_API_KEY", AGY_LEAK)
+
+    # -- herdr -------------------------------------------------------------------
+    def agents(self, rows: list[dict[str, Any]]) -> None:
+        (self.tmp / "bin/agents.json").write_text(json.dumps(rows))
+
+    def agy_row(self, session: str = "session-1", terminal: str = "term-1", pane: str = PANE) -> dict[str, Any]:
+        return {"name": AGENT, "agent": "agy", "pane_id": pane, "terminal_id": terminal,
+                "agent_session": {"agent": "agy", "kind": "id", "value": session}}
+
+    def sent(self) -> list[list[str]]:
+        """Every input herdr was asked to deliver: prompts and keys."""
+        log = self.tmp / "bin/herdr.log"
+        calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+        return [call for call in calls if call[:2] in (["agent", "prompt"], ["agent", "send-keys"])]
+
+    # -- herd-config ---------------------------------------------------------------
+    def run(self, *argv: str) -> tuple[int, str, str]:
+        status = self.module.main(list(argv))
+        captured = self.capsys.readouterr()
+        assert AGY_LEAK not in captured.out + captured.err
+        return status, captured.out, captured.err
+
+    def args_file(self, args: list[str] | None = None) -> Path:
+        path = self.scratch / "agy-pr7-gemini-args.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(args if args is not None else ["--model", "m", "--effort", "high"]))
+        return path
+
+    def launch(self) -> Path:
+        """A checked launch: pane check, agent start (faked), session record."""
+        args = self.args_file()
+        check = self.scratch / "agy-check-pr7-gemini-1.json"
+        status, out, err = self.run("agy-pane-check", "--launch-args-file", str(args), "--out", str(check))
+        assert status == 0, err
+        assert out.strip() == f"AGY-CHECK {check.name} allowed"
+        self.agents([self.agy_row()])
+        record = self.scratch / "agy-session-pr7-gemini-1.json"
+        status, out, err = self.run("agy-session", "--name", AGENT, "--check", str(check),
+                                    "--launch-args-file", str(args), "--record", str(record),
+                                    "--env", "LOOM_REVIEW_TELEMETRY_STORE=issue")
+        assert status == 0, err
+        assert not check.exists()
+        return record
+
+    def send(self, record: Path) -> list[tuple[int, str]]:
+        results = []
+        for command in (["prompt", AGENT, "Continue.", "--wait", "--timeout", "1000"], ["send-keys", AGENT, "enter"]):
+            status, _, err = self.run("agy-input", "--record", str(record), "--", *command)
+            results.append((status, err))
+        return results
+
+
+@pytest.fixture
+def agy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> AgyHerd:
+    return AgyHerd(tmp_path, monkeypatch, capsys)
+
+
+@pytest.mark.parametrize(
+    ("plan", "orchestration", "decision", "reason"),
+    [
+        (None, None, "blocked", "unanswered"),
+        ("consumer", "manual", "blocked", "manual"),
+        ("business-sign-in", "manual", "blocked", "manual"),
+        ("business-sign-in", "automated", "allowed", None),
+        ("consumer", "automated", "allowed", None),
+    ],
+)
+def test_permissions_report_the_agy_decision(
+    agy: AgyHerd, plan: str | None, orchestration: str | None, decision: str, reason: str | None
+) -> None:
+    agy.store(plan, orchestration)
+    status, out, err = agy.run("permissions", "--engine", "gemini", "--engine", "codex",
+                               "--path", str(agy.user), "--no-alias-check")
+    assert status == 0, err
+    engines = json.loads(out)["engines"]
+    for key in ("agy", "agy_read_only"):
+        assert engines["gemini"][key]["decision"] == decision
+        assert engines["gemini"][key]["launch_permitted"] is (decision == "allowed")
+        assert engines["gemini"][key].get("reason") == reason
+    assert "agy" not in engines["codex"]
+
+
+def test_permissions_report_policy_inactive_while_the_policy_is_off(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    report = permissions(tmp_path, capsys, {}, "gemini")["gemini"]
+    assert report["agy"] == {"decision": "policy-inactive", "launch_permitted": True}
+
+
+@pytest.mark.parametrize(
+    ("plan", "orchestration", "reason"),
+    [(None, None, "unanswered"), ("consumer", "manual", "manual"), ("api-key", "automated", "route-mismatch")],
+)
+def test_user_args_refuse_an_automated_agy_launch_the_policy_does_not_allow(
+    agy: AgyHerd, plan: str | None, orchestration: str | None, reason: str
+) -> None:
+    agy.store(plan, orchestration)
+    for extra in ([], ["--read-only"]):
+        status, out, err = agy.run("user-args", "--engine", "gemini", "--path", str(agy.user), *extra)
+        assert status == 6
+        assert out == ""
+        assert f"agy launch blocked [{reason}]" in err
+    # A user pass still gets the arguments; other engines are untouched.
+    for argv in (["--engine", "gemini", "--for-user"], ["--engine", "claude"], ["--engine", "codex"]):
+        status, out, err = agy.run("user-args", *argv, "--path", str(agy.user))
+        assert status == 0, err
+        assert isinstance(json.loads(out), list)
+
+
+def test_user_args_allow_an_automated_launch_the_policy_allows(agy: AgyHerd) -> None:
+    agy.user.write_text(json.dumps({"schema_version": 1, "engines": {"gemini": {
+        "launch_args": ["--mode", "plan"], "permission_off_args": ["--dangerously-skip-permissions"]}}}))
+    agy.store("business-sign-in", "automated")
+    status, out, _ = agy.run("user-args", "--engine", "gemini", "--path", str(agy.user))
+    assert status == 0
+    assert json.loads(out) == ["--mode", "plan", "--dangerously-skip-permissions"]
+    agy.store("api-key", "automated")
+    agy.select_api_key()
+    assert agy.run("user-args", "--engine", "gemini", "--path", str(agy.user))[0] == 0
+
+
+def test_a_missing_profile_helper_blocks_every_automated_agy_launch(agy: AgyHerd) -> None:
+    agy.store("business-sign-in", "automated")
+    (agy.profile_dir / "review-profile.py").unlink()
+    status, out, err = agy.run("user-args", "--engine", "gemini", "--path", str(agy.user))
+    assert (status, out) == (6, "")
+    assert "agy launch blocked [helper-missing]" in err
+    status, out, _ = agy.run("permissions", "--engine", "gemini", "--path", str(agy.user), "--no-alias-check")
+    assert json.loads(out)["engines"]["gemini"]["agy"]["reason"] == "helper-missing"
+    assert agy.run("user-args", "--engine", "gemini", "--for-user", "--path", str(agy.user))[0] == 0
+    check = agy.scratch / "check.json"
+    assert agy.run("agy-pane-check", "--launch-args-file", str(agy.args_file()), "--out", str(check))[0] == 6
+    for status, err in agy.send(agy.tmp / "no-record.json"):
+        assert status == 6 and "agy input blocked [helper-missing]" in err
+    assert agy.sent() == []
+
+
+def test_a_checked_launch_records_its_session_and_forwards_input(agy: AgyHerd) -> None:
+    agy.store("business-sign-in", "automated")
+    record = agy.launch()
+    saved = json.loads(record.read_text())
+    assert saved["kind"] == "agy-session"
+    assert (saved["name"], saved["pane_id"], saved["terminal_id"], saved["session_id"]) == (
+        AGENT, PANE, "term-1", "session-1")
+    assert saved["check"]["plan"] == "business-sign-in"
+    assert saved["check"]["route"] == "declared-not-verified"
+    assert saved["pane_env"] == ["LOOM_REVIEW_TELEMETRY_STORE=issue"]
+    assert stat.S_IMODE(record.stat().st_mode) == 0o600
+    assert [status for status, _ in agy.send(record)] == [0, 0]
+    assert agy.sent() == [
+        ["agent", "prompt", AGENT, "Continue.", "--wait", "--timeout", "1000"],
+        ["agent", "send-keys", AGENT, "enter"],
+    ]
+
+
+def test_an_api_key_launch_records_its_route_without_the_key(agy: AgyHerd) -> None:
+    agy.store("api-key", "automated")
+    agy.select_api_key()
+    record = agy.launch()
+    assert json.loads(record.read_text())["check"]["route"] == "configuration-checked"
+    assert AGY_LEAK not in record.read_text()
+    assert [status for status, _ in agy.send(record)] == [0, 0]
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ("manual", "manual"),
+        ("unanswered", "unanswered"),
+        ("plan", "route-changed"),
+        ("route", "route-mismatch"),
+        ("session", "identity-lost"),
+        ("terminal", "identity-lost"),
+        ("gone", "identity-lost"),
+        ("unreadable", "identity-lost"),
+        ("arguments", "launch-changed"),
+        ("helper", "helper-missing"),
+    ],
+)
+def test_blocked_input_sends_zero_prompts_and_zero_keystrokes(agy: AgyHerd, change: str, reason: str) -> None:
+    agy.store("api-key", "automated")
+    agy.select_api_key()
+    record = agy.launch()
+    if change == "manual":
+        agy.store("api-key", "manual")
+    elif change == "unanswered":
+        agy.store(None)
+    elif change == "plan":
+        agy.store("adc", "automated")
+        agy.monkeypatch.setenv("AGY_ADC_AUTH", "true")
+        (Path(os.environ["HOME"]) / ".gemini/antigravity-cli/settings.json").unlink()
+    elif change == "route":
+        agy.monkeypatch.delenv("GEMINI_API_KEY")
+    elif change == "session":
+        agy.agents([agy.agy_row(session="session-2")])
+    elif change == "terminal":
+        agy.agents([agy.agy_row(terminal="term-2")])
+    elif change == "gone":
+        agy.agents([])
+    elif change == "unreadable":
+        (agy.bin / "agents.json").write_text("not json")
+    elif change == "arguments":
+        agy.args_file(["--model", "other", "--effort", "high"])
+    elif change == "helper":
+        (agy.profile_dir / "review-profile.py").unlink()
+    for status, err in agy.send(record):
+        assert status == 6
+        assert f"agy input blocked [{reason}]" in err
+    assert agy.sent() == []
+
+
+def test_a_session_the_user_launched_gets_no_input(agy: AgyHerd) -> None:
+    agy.store("business-sign-in", "automated")
+    # An agy session is already running in the pane, with no checked launch behind it.
+    agy.agents([agy.agy_row()])
+    for record in (agy.tmp / "absent.json", agy.tmp / "herd.json"):
+        for status, err in agy.send(record):
+            assert status == 6
+            assert "agy input blocked [no-checked-launch]" in err
+    assert agy.sent() == []
+
+
+def test_a_record_for_another_session_does_not_carry_over(agy: AgyHerd) -> None:
+    agy.store("business-sign-in", "automated")
+    record = agy.launch()
+    status, _, err = agy.run("agy-input", "--record", str(record), "--", "prompt", "pr8-gemini", "hi")
+    assert status == 6 and "[no-checked-launch]" in err
+    status, _, err = agy.run("agy-input", "--record", str(record), "--", "start", AGENT)
+    assert status == 2
+    assert agy.sent() == []
+
+
+def test_the_pane_check_runs_with_the_final_arguments_and_blocks_before_start(agy: AgyHerd) -> None:
+    agy.store("consumer", "manual")
+    check = agy.scratch / "agy-check-1.json"
+    status, out, err = agy.run("agy-pane-check", "--launch-args-file", str(agy.args_file()), "--out", str(check))
+    assert status == 6
+    assert out.strip() == f"AGY-CHECK {check.name} blocked"
+    assert "agy launch blocked [manual]" in err
+    saved = json.loads(check.read_text())
+    assert saved["pane_id"] == PANE
+    assert saved["check"]["launch_permitted"] is False
+    # A check is fresh only once: its file must not exist yet.
+    assert agy.run("agy-pane-check", "--launch-args-file", str(agy.args_file()), "--out", str(check))[0] == 2
+    # The final arguments reach agy-check: a --settings selector that conflicts blocks.
+    agy.store("adc", "automated")
+    agy.monkeypatch.setenv("AGY_ADC_AUTH", "true")
+    args = agy.args_file(["--model", "m", "--settings", '{"modelProvider": "gemini"}'])
+    status, out, err = agy.run("agy-pane-check", "--launch-args-file", str(args), "--out", str(agy.scratch / "c2.json"))
+    assert status == 6 and "[route-conflict]" in err
+
+
+@pytest.mark.parametrize("problem", ["blocked", "stale", "future", "pane", "arguments", "reused", "identity", "kind"])
+def test_a_session_record_needs_one_fresh_permitted_check_of_this_pane(agy: AgyHerd, problem: str) -> None:
+    agy.store("business-sign-in", "automated")
+    args = agy.args_file()
+    check = agy.scratch / "check.json"
+    assert agy.run("agy-pane-check", "--launch-args-file", str(args), "--out", str(check))[0] == 0
+    agy.agents([agy.agy_row()])
+    saved = json.loads(check.read_text())
+    if problem == "blocked":
+        saved["check"]["launch_permitted"] = False
+    elif problem in ("stale", "future"):
+        shift = timedelta(minutes=11)
+        moment = datetime.now(timezone.utc) + (shift if problem == "future" else -shift)
+        saved["checked_at"] = moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+    elif problem == "pane":
+        agy.agents([agy.agy_row(pane="w1:p8")])
+    elif problem == "arguments":
+        agy.args_file(["--model", "other"])
+    elif problem == "reused":
+        assert agy.run("agy-session", "--name", AGENT, "--check", str(check), "--launch-args-file", str(args),
+                       "--record", str(agy.scratch / "first.json"))[0] == 0
+    elif problem == "identity":
+        row = agy.agy_row()
+        del row["agent_session"]
+        agy.agents([row])
+    elif problem == "kind":
+        saved["kind"] = "agy-session"
+    if check.exists():
+        check.write_text(json.dumps(saved))
+    record = agy.scratch / "record.json"
+    if problem == "identity":
+        with pytest.raises(agy.module.AgyGateError) as refused:
+            agy.module.agy_session(AGENT, check, args, record, [], identity_timeout=0)
+        assert refused.value.reason == "identity-lost"
+    else:
+        status, _, err = agy.run("agy-session", "--name", AGENT, "--check", str(check),
+                                 "--launch-args-file", str(args), "--record", str(record))
+        assert status == 6
+        assert "agy launch blocked [" in err
+    assert not record.exists()
+
+
+def test_with_the_policy_off_agy_panes_work_as_before(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "herdr").write_text(FAKE_HERDR)
+    (bin_dir / "herdr").chmod(0o755)
+    (bin_dir / "agents.json").write_text("[]")
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("ACTIVELOOM_REVIEW_PROFILE", str(tmp_path / "absent.json"))
+    user = tmp_path / "herd.json"
+    user.write_text(json.dumps({"schema_version": 1}))
+    assert herd.main(["user-args", "--engine", "gemini", "--path", str(user)]) == 0
+    assert json.loads(capsys.readouterr().out) == []
+    args = tmp_path / "args.json"
+    args.write_text("[]")
+    check = tmp_path / "check.json"
+    assert herd.main(["agy-pane-check", "--launch-args-file", str(args), "--out", str(check)]) == 0
+    assert capsys.readouterr().out.strip() == "AGY-CHECK check.json policy-inactive"
+    # No record, and the session is unknown to herdr: input still goes through.
+    assert herd.main(["agy-input", "--record", str(tmp_path / "none.json"), "--", "prompt", AGENT, "hi"]) == 0
+    assert herd.main(["agy-input", "--record", str(tmp_path / "none.json"), "--", "send-keys", AGENT, "esc"]) == 0
+    calls = [json.loads(line) for line in (bin_dir / "herdr.log").read_text().splitlines()]
+    assert calls == [["agent", "prompt", AGENT, "hi"], ["agent", "send-keys", AGENT, "esc"]]
