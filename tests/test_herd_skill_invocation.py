@@ -168,12 +168,15 @@ def test_hreview_routes_manual_gemini_to_the_user_pass(root: str) -> None:
     assert "the herder sends it no prompt or key" in user_pass
     loop = _section(text, "## The loop (per PR, strictly sequential)")
     assert "run `python3 -IB $C user-args --engine gemini` first" in loop
+    assert "first for both placements" in loop
     assert "exit 6 with reason `manual`" in loop and "follow User pass" in loop
     assert "[Agy setup wait](#agy-setup-wait)" in loop
     assert "every prompt and key in steps 3–5 goes through its `agy-input`" in loop
     wait = _section(text, "## Agy setup wait")
     assert "no other engine takes the pass" in wait
     assert "re-reads the placement and reruns `user-args --engine gemini`" in wait
+    assert "Every other policy refusal keeps the pass waiting, including with user placement" in wait
+    assert "repeat the loop’s Gemini check" in user_pass
     stopped = _section(text, "## Agy input stopped")
     assert "Send that session nothing more and keep the run." in stopped
     assert "a fresh checked session with the crash recovery line" in stopped

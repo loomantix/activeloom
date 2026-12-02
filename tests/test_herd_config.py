@@ -1589,7 +1589,7 @@ class AgyHerd:
 
     def args_file(self, args: list[str] | None = None) -> Path:
         path = self.scratch / "agy-pr7-gemini-args.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         path.write_text(json.dumps(args if args is not None else ["--model", "m", "--effort", "high"]))
         return path
 
@@ -1797,6 +1797,47 @@ def test_a_record_for_another_session_does_not_carry_over(agy: AgyHerd) -> None:
     assert agy.sent() == []
 
 
+@pytest.mark.parametrize("key", ["GEMINI_API_KEY", "LOOM_REVIEW_TELEMETRY_STORE"])
+def test_session_rejects_unrecognized_pane_env_without_exposing_values(agy: AgyHerd, key: str) -> None:
+    agy.store("business-sign-in", "automated")
+    args = agy.args_file()
+    check = agy.scratch / "check.json"
+    record = agy.scratch / "record.json"
+    assert agy.run("agy-pane-check", "--launch-args-file", str(args), "--out", str(check))[0] == 0
+    agy.agents([agy.agy_row()])
+    status, _, err = agy.run("agy-session", "--name", AGENT, "--check", str(check), "--launch-args-file",
+                             str(args), "--record", str(record), "--env", f"{key}={AGY_LEAK}")
+    assert status == 2 and "pane-env" in err
+    assert check.exists() and not record.exists()
+
+
+def test_registration_losing_the_pane_check_creates_no_record(agy: AgyHerd) -> None:
+    agy.store("business-sign-in", "automated")
+    args = agy.args_file()
+    check = agy.scratch / "check.json"
+    record = agy.scratch / "record.json"
+    assert agy.run("agy-pane-check", "--launch-args-file", str(args), "--out", str(check))[0] == 0
+
+    def concurrent_registration(name: str) -> dict[str, Any]:
+        check.unlink()
+        return agy.agy_row()
+
+    agy.monkeypatch.setattr(agy.module, "_herdr_agent", concurrent_registration)
+    status, _, err = agy.run("agy-session", "--name", AGENT, "--check", str(check),
+                             "--launch-args-file", str(args), "--record", str(record))
+    assert status == 6 and "[no-checked-launch]" in err
+    assert not record.exists()
+
+
+def test_a_check_refuses_a_shared_directory_without_changing_its_mode(agy: AgyHerd) -> None:
+    args = agy.args_file()
+    agy.scratch.chmod(0o755)
+    check = agy.scratch / "check.json"
+    assert agy.run("agy-pane-check", "--launch-args-file", str(args), "--out", str(check))[0] == 2
+    assert stat.S_IMODE(agy.scratch.stat().st_mode) == 0o755
+    assert not check.exists()
+
+
 def test_the_pane_check_runs_with_the_final_arguments_and_blocks_before_start(agy: AgyHerd) -> None:
     agy.store("consumer", "manual")
     check = agy.scratch / "agy-check-1.json"
@@ -1878,6 +1919,11 @@ def test_with_the_policy_off_agy_panes_work_as_before(
     check = tmp_path / "check.json"
     assert herd.main(["agy-pane-check", "--launch-args-file", str(args), "--out", str(check)]) == 0
     assert capsys.readouterr().out.strip() == "AGY-CHECK check.json policy-inactive"
+    record = tmp_path / "inactive-session.json"
+    assert herd.main(["agy-session", "--name", AGENT, "--check", str(check),
+                      "--launch-args-file", str(args), "--record", str(record)]) == 0
+    assert json.loads(record.read_text())["check"]["decision"] == "policy-inactive"
+    assert not check.exists()
     # No record, and the session is unknown to herdr: input still goes through.
     assert herd.main(["agy-input", "--record", str(tmp_path / "none.json"), "--", "prompt", AGENT, "hi"]) == 0
     assert herd.main(["agy-input", "--record", str(tmp_path / "none.json"), "--", "send-keys", AGENT, "esc"]) == 0

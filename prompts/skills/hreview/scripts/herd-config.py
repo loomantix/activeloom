@@ -1448,7 +1448,10 @@ def _launch_args_file(path: Path) -> tuple[list[str], str]:
 
 def _write_new(path: Path, value: Any) -> None:
     """Create a private record; an existing file means it is not fresh."""
-    _private_dir(path.parent)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    directory = path.parent.stat()
+    if directory.st_uid != os.getuid() or directory.st_mode & 0o077:
+        raise UsageError("record directory must be private to the current user")
     try:
         descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError as exc:
@@ -1530,13 +1533,15 @@ def agy_session(name: str, check_file: Path, args_file: Path, record_file: Path,
         checked_at = None
     if checked_at is None or not timedelta(0) <= _now() - checked_at <= AGY_CHECK_MAX_AGE:
         raise AgyGateError("no-checked-launch", "the pane check is not fresh; check the pane again before agent start")
-    deadline = time.monotonic() + identity_timeout
-    while (identity := _identity(_herdr_agent(name))) is None and time.monotonic() < deadline:
-        time.sleep(1)
-    if identity is None:
-        raise AgyGateError("identity-lost", f"herdr reports no single agy session named {name} with a session identity")
-    if identity["pane_id"] != check.get("pane_id"):
-        raise AgyGateError("no-checked-launch", "the session runs in a pane other than the checked one")
+    identity: dict[str, str] | None = {}
+    if check["check"].get("decision") != "policy-inactive":
+        deadline = time.monotonic() + identity_timeout
+        while (identity := _identity(_herdr_agent(name))) is None and time.monotonic() < deadline:
+            time.sleep(1)
+        if identity is None:
+            raise AgyGateError("identity-lost", f"herdr reports no single agy session named {name} with a session identity")
+        if identity["pane_id"] != check.get("pane_id"):
+            raise AgyGateError("no-checked-launch", "the session runs in a pane other than the checked one")
     record = {
         "kind": "agy-session",
         "name": name,
@@ -1548,8 +1553,11 @@ def agy_session(name: str, check_file: Path, args_file: Path, record_file: Path,
         "recorded_at": _iso(_now()),
         "check": check["check"],
     }
+    try:
+        check_file.unlink()
+    except FileNotFoundError as exc:
+        raise AgyGateError("no-checked-launch", "the pane check was already consumed") from exc
     _write_new(record_file, record)
-    check_file.unlink()  # A pane check vouches for one launch only.
     return record
 
 
@@ -1557,8 +1565,8 @@ def _overlay(entries: list[str]) -> dict[str, str]:
     env = dict(os.environ)
     for entry in entries:
         key, sep, value = entry.partition("=")
-        if not sep or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
-            raise UsageError("--env: expected KEY=VALUE")
+        if not sep or key != TELEMETRY_STORE_ENV or value not in TELEMETRY_STORES:
+            raise UsageError("--env: expected an entry produced by pane-env")
         env[key] = value
     return env
 
