@@ -341,6 +341,8 @@ test('agy-enable is recognised however the helper would read it', () => {
     [],
     ['show'],
     ['agy-check', '--'],
+    ['agy-check', '--', '-p', 'agy-enable'],
+    ['init', '--from-file', 'agy-enable'],
     ['agy-notice'],
     ['agy-'],
     ['set', 'agy.plan=consumer'],
@@ -640,6 +642,20 @@ test('a terminal does not let set save automated through the CLI', (t) => {
   assert.strictEqual(result.status, 1, result.output);
   assert.match(result.output, /only agy-enable/);
   assert.deepStrictEqual(stored(setup), before);
+});
+
+test('agyPolicyActive skips the helper if it cannot isolate the probe', (t) => {
+  t.mock.method(fs, 'mkdtempSync', () => {
+    throw new Error('temporary directory unavailable');
+  });
+  assert.strictEqual(
+    agyPolicyActive({
+      upstreamDir: REPO_ROOT,
+      python: 'python3',
+      spawn: assert.fail,
+    }),
+    false,
+  );
 });
 
 test('agyPolicyActive asks the helper, never the real profile', (t) => {

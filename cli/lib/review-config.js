@@ -26,21 +26,26 @@ const AGY_ENABLE = 'agy-enable';
  * This is a convenience guard, not a security boundary: a terminal does not
  * show who typed, and an older wrapper still forwards the command.
  *
- * The match is deliberately broad. Any argument equal to `agy-enable` refuses,
- * and so does a command word that is a longer-than-`agy-` prefix of it, so
- * `-- agy-enable` or an abbreviation some Python accepts cannot slip past.
+ * Check the command word, including after wrapper options. Later operands
+ * belong to that command and may contain arbitrary text.
  *
  * @param {string[]} helperArgs
  * @returns {string | null} The refusal, or null to pass the arguments through.
  */
 function agyEnableRefusal(helperArgs) {
-  const command = helperArgs.find((arg) => !arg.startsWith('-'));
-  const named =
-    helperArgs.includes(AGY_ENABLE) ||
-    (command !== undefined &&
-      command.length > 'agy-'.length &&
-      AGY_ENABLE.startsWith(command));
-  if (!named) return null;
+  let index = 0;
+  while (helperArgs[index]?.startsWith('-')) {
+    const option = helperArgs[index++];
+    if (['--python', '--ref', '--upstream-dir'].includes(option)) index++;
+  }
+  const command = helperArgs[index];
+  if (
+    !command ||
+    command.length <= 'agy-'.length ||
+    !AGY_ENABLE.startsWith(command)
+  ) {
+    return null;
+  }
   return [
     'review-config does not run agy-enable. Only you can turn on agy automation,',
     'in your own terminal, with the review-profile.py helper your skills installed.',
@@ -102,7 +107,12 @@ function reviewConfig({ upstreamDir, python, helperArgs, spawn = spawnSync }) {
 function agyPolicyActive({ upstreamDir, python, spawn = spawnSync }) {
   const helper = path.join(upstreamDir, HELPER);
   if (!fs.existsSync(helper)) return false;
-  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'activeloom-agy-'));
+  let scratch;
+  try {
+    scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'activeloom-agy-'));
+  } catch {
+    return false;
+  }
   try {
     const run = spawn(python, ['-I', helper, 'agy-check', '--'], {
       encoding: 'utf8',
