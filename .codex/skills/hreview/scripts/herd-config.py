@@ -44,9 +44,18 @@ original's base branch, and the original is superseded only at its live recorded
 head while every replacement is still open or merged on that branch and base,
 changing every one of its partition's paths and none of another partition's.
 
+The agy policy, owned by the review profile helper, gates agy panes here:
+`user-args --engine gemini` refuses an automated launch the policy does not
+allow (`--for-user` is for a user pass the user launches), `agy-pane-check`
+runs `agy-check` in the target pane with the final arguments, `agy-session`
+records the session that checked launch started, and `agy-input` forwards a
+prompt or key to that session only while the policy still allows it and herdr
+still reports the same session. Each refusal sends and starts nothing.
+
 Commands print JSON on stdout. Exit codes: 0 ok, 1 invalid configuration,
 2 usage or git error, 3 lock already held, 4 no valid restart approval,
-5 split record refused. A split refusal's stderr line is
+5 split record refused, 6 agy launch or input blocked (stderr
+`agy launch|input blocked [<reason>]: ...`). A split refusal's stderr line is
 `split refused [<reason>]: ...`, the reason being one of `no-record`,
 `head-changed`, `replacement`, `recorded`, `scope-mismatch`, `restart-pending`,
 `budget-spent` or `refused`.
@@ -57,6 +66,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import fcntl
+import hashlib
 from contextlib import contextmanager
 import json
 import os
@@ -923,6 +933,9 @@ def permission_report(
             report[engine]["sandbox_in_read_only"] = _agy_sandbox(read_only_args)["enabled"]
             # _agy_sandbox has parsed every --settings override; it is not an unknown flag.
             report[engine]["unrecognized"] = _without_settings(report[engine]["unrecognized"])
+            # The agy policy decision for an automated launch, from the saved profile.
+            report[engine]["agy"] = agy_check([*entry["launch_args"], *entry["permission_off_args"]])
+            report[engine]["agy_read_only"] = agy_check(entry["launch_args"])
     return {"source": loaded["source"], "scope": PERMISSION_SCOPE, "engines": report}
 
 
@@ -1358,6 +1371,269 @@ def state_paths(repo: str, skill: str, key: str | None) -> dict[str, str]:
         "lock": str(cache.joinpath("activeloom-herd", flat_repo(repo), "locks", f"{skill}-{key or 'all'}")),
         "approvals": str(approvals_dir(repo)),
     }
+
+
+# --- agy policy gate -------------------------------------------------------------
+#
+# The review profile helper owns the agy policy; these commands put its
+# `agy-check` in front of every automated launch of, and input to, an agy pane.
+# A launch is checked in the target pane with the final arguments, then recorded
+# with the session herdr reports for it. Every later prompt or key goes through
+# `agy-input`, which re-reads the policy and requires that same session. Running
+# the commands at all is the skills' instruction; once run, they decide.
+
+AGY_BLOCKED = 6
+AGY_CHECK_MAX_AGE = timedelta(minutes=10)
+AGY_INPUT_COMMANDS = ("prompt", "send-keys")
+AGY_RECORD_FIELDS = ("decision", "plan", "orchestration", "route")
+
+
+class AgyGateError(Exception):
+    """An agy launch or input was refused; nothing was started or sent."""
+
+    def __init__(self, reason: str, detail: str) -> None:
+        super().__init__(detail)
+        self.reason = reason
+
+
+def profile_helper() -> Path:
+    """The review profile helper shipped beside this skill in the same root."""
+    return Path(__file__).resolve().parents[2] / "review-setup/scripts/review-profile.py"
+
+
+def agy_check(launch_args: list[str], env: dict[str, str] | None = None) -> dict[str, Any]:
+    """Run `review-profile.py agy-check`; anything but a clear answer blocks.
+
+    `launch_permitted` is true for `allowed` and for `policy-inactive`, which
+    keeps today's behavior while the policy is off.
+    """
+    helper = profile_helper()
+
+    def blocked(reason: str, message: str) -> dict[str, Any]:
+        return {"decision": "blocked", "reason": reason, "launch_permitted": False, "message": message}
+
+    if not helper.is_file():
+        return blocked("helper-missing", f"the review profile helper is missing at {helper}; sync this checkout")
+    try:
+        result = subprocess.run(
+            [sys.executable, "-I", str(helper), "agy-check", "--", *launch_args],
+            capture_output=True, text=True, timeout=60, env=env, check=False,
+        )
+        lines = result.stdout.strip().splitlines()
+        report = json.loads(lines[-1]) if lines else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        report, result = None, None
+    if result is None or not isinstance(report, dict):
+        return blocked("check-failed", "agy-check gave no readable answer")
+    decision = report.get("decision")
+    if result.returncode == 0 and decision in ("allowed", "policy-inactive"):
+        kept = {key: report[key] for key in AGY_RECORD_FIELDS if isinstance(report.get(key), str)}
+        return {**kept, "launch_permitted": True}
+    reason = report.get("reason") if decision == "blocked" and isinstance(report.get("reason"), str) else "check-failed"
+    # agy-check's message never holds a setting's value.
+    message = result.stderr.strip().removeprefix("review profile: ") or "agy-check refused the launch"
+    return blocked(str(reason), message)
+
+
+def _launch_args_file(path: Path) -> tuple[list[str], str]:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise UsageError(f"cannot read the launch arguments file {path}: {exc.__class__.__name__}") from exc
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise UsageError(f"{path}: launch arguments must be a JSON array of strings")
+    digest = hashlib.sha256(json.dumps(value).encode()).hexdigest()
+    return value, digest
+
+
+def _write_new(path: Path, value: Any) -> None:
+    """Create a private record; an existing file means it is not fresh."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    directory = path.parent.stat()
+    if directory.st_uid != os.getuid() or directory.st_mode & 0o077:
+        raise UsageError("record directory must be private to the current user")
+    try:
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError as exc:
+        raise UsageError(f"{path} already exists; use a new file for each check") from exc
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(value, indent=2, sort_keys=True) + "\n")
+
+
+def _read_record(path: Path, kind: str) -> dict[str, Any] | None:
+    """A check or session record this helper wrote, or None for anything else."""
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if isinstance(value, dict) and value.get("kind") == kind and isinstance(value.get("check"), dict):
+        return value
+    return None
+
+
+def agy_pane_check(out: Path, args_file: Path) -> tuple[dict[str, Any], int]:
+    """Run in the target pane: its shell's environment is the one agy will get."""
+    launch_args, digest = _launch_args_file(args_file)
+    check = agy_check(launch_args)
+    record = {
+        "kind": "agy-pane-check",
+        "pane_id": os.environ.get("HERDR_PANE_ID") or None,
+        "args_sha256": digest,
+        "checked_at": _iso(_now()),
+        "check": {key: value for key, value in check.items() if key != "message"},
+    }
+    _write_new(out, record)
+    if not check["launch_permitted"]:
+        print(f"agy launch blocked [{check['reason']}]: {check['message']}", file=sys.stderr)
+    print(f"AGY-CHECK {out.name} {check['decision'] if check['launch_permitted'] else 'blocked'}")
+    return record, 0 if check["launch_permitted"] else AGY_BLOCKED
+
+
+def _herdr_agent(name: str, pane_id: Any = None) -> dict[str, Any] | None:
+    """The live herdr row for this agent name, or None when it cannot be read.
+
+    `agent list` spans every workspace and names are unique only per workspace,
+    so same-named rows narrow to the expected pane before requiring one.
+    """
+    try:
+        result = subprocess.run(["herdr", "agent", "list"], capture_output=True, text=True, timeout=30, check=False)
+        agents = json.loads(result.stdout)["result"]["agents"]
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0 or not isinstance(agents, list):
+        return None
+    rows = [row for row in agents if isinstance(row, dict) and row.get("name") == name]
+    if len(rows) > 1 and pane_id is not None:
+        rows = [row for row in rows if row.get("pane_id") == pane_id]
+    return rows[0] if len(rows) == 1 else None
+
+
+def _identity(row: dict[str, Any] | None) -> dict[str, str] | None:
+    """Pane, terminal and agy session of a live agent row; None if any is missing."""
+    if row is None or row.get("agent") != "agy":
+        return None
+    session = row.get("agent_session")
+    identity = {
+        "pane_id": row.get("pane_id"),
+        "terminal_id": row.get("terminal_id"),
+        "session_id": session.get("value") if isinstance(session, dict) else None,
+    }
+    return identity if all(isinstance(value, str) and value for value in identity.values()) else None
+
+
+def _foreground_agy_pid(pane: str) -> int | None:
+    """Herdr retains suspended agent identities. Require agy in the foreground job."""
+    try:
+        result = subprocess.run(["herdr", "pane", "process-info", "--pane", pane],
+                                capture_output=True, text=True, timeout=30, check=True)
+        info = json.loads(result.stdout)["result"]["process_info"]
+        if info["pane_id"] != pane:
+            return None
+        pids = [proc["pid"] for proc in info["foreground_processes"] if proc["name"] == "agy"]
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return None
+    return pids[0] if len(pids) == 1 and type(pids[0]) is int and pids[0] > 0 else None
+
+
+def agy_session(name: str, check_file: Path, args_file: Path, record_file: Path, env_entries: list[str],
+                identity_timeout: float = 15.0) -> dict[str, Any]:
+    """Record a checked launch: the session herdr started after a fresh pane check."""
+    _, digest = _launch_args_file(args_file)
+    _overlay(env_entries)
+    check = _read_record(check_file, "agy-pane-check")
+    if check is None:
+        raise AgyGateError("no-checked-launch", f"{check_file} is not an unused pane check")
+    if check.get("args_sha256") != digest:
+        raise AgyGateError("launch-changed", "the session was started with arguments other than the checked ones")
+    if check["check"].get("launch_permitted") is not True:
+        raise AgyGateError("no-checked-launch", "the pane check did not permit this launch")
+    try:
+        checked_at = datetime.fromisoformat(str(check.get("checked_at")).replace("Z", "+00:00"))
+    except ValueError:
+        checked_at = None
+    if checked_at is None or not timedelta(0) <= _now() - checked_at <= AGY_CHECK_MAX_AGE:
+        raise AgyGateError("no-checked-launch", "the pane check is not fresh; check the pane again before agent start")
+    identity: dict[str, str] | None = {}
+    foreground_pid = None
+    if check["check"].get("decision") != "policy-inactive":
+        deadline = time.monotonic() + identity_timeout
+        while (identity := _identity(_herdr_agent(name, check.get("pane_id")))) is None and time.monotonic() < deadline:
+            time.sleep(1)
+        if identity is None:
+            raise AgyGateError("identity-lost", f"herdr reports no single agy session named {name} with a session identity")
+        if identity["pane_id"] != check.get("pane_id"):
+            raise AgyGateError("no-checked-launch", "the session runs in a pane other than the checked one")
+        foreground_pid = _foreground_agy_pid(identity["pane_id"])
+        if foreground_pid is None:
+            raise AgyGateError("identity-lost", "cannot identify the foreground agy process in the checked pane")
+    record = {
+        "kind": "agy-session",
+        "name": name,
+        **identity,
+        "foreground_pid": foreground_pid,
+        "launch_args_file": str(args_file.resolve()),
+        "args_sha256": digest,
+        "pane_env": env_entries,
+        "checked_at": check["checked_at"],
+        "recorded_at": _iso(_now()),
+        "check": check["check"],
+    }
+    try:
+        check_file.unlink()
+    except FileNotFoundError as exc:
+        raise AgyGateError("no-checked-launch", "the pane check was already consumed") from exc
+    _write_new(record_file, record)
+    return record
+
+
+def _overlay(entries: list[str]) -> dict[str, str]:
+    env = dict(os.environ)
+    for entry in entries:
+        key, sep, value = entry.partition("=")
+        if not sep or key != TELEMETRY_STORE_ENV or value not in TELEMETRY_STORES:
+            raise UsageError("--env: expected an entry produced by pane-env")
+        env[key] = value
+    return env
+
+
+def agy_input_gate(record_file: Path, command: list[str]) -> str:
+    """Return the checked target for one prompt or key. Raises on refusal.
+
+    While the policy is off the input passes as before, record or not.
+    """
+    if len(command) < 2 or command[0] not in AGY_INPUT_COMMANDS:
+        raise UsageError("agy-input forwards only `prompt <name> ...` or `send-keys <name> ...`")
+    record = _read_record(record_file, "agy-session")
+    launch_args: list[str] = []
+    environment = dict(os.environ)
+    changed = False
+    if record is not None:
+        try:
+            launch_args, digest = _launch_args_file(Path(str(record.get("launch_args_file"))))
+            environment = _overlay([str(entry) for entry in record.get("pane_env") or []])
+            changed = digest != record.get("args_sha256")
+        except UsageError:
+            launch_args, changed = [], True
+    live = agy_check(launch_args, environment)
+    if live["launch_permitted"] and live.get("decision") == "policy-inactive":
+        return command[1]
+    if not live["launch_permitted"]:
+        raise AgyGateError(live["reason"], f"permission is gone: {live['message']}")
+    if changed:
+        raise AgyGateError("launch-changed", "the recorded launch arguments are unreadable or have changed")
+    if record is None or record["check"].get("decision") != "allowed":
+        raise AgyGateError("no-checked-launch", "this agy session is not a checked launch this run recorded")
+    if record.get("name") != command[1]:
+        raise AgyGateError("no-checked-launch", f"the record is for {record.get('name')}, not {command[1]}")
+    if any(live.get(key) != record["check"].get(key) for key in AGY_RECORD_FIELDS):
+        raise AgyGateError("route-changed", "the plan, orchestration or sign-in route differs from the recorded launch")
+    identity = _identity(_herdr_agent(record["name"], record.get("pane_id")))
+    if identity is None or any(identity[key] != record.get(key) for key in identity):
+        raise AgyGateError("identity-lost", "herdr no longer reports the recorded agy session in its pane")
+    foreground_pid = _foreground_agy_pid(identity["pane_id"])
+    if foreground_pid is None or foreground_pid != record.get("foreground_pid"):
+        raise AgyGateError("identity-lost", "the checked agy process is no longer confirmed in the foreground")
+    return identity["pane_id"]
 
 
 # --- restart approvals ----------------------------------------------------------------
@@ -2400,7 +2676,25 @@ def main(argv: list[str] | None = None) -> int:
     user_args = commands.add_parser("user-args", help="extra launch argv for one engine")
     user_args.add_argument("--engine", required=True, choices=ENGINES)
     user_args.add_argument("--read-only", action="store_true", help="omit permission-off arguments")
+    user_args.add_argument(
+        "--for-user",
+        action="store_true",
+        help="arguments for a user pass the user launches; skips the automated agy launch gate",
+    )
     user_args.add_argument("--path", type=Path)
+
+    pane_check = commands.add_parser("agy-pane-check", help="run in the target pane just before agent start")
+    pane_check.add_argument("--launch-args-file", required=True, type=Path)
+    pane_check.add_argument("--out", required=True, type=Path)
+    session = commands.add_parser("agy-session", help="record the agy session a checked launch started")
+    session.add_argument("--name", required=True)
+    session.add_argument("--check", required=True, type=Path)
+    session.add_argument("--launch-args-file", required=True, type=Path)
+    session.add_argument("--record", required=True, type=Path)
+    session.add_argument("--env", action="append", default=[], metavar="KEY=VALUE", help="each pane-env entry")
+    agy_input = commands.add_parser("agy-input", help="send one prompt or key to an agy pane, only if still permitted")
+    agy_input.add_argument("--record", required=True, type=Path)
+    agy_input.add_argument("herdr_args", nargs=argparse.REMAINDER, metavar="-- prompt|send-keys NAME ...")
 
     permissions = commands.add_parser("permissions", help="what editing sessions will and won't be asked, per engine")
     permissions.add_argument("--engine", required=True, choices=ENGINES, action="append")
@@ -2542,7 +2836,21 @@ def main(argv: list[str] | None = None) -> int:
             _emit(read_user(args.path or user_config_path()))
         elif args.command == "user-args":
             entry = read_user(args.path or user_config_path())["config"]["engines"][args.engine]
-            _emit(entry["launch_args"] + ([] if args.read_only else entry["permission_off_args"]))
+            launch = entry["launch_args"] + ([] if args.read_only else entry["permission_off_args"])
+            if ENGINE_CLIS[args.engine] == "agy" and not args.for_user:
+                check = agy_check(launch)
+                if not check["launch_permitted"]:
+                    raise AgyGateError(check["reason"], check["message"])
+            _emit(launch)
+        elif args.command == "agy-pane-check":
+            _, status = agy_pane_check(args.out, args.launch_args_file)
+            return status
+        elif args.command == "agy-session":
+            _emit(agy_session(args.name, args.check, args.launch_args_file, args.record, args.env))
+        elif args.command == "agy-input":
+            command = args.herdr_args[1:] if args.herdr_args[:1] == ["--"] else args.herdr_args
+            command[1] = agy_input_gate(args.record, command)
+            return subprocess.run(["herdr", "agent", *command], check=False).returncode
         elif args.command in ("approve-restart", "check-restart", "claim-restart"):
             if args.command == "check-restart":
                 _emit(check_restart(args.repo, args.pr, args.head))
@@ -2611,6 +2919,10 @@ def main(argv: list[str] | None = None) -> int:
     except SplitError as exc:
         print(f"split refused [{exc.reason}]: {exc}", file=sys.stderr)
         return 5
+    except AgyGateError as exc:
+        action = "input" if args.command == "agy-input" else "launch"
+        print(f"agy {action} blocked [{exc.reason}]: {exc}", file=sys.stderr)
+        return AGY_BLOCKED
     return 0
 
 
