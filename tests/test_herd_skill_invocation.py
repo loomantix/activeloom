@@ -258,7 +258,7 @@ SKILL_ENGINE_RULES = {
         "minus Gemini when it is not eligible for an editing session",
         "Fewer than two left is a block.",
         "A `/grill` the user runs in their own agy session is not a pass of any chain.",
-        "the engine herdr.md's agy driver rule gives, or skip the issue as blocked when that rule leaves none",
+        "when that rule leaves none, release the issue's lock with `python3 -I $C unlock --repo $repo --skill hgrill --key issue-<n>`, open no tab, and report the issue as blocked",
         "That list is the chain's pinned pass order: every later pass, a resumed chain included, uses it as recorded.",
         "report `pass <k> (gemini) blocked: agy <reason>`",
         "keeping the lock. No other engine takes the pass, and it counts as no pass.",
@@ -272,7 +272,7 @@ SKILL_ENGINE_RULES = {
         "A step `engine` or `risk_engine` naming an ineligible Gemini is a named choice. Under `manual`, ask in the driver pane",
         "For an unanswered or failed check, block and point to the step the check names.",
         "When either refuses, mark the tab ⚠ for that lane or fix; no other engine takes it.",
-        "start the driver as `p<mmdd>-driver` on this session's engine (in an agy session, the engine herdr.md's agy driver rule gives; with none, block)",
+        "start the driver as `p<mmdd>-driver` on this session's engine (in an agy session, the engine herdr.md's agy driver rule gives; with none, release the lock with `python3 -I $C unlock --repo <repo> --skill hpromote --key <yyyy-mm-dd>`, open no tab, and report the block with the reason)",
     ),
     "auto-glance": (
         "leaving out Gemini when it is not eligible for a read-only session",
