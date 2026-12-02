@@ -35,7 +35,7 @@ This session is the **orchestrator** and follows the `horch` skill (`.codex/skil
    - already has a merged `Refs` PR, which means it waits on the user's check of the integration environment.
 3. **Design screen.** Read each body and its comments. An issue that lists alternative designs ("options include…") with no recorded choice goes to the grill queue, not a build. A build started on one stops at its scope check with nothing to show.
 4. **Overlap screen.** Compare the files each body names. Issues that touch the same file run one after the other: two branches editing one file make the second PR conflict once the first ships. The issue that changes behaviour goes first; one that only adds tests for that code waits for it.
-5. **Show the plan before launching:** the waves and their issues, each skipped issue with what it needs, and the serialized pairs. A batch costs one build plus one review chain per issue, roughly 30–70 minutes of review wall time each; say so for a batch of 10 or more, and say when the queue holds fewer than `<k>` issues.
+5. **Show the plan before launching:** the waves and their issues, each skipped issue with what it needs, the serialized pairs, and a Gemini left out of `builds.engines` with its reason (herdr.md, [Choosing engines under the agy policy](../../references/herdr.md#choosing-engines-under-the-agy-policy)). A batch costs one build plus one review chain per issue, roughly 30–70 minutes of review wall time each; say so for a batch of 10 or more, and say when the queue holds fewer than `<k>` issues.
 
 Done when the user has the plan and no hold stops it (`horch`, Holding).
 
@@ -47,6 +47,8 @@ Start each build as `horch`'s **Build** describes: tab label `<n> build`, agent 
 - if the scope check fails or a design or product choice is open, stop **before** claiming and end the turn with `BUILD-QUESTION: <one line>`;
 - before pushing, run the repository's generate, lint, typecheck and test steps for what changed (the full suite when shared logic or a dependency changed), and report the commands, results and skipped-test count in the PR body;
 - never bypass commit hooks or signing.
+
+Each build's engine is chosen as `horch`'s Build says, under herdr.md's [Choosing engines under the agy policy](../../references/herdr.md#choosing-engines-under-the-agy-policy). A build with no eligible engine left is blocked: move the issue to the skipped list with the reason, and for an unanswered or failed agy check the setup step the check names.
 
 Keep at most `--concurrency` builds running. Start the next queued issue when a build reports. Start a serialized issue only once its predecessor has **shipped**.
 
