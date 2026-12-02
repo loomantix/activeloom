@@ -454,3 +454,21 @@ def test_runner_executes_only_the_pinned_snapshot_of_the_helper(
     assert runner.settings_line("codex") == (
         "Reviewer settings: model small, effort medium (capacity fallback).\n"
     )
+
+
+@pytest.mark.fast
+def test_launch_placement_and_its_reason_stay_out_of_run_pins(
+    scripts: Path, tmp_path: Path
+) -> None:
+    resolved = {
+        "engine": "gemini",
+        "model": "example-model",
+        "effort": "high",
+        "source": "user profile",
+    }
+    report = {**resolved, "launch": "user", "launch_reason": "the agy policy is manual"}
+    (scripts / "review-profile.py").write_text(f"print({json.dumps(report)!r})\n")
+    pin_file = tmp_path / "settings.json"
+    result = run(scripts, "pin", "--pin-file", str(pin_file), "--reviewer", "gemini")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(pin_file.read_text())["review_settings"]["gemini"] == resolved
