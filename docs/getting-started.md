@@ -298,6 +298,11 @@ activeloom review-config show --repo example/project
 Repository overrides layer over your own settings. A running review chain keeps
 the settings it started with; a change applies to the next run.
 
+`review-config` passes its arguments to the review-profile helper unchanged,
+except `agy-enable`. It refuses that command before the helper starts: only you
+can turn on `agy` automation, by running the helper your skills installed in your
+own terminal. The refusal is a convenience guard, not a security boundary.
+
 The optional Codex fallback pairs an explicit model with its own effort level.
 It is disabled by default. The automatic runner switches once after a recognized
 capacity rejection when the worktree, PR head, and review evidence are unchanged;

@@ -27,7 +27,8 @@ ${ui.bold('Usage')}
   npx activeloom detect                print what this repo looks like
   npx activeloom tiers                 explain the four tiers
   npx activeloom review-config <cmd>   show or set your review profile
-                                       (reviewer model, effort, engine order)
+                                       (reviewer model, effort, engine order;
+                                       never agy-enable, which you run yourself)
 
 ${ui.bold('Options')}
   --harness <id>     claude | codex | gemini. Repeatable. Default: detected.
@@ -297,6 +298,16 @@ async function main(argv) {
   if (opts.command === 'detect') {
     printDetect(facts);
     return 0;
+  }
+
+  // Refuse agy-enable before anything is downloaded or the helper starts.
+  if (opts.command === 'review-config') {
+    const { agyEnableRefusal } = require('../lib/review-config');
+    const refusal = agyEnableRefusal(opts.positionals);
+    if (refusal) {
+      ui.fail(refusal);
+      return 1;
+    }
   }
 
   // Warn when --app is passed without --sync since Tier 3 implies --sync.

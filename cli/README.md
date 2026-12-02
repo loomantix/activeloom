@@ -43,6 +43,8 @@ node cli/bin/activeloom.js review-config set --repo owner/repo order.lean=codex,
 
 `detect` reports facts without installing files. `init` leaves `TODO(activeloom)` markers where project judgment is needed; run the `onboard` skill in your agent to draft those values for confirmation. On a fresh consumer, `init --dry-run` cannot render the complete harness trees until its configuration exists and reports the skipped render.
 
+`review-config` passes its arguments to the review-profile helper, except `agy-enable`, which it refuses before the helper starts. Only you can turn on `agy` automation, by running the installed helper in your own terminal; the refusal is a convenience guard, not a security boundary. `init` never answers the `agy` plan question in your review profile.
+
 ### Options
 
 | Flag                 | Meaning                                                                                                               |
