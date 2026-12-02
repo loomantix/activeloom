@@ -26,36 +26,34 @@ const AGY_ENABLE = 'agy-enable';
  * This is a convenience guard, not a security boundary: a terminal does not
  * show who typed, and an older wrapper still forwards the command.
  *
- * Check the command word, including after wrapper options. Later operands
- * belong to that command and may contain arbitrary text.
+ * Every argument here goes to the helper, so check each token that could be
+ * its command word: leading flags, and any token right after a flag in case
+ * that flag takes a value. The first other token is the command; later
+ * operands belong to it and may contain arbitrary text.
  *
  * @param {string[]} helperArgs
  * @returns {string | null} The refusal, or null to pass the arguments through.
  */
 function agyEnableRefusal(helperArgs) {
-  let index = 0;
-  while (helperArgs[index]?.startsWith('-')) {
-    const option = helperArgs[index++];
-    if (['--python', '--ref', '--upstream-dir'].includes(option)) index++;
+  for (const [index, arg] of helperArgs.entries()) {
+    if (arg.length > 'agy-'.length && AGY_ENABLE.startsWith(arg)) {
+      return AGY_ENABLE_REFUSAL;
+    }
+    if (!arg.startsWith('-') && !helperArgs[index - 1]?.startsWith('-')) break;
   }
-  const command = helperArgs[index];
-  if (
-    !command ||
-    command.length <= 'agy-'.length ||
-    !AGY_ENABLE.startsWith(command)
-  ) {
-    return null;
-  }
-  return [
-    'review-config does not run agy-enable. Only you can turn on agy automation,',
-    'in your own terminal, with the review-profile.py helper your skills installed.',
-    'From the directory that holds them (your repository or your home), run:',
-    `    python3 ${HELPER} ${AGY_ENABLE} --plan <plan>`,
-    'or the same path under .codex/ or .agents/. The helper shows the notice and',
-    'asks you to type the confirmation. This refusal is a convenience guard, not',
-    'a security boundary.',
-  ].join('\n');
+  return null;
 }
+
+const AGY_ENABLE_REFUSAL = [
+  'review-config does not run agy-enable. Only you can turn on agy automation,',
+  'in your own terminal, with the review-profile.py helper your skills installed.',
+  'From the directory that holds them (your repository or your home), run:',
+  `    python3 ${HELPER} ${AGY_ENABLE} --plan <plan>`,
+  'or the same path under .codex/ or .agents/, or under .gemini/antigravity-cli/',
+  'in your home for a personal Gemini install. The helper shows the notice and',
+  'asks you to type the confirmation. This refusal is a convenience guard, not',
+  'a security boundary.',
+].join('\n');
 
 /**
  * Run the review-profile helper with the user's arguments.
@@ -133,7 +131,12 @@ function agyPolicyActive({ upstreamDir, python, spawn = spawnSync }) {
     }
     return typeof decision === 'string' && decision !== 'policy-inactive';
   } finally {
-    fs.rmSync(scratch, { recursive: true, force: true });
+    // The probe is informational: a leftover directory must not fail init.
+    try {
+      fs.rmSync(scratch, { recursive: true, force: true });
+    } catch {
+      // Leave it for the system's temporary-file cleanup.
+    }
   }
 }
 

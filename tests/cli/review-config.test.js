@@ -330,6 +330,10 @@ test('agy-enable is recognised however the helper would read it', () => {
     ['-h', 'agy-enable'],
     ['agy-enab', '--plan', 'api-key'],
     ['--python', 'python3', 'agy-enable', '--plan', 'adc'],
+    // Every argument goes to the helper, so a flag's possible value is checked.
+    ['--ref', 'agy-enable', '--plan', 'adc'],
+    ['--upstream-dir', 'x', 'agy-enable'],
+    ['--plan', 'consumer', 'agy-enable'],
   ]) {
     assert.match(
       agyEnableRefusal(args),
@@ -356,6 +360,7 @@ test('the refusal names the installed helper and calls itself a convenience guar
   const message = agyEnableRefusal(['agy-enable', '--plan', 'consumer']);
   assert.ok(message.includes(`python3 ${HELPER} agy-enable --plan <plan>`));
   assert.match(message, /\.codex\/ or \.agents\//);
+  assert.match(message, /\.gemini\/antigravity-cli\/\s+in your home/);
   assert.match(message, /convenience guard, not\s+a security boundary/);
   // The typed plan is not echoed back.
   assert.doesNotMatch(message, /consumer/);
@@ -412,8 +417,9 @@ test('the CLI refuses agy-enable in a terminal, after wrapper options, before th
   }
 });
 
-test('the CLI refuses agy-enable before it fetches upstream content', () => {
-  const missing = path.join(os.tmpdir(), 'activeloom-no-such-upstream-689');
+test('the CLI refuses agy-enable before it fetches upstream content', (t) => {
+  const setup = scratchSetup(t);
+  const missing = path.join(setup.root, 'no-such-upstream');
   const result = spawnSync(
     process.execPath,
     [
@@ -425,7 +431,7 @@ test('the CLI refuses agy-enable before it fetches upstream content', () => {
       '--plan',
       'adc',
     ],
-    { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' } },
+    { encoding: 'utf8', env: setup.env },
   );
   assert.strictEqual(result.status, 1);
   assert.match(result.stderr, /does not run agy-enable/);
@@ -499,6 +505,8 @@ test('an older pass-through wrapper still needs the typed phrase for every plan'
     'enable automated agy on consumer',
   );
   assert.strictEqual(partial.status, 1, partial.output);
+  assert.strictEqual(partial.prompted, true, 'the helper asked for the phrase');
+  assert.match(partial.output, /the phrase did not match; nothing was changed/);
   assert.deepStrictEqual(stored(setup), before);
 });
 
@@ -656,6 +664,28 @@ test('agyPolicyActive skips the helper if it cannot isolate the probe', (t) => {
     }),
     false,
   );
+});
+
+test('agyPolicyActive keeps its answer if it cannot remove the probe home', (t) => {
+  const setup = scratchSetup(t);
+  const removed = [];
+  t.mock.method(fs, 'rmSync', (target) => {
+    removed.push(target);
+    throw new Error('directory busy');
+  });
+  let active;
+  try {
+    active = agyPolicyActive({
+      upstreamDir: setup.upstream,
+      python: 'python3',
+    });
+  } finally {
+    t.mock.restoreAll();
+    for (const target of removed)
+      fs.rmSync(target, { recursive: true, force: true });
+  }
+  assert.strictEqual(active, true);
+  assert.strictEqual(removed.length, 1);
 });
 
 test('agyPolicyActive asks the helper, never the real profile', (t) => {
