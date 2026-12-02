@@ -218,7 +218,7 @@ The agy policy is unanswered, or its check failed (`user-args --engine gemini` e
 `agy-input` refused input to this pass's Gemini session (herdr.md, agy panes, When the gate refuses). Send that session nothing more and keep the run.
 
 1. Notify with `--sound request`: `<repo>#<n> gemini r<round>: agy input stopped (<reason>); finish or close the session in pane <pane>`.
-2. Wait as User pass step 3 does, also exiting when `herdr pane process-info --pane <id>` shows the shell back in the foreground. A pass record that lands continues at loop step 5, with the finished-session check not applying.
+2. Wait as User pass step 3 does. To confirm closure, require both a foreground shell in `herdr pane process-info --pane <id>` and a successful `herdr agent list` with no agy row for that pane. A suspended session can leave the shell in the foreground while retaining its agent row. A pass record that lands continues at loop step 5, with the finished-session check not applying.
 3. Once the session is closed with no record, return to loop step 1 for the same pass: placement and the gate decide between a user pass, a fresh checked session with the crash recovery line, and Agy setup wait.
 
 ## Pre-existing red gate

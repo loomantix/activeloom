@@ -1521,6 +1521,20 @@ def _identity(row: dict[str, Any] | None) -> dict[str, str] | None:
     return identity if all(isinstance(value, str) and value for value in identity.values()) else None
 
 
+def _foreground_agy_pid(pane: str) -> int | None:
+    """Herdr retains suspended agent identities. Require agy in the foreground job."""
+    try:
+        result = subprocess.run(["herdr", "pane", "process-info", "--pane", pane],
+                                capture_output=True, text=True, timeout=30, check=True)
+        info = json.loads(result.stdout)["result"]["process_info"]
+        if info["pane_id"] != pane:
+            return None
+        pids = [proc["pid"] for proc in info["foreground_processes"] if proc["name"] == "agy"]
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return None
+    return pids[0] if len(pids) == 1 and type(pids[0]) is int and pids[0] > 0 else None
+
+
 def agy_session(name: str, check_file: Path, args_file: Path, record_file: Path, env_entries: list[str],
                 identity_timeout: float = 15.0) -> dict[str, Any]:
     """Record a checked launch: the session herdr started after a fresh pane check."""
@@ -1540,6 +1554,7 @@ def agy_session(name: str, check_file: Path, args_file: Path, record_file: Path,
     if checked_at is None or not timedelta(0) <= _now() - checked_at <= AGY_CHECK_MAX_AGE:
         raise AgyGateError("no-checked-launch", "the pane check is not fresh; check the pane again before agent start")
     identity: dict[str, str] | None = {}
+    foreground_pid = None
     if check["check"].get("decision") != "policy-inactive":
         deadline = time.monotonic() + identity_timeout
         while (identity := _identity(_herdr_agent(name, check.get("pane_id")))) is None and time.monotonic() < deadline:
@@ -1548,10 +1563,14 @@ def agy_session(name: str, check_file: Path, args_file: Path, record_file: Path,
             raise AgyGateError("identity-lost", f"herdr reports no single agy session named {name} with a session identity")
         if identity["pane_id"] != check.get("pane_id"):
             raise AgyGateError("no-checked-launch", "the session runs in a pane other than the checked one")
+        foreground_pid = _foreground_agy_pid(identity["pane_id"])
+        if foreground_pid is None:
+            raise AgyGateError("identity-lost", "cannot identify the foreground agy process in the checked pane")
     record = {
         "kind": "agy-session",
         "name": name,
         **identity,
+        "foreground_pid": foreground_pid,
         "launch_args_file": str(args_file.resolve()),
         "args_sha256": digest,
         "pane_env": env_entries,
@@ -1577,8 +1596,8 @@ def _overlay(entries: list[str]) -> dict[str, str]:
     return env
 
 
-def agy_input_gate(record_file: Path, command: list[str]) -> dict[str, Any]:
-    """Decide whether one prompt or key may go to an agy pane. Raises when not.
+def agy_input_gate(record_file: Path, command: list[str]) -> str:
+    """Return the checked target for one prompt or key. Raises on refusal.
 
     While the policy is off the input passes as before, record or not.
     """
@@ -1597,7 +1616,7 @@ def agy_input_gate(record_file: Path, command: list[str]) -> dict[str, Any]:
             launch_args, changed = [], True
     live = agy_check(launch_args, environment)
     if live["launch_permitted"] and live.get("decision") == "policy-inactive":
-        return {"decision": "policy-inactive"}
+        return command[1]
     if not live["launch_permitted"]:
         raise AgyGateError(live["reason"], f"permission is gone: {live['message']}")
     if changed:
@@ -1611,7 +1630,10 @@ def agy_input_gate(record_file: Path, command: list[str]) -> dict[str, Any]:
     identity = _identity(_herdr_agent(record["name"], record.get("pane_id")))
     if identity is None or any(identity[key] != record.get(key) for key in identity):
         raise AgyGateError("identity-lost", "herdr no longer reports the recorded agy session in its pane")
-    return {"decision": "allowed", "session_id": record["session_id"]}
+    foreground_pid = _foreground_agy_pid(identity["pane_id"])
+    if foreground_pid is None or foreground_pid != record.get("foreground_pid"):
+        raise AgyGateError("identity-lost", "the checked agy process is no longer confirmed in the foreground")
+    return identity["pane_id"]
 
 
 # --- restart approvals ----------------------------------------------------------------
@@ -2827,7 +2849,7 @@ def main(argv: list[str] | None = None) -> int:
             _emit(agy_session(args.name, args.check, args.launch_args_file, args.record, args.env))
         elif args.command == "agy-input":
             command = args.herdr_args[1:] if args.herdr_args[:1] == ["--"] else args.herdr_args
-            agy_input_gate(args.record, command)
+            command[1] = agy_input_gate(args.record, command)
             return subprocess.run(["herdr", "agent", *command], check=False).returncode
         elif args.command in ("approve-restart", "check-restart", "claim-restart"):
             if args.command == "check-restart":

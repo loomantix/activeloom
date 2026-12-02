@@ -132,7 +132,8 @@ def test_herdr_reference_checks_agy_in_the_pane_and_gates_every_input(root: str)
     assert start < record
     assert "before any dialog is answered" in agy
     assert "one unused pane check from the last 10 minutes, for this pane and these arguments" in agy
-    assert "records the pane, terminal and agy session herdr reports with the plan and route" in agy
+    assert "records the foreground agy process ID, pane, terminal and agy session herdr reports with the plan and route" in agy
+    assert "addresses the verified pane ID when forwarding input" in agy
     # Every prompt and key, live permission and continuity.
     assert "Every prompt and key to an agy pane goes through the gate" in agy
     assert "the `/exit` that ends a session" in agy
@@ -179,6 +180,7 @@ def test_hreview_routes_manual_gemini_to_the_user_pass(root: str) -> None:
     assert "repeat the loop’s Gemini check" in user_pass
     stopped = _section(text, "## Agy input stopped")
     assert "Send that session nothing more and keep the run." in stopped
+    assert "no agy row for that pane" in stopped
     assert "a fresh checked session with the crash recovery line" in stopped
 
 

@@ -1489,6 +1489,9 @@ with open(os.path.join(here, "herdr.log"), "a") as log:
 if sys.argv[1:3] == ["agent", "list"]:
     with open(os.path.join(here, "agents.json")) as rows:
         print(json.dumps({"result": {"agents": json.load(rows)}}))
+elif sys.argv[1:3] == ["pane", "process-info"]:
+    with open(os.path.join(here, "foreground.json")) as processes:
+        print(json.dumps({"result": {"process_info": {"pane_id": sys.argv[4], "foreground_processes": json.load(processes)}}}))
 """
 
 
@@ -1523,6 +1526,7 @@ class AgyHerd:
         fake.write_text(FAKE_HERDR)
         fake.chmod(0o755)
         self.agents([])
+        (self.bin / "foreground.json").write_text('[{"name":"agy","pid":100}]')
         self.profile = tmp_path / "config/review-profile.json"
         self.user = tmp_path / "herd.json"
         self.user.write_text(json.dumps({"schema_version": 1}))
@@ -1715,8 +1719,8 @@ def test_a_checked_launch_records_its_session_and_forwards_input(agy: AgyHerd) -
     assert stat.S_IMODE(record.stat().st_mode) == 0o600
     assert [status for status, _ in agy.send(record)] == [0, 0]
     assert agy.sent() == [
-        ["agent", "prompt", AGENT, "Continue.", "--wait", "--timeout", "1000"],
-        ["agent", "send-keys", AGENT, "enter"],
+        ["agent", "prompt", PANE, "Continue.", "--wait", "--timeout", "1000"],
+        ["agent", "send-keys", PANE, "enter"],
     ]
 
 
@@ -1727,7 +1731,7 @@ def test_a_same_named_agent_in_another_workspace_does_not_hide_the_session(agy: 
     record = agy.launch(others=(elsewhere,))
     assert json.loads(record.read_text())["session_id"] == "session-1"
     assert [status for status, _ in agy.send(record)] == [0, 0]
-    assert len(agy.sent()) == 2
+    assert [call[2] for call in agy.sent()] == [PANE, PANE]
 
 
 def test_an_api_key_launch_records_its_route_without_the_key(agy: AgyHerd) -> None:
@@ -1748,6 +1752,8 @@ def test_an_api_key_launch_records_its_route_without_the_key(agy: AgyHerd) -> No
         ("route", "route-mismatch"),
         ("session", "identity-lost"),
         ("terminal", "identity-lost"),
+        ("suspended", "identity-lost"),
+        ("replaced-process", "identity-lost"),
         ("gone", "identity-lost"),
         ("unreadable", "identity-lost"),
         ("arguments", "launch-changed"),
@@ -1772,6 +1778,10 @@ def test_blocked_input_sends_zero_prompts_and_zero_keystrokes(agy: AgyHerd, chan
         agy.agents([agy.agy_row(session="session-2")])
     elif change == "terminal":
         agy.agents([agy.agy_row(terminal="term-2")])
+    elif change == "suspended":
+        (agy.bin / "foreground.json").write_text('[{"name":"bash","pid":80}]')
+    elif change == "replaced-process":
+        (agy.bin / "foreground.json").write_text('[{"name":"agy","pid":101}]')
     elif change == "gone":
         agy.agents([])
     elif change == "unreadable":
