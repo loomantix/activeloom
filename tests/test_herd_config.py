@@ -1593,14 +1593,14 @@ class AgyHerd:
         path.write_text(json.dumps(args if args is not None else ["--model", "m", "--effort", "high"]))
         return path
 
-    def launch(self) -> Path:
+    def launch(self, others: tuple[dict[str, Any], ...] = ()) -> Path:
         """A checked launch: pane check, agent start (faked), session record."""
         args = self.args_file()
         check = self.scratch / "agy-check-pr7-gemini-1.json"
         status, out, err = self.run("agy-pane-check", "--launch-args-file", str(args), "--out", str(check))
         assert status == 0, err
         assert out.strip() == f"AGY-CHECK {check.name} allowed"
-        self.agents([self.agy_row()])
+        self.agents([*others, self.agy_row()])
         record = self.scratch / "agy-session-pr7-gemini-1.json"
         status, out, err = self.run("agy-session", "--name", AGENT, "--check", str(check),
                                     "--launch-args-file", str(args), "--record", str(record),
@@ -1720,6 +1720,16 @@ def test_a_checked_launch_records_its_session_and_forwards_input(agy: AgyHerd) -
     ]
 
 
+def test_a_same_named_agent_in_another_workspace_does_not_hide_the_session(agy: AgyHerd) -> None:
+    # `herdr agent list` spans workspaces; names are unique only within one.
+    agy.store("business-sign-in", "automated")
+    elsewhere = {**agy.agy_row(session="other", terminal="term-9", pane="w9:p1"), "workspace_id": "w9"}
+    record = agy.launch(others=(elsewhere,))
+    assert json.loads(record.read_text())["session_id"] == "session-1"
+    assert [status for status, _ in agy.send(record)] == [0, 0]
+    assert len(agy.sent()) == 2
+
+
 def test_an_api_key_launch_records_its_route_without_the_key(agy: AgyHerd) -> None:
     agy.store("api-key", "automated")
     agy.select_api_key()
@@ -1818,7 +1828,7 @@ def test_registration_losing_the_pane_check_creates_no_record(agy: AgyHerd) -> N
     record = agy.scratch / "record.json"
     assert agy.run("agy-pane-check", "--launch-args-file", str(args), "--out", str(check))[0] == 0
 
-    def concurrent_registration(name: str) -> dict[str, Any]:
+    def concurrent_registration(name: str, pane_id: Any = None) -> dict[str, Any]:
         check.unlink()
         return agy.agy_row()
 

@@ -1489,8 +1489,12 @@ def agy_pane_check(out: Path, args_file: Path) -> tuple[dict[str, Any], int]:
     return record, 0 if check["launch_permitted"] else AGY_BLOCKED
 
 
-def _herdr_agent(name: str) -> dict[str, Any] | None:
-    """The live herdr row for this agent name, or None when it cannot be read."""
+def _herdr_agent(name: str, pane_id: Any = None) -> dict[str, Any] | None:
+    """The live herdr row for this agent name, or None when it cannot be read.
+
+    `agent list` spans every workspace and names are unique only per workspace,
+    so same-named rows narrow to the expected pane before requiring one.
+    """
     try:
         result = subprocess.run(["herdr", "agent", "list"], capture_output=True, text=True, timeout=30, check=False)
         agents = json.loads(result.stdout)["result"]["agents"]
@@ -1499,6 +1503,8 @@ def _herdr_agent(name: str) -> dict[str, Any] | None:
     if result.returncode != 0 or not isinstance(agents, list):
         return None
     rows = [row for row in agents if isinstance(row, dict) and row.get("name") == name]
+    if len(rows) > 1 and pane_id is not None:
+        rows = [row for row in rows if row.get("pane_id") == pane_id]
     return rows[0] if len(rows) == 1 else None
 
 
@@ -1536,7 +1542,7 @@ def agy_session(name: str, check_file: Path, args_file: Path, record_file: Path,
     identity: dict[str, str] | None = {}
     if check["check"].get("decision") != "policy-inactive":
         deadline = time.monotonic() + identity_timeout
-        while (identity := _identity(_herdr_agent(name))) is None and time.monotonic() < deadline:
+        while (identity := _identity(_herdr_agent(name, check.get("pane_id")))) is None and time.monotonic() < deadline:
             time.sleep(1)
         if identity is None:
             raise AgyGateError("identity-lost", f"herdr reports no single agy session named {name} with a session identity")
@@ -1602,7 +1608,7 @@ def agy_input_gate(record_file: Path, command: list[str]) -> dict[str, Any]:
         raise AgyGateError("no-checked-launch", f"the record is for {record.get('name')}, not {command[1]}")
     if any(live.get(key) != record["check"].get(key) for key in AGY_RECORD_FIELDS):
         raise AgyGateError("route-changed", "the plan, orchestration or sign-in route differs from the recorded launch")
-    identity = _identity(_herdr_agent(record["name"]))
+    identity = _identity(_herdr_agent(record["name"], record.get("pane_id")))
     if identity is None or any(identity[key] != record.get(key) for key in identity):
         raise AgyGateError("identity-lost", "herdr no longer reports the recorded agy session in its pane")
     return {"decision": "allowed", "session_id": record["session_id"]}
