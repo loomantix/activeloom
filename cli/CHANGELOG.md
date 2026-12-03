@@ -11,14 +11,15 @@ released from the signed tag `activeloom-v<version>`; see
 
 ## [0.2.0]
 
-Released from tag `activeloom-v0.2.0` (commit `3f9ae848`).
+Tagged as `activeloom-v0.2.0` (commit `3f9ae848`); not yet published to npm.
 
 ### Added
 
 - `review-config` command: shows or sets your per-user review profile by
-  passing its arguments to the installed review-profile helper.
+  passing its arguments to the review-profile helper in the selected upstream
+  `--ref` or `--upstream-dir`; it does not need a personal skill install.
 - `add` installs the skills a selected skill requires, warns about stale
-  support files, and links support files beside each harness's skills
+  support files, and copies support files beside each harness's skills
   directory.
 - `add` points to `review-setup` for personal review settings and the
   per-repository auto-glance choice.
@@ -38,10 +39,13 @@ Released from tag `activeloom-v0.2.0` (commit `3f9ae848`).
 - `add` installs Codex skills into `~/.agents/skills` and Gemini/Agy skills
   into `~/.gemini/antigravity-cli/skills`, the directories each harness
   documents, instead of `~/.codex/skills` and `~/.agents/skills`.
+- Gemini/Agy machine detection looks for `~/.gemini/antigravity-cli` instead
+  of `~/.agents`. If the old directory was your only Gemini signal, Gemini is
+  no longer selected automatically; pass `--harness gemini`.
 - `add` and `init` no longer default to Claude Code when no harness is
-  detected. They ask which harness on a terminal, and otherwise exit non-zero
-  naming `--harness`. Explicit `--harness` and detected harnesses behave as
-  before.
+  detected. They ask which harness on a terminal (`init` only without
+  `--yes`), and otherwise exit non-zero naming `--harness`. Explicit
+  `--harness` and detected harnesses behave as before.
 - `init` no longer reads the retired per-harness config files
   (`.platform-config.yml`, `.codex-platform-config.yml`,
   `.gemini-platform-config.yml`). Use `.activeloom-config.yml`.
@@ -54,10 +58,11 @@ Released from tag `activeloom-v0.2.0` (commit `3f9ae848`).
   they point to in a clone.
 - `review-config` checks every leading argument for `agy-enable`, preserves
   helper operands, validates global options at the helper's argument
-  boundary so an option value cannot hide a dry-run request, and handles
-  unavailable probe storage without failing a completed install.
+  boundary so an option value cannot hide a dry-run request.
+- `init` handles unavailable temporary storage for its `agy` policy probe
+  without failing a completed install.
 
-## [0.1.0]
+## [0.1.0] - 2026-09-12
 
 First publication, from tag `activeloom-v0.1.0`.
 

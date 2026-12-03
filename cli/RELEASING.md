@@ -14,7 +14,8 @@ verification helpers are located in the repository under
 
 1. Validate the package: run `node --test tests/cli/*.test.js`, check `npm pack --dry-run`
    in `cli/`, verify the version and `cli/CHANGELOG.md`: the release PR moves the
-   "Unreleased" entries under the new version. Merge the reviewed release PR only with
+   "Unreleased" entries under the new version and updates the reference links at the
+   end (the `[Unreleased]` compare base and a link for the new version). Merge the reviewed release PR only with
    explicit merge authorization.
 2. Create and verify a signed annotated `activeloom-v<version>` tag on the release
    commit. Obtain tag-push authorization before pushing it. Never move or reuse a
