@@ -1,0 +1,80 @@
+# Changelog
+
+All notable user-visible changes to the `activeloom` CLI (npm package
+`activeloom`, source in `cli/`) are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html). Each version is
+released from the signed tag `activeloom-v<version>`; see
+[RELEASING.md](RELEASING.md).
+
+## [Unreleased]
+
+## [0.2.0]
+
+Released from tag `activeloom-v0.2.0` (commit `3f9ae848`).
+
+### Added
+
+- `review-config` command: shows or sets your per-user review profile by
+  passing its arguments to the installed review-profile helper.
+- `add` installs the skills a selected skill requires, warns about stale
+  support files, and links support files beside each harness's skills
+  directory.
+- `add` points to `review-setup` for personal review settings and the
+  per-repository auto-glance choice.
+- `init` lists `.github/workflows/review-glance-label.yml` with the shared
+  workflows in the generated `.activeloom-config.yml`, next to
+  `.github/workflows/dco.yml`.
+
+### Changed
+
+- `review-config` refuses `agy-enable` before it downloads content or starts
+  the helper, even in a terminal, and tells you to run the installed helper
+  yourself. This is a convenience guard, not a security boundary. Other
+  `review-config` commands pass through unchanged, and none can save
+  `automated`.
+- Once the helper's `agy` policy is on, `init` with `--yes` or without a
+  terminal leaves the `agy` plan question unanswered and says so.
+- `add` installs Codex skills into `~/.agents/skills` and Gemini/Agy skills
+  into `~/.gemini/antigravity-cli/skills`, the directories each harness
+  documents, instead of `~/.codex/skills` and `~/.agents/skills`.
+- `add` and `init` no longer default to Claude Code when no harness is
+  detected. They ask which harness on a terminal, and otherwise exit non-zero
+  naming `--harness`. Explicit `--harness` and detected harnesses behave as
+  before.
+- `init` no longer reads the retired per-harness config files
+  (`.platform-config.yml`, `.codex-platform-config.yml`,
+  `.gemini-platform-config.yml`). Use `.activeloom-config.yml`.
+
+### Fixed
+
+- The interactive `add` prompt names unknown harness ids instead of reporting
+  "no harness chosen", and returns the chosen harnesses in manifest order.
+- `add` replaces existing support-file symlinks without modifying the files
+  they point to in a clone.
+- `review-config` checks every leading argument for `agy-enable`, preserves
+  helper operands, validates global options at the helper's argument
+  boundary so an option value cannot hide a dry-run request, and handles
+  unavailable probe storage without failing a completed install.
+
+## [0.1.0]
+
+First publication, from tag `activeloom-v0.1.0`.
+
+### Added
+
+- `add`: installs selected skills and supporting files into personal harness
+  configuration (tier 0).
+- `init`: writes harness trees, shared targets and consumer configuration into
+  a repository (tier 1); `--sync` adds a scheduled sync workflow using the
+  built-in GitHub token (tier 2), and `--sync --app` uses a GitHub App
+  (tier 3).
+- `detect`: reports harness and repository facts without installing files.
+- `tiers`: describes the installation tiers.
+- Harnesses `claude`, `codex` and `gemini` (Agy), with options `--harness`,
+  `--ref`, `--upstream-dir`, `--base-branch`, `--python`, `--consumer-dir`,
+  `--yes`, `--dry-run` and `--force`.
+
+[Unreleased]: https://github.com/loomantix/activeloom/compare/activeloom-v0.2.0...HEAD
+[0.2.0]: https://github.com/loomantix/activeloom/compare/activeloom-v0.1.0...activeloom-v0.2.0
+[0.1.0]: https://github.com/loomantix/activeloom/tree/activeloom-v0.1.0
