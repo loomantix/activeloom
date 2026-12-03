@@ -22,6 +22,9 @@ const { TIERS, resolveTier } = require(
 const initLib = require(path.join(REPO_ROOT, 'cli', 'lib', 'init.js'));
 const addLib = require(path.join(REPO_ROOT, 'cli', 'lib', 'add.js'));
 const ui = require(path.join(REPO_ROOT, 'cli', 'lib', 'ui.js'));
+const { agyPolicyActive } = require(
+  path.join(REPO_ROOT, 'cli', 'lib', 'review-config.js'),
+);
 
 /** Minimal detect() result, overridable per test. */
 function facts(overrides = {}) {
@@ -532,6 +535,85 @@ test('init --yes recommends auto-glance setup without opting the repository in',
       fs.existsSync(path.join(repo, '.activeloom-herd.json')),
       false,
     );
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+const AGY_UNANSWERED = /init does not answer the agy plan question/;
+
+test('init --yes says agy stays unanswered once the policy is on', async (t) => {
+  const repos = [];
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'activeloom-profile-'));
+  const profile = path.join(scratch, 'review-profile.json');
+  const previous = process.env.ACTIVELOOM_REVIEW_PROFILE;
+  process.env.ACTIVELOOM_REVIEW_PROFILE = profile;
+  try {
+    for (const [on, overrides] of [
+      [true, { assumeYes: true }],
+      [true, { assumeYes: false }],
+      [false, { assumeYes: true }],
+    ]) {
+      const repo = fs.mkdtempSync(
+        path.join(os.tmpdir(), 'activeloom-consumer-'),
+      );
+      repos.push(repo);
+      const lines = [];
+      t.mock.method(console, 'log', (line) => lines.push(line));
+      const asked = [];
+      const status = await withTTY(false, () =>
+        initLib.init(
+          initArgs(repo, {
+            harnesses: ['claude'],
+            agyPolicyProbe: (probe) => {
+              asked.push(probe);
+              return on;
+            },
+            ...overrides,
+          }),
+        ),
+      );
+      t.mock.restoreAll();
+      assert.strictEqual(status, 0);
+      assert.deepStrictEqual(asked, [
+        { upstreamDir: REPO_ROOT, python: '/bin/true' },
+      ]);
+      const output = lines.join('\n');
+      if (on) {
+        assert.match(output, AGY_UNANSWERED);
+        assert.match(output, /with --yes, without a terminal or otherwise/);
+        assert.match(output, /agy stays blocked; run `review-setup`/);
+      } else {
+        assert.doesNotMatch(output, AGY_UNANSWERED);
+      }
+      // The installer never writes the review profile.
+      assert.strictEqual(fs.existsSync(profile), false);
+    }
+  } finally {
+    if (previous === undefined) delete process.env.ACTIVELOOM_REVIEW_PROFILE;
+    else process.env.ACTIVELOOM_REVIEW_PROFILE = previous;
+    for (const repo of repos) fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test('init stays silent about agy while the shipped policy is off', async (t) => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'activeloom-consumer-'));
+  const lines = [];
+  t.mock.method(console, 'log', (line) => lines.push(line));
+  try {
+    assert.strictEqual(
+      await initLib.init(
+        initArgs(repo, {
+          harnesses: ['claude'],
+          // The real probe, against the shipped helper, with a real interpreter.
+          agyPolicyProbe: ({ upstreamDir }) =>
+            agyPolicyActive({ upstreamDir, python: 'python3' }),
+        }),
+      ),
+      0,
+    );
+    assert.doesNotMatch(lines.join('\n'), AGY_UNANSWERED);
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
   }

@@ -11,6 +11,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const ui = require('./ui');
 const { resolveTier } = require('./tiers');
+const { agyPolicyActive } = require('./review-config');
 const {
   HARNESSES,
   chooseHarnesses: sharedChooseHarnesses,
@@ -682,7 +683,10 @@ async function init(args) {
     return 0;
   }
   ui.ok(`Tier ${tier.n} written.`);
-  printNextSteps(tier, chosen.ids, facts, configWritten);
+  const probe = args.agyPolicyProbe ?? agyPolicyActive;
+  printNextSteps(tier, chosen.ids, facts, configWritten, {
+    agyPolicyOn: probe({ upstreamDir, python }),
+  });
   return 0;
 }
 
@@ -693,8 +697,9 @@ async function init(args) {
  * @param {string[]} harnesses
  * @param {ReturnType<import('./detect').detect>} facts
  * @param {boolean} configWritten
+ * @param {{agyPolicyOn?: boolean}} [agy]
  */
-function printNextSteps(tier, harnesses, facts, configWritten) {
+function printNextSteps(tier, harnesses, facts, configWritten, agy = {}) {
   ui.info('');
   ui.info(ui.bold('Next:'));
 
@@ -713,6 +718,15 @@ function printNextSteps(tier, harnesses, facts, configWritten) {
       'one local non-author reviewer for small changes (recommended with herdr). ' +
       'It asks before writing glance.auto and integration_branch in .activeloom-herd.json, then validates it; --yes does not opt in.',
   );
+
+  // Neither --yes nor any other installer path answers the agy plan question.
+  if (agy.agyPolicyOn) {
+    ui.step(
+      'init does not answer the agy plan question in your review profile, ' +
+        'with --yes, without a terminal or otherwise. While it is unanswered, ' +
+        'agy stays blocked; run `review-setup` in your agent to answer it.',
+    );
+  }
 
   if (tier.n >= 2) {
     ui.step('Commit everything, including the workflow.');
