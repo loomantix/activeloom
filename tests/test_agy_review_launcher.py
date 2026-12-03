@@ -1710,14 +1710,12 @@ def test_policy_gate_blocks_without_its_helper(
     moved.parent.mkdir()
     helper.rename(moved)
     if damage == "symlink":
-        # launch-args still resolves through the link; the gate alone refuses it.
         helper.symlink_to(moved)
 
-    result = _launch(command, environment)
-
-    assert result.returncode != 0
-    assert not argv_file.exists()
-    if damage == "symlink":
+    for flags in (("--preflight-only",), ()):
+        result = _launch(command, environment, *flags)
+        assert result.returncode != 0
+        assert not argv_file.exists()
         assert "the review profile helper is missing" in result.stderr
 
 

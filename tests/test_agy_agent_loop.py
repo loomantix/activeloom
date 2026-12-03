@@ -1914,7 +1914,7 @@ def _store_policy(tmp_path: Path, agy: dict[str, object] | None) -> None:
 
 def _assert_pointed_to_other_loops(result: subprocess.CompletedProcess[str]) -> None:
     assert "agy launch blocked:" in result.stderr
-    assert "Nothing was claimed and any checkpoint is unchanged." in result.stderr
+    assert "No new claim was made. The current checkpoint is preserved." in result.stderr
     assert "Use the Claude or Codex agent-loop instead" in result.stderr
     assert FAKE_API_KEY not in result.stdout + result.stderr
 
@@ -1971,6 +1971,49 @@ def test_policy_gates_a_loop_whose_reviewers_alone_run_through_agy(
     assert not (consumer[3] / "agy-args.log").exists()
 
 
+def test_manual_policy_allows_a_read_only_preview(
+    consumer: tuple[Path, Path, Path, Path], tmp_path: Path, policy_home: Path
+) -> None:
+    _activate_consumer_policy(consumer, tmp_path, {"plan": "adc", "orchestration": "manual"})
+    result = _run(
+        consumer, ["--issues", "51", "--dry-run"], issues=[_issue(51)],
+        config=_config_v3(tmp_path, worker_hook=""),
+        extra_env={"AGY_CLI": str(_agy_worker_stub(consumer[2]))},
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Dry-run only: no claim" in result.stdout
+    assert not list(consumer[3].glob("claimed-*"))
+    assert not (consumer[3] / "agy-args.log").exists()
+
+
+def test_batch_rechecks_policy_before_activating_a_selected_issue(
+    consumer: tuple[Path, Path, Path, Path], tmp_path: Path, policy_home: Path
+) -> None:
+    _activate_consumer_policy(consumer, tmp_path, ALLOWED_POLICY)
+    manual = tmp_path / "manual.json"
+    manual.write_text(json.dumps(with_policy(_profile(), {"plan": "adc", "orchestration": "manual"})))
+    gh = consumer[2] / "gh"
+    gh.rename(gh.with_name("gh-fixture"))
+    _write_executable(
+        gh, '#!/usr/bin/env bash\n'
+        'if [[ "$1 $2 $3" == "issue view 51" ]]; then\n'
+        '    cp "$MANUAL_PROFILE" "$ACTIVELOOM_REVIEW_PROFILE"\n'
+        'fi\nexec "$(dirname "$0")/gh-fixture" "$@"\n',
+    )
+    result = _run(
+        consumer, ["--issues", "51,52"], issues=[_issue(51), _issue(52)],
+        config=_config_v3(tmp_path, worker_hook=""),
+        extra_env={"AGY_CLI": str(_agy_worker_stub(consumer[2])), "AGY_ADC_AUTH": "true",
+                   "MANUAL_PROFILE": str(manual)},
+    )
+    assert result.returncode == 1, result.stderr
+    assert "only you may start or operate agy" in result.stderr
+    batch = json.loads(next((tmp_path / "logs").glob("*-batch-*.json")).read_text())
+    assert [item["status"] for item in batch["issues"]] == ["pending", "pending"]
+    assert not list(consumer[3].glob("claimed-*"))
+    assert not (consumer[3] / "agy-args.log").exists()
+
+
 def test_policy_blocks_a_resumed_run_and_keeps_its_checkpoint(
     consumer: tuple[Path, Path, Path, Path], tmp_path: Path, policy_home: Path
 ) -> None:
@@ -2017,16 +2060,17 @@ def test_policy_change_mid_run_stops_the_next_agy_launch(
 ) -> None:
     """The first worker attempt turns the policy to manual; its retry never starts."""
     _activate_consumer_policy(consumer, tmp_path, ALLOWED_POLICY)
-    manual = json.dumps(with_policy(_profile(), {"plan": "adc", "orchestration": "manual"}))
+    manual_profile = tmp_path / "manual.json"
+    manual_profile.write_text(json.dumps(with_policy(_profile(), {"plan": "adc", "orchestration": "manual"})))
     agy_stub = consumer[2] / "agy"
     _write_executable(
         agy_stub,
         "#!/usr/bin/env bash\n"
         "printf '%s\\n' \"$*\" >> \"$AGENT_STATE_DIR/agy-args.log\"\n"
-        f"printf '%s' {json.dumps(manual)!r} > \"$ACTIVELOOM_REVIEW_PROFILE\"\n"
+        'cp "$MANUAL_PROFILE" "$ACTIVELOOM_REVIEW_PROFILE"\n'
         "printf '{\"status\":\"ERROR\",\"error\":\"model at capacity\"}\\n'\n",
     )
-    env = {"AGY_CLI": str(agy_stub)}
+    env = {"AGY_CLI": str(agy_stub), "MANUAL_PROFILE": str(manual_profile)}
     allow(policy_home, env)
 
     result = _run(
@@ -2041,6 +2085,7 @@ def test_policy_change_mid_run_stops_the_next_agy_launch(
     assert result.returncode != 0
     assert len((consumer[3] / "agy-args.log").read_text(encoding="utf-8").splitlines()) == 1
     assert "agy worker blocked by the agy policy; agy was not started" in result.stdout + result.stderr
+    assert "only you may start or operate agy" in result.stdout + result.stderr
 
 
 def _policy_launch_helper(tmp_path: Path, agy: dict[str, object] | None) -> tuple[Path, dict[str, str]]:

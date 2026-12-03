@@ -107,7 +107,15 @@ command -v "$agy_review_cli" >/dev/null 2>&1 || { echo "agy is required" >&2; ex
 # review-chain run pinned when it started. The launch region below resolves
 # them again under its hash.
 launch_state preflight review_profile
-agy_settings="$(python3 -I "$script_dir/review-profile.py" launch-args --engine gemini --repo "$repo")"
+agy_profile_helper="$script_dir/review-profile.py"
+require_profile_helper() {
+    [ -f "$agy_profile_helper" ] && [ ! -L "$agy_profile_helper" ] || {
+        echo "agy launch blocked: the review profile helper is missing: $agy_profile_helper" >&2
+        return 1
+    }
+}
+require_profile_helper
+agy_settings="$(python3 -I "$agy_profile_helper" launch-args --engine gemini --repo "$repo")"
 agy_model="${agy_settings%%$'\n'*}"
 agy_effort="${agy_settings#*$'\n'}"
 
@@ -355,7 +363,8 @@ agy_exit=0
 # process-group guard terminates the pass and every descendant.
 # claude-cli-invocations:start
 agy_outer_timeout_seconds=$((review_timeout_seconds + 30))
-agy_settings="$(python3 -I "$script_dir/review-profile.py" launch-args --engine gemini --repo "$repo")"
+require_profile_helper
+agy_settings="$(python3 -I "$agy_profile_helper" launch-args --engine gemini --repo "$repo")"
 agy_model="${agy_settings%%$'\n'*}"
 agy_effort="${agy_settings#*$'\n'}"
 agy_args=(
@@ -373,11 +382,7 @@ agy_args=(
 # helper or any failed check blocks; neither run pins nor a resumed run
 # bypass it.
 launch_state preflight agy_policy
-agy_profile_helper="$script_dir/review-profile.py"
-[ -f "$agy_profile_helper" ] && [ ! -L "$agy_profile_helper" ] || {
-    echo "agy launch blocked: the review profile helper is missing: $agy_profile_helper" >&2
-    exit 1
-}
+require_profile_helper
 env -u ACTIVELOOM_AGY_USAGE_FILE -u ACTIVELOOM_ATTEMPT_ID \
     python3 -I "$agy_profile_helper" agy-check -- "${agy_args[@]}" >/dev/null || {
     echo "the agy policy refused this Gemini pass; agy was not started" >&2

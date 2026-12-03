@@ -4467,10 +4467,17 @@ def main(argv: list[str] | None = None) -> int:
             and not saved.get("pending")
             and not saved.get("finishing")
         )
-        if args.restart or not terminal:
+        saved_config = saved.get("config") if isinstance(saved, dict) else None
+        replay_successor = (
+            args.restart_aborted is not None
+            and isinstance(saved_config, dict)
+            and saved_config.get("restart_aborted") == args.restart_aborted
+        )
+        new_restart = args.restart and not (args.resume or replay_successor)
+        if new_restart or not terminal:
             agy_gate(
                 launcher_environment(),
-                active_run=checkpoint.exists() and not args.restart,
+                active_run=checkpoint.exists() and not new_restart,
             )
     directory.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     parent_lock_path = directory.parent / (directory.name + ".lock")

@@ -6291,6 +6291,7 @@ def test_restart_aborted_repeat_resumes_same_successor(
                 starts.append(parts)
             return dict(super().helper(name, *parts))
     monkeypatch.setattr(h.module, 'Runner', Recording)
+    h.args.chain = "codex,gemini"
     arguments = ['--repo', h.args.repo, '--pr', '1', '--base', BASE, '--tier', 'deep',
                  '--trigger', '3', '--author', 'codex', '--chain', h.args.chain,
                  '--check', h.args.check[0], '--authorization-file', h.args.authorization_file,
@@ -6301,6 +6302,9 @@ def test_restart_aborted_repeat_resumes_same_successor(
     assert starts[0][starts[0].index('--restart-from-run') + 1] == old_id
     first = h.module.read(directory / 'state.json')
     launches = list(h.launches)
+    def refuse_launch(env: dict[str, str], *, active_run: bool) -> None:
+        pytest.fail("reporting the terminal successor requires no launch permission")
+    monkeypatch.setattr(h.module, "agy_gate", refuse_launch)
     assert h.module.main(arguments) == 0
     assert h.module.read(directory / 'state.json') == first
     assert h.launches == launches
