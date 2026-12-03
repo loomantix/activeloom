@@ -2493,3 +2493,28 @@ def test_agy_notice_is_one_versioned_draft(active: ActivePolicy) -> None:
     # Blocks carry the same version and draft marker.
     err = active.run("agy-check")[2]
     assert out.splitlines()[0] in err
+
+
+@pytest.mark.parametrize(
+    ("section", "selected"),
+    [(agy_section("adc", "automated"), True), (agy_section("adc", "manual"), True),
+     (agy_section("adc", "automated"), False)],
+    ids=["allowed", "manual", "route-mismatch"],
+)
+def test_bare_agy_check_is_a_launch_with_no_arguments(
+    active: ActivePolicy,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    section: dict[str, Any],
+    selected: bool,
+) -> None:
+    """Owner decision for #686: `agy-check` with no `--` checks an empty launch."""
+    active.store(section)
+    if selected:
+        monkeypatch.setenv("AGY_ADC_AUTH", "true")
+    bare = active.run("agy-check")
+    split = active.run("agy-check", "--")
+    assert bare[:2] == split[:2]
+    assert json.loads(bare[1])["decision"] in ("allowed", "blocked")
+    # With the policy off, the bare form is a launch too: policy-inactive, not a misuse.
+    assert run(capsys, "agy-check") == (0, '{"decision": "policy-inactive"}\n', "")

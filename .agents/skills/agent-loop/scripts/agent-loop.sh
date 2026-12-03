@@ -435,6 +435,24 @@ if [ "$uses_builtin_agy" = true ]; then
     agy_cli="${AGY_CLI:-agy}"
     command -v "$agy_cli" >/dev/null 2>&1 || { echo "required command not found: agy" >&2; exit 1; }
 fi
+# The agy policy gate, before any issue is claimed and before a run or batch
+# is resumed. The built-in worker and both reviewers, Claude included, run
+# through agy, so a refusal stops the loop here and leaves every checkpoint as
+# it is. Each launch checks again with its final arguments.
+agy_policy_refusal() {
+    echo "agent-loop: $1. Nothing was claimed and any checkpoint is unchanged." >&2
+    echo "This loop runs its worker and its Gemini and Claude reviewers through agy. Use the Claude or Codex agent-loop instead (the agent-loop skill under .claude/ or .codex/)." >&2
+    exit 1
+}
+if [ "$uses_builtin_agy" = true ]; then
+    AGY_PROFILE_HELPER="$PACKAGED_SKILL_BASE/review-setup/scripts/review-profile.py"
+    [ -f "$AGY_PROFILE_HELPER" ] && [ ! -L "$AGY_PROFILE_HELPER" ] || \
+        agy_policy_refusal "the review profile helper is missing: $AGY_PROFILE_HELPER"
+    # A bare agy-check is a launch with no arguments: the route checks see
+    # the profile and environment every launch here shares.
+    python3 -I "$AGY_PROFILE_HELPER" agy-check >/dev/null || \
+        agy_policy_refusal "the agy policy refused to start agy"
+fi
 [ -x "$HOOK_GIT_GUARD" ] || { echo "hook Git guard not found or not executable: $HOOK_GIT_GUARD" >&2; exit 1; }
 [ -x "$HOOK_GH_GUARD" ] || { echo "hook gh guard not found or not executable: $HOOK_GH_GUARD" >&2; exit 1; }
 [ -x "$ISSUES_READY" ] || { echo "issues ready.py not found or not executable: $ISSUES_READY" >&2; exit 1; }

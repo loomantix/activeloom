@@ -17,6 +17,16 @@ from typing import Any
 import pytest
 
 from tests.test_agent_loop import _blocked_slip_hook
+from tests.agy_policy import (
+    ALLOWED_POLICY,
+    BLOCKED_CASES,
+    BLOCKED_IDS,
+    FAKE_API_KEY,
+    Setup,
+    allow,
+    with_policy,
+    write_active_helper,
+)
 
 
 # A v3 reviewer posts each finding before publishing its fix and names it in the
@@ -1865,3 +1875,299 @@ def test_fresh_base_push_waits_while_the_pr_base_lags_with_its_head(
     assert result.returncode == 0, result.stderr + result.stdout
     assert (consumer[3] / "pr-head-lag-reads").read_text() == "2"
     assert "PR identity, state, head, or base branch changed" not in result.stderr
+
+
+
+# The agy policy gate (policy turned on in a temporary helper copy).
+
+
+@pytest.fixture
+def policy_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A fresh home with no inherited sign-in selectors for every subprocess."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    for name in ("AGY_ADC_AUTH", "GEMINI_API_KEY", "XDG_CONFIG_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    return home
+
+
+def _activate_consumer_policy(
+    consumer: tuple[Path, Path, Path, Path],
+    tmp_path: Path,
+    agy: dict[str, object] | None,
+    *,
+    notice_version: int = 1,
+) -> None:
+    repo = consumer[0]
+    write_active_helper(repo / ".agents/skills/review-setup/scripts", notice_version=notice_version)
+    _run_git("add", "-A", cwd=repo)
+    _run_git("commit", "-qm", "activate the agy policy for the test", cwd=repo)
+    _run_git("push", "-q", "origin", "main", cwd=repo)
+    _store_policy(tmp_path, agy)
+
+
+def _store_policy(tmp_path: Path, agy: dict[str, object] | None) -> None:
+    profile = tmp_path / "review-profile.json"
+    profile.write_text(json.dumps(with_policy(_profile(), agy)), encoding="utf-8")
+
+
+def _assert_pointed_to_other_loops(result: subprocess.CompletedProcess[str]) -> None:
+    assert "agy launch blocked:" in result.stderr
+    assert "Nothing was claimed and any checkpoint is unchanged." in result.stderr
+    assert "Use the Claude or Codex agent-loop instead" in result.stderr
+    assert FAKE_API_KEY not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(("case", "agy", "setup", "notice_version"), BLOCKED_CASES, ids=BLOCKED_IDS)
+def test_policy_blocks_agent_loop_before_any_claim(
+    consumer: tuple[Path, Path, Path, Path],
+    tmp_path: Path,
+    policy_home: Path,
+    case: str,
+    agy: dict[str, object] | None,
+    setup: Setup,
+    notice_version: int,
+) -> None:
+    _activate_consumer_policy(consumer, tmp_path, agy, notice_version=notice_version)
+    agy_stub = _agy_worker_stub(consumer[2])
+    env = {"AGY_CLI": str(agy_stub)}
+    setup(policy_home, env)
+
+    result = _run(
+        consumer,
+        ["--issues", "51"],
+        issues=[_issue(51)],
+        config=_config_v3(tmp_path, worker_hook=""),
+        extra_env=env,
+    )
+
+    assert result.returncode == 1, result.stderr + result.stdout
+    _assert_pointed_to_other_loops(result)
+    _assert_no_issue_mutation(consumer, tmp_path)
+    assert not (consumer[3] / "agy-args.log").exists(), case
+
+
+@pytest.mark.parametrize("engine", ["gemini", "claude"])
+def test_policy_gates_a_loop_whose_reviewers_alone_run_through_agy(
+    consumer: tuple[Path, Path, Path, Path], tmp_path: Path, policy_home: Path, engine: str
+) -> None:
+    """A custom worker does not exempt the built-in reviewers, Claude's included."""
+    _activate_consumer_policy(consumer, tmp_path, {"plan": "adc", "orchestration": "manual"})
+    agy_stub = _agy_worker_stub(consumer[2])
+    hook = '"$AGENT_LOOP_AGY_REVIEW_LAUNCHER" --engine ' + engine
+
+    result = _run(
+        consumer,
+        ["--issues", "52"],
+        issues=[_issue(52)],
+        config=_config_v3(tmp_path, **{f"{engine}_review_hook": hook}),
+        extra_env={"AGY_CLI": str(agy_stub), "AGY_ADC_AUTH": "true"},
+    )
+
+    assert result.returncode == 1, result.stderr + result.stdout
+    _assert_pointed_to_other_loops(result)
+    _assert_no_issue_mutation(consumer, tmp_path)
+    assert not (consumer[3] / "agy-args.log").exists()
+
+
+def test_policy_blocks_a_resumed_run_and_keeps_its_checkpoint(
+    consumer: tuple[Path, Path, Path, Path], tmp_path: Path, policy_home: Path
+) -> None:
+    _activate_consumer_policy(consumer, tmp_path, ALLOWED_POLICY)
+    agy_stub = _agy_worker_stub(consumer[2])
+    env = {"AGY_CLI": str(agy_stub)}
+    allow(policy_home, env)
+    fail_marker = consumer[3] / "fail-claude-review"
+    fail_marker.touch()
+    config = _config_v3(
+        tmp_path,
+        worker_hook="",
+        review_max_rounds=1,
+        claude_review_hook='if [ -e "$AGENT_STATE_DIR/fail-claude-review" ]; then exit 71; fi; true',
+    )
+    first = _run(consumer, ["--issues", "53"], issues=[_issue(53)], config=config, extra_env=env, timeout=60)
+    assert first.returncode != 0, first.stdout
+    state_file = next((tmp_path / "logs").glob("*/run-state.json"))
+    checkpoint = state_file.read_bytes()
+    launches = (consumer[3] / "agy-args.log").read_text(encoding="utf-8")
+    calls_before = (consumer[3] / "gh.log").read_text(encoding="utf-8")
+    fail_marker.unlink()
+    # Run pins carry the model and effort forward, never permission.
+    _store_policy(tmp_path, {"plan": "adc", "orchestration": "manual"})
+
+    resumed = _run(
+        consumer,
+        ["--resume-run", str(state_file)],
+        issues=[_issue(53, assigned=True)],
+        config=config,
+        extra_env=env,
+        timeout=60,
+    )
+
+    assert resumed.returncode == 1, resumed.stderr + resumed.stdout
+    _assert_pointed_to_other_loops(resumed)
+    assert state_file.read_bytes() == checkpoint
+    assert (consumer[3] / "agy-args.log").read_text(encoding="utf-8") == launches
+    assert (consumer[3] / "gh.log").read_text(encoding="utf-8") == calls_before
+
+
+def test_policy_change_mid_run_stops_the_next_agy_launch(
+    consumer: tuple[Path, Path, Path, Path], tmp_path: Path, policy_home: Path
+) -> None:
+    """The first worker attempt turns the policy to manual; its retry never starts."""
+    _activate_consumer_policy(consumer, tmp_path, ALLOWED_POLICY)
+    manual = json.dumps(with_policy(_profile(), {"plan": "adc", "orchestration": "manual"}))
+    agy_stub = consumer[2] / "agy"
+    _write_executable(
+        agy_stub,
+        "#!/usr/bin/env bash\n"
+        "printf '%s\\n' \"$*\" >> \"$AGENT_STATE_DIR/agy-args.log\"\n"
+        f"printf '%s' {json.dumps(manual)!r} > \"$ACTIVELOOM_REVIEW_PROFILE\"\n"
+        "printf '{\"status\":\"ERROR\",\"error\":\"model at capacity\"}\\n'\n",
+    )
+    env = {"AGY_CLI": str(agy_stub)}
+    allow(policy_home, env)
+
+    result = _run(
+        consumer,
+        ["--issues", "54"],
+        issues=[_issue(54)],
+        config=_config_v3(tmp_path, worker_hook="", worker_retries=1),
+        extra_env=env,
+        timeout=60,
+    )
+
+    assert result.returncode != 0
+    assert len((consumer[3] / "agy-args.log").read_text(encoding="utf-8").splitlines()) == 1
+    assert "agy worker blocked by the agy policy; agy was not started" in result.stdout + result.stderr
+
+
+def _policy_launch_helper(tmp_path: Path, agy: dict[str, object] | None) -> tuple[Path, dict[str, str]]:
+    """The shared launch helper beside an active-policy profile helper."""
+    scripts = tmp_path / "skills/agent-loop/scripts"
+    scripts.mkdir(parents=True)
+    shutil.copy2(SKILL / "scripts/run-agy-launch.sh", scripts / "run-agy-launch.sh")
+    write_active_helper(tmp_path / "skills/review-setup/scripts")
+    profile = tmp_path / "review-profile.json"
+    profile.write_text(json.dumps(with_policy(_profile(), agy)), encoding="utf-8")
+    agy_stub = tmp_path / "agy"
+    _write_executable(
+        agy_stub,
+        "#!/usr/bin/env bash\n"
+        "printf '%s\\n' \"$@\" > \"$AGY_ARGV_LOG\"\n"
+        "printf '{\"status\":\"SUCCESS\",\"response\":\"done\"}\\n'\n",
+    )
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("AGENT_LOOP_", "ACTIVELOOM_"))
+    }
+    env.update(
+        ACTIVELOOM_REVIEW_PROFILE=str(profile),
+        AGY_CLI=str(agy_stub),
+        AGY_ARGV_LOG=str(tmp_path / "argv.log"),
+    )
+    return scripts / "run-agy-launch.sh", env
+
+
+@pytest.mark.parametrize(
+    ("launch_args", "allowed"),
+    [
+        (["--model", "m", "--print", "p"], True),
+        (["--settings", "relative.json", "--print", "p"], False),
+        (["--settings", '{"modelProvider": "gemini"}', "--print", "p"], False),
+    ],
+    ids=["plain", "ambiguous-settings-path", "conflicting-settings"],
+)
+def test_shared_launch_checks_the_final_arguments(
+    tmp_path: Path, policy_home: Path, launch_args: list[str], allowed: bool
+) -> None:
+    helper, env = _policy_launch_helper(tmp_path, ALLOWED_POLICY)
+    allow(policy_home, env)
+
+    result = subprocess.run(
+        ["bash", "-c", 'source "$1"; shift; run_agy_and_parse "agy test" "$@"', "_", str(helper), *launch_args],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert (result.returncode == 0) is allowed, result.stderr
+    assert (tmp_path / "argv.log").exists() is allowed
+    if allowed:
+        assert (tmp_path / "argv.log").read_text(encoding="utf-8").splitlines() == launch_args
+    else:
+        assert "agy test blocked by the agy policy; agy was not started" in result.stderr
+
+
+@pytest.mark.parametrize("engine", ["gemini", "claude"])
+@pytest.mark.parametrize(("case", "agy", "setup", "notice_version"), BLOCKED_CASES, ids=BLOCKED_IDS)
+def test_policy_blocks_both_review_engines_at_launch(
+    tmp_path: Path,
+    policy_home: Path,
+    engine: str,
+    case: str,
+    agy: dict[str, object] | None,
+    setup: Setup,
+    notice_version: int,
+) -> None:
+    fixture = _review_launcher_fixture(tmp_path, with_policy(_profile(), agy))
+    write_active_helper(fixture["surface"] / "skills/review-setup/scripts", notice_version=notice_version)
+    for name in ("HOME", "AGY_ADC_AUTH", "GEMINI_API_KEY", "XDG_CONFIG_HOME"):
+        fixture["env"].pop(name, None)
+    fixture["env"]["HOME"] = str(policy_home)
+    setup(policy_home, fixture["env"])
+
+    result = _run_review_launcher(fixture, engine)
+
+    assert result.returncode != 0
+    assert not fixture["argv_log"].exists(), case
+    assert "agy review blocked by the agy policy; agy was not started" in result.stderr
+
+
+@pytest.mark.parametrize("engine", ["gemini", "claude"])
+def test_policy_allows_both_review_engines_on_a_matching_route(
+    tmp_path: Path, policy_home: Path, engine: str
+) -> None:
+    fixture = _review_launcher_fixture(tmp_path, with_policy(_profile(), ALLOWED_POLICY))
+    write_active_helper(fixture["surface"] / "skills/review-setup/scripts")
+    fixture["env"]["HOME"] = str(policy_home)
+    fixture["env"].pop("GEMINI_API_KEY", None)
+    allow(policy_home, fixture["env"])
+
+    result = _run_review_launcher(fixture, engine)
+
+    assert result.returncode == 0, result.stderr
+    assert fixture["argv_log"].exists()
+
+
+def test_worker_launcher_is_gated(tmp_path: Path, policy_home: Path) -> None:
+    scripts = tmp_path / "skills/agent-loop/scripts"
+    scripts.mkdir(parents=True)
+    for name in ("run-agy-launch.sh", "run-agy-worker.sh"):
+        shutil.copy2(SKILL / "scripts" / name, scripts / name)
+    write_active_helper(tmp_path / "skills/review-setup/scripts")
+    profile = tmp_path / "review-profile.json"
+    profile.write_text(json.dumps(with_policy(_profile(), None)), encoding="utf-8")
+    agy_stub = tmp_path / "agy"
+    _write_executable(agy_stub, "#!/usr/bin/env bash\ntouch \"$STARTED\"\n")
+
+    result = subprocess.run(
+        [str(scripts / "run-agy-worker.sh"), "--model", "m", "--effort", "high"],
+        env={
+            **os.environ,
+            "AGY_CLI": str(agy_stub),
+            "STARTED": str(tmp_path / "started"),
+            "AGENT_LOOP_PROMPT": "prompt",
+            "ACTIVELOOM_REVIEW_PROFILE": str(profile),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode != 0
+    assert not (tmp_path / "started").exists()
+    assert "agy worker blocked by the agy policy" in result.stderr

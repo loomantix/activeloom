@@ -358,16 +358,33 @@ agy_outer_timeout_seconds=$((review_timeout_seconds + 30))
 agy_settings="$(python3 -I "$script_dir/review-profile.py" launch-args --engine gemini --repo "$repo")"
 agy_model="${agy_settings%%$'\n'*}"
 agy_effort="${agy_settings#*$'\n'}"
+agy_args=(
+    --model "$agy_model"
+    --effort "$agy_effort"
+    --mode accept-edits
+    --dangerously-skip-permissions
+    --add-dir "$agy_surface_root"
+    --output-format json
+    --print-timeout "${review_timeout_seconds}s"
+    --print "$prompt"
+)
+# The agy policy gate: the saved profile decides, against these final
+# arguments and the environment agy gets, just before it starts. A missing
+# helper or any failed check blocks; neither run pins nor a resumed run
+# bypass it.
+launch_state preflight agy_policy
+agy_profile_helper="$script_dir/review-profile.py"
+[ -f "$agy_profile_helper" ] && [ ! -L "$agy_profile_helper" ] || {
+    echo "agy launch blocked: the review profile helper is missing: $agy_profile_helper" >&2
+    exit 1
+}
+env -u ACTIVELOOM_AGY_USAGE_FILE -u ACTIVELOOM_ATTEMPT_ID \
+    python3 -I "$agy_profile_helper" agy-check -- "${agy_args[@]}" >/dev/null || {
+    echo "the agy policy refused this Gemini pass; agy was not started" >&2
+    exit 1
+}
 launch_state execution
-run_agy_managed "$result_file" "${agy_outer_timeout_seconds}s" \
-    --model "$agy_model" \
-    --effort "$agy_effort" \
-    --mode accept-edits \
-    --dangerously-skip-permissions \
-    --add-dir "$agy_surface_root" \
-    --output-format json \
-    --print-timeout "${review_timeout_seconds}s" \
-    --print "$prompt" || agy_exit="$?"
+run_agy_managed "$result_file" "${agy_outer_timeout_seconds}s" "${agy_args[@]}" || agy_exit="$?"
 # claude-cli-invocations:end
 
 python3 - "$result_file" "$agy_exit" <<'PY'

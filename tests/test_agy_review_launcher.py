@@ -14,6 +14,18 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.agy_policy import (
+    ALLOWED_POLICY,
+    BLOCKED_CASES,
+    BLOCKED_IDS,
+    FAKE_API_KEY,
+    Setup,
+    allow,
+    launch_context,
+    with_policy,
+    write_active_helper,
+)
+
 
 pytestmark = pytest.mark.regression
 
@@ -1570,3 +1582,155 @@ def test_launcher_captures_numeric_usage_after_success(tmp_path: Path) -> None:
     assert json.loads(destination.read_text()) == {
         "version": 1, "attempt_id": "test-attempt", "usage": usage,
     }
+
+
+# --------------------------------------------------------------------------
+# agy policy gate (policy turned on in a temporary helper copy)
+# --------------------------------------------------------------------------
+
+
+def _policy_launcher(
+    tmp_path: Path, harness: str, agy: dict[str, object] | None, *, notice_version: int = 1
+) -> tuple[list[str], dict[str, str], Path]:
+    """A launcher beside an active-policy helper, a saved profile and a fake agy."""
+    fake_agy, surface = _fake_agy(tmp_path)
+    scripts = tmp_path / "launcher"
+    scripts.mkdir()
+    launcher = scripts / "run-agy-review.sh"
+    launcher.write_bytes((ROOT / harness / "skills/critique/scripts/run-agy-review.sh").read_bytes())
+    launcher.chmod(0o755)
+    (scripts / "review-launch-state.py").write_bytes(
+        (ROOT / harness / "skills/critique/scripts/review-launch-state.py").read_bytes()
+    )
+    (scripts / "review-ledger.version").write_text(LEDGER_VERSION, encoding="utf-8")
+    (scripts / "local-review-handoff.py").write_text(
+        '"""Run admission is outside these gate tests."""\n', encoding="utf-8"
+    )
+    write_active_helper(scripts, notice_version=notice_version)
+    defaults = json.loads((scripts / "review-profile.defaults.json").read_text())
+    profile = tmp_path / "review-profile.json"
+    profile.write_text(json.dumps(with_policy({
+        "schema_version": 6,
+        "defaults_version": defaults["defaults_version"],
+        "confirmed_at": "2026-01-01T00:00:00Z",
+        "engines": defaults["engines"],
+        "order": defaults["order"],
+    }, agy)))
+    environment = launch_context(tmp_path / "home", _trusted_environment(tmp_path))
+    environment.update(
+        AGY_REVIEW_CLI=str(fake_agy),
+        AGY_ARGV_FILE=str(tmp_path / "argv.json"),
+        ACTIVELOOM_REVIEW_SURFACE=str(surface),
+        ACTIVELOOM_REVIEW_PROFILE=str(profile),
+    )
+    command = _command()
+    command[0] = str(launcher)
+    return command, environment, tmp_path / "argv.json"
+
+
+@pytest.mark.parametrize("harness", [".claude", ".codex"])
+@pytest.mark.parametrize("pinned", [False, True], ids=["profile", "run-pinned"])
+@pytest.mark.parametrize(("case", "agy", "setup", "notice_version"), BLOCKED_CASES, ids=BLOCKED_IDS)
+def test_policy_blocks_before_agy_starts(
+    tmp_path: Path,
+    harness: str,
+    pinned: bool,
+    case: str,
+    agy: dict[str, object] | None,
+    setup: Setup,
+    notice_version: int,
+) -> None:
+    command, environment, argv_file = _policy_launcher(
+        tmp_path, harness, agy, notice_version=notice_version
+    )
+    if not pinned:
+        # Run pins fix the model and effort, never permission.
+        environment.pop("ACTIVELOOM_REVIEW_MODEL")
+        environment.pop("ACTIVELOOM_REVIEW_EFFORT")
+    setup(tmp_path / "home", environment)
+    state = tmp_path / "launch.json"
+    environment.update(ACTIVELOOM_LAUNCH_STATE=str(state), ACTIVELOOM_ATTEMPT_ID="attempt")
+
+    result = _launch(command, environment)
+
+    assert result.returncode == 1, result.stderr
+    assert not argv_file.exists(), case
+    assert "agy launch blocked:" in result.stderr
+    assert "agy was not started" in result.stderr
+    assert FAKE_API_KEY not in result.stdout + result.stderr
+    # A refusal is a proven preflight failure: no review started.
+    evidence = json.loads(state.read_text())
+    assert evidence["phase"] == "preflight"
+    assert evidence["review_started"] is False
+    assert evidence["failure_reason"] == "agy_policy"
+
+
+@pytest.mark.parametrize("harness", [".claude", ".codex"])
+def test_policy_allows_a_matching_route_with_the_final_arguments(
+    tmp_path: Path, harness: str
+) -> None:
+    command, environment, argv_file = _policy_launcher(tmp_path, harness, ALLOWED_POLICY)
+    allow(tmp_path / "home", environment)
+
+    result = _launch(command, environment)
+
+    assert result.returncode == 0, result.stderr
+    argv = json.loads(argv_file.read_text(encoding="utf-8"))["argv"]
+    assert argv[:2] == ["--model", "gemini-3.7-flash-high"]
+    assert result.stdout == "review complete\n"
+
+
+@pytest.mark.parametrize("harness", [".claude", ".codex"])
+def test_policy_change_after_preflight_applies_at_the_launch(
+    tmp_path: Path, harness: str
+) -> None:
+    command, environment, argv_file = _policy_launcher(tmp_path, harness, ALLOWED_POLICY)
+    allow(tmp_path / "home", environment)
+    assert _launch(command, environment, "--preflight-only").returncode == 0
+    profile = Path(environment["ACTIVELOOM_REVIEW_PROFILE"])
+    document = json.loads(profile.read_text())
+    profile.write_text(json.dumps(with_policy(document, {"plan": "adc", "orchestration": "manual"})))
+
+    result = _launch(command, environment)
+
+    assert result.returncode == 1
+    assert not argv_file.exists()
+    assert "only you may start or operate agy" in result.stderr
+
+
+@pytest.mark.parametrize("harness", [".claude", ".codex"])
+@pytest.mark.parametrize("damage", ["missing", "symlink"])
+def test_policy_gate_blocks_without_its_helper(
+    tmp_path: Path, harness: str, damage: str
+) -> None:
+    command, environment, argv_file = _policy_launcher(tmp_path, harness, ALLOWED_POLICY)
+    allow(tmp_path / "home", environment)
+    helper = Path(command[0]).parent / "review-profile.py"
+    moved = tmp_path / "elsewhere/review-profile.py"
+    moved.parent.mkdir()
+    helper.rename(moved)
+    if damage == "symlink":
+        # launch-args still resolves through the link; the gate alone refuses it.
+        helper.symlink_to(moved)
+
+    result = _launch(command, environment)
+
+    assert result.returncode != 0
+    assert not argv_file.exists()
+    if damage == "symlink":
+        assert "the review profile helper is missing" in result.stderr
+
+
+@pytest.mark.parametrize("harness", [".claude", ".codex"])
+def test_policy_off_keeps_the_launch_unchanged(tmp_path: Path, harness: str) -> None:
+    """The shipped helper reports policy-inactive, so the gate lets the launch through."""
+    command, environment, argv_file = _policy_launcher(tmp_path, harness, None)
+    scripts = Path(command[0]).parent
+    for name in ("review-profile.py", "review-profile.defaults.json"):
+        (scripts / name).write_bytes((ROOT / harness / "skills/critique/scripts" / name).read_bytes())
+
+    result = _launch(command, environment)
+
+    assert result.returncode == 0, result.stderr
+    assert argv_file.exists()
+    assert result.stderr == ""
