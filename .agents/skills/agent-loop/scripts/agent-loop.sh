@@ -435,6 +435,28 @@ if [ "$uses_builtin_agy" = true ]; then
     agy_cli="${AGY_CLI:-agy}"
     command -v "$agy_cli" >/dev/null 2>&1 || { echo "required command not found: agy" >&2; exit 1; }
 fi
+# The agy policy gate, before any issue is claimed and before a run or batch
+# is resumed. The built-in worker and both reviewers, Claude included, run
+# through agy, so a refusal stops the loop here and leaves every checkpoint as
+# it is. Each launch checks again with its final arguments.
+agy_policy_refusal() {
+    echo "agent-loop: $1. No new claim was made. The current checkpoint is preserved." >&2
+    echo "This loop runs its worker and its Gemini and Claude reviewers through agy. Use the Claude or Codex agent-loop instead (the agent-loop skill under .claude/ or .codex/)." >&2
+    exit 1
+}
+check_agy_policy() {
+    [ "$uses_builtin_agy" = true ] || return 0
+    local helper="$PACKAGED_SKILL_BASE/review-setup/scripts/review-profile.py"
+    [ -f "$helper" ] && [ ! -L "$helper" ] || \
+        agy_policy_refusal "the review profile helper is missing: $helper"
+    # A bare agy-check is a launch with no arguments: the route checks see
+    # the profile and environment every launch here shares.
+    python3 -I "$helper" agy-check >/dev/null || \
+        agy_policy_refusal "the agy policy refused to start agy"
+}
+if [ "$DRY_RUN" = false ]; then
+    check_agy_policy
+fi
 [ -x "$HOOK_GIT_GUARD" ] || { echo "hook Git guard not found or not executable: $HOOK_GIT_GUARD" >&2; exit 1; }
 [ -x "$HOOK_GH_GUARD" ] || { echo "hook gh guard not found or not executable: $HOOK_GH_GUARD" >&2; exit 1; }
 [ -x "$ISSUES_READY" ] || { echo "issues ready.py not found or not executable: $ISSUES_READY" >&2; exit 1; }
@@ -3393,7 +3415,7 @@ while [ "$ITERATION" -lt "$MAX_ITERATIONS" ]; do
     ITERATION=$((ITERATION + 1))
     branch="$BRANCH_PREFIX/issue-$SELECTED_ID-$RUN_TAG"
     safe_repo="${REPO_NAME//[^A-Za-z0-9._-]/-}"
-    ACTIVE_WORKTREE="$WORKTREE_ROOT/$safe_repo-issue-$SELECTED_ID-$RUN_TAG"
+    proposed_worktree="$WORKTREE_ROOT/$safe_repo-issue-$SELECTED_ID-$RUN_TAG"
     proposed_log_dir="$LOG_ROOT/$safe_repo-issue-$SELECTED_ID-$RUN_TAG"
 
     echo -e "${CYAN}▶${NC} Issue #$SELECTED_ID ($ITERATION/$MAX_ITERATIONS)"
@@ -3414,7 +3436,7 @@ while [ "$ITERATION" -lt "$MAX_ITERATIONS" ]; do
         ACTIVE_WORKTREE=""
         exit 1
     fi
-    echo "   Worktree: $ACTIVE_WORKTREE"
+    echo "   Worktree: $proposed_worktree"
     echo "   Branch: $branch"
     echo "   Setup hook: ${SETUP_HOOK:-<none>}"
     echo "   Publication: open draft PR before review; PR base $BASE_BRANCH"
@@ -3426,6 +3448,8 @@ while [ "$ITERATION" -lt "$MAX_ITERATIONS" ]; do
         continue
     fi
 
+    check_agy_policy
+    ACTIVE_WORKTREE="$proposed_worktree"
     if [ -n "$BATCH_STATE_FILE" ]; then
         python3 "$RUN_STATE_HELPER" batch-update --file "$BATCH_STATE_FILE" \
             --issue "$SELECTED_ID" --expected-status pending \

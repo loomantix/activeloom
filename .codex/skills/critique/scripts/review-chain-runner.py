@@ -627,6 +627,91 @@ def validate_contract_command() -> int:
     return 0
 
 
+# The installed profile helper beside this runner. agy-check reads the saved
+# profile on every call, so neither a run's pinned settings nor its checkpoint
+# can carry permission forward.
+AGY_PROFILE_HELPER = Path(__file__).resolve().parent / "review-profile.py"
+TERMINAL_STATUSES = ("converged", "plan-complete", "exhausted")
+
+
+def launcher_environment() -> dict[str, str]:
+    """The inherited environment every launcher starts from."""
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("AGENT_LOOP_", "ACTIVELOOM_"))
+    }
+    for key in ("CLAUDE_REVIEW_CLI", "AGY_REVIEW_CLI", "CODEX_REVIEW_CLI"):
+        env.pop(key, None)
+    return env
+
+
+def plan_engines(plan: str) -> list[str]:
+    return list(
+        dict.fromkeys(
+            "gemini" if e.strip() == "antigravity" else e.strip()
+            for e in plan.split(",")
+        )
+    )
+
+
+def agy_gate(env: dict[str, str], *, active_run: bool) -> None:
+    """Refuse before agy starts unless the saved agy policy allows it now.
+
+    A missing helper or a failed check blocks. Nothing here writes run state.
+    """
+    helper = AGY_PROFILE_HELPER
+    if not helper.is_file() or helper.is_symlink():
+        reason, detail = None, f"agy launch blocked: the review profile helper is missing: {helper}"
+    else:
+        try:
+            # A bare agy-check is a launch with no arguments, which is what
+            # the launcher adds to the profile's settings.
+            result = subprocess.run(
+                [sys.executable, "-I", str(helper), "agy-check"],
+                env=env, capture_output=True, text=True, timeout=60, check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            result = None
+        if result is not None and result.returncode == 0:
+            return
+        reason = None
+        if result is not None:
+            try:
+                reason = json.loads(result.stdout).get("reason")
+            except (ValueError, AttributeError):
+                reason = None
+        detail = (
+            result.stderr.strip().removeprefix("review profile: ")
+            if result is not None and result.stderr.strip()
+            else "agy launch blocked: the agy policy check could not run"
+        )
+    if reason == "manual" and active_run:
+        next_step = (
+            "This run keeps its roster and state, and no Gemini pass started. To "
+            "continue it, run hreview on this PR: under the manual policy it hands "
+            "the same pinned Gemini pass to you to run yourself. Future runs can "
+            "use hreview or an order without Gemini."
+        )
+    elif reason == "manual":
+        next_step = (
+            "Nothing was started. Use hreview, which hands Gemini passes to you "
+            "under the manual policy, or an order without Gemini."
+        )
+    elif active_run:
+        next_step = (
+            "This run keeps its roster and state, and no Gemini pass started. Its "
+            "Gemini pass waits for the agy policy: complete setup, then resume "
+            "with the same command."
+        )
+    else:
+        next_step = (
+            "Nothing was started. Complete the agy setup first, or use an order "
+            "without Gemini."
+        )
+    raise Blocked(f"{detail}\n{next_step}")
+
+
 def managed(
     argv: list[str],
     log: Path,
@@ -1792,21 +1877,10 @@ class Runner:
         self.persist()
 
     def engines(self) -> list[str]:
-        return list(
-            dict.fromkeys(
-                "gemini" if e.strip() == "antigravity" else e.strip()
-                for e in self.state["config"]["plan"].split(",")
-            )
-        )
+        return plan_engines(self.state["config"]["plan"])
 
     def environment(self, engine: str) -> dict[str, str]:
-        env = {
-            k: v
-            for k, v in os.environ.items()
-            if not k.startswith(("AGENT_LOOP_", "ACTIVELOOM_"))
-        }
-        for key in ("CLAUDE_REVIEW_CLI", "AGY_REVIEW_CLI", "CODEX_REVIEW_CLI"):
-            env.pop(key, None)
+        env = launcher_environment()
         installation = self.directory / "installation"
         env.update(
             ACTIVELOOM_INSTALLATION_MANIFEST=str(installation / "manifest.json"),
@@ -2017,6 +2091,10 @@ class Runner:
             if len(attempts) != 1:
                 raise Blocked("provider-error retry origin changed")
             self.verify_retry_evidence(pending, attempts[0], "provider_500")
+        # The policy may have changed since the run started. Check again before
+        # the attempt is recorded, so a refusal leaves the owed pass resumable.
+        if pending["engine"] == "gemini":
+            agy_gate(env, active_run=True)
         attempt = {
             "attempt_id": uuid.uuid4().hex,
             "engine": pending["engine"],
@@ -4373,6 +4451,34 @@ def main(argv: list[str] | None = None) -> int:
     directory = (
         common / "activeloom-review" / f"{args.repo.replace('/', '-')}-{args.pr}"
     )
+    # Before any lock, archive or checkpoint write: a refusal changes nothing.
+    # A terminal checkpoint only reports its result unless --restart replaces it.
+    if "gemini" in plan_engines(args.chain or args.cycle):
+        checkpoint = directory / "state.json"
+        saved: Any = None
+        if checkpoint.is_file() and not checkpoint.is_symlink():
+            try:
+                saved = read(checkpoint)
+            except (OSError, ValueError):
+                saved = None
+        terminal = (
+            isinstance(saved, dict)
+            and saved.get("status") in TERMINAL_STATUSES
+            and not saved.get("pending")
+            and not saved.get("finishing")
+        )
+        saved_config = saved.get("config") if isinstance(saved, dict) else None
+        replay_successor = (
+            args.restart_aborted is not None
+            and isinstance(saved_config, dict)
+            and saved_config.get("restart_aborted") == args.restart_aborted
+        )
+        new_restart = args.restart and not (args.resume or replay_successor)
+        if new_restart or not terminal:
+            agy_gate(
+                launcher_environment(),
+                active_run=checkpoint.exists() and not new_restart,
+            )
     directory.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     parent_lock_path = directory.parent / (directory.name + ".lock")
     if parent_lock_path.is_symlink():

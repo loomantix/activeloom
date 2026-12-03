@@ -21,6 +21,17 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from tests.agy_policy import (
+    ALLOWED_POLICY,
+    BLOCKED_CASES,
+    BLOCKED_IDS,
+    FAKE_API_KEY,
+    Setup,
+    allow,
+    with_policy,
+    write_active_helper,
+)
+
 if TYPE_CHECKING:
     from tests.controller_remote import ControllerRemote
 else:
@@ -6280,6 +6291,7 @@ def test_restart_aborted_repeat_resumes_same_successor(
                 starts.append(parts)
             return dict(super().helper(name, *parts))
     monkeypatch.setattr(h.module, 'Runner', Recording)
+    h.args.chain = "codex,gemini"
     arguments = ['--repo', h.args.repo, '--pr', '1', '--base', BASE, '--tier', 'deep',
                  '--trigger', '3', '--author', 'codex', '--chain', h.args.chain,
                  '--check', h.args.check[0], '--authorization-file', h.args.authorization_file,
@@ -6290,6 +6302,9 @@ def test_restart_aborted_repeat_resumes_same_successor(
     assert starts[0][starts[0].index('--restart-from-run') + 1] == old_id
     first = h.module.read(directory / 'state.json')
     launches = list(h.launches)
+    def refuse_launch(env: dict[str, str], *, active_run: bool) -> None:
+        pytest.fail("reporting the terminal successor requires no launch permission")
+    monkeypatch.setattr(h.module, "agy_gate", refuse_launch)
     assert h.module.main(arguments) == 0
     assert h.module.read(directory / 'state.json') == first
     assert h.launches == launches
@@ -6853,3 +6868,217 @@ def test_thread_snapshot_carries_comment_creation_times(
     assert harness.module.Runner.threads(runner, snapshot) == []
     assert len(queries) == 1
     assert re.search(r"comments\([^)]*\)\{nodes\{[^}]*\bcreatedAt\b", queries[0])
+
+
+
+# The agy policy gate (policy turned on in a temporary helper copy).
+
+
+class AgyRunner:
+    """Drive main() through the harness with an active-policy profile helper."""
+
+    def __init__(self, harness: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.h, self.monkeypatch = harness, monkeypatch
+        module = harness.module
+        self.common = tmp_path / "git"
+        self.directory = self.common / "activeloom-review" / "example-repo-1"
+        original_command = module.command
+
+        def command(argv: list[str]) -> str:
+            if argv == ["git", "rev-parse", "--git-common-dir"]:
+                return str(self.common)
+            return str(original_command(argv))
+
+        monkeypatch.setattr(module, "command", command)
+        monkeypatch.setattr(module, "Runner", harness.runner)
+        self.helper = write_active_helper(tmp_path / "active")
+        monkeypatch.setattr(module, "AGY_PROFILE_HELPER", self.helper)
+        self.home = tmp_path / "home"
+        self.home.mkdir()
+        monkeypatch.setenv("HOME", str(self.home))
+        for name in ("AGY_ADC_AUTH", "GEMINI_API_KEY", "XDG_CONFIG_HOME"):
+            monkeypatch.delenv(name, raising=False)
+        # Launchers never see ACTIVELOOM_*, so the runner reads the default path.
+        self.profile = self.home / ".config/activeloom/review-profile.json"
+        self.profile.parent.mkdir(parents=True)
+        defaults = json.loads((SCRIPTS / "review-profile.defaults.json").read_text())
+        self.document = {
+            "schema_version": 6,
+            "defaults_version": defaults["defaults_version"],
+            "confirmed_at": "2026-01-01T00:00:00Z",
+            "engines": defaults["engines"],
+            "order": defaults["order"],
+        }
+
+    def store(self, agy: dict[str, Any] | None) -> None:
+        self.profile.write_text(json.dumps(with_policy(self.document, agy)))
+
+    def setup(self, setup: Setup) -> None:
+        env: dict[str, str] = {}
+        setup(self.home, env)
+        for name, value in env.items():
+            self.monkeypatch.setenv(name, value)
+
+    def arguments(self, chain: str = "claude,gemini", *extra: str) -> list[str]:
+        self.h.args.chain = chain  # The fake ledger plans from the harness's arguments.
+        return [
+            "--repo", "example/repo", "--pr", "1", "--base", BASE,
+            "--tier", "deep", "--trigger", "3", "--author", "codex",
+            "--chain", chain, "--check", self.h.args.check[0],
+            "--authorization-file", self.h.args.authorization_file, *extra,
+        ]
+
+
+@pytest.fixture
+def agy_runner(harness: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AgyRunner:
+    return AgyRunner(harness, tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize(("case", "agy", "setup", "notice_version"), BLOCKED_CASES, ids=BLOCKED_IDS)
+def test_policy_blocks_a_gemini_run_before_any_state(
+    agy_runner: AgyRunner,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    agy: dict[str, Any] | None,
+    setup: Setup,
+    notice_version: int,
+) -> None:
+    r = agy_runner
+    if notice_version != 1:
+        r.helper = write_active_helper(tmp_path / "newer", notice_version=notice_version)
+        monkeypatch.setattr(r.h.module, "AGY_PROFILE_HELPER", r.helper)
+    r.store(agy)
+    r.setup(setup)
+
+    with pytest.raises(r.h.module.Blocked, match="agy launch blocked:") as blocked:
+        r.h.module.main(r.arguments())
+
+    assert "Nothing was started." in str(blocked.value)
+    assert FAKE_API_KEY not in str(blocked.value)
+    assert not r.common.exists(), case
+    assert r.h.launches == []
+
+
+@pytest.mark.parametrize("plan", ["antigravity,claude", "gemini"])
+def test_policy_gate_recognizes_every_gemini_spelling(agy_runner: AgyRunner, plan: str) -> None:
+    agy_runner.store({"plan": "adc", "orchestration": "manual"})
+    with pytest.raises(agy_runner.h.module.Blocked, match="hreview"):
+        agy_runner.h.module.main(agy_runner.arguments(plan))
+    assert not agy_runner.common.exists()
+
+
+def test_policy_does_not_gate_a_run_without_gemini(agy_runner: AgyRunner) -> None:
+    agy_runner.store({"plan": "adc", "orchestration": "manual"})
+    assert agy_runner.h.module.main(agy_runner.arguments("codex,claude")) == 0
+    assert agy_runner.h.launches == ["codex", "claude"]
+
+
+def test_policy_allows_a_gemini_run_on_a_matching_route(agy_runner: AgyRunner) -> None:
+    agy_runner.store(ALLOWED_POLICY)
+    agy_runner.setup(allow)
+    assert agy_runner.h.module.main(agy_runner.arguments()) == 0
+    assert agy_runner.h.launches == ["claude", "gemini"]
+
+
+def test_policy_off_keeps_a_gemini_run_unchanged(
+    agy_runner: AgyRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(agy_runner.h.module, "AGY_PROFILE_HELPER", SCRIPTS / "review-profile.py")
+    agy_runner.store(None)
+    assert agy_runner.h.module.main(agy_runner.arguments()) == 0
+    assert agy_runner.h.launches == ["claude", "gemini"]
+
+
+def test_policy_gate_blocks_without_its_helper(
+    agy_runner: AgyRunner, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    agy_runner.store(ALLOWED_POLICY)
+    agy_runner.setup(allow)
+    monkeypatch.setattr(agy_runner.h.module, "AGY_PROFILE_HELPER", tmp_path / "absent.py")
+    with pytest.raises(agy_runner.h.module.Blocked, match="helper is missing"):
+        agy_runner.h.module.main(agy_runner.arguments())
+    assert not agy_runner.common.exists()
+
+
+def test_policy_change_mid_run_keeps_the_owed_gemini_pass(
+    agy_runner: AgyRunner, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    r = agy_runner
+    module = r.h.module
+    r.store(ALLOWED_POLICY)
+    r.setup(allow)
+    pinned_managed = module.managed
+
+    def managed(argv: list[str], log: Path, env: dict[str, str], *args: Any, **kwargs: Any) -> None:
+        pinned_managed(argv, log, env, *args, **kwargs)
+        if env.get("AGENT_LOOP_REVIEW_ENGINE") == "claude":
+            r.store({"plan": "adc", "orchestration": "manual"})
+
+    monkeypatch.setattr(module, "managed", managed)
+    assert module.main(r.arguments()) == 2
+    message = capsys.readouterr().err
+    assert "agy launch blocked:" in message
+    assert "the same pinned Gemini pass" in message
+    state = module.read(r.directory / "state.json")
+    assert r.h.launches == ["claude"]
+    assert [a["engine"] for a in state["attempts"]] == ["claude"]
+    assert state["pending"]["engine"] == "gemini"
+    assert state["pending"]["phase"] == "prepared"
+    roster = (r.directory / "roster.txt").read_bytes()
+    checkpoint = (r.directory / "state.json").read_bytes()
+
+    # A resumed run is checked before its lock, and its checkpoint stays as it was.
+    with pytest.raises(module.Blocked, match="This run keeps its roster and state"):
+        module.main(r.arguments("claude,gemini", "--resume"))
+    assert (r.directory / "state.json").read_bytes() == checkpoint
+    assert (r.directory / "roster.txt").read_bytes() == roster
+
+    # The pinned settings never stood in for permission; with it back, the same pass runs.
+    r.store(ALLOWED_POLICY)
+    assert module.main(r.arguments("claude,gemini", "--resume")) == 0
+    assert r.h.launches == ["claude", "gemini"]
+    assert module.read(r.directory / "state.json")["run_id"] == state["run_id"]
+
+
+def test_policy_unanswered_mid_run_waits_for_setup(
+    agy_runner: AgyRunner, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    r = agy_runner
+    r.store(ALLOWED_POLICY)
+    r.setup(allow)
+    pinned_managed = r.h.module.managed
+
+    def managed(argv: list[str], log: Path, env: dict[str, str], *args: Any, **kwargs: Any) -> None:
+        pinned_managed(argv, log, env, *args, **kwargs)
+        r.store(None)
+
+    monkeypatch.setattr(r.h.module, "managed", managed)
+    assert r.h.module.main(r.arguments()) == 2
+    message = capsys.readouterr().err
+    assert "complete setup, then resume with the same command" in message
+    assert r.h.launches == ["claude"]
+
+
+def test_policy_does_not_gate_reporting_a_finished_run(agy_runner: AgyRunner) -> None:
+    r = agy_runner
+    r.store(ALLOWED_POLICY)
+    r.setup(allow)
+    assert r.h.module.main(r.arguments()) == 0
+    r.store({"plan": "adc", "orchestration": "manual"})
+    # Reporting a terminal result starts nothing; a restart is a new run and is gated.
+    assert r.h.module.main(r.arguments("claude,gemini", "--resume")) == 0
+    with pytest.raises(r.h.module.Blocked, match="Nothing was started."):
+        r.h.module.main(r.arguments("claude,gemini", "--restart"))
+    assert r.h.launches == ["claude", "gemini"]
+
+
+def test_legacy_preflight_hashes_still_name_the_v1_pair() -> None:
+    """Only the inspected v1 pair is reconcilable; launcher changes never re-pin it."""
+    module = load("review-chain-runner")
+    assert module.LEGACY_PREFLIGHT_HASHES == {
+        "review-chain-runner.py": "708b421366df3d04e59dabccbf1e6a9e8358b8f5b7c281f72e39b1d834d370cf",
+        "run-agy-review.sh": "114657daa10c196915d351c7ebc4e8df767bf4fa92b3edbe0a577b095667cd5a",
+    }
+    for name, legacy in module.LEGACY_PREFLIGHT_HASHES.items():
+        assert module.digest(SCRIPTS / name) != legacy
