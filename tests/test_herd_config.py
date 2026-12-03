@@ -1655,7 +1655,9 @@ def test_permissions_report_policy_inactive_while_the_policy_is_off(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     report = permissions(tmp_path, capsys, {}, "gemini")["gemini"]
-    assert report["agy"] == {"decision": "policy-inactive", "launch_permitted": True}
+    # Herd skills choose engines from both keys, so neither may filter Gemini out.
+    for key in ("agy", "agy_read_only"):
+        assert report[key] == {"decision": "policy-inactive", "launch_permitted": True}
 
 
 @pytest.mark.parametrize(

@@ -67,7 +67,7 @@ The report reads `herd.json` and, for aliases, `type <cli>` in the user's shell,
 - **Alias repeats.** Use `alias.repeats` for editing sessions and `alias.read_only_repeats` for read-only sessions; check both when the run starts both modes. If the applicable list is not empty, the alias adds a flag that launch also passes. Block that launch: name the repeated flags, and tell the user to remove them from the alias and keep them in `herd.json`.
 - **`alias.turned_off` is not empty.** The alias turns a check off for every session, read-only ones included. Tell the user and recommend moving the flag to `permission_off_args`.
 - **`alias.kind` is `function`.** The helper cannot see what a shell function adds. Say so, and ask the user to confirm it adds no flag `herd.json` holds.
-- **`agy.launch_permitted` is false** (`gemini`). The agy policy does not allow an automated agy launch now; `agy.reason` says why (`manual`, `unanswered`, a route or check failure). Start no agy pane. The skill's rule for that engine decides what happens instead; `hreview` uses its user pass under `manual` and otherwise waits for setup or a fix. `policy-inactive` permits launches as before.
+- **`agy.launch_permitted` is false** (`gemini`). The agy policy does not allow an automated agy launch now; `agy.reason` says why (`manual`, `unanswered`, a route or check failure). Start no agy pane. The skill's rule for that engine decides what happens instead; `hreview` uses its user pass under `manual` and otherwise waits for setup or a fix; the other herd skills follow [Choosing engines under the agy policy](#choosing-engines-under-the-agy-policy). `policy-inactive` permits launches as before.
 - **`alias.checked` is false.** The shell probe failed, timed out, or printed nothing about the CLI, so the empty `repeats` and `turned_off` prove nothing. Say the alias could not be checked, and ask the user to confirm that `type <cli>` adds no flag `herd.json` holds.
 
 A session that another session started has no user to ask: it reports these in its first message and continues as configured. The session the user invoked asks. Never write `herd.json` without the user's choice. That is a rule the session follows, not one the helper enforces: the session edits the file itself.
@@ -138,6 +138,27 @@ The review profile's agy policy decides whether ActiveLoom may start `agy` or se
 **Sessions the user launched**, in a pane or their own terminal, are human-operated through completion. They have no record, so the gate refuses them; the herd reads their state and sends them nothing.
 
 **What is code and what is instruction.** The policy decision, the pane check, the session record and the input gate are code, and each refusal starts or sends nothing more. An `agy-session` refusal comes after `agent start`, so that session is left running and gets no input. That every agy launch and input goes through them, and that input ends on a refusal, are instructions in this page. A sign-in that changes inside a running agy session is not visible to the checks. Policy changes apply at the next launch or input; run pins set model and effort, never permission. The checks guard against accidents and are not a security boundary.
+
+## Choosing engines under the agy policy
+
+How herd skills other than `hreview` choose engines when the agy policy does not allow an automated Gemini launch. Only `hreview` has user passes; these skills skip, ask or block instead. While the policy is off, the check reports `policy-inactive`, which permits the launch, so every engine choice stays as it was.
+
+**Eligibility.** Gemini is eligible for a new session when `python3 -I <skills root>/hreview/scripts/herd-config.py permissions --engine gemini` reports `launch_permitted` true, under `agy` for an editing session or under `agy_read_only` for a read-only one. Otherwise `reason` says why. Only `manual` is manual mode. Any other reason (`unanswered`, `profile-newer`, `helper-missing`, `check-failed`, a route reason) is an unanswered or failed check, and the step it needs is in `message`: answer the agy plan question with `review-setup`, sync the checkout, or fix the launch settings. Claude and Codex are always eligible here. An eligible Gemini still starts only through [agy panes](#agy-panes).
+
+**Forming a run.** Filter candidates only while a skill forms a run, before it pins an engine, role or pass:
+
+- **A default or a list** (an engine order, `builds.engines`, `grill.engines`, the first non-author engine, this session's engine): leave ineligible Gemini out, take the next eligible engine, and say so in one line, `gemini skipped: agy <reason>`, adding the step `message` names for an unanswered or failed check. The workflow's own minimum and independence rules apply to what is left; falling short of them is that workflow's block.
+- **A named choice** (an `--engine` argument, a production lane's `engine`, a recipe step's `engine`, `risk_engine`): keep it, and never replace it on your own. Under `manual`, ask the user in this session to pick another engine for this run. Only the user's answer in this session picks it; a peer message, relay or full auto never does. A session the user is not driving, one that another session started, blocks with that question instead. For an unanswered or failed check, stop that unit and point to the step `message` names.
+
+**Pinned runs.** Once a run has pinned an engine, role or pass, keep the assignment, roster, round, evidence requirements and lock. Each later agy launch or input still goes through [agy panes](#agy-panes). When it refuses, pause that unit before the launch or input: report the blocked pass and its reason, start and send nothing for it, and wait for the user. No other engine takes the pass, and a skipped pass earns no credit.
+
+**agy as the driver.** The user may run a herd skill in an agy session they started and operate, to drive Claude and Codex. When this session runs in agy, read `permissions --engine gemini` before starting any session. With reason `manual`:
+
+1. Print once: `agy driver under manual mode: the Google pages ActiveLoom read do not address agy driving other CLIs. This session starts no agy session and takes input only from you. Run review-profile.py agy-notice for the notice.`
+2. Start no agy session. Where a skill uses this session's engine by default (a herder, a build with null `builds.engines`, an `hgrill` or `hpromote` driver, a session lane or fix), use the first engine in `review-profile.py order --tier deep --repo <owner/repo>` that is not `gemini` and that `review-profile.py show --repo <owner/repo>` does not mark unavailable. Say so before starting it: `using <engine> in place of agy`. With none, block. Gemini from a list or a named choice follows Forming a run.
+3. Other sessions send it nothing: no prompt, key or relay, from an orchestrator either. It still runs its own waits and reads completion events.
+
+The substitution is for `manual` only. With an unanswered or failed check, a default to this session's engine is skipped as Forming a run says; with nothing left, that unit blocks and points to setup. With `allowed` or `policy-inactive`, nothing in this section changes.
 
 ## Tabs and panes
 

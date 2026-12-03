@@ -32,7 +32,8 @@ Mechanics: [`herdr.md`](../../references/herdr.md). Design: loomantix/activeloom
 
   Never tell the user, a peer or a reviewer that merging deploys production unless the trigger is `merge`.
 
-- **Risk reviewer:** the recipe `risk_review` step's `engine`, else `promotion.risk_engine`, else the first engine in the user's deep review order that is not this session's engine (`codex`).
+- **Risk reviewer:** If the recipe has no `risk_review` step, skip reviewer selection. Otherwise use the recipe `risk_review` step's `engine`, else `promotion.risk_engine`, else the first engine in the user's deep review order that is not this session's engine (`codex`). Choose it before Phase 1 under herdr.md's [Choosing engines under the agy policy](../../references/herdr.md#choosing-engines-under-the-agy-policy), for a read-only session, and record it in `state.md`; it stays this promotion's risk reviewer, delta reviews included. For the default, leave an ineligible Gemini out, take the next engine and say why; with none left, block. A step `engine` or `risk_engine` naming an ineligible Gemini is a named choice. Under `manual`, ask in the driver pane which engine to use for this promotion, rename the tab `P<mmdd> ⚠` and notify; only the user's answer in this tab picks it. For an unanswered or failed check, block and point to the step the check names.
+- **agy sessions:** session lanes and fix sessions run on this session's engine. A Gemini session is a checked launch whose every prompt and key goes through `agy-input` (herdr.md, [agy panes](../../references/herdr.md#agy-panes)). When either refuses, mark the tab ⚠ for that lane or fix; no other engine takes it.
 
 ## Hard stops
 
@@ -57,7 +58,7 @@ Nothing else: no closing issues, editing other PRs, filing issues beyond deferre
 
 1. `test "${HERDR_ENV:-}" = 1`, or stop. Then the permissions preflight and its Claude auto-mode check (herdr.md) for this session's engine and every engine a fix or review may start on.
 2. Lock: `python3 -I $C lock --repo <repo> --skill hpromote --key <yyyy-mm-dd>`. Exit 3 means a promotion is already running or blocked: report its tab and stop.
-3. Open a new tab, `P<mmdd>`, with the primary checkout as `--cwd` (never reuse the dispatcher's), start the driver as `p<mmdd>-driver` on this session's engine, and prompt it `run` (plus `--dry-run` if given) through this skill, addressed the way herdr.md's Engines table gives for that engine.
+3. Open a new tab, `P<mmdd>`, with the primary checkout as `--cwd` (never reuse the dispatcher's), start the driver as `p<mmdd>-driver` on this session's engine (in an agy session, the engine herdr.md's agy driver rule gives; with none, release the lock with `python3 -I $C unlock --repo <repo> --skill hpromote --key <yyyy-mm-dd>`, open no tab, and report the block with the reason), and prompt it `run` (plus `--dry-run` if given) through this skill, addressed the way herdr.md's Engines table gives for that engine.
 4. Watch the tab **label** until it reads `P<mmdd> ⏸ approve` (ready for the human), `P<mmdd> ⏸ deploy` (merged; waiting for the manual production deploy), `P<mmdd> ⏸ manual-tests` (the [manual test hold](#manual-test-hold)), `P<mmdd> ✓` (production verified), `P<mmdd> ✓ dry-run` (local risk report complete) or `P<mmdd> ⚠` (blocked). On ⏸ or ⚠, tell the user the PR URL if one exists and the one action needed. On `⏸ manual-tests`, relay the question or the plan URL; the user's answer goes back to the driver as `continue`, `retry`, yes or no. On `⏸ deploy`, tell the user to deploy production by the runbook and to report `deployed`, which goes back to the driver. On `✓ dry-run`, report the local verdict; no promotion was published or deployed.
 
 ## Driver

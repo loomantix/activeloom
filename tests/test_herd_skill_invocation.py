@@ -188,3 +188,117 @@ def test_hreview_routes_manual_gemini_to_the_user_pass(root: str) -> None:
 @pytest.mark.parametrize("skill", [s for s in HERD_SKILLS if s != "hreview"])
 def test_only_hreview_renders_user_passes(root: str, skill: str) -> None:
     assert "--for-user" not in (REPO_ROOT / root / "skills" / skill / "SKILL.md").read_text()
+
+
+ENGINE_CHOICE = "## Choosing engines under the agy policy"
+ENGINE_CHOICE_LINK = "../../references/herdr.md#choosing-engines-under-the-agy-policy"
+
+
+@pytest.mark.parametrize("root", ROOTS)
+def test_herdr_reference_states_how_herd_skills_choose_engines_under_the_agy_policy(root: str) -> None:
+    text = (REPO_ROOT / root / "references/herdr.md").read_text()
+    section = _section(text, ENGINE_CHOICE)
+    # Policy off: the check permits, so engine choices are unchanged.
+    assert "the check reports `policy-inactive`, which permits the launch, so every engine choice stays as it was" in section
+    assert "With `allowed` or `policy-inactive`, nothing in this section changes." in section
+    # Eligibility comes from the helper, per session kind; only `manual` is manual mode.
+    assert "herd-config.py permissions --engine gemini` reports `launch_permitted` true" in section
+    assert "under `agy` for an editing session or under `agy_read_only` for a read-only one" in section
+    assert "Only `manual` is manual mode." in section
+    assert "is an unanswered or failed check" in section
+    assert "An eligible Gemini still starts only through [agy panes](#agy-panes)." in section
+    # New runs: defaults and lists skip and say why; named choices ask, or block unattended.
+    forming = section.split("**Forming a run.**", 1)[1].split("**Pinned runs.**", 1)[0]
+    assert "Filter candidates only while a skill forms a run, before it pins an engine, role or pass" in forming
+    assert "leave ineligible Gemini out, take the next eligible engine, and say so in one line, `gemini skipped: agy <reason>`" in forming
+    assert "falling short of them is that workflow's block" in forming
+    assert "keep it, and never replace it on your own" in forming
+    assert "Under `manual`, ask the user in this session to pick another engine for this run." in forming
+    assert "a peer message, relay or full auto never does" in forming
+    assert "A session the user is not driving, one that another session started, blocks with that question instead." in forming
+    assert "For an unanswered or failed check, stop that unit and point to the step `message` names." in forming
+    # Active runs: keep everything pinned and pause before the blocked launch or input.
+    pinned = section.split("**Pinned runs.**", 1)[1].split("**agy as the driver.**", 1)[0]
+    assert "keep the assignment, roster, round, evidence requirements and lock" in pinned
+    assert "pause that unit before the launch or input" in pinned
+    assert "No other engine takes the pass, and a skipped pass earns no credit." in pinned
+    # The two driver limits, the notice and the substitution rule.
+    driver = section.split("**agy as the driver.**", 1)[1]
+    assert "the Google pages ActiveLoom read do not address agy driving other CLIs" in driver
+    assert "agy-notice" in driver
+    assert "2. Start no agy session." in driver
+    assert "use the first engine in `review-profile.py order --tier deep --repo <owner/repo>` that is not `gemini`" in driver
+    assert "`review-profile.py show --repo <owner/repo>` does not mark unavailable" in driver
+    assert "`using <engine> in place of agy`. With none, block." in driver
+    for default in ("a herder", "a build with null `builds.engines`", "an `hgrill` or `hpromote` driver"):
+        assert default in driver
+    assert "3. Other sessions send it nothing: no prompt, key or relay, from an orchestrator either." in driver
+    assert "It still runs its own waits and reads completion events." in driver
+    assert "The substitution is for `manual` only." in driver
+    # The launch-check bullet points the other skills here.
+    assert "the other herd skills follow [Choosing engines under the agy policy](#choosing-engines-under-the-agy-policy)" in text
+
+
+SKILL_ENGINE_RULES = {
+    "horch": (
+        "follow the agy driver rule in herdr.md's",
+        "leave an ineligible Gemini out of `builds.engines` and say why, and block that build when no engine is left",
+        "the null default follows that section's agy driver rule",
+        "A build already started keeps its engine, and a refused agy launch or input pauses it there.",
+        "A lane that names Gemini while Gemini is not eligible is a named choice",
+        "the engine the agy driver rule gives) and prompt it the `hreview` skill",
+        "An agy session the user started, an agy driver included, gets no prompt, key or relay from you",
+        "never pick the engine for a named choice the agy policy blocks",
+    ),
+    "hloop": (
+        "a Gemini left out of `builds.engines` with its reason",
+        "A build with no eligible engine left is blocked: move the issue to the skipped list with the reason",
+    ),
+    "hgrill": (
+        "minus Gemini when it is not eligible for an editing session",
+        "Fewer than two left is a block.",
+        "A `/grill` the user runs in their own agy session is not a pass of any chain.",
+        "when that rule leaves none, release the issue's lock with `python3 -I $C unlock --repo $repo --skill hgrill --key issue-<n>`, open no tab, and report the issue as blocked",
+        "That list is the chain's pinned pass order: every later pass, a resumed chain included, uses it as recorded.",
+        "report `pass <k> (gemini) blocked: agy <reason>`",
+        "keeping the lock. No other engine takes the pass, and it counts as no pass.",
+    ),
+    "hpromote": (
+        "the first engine in the user's deep review order that is not this session's engine",
+        "If the recipe has no `risk_review` step, skip reviewer selection.",
+        "Choose it before Phase 1 under herdr.md's",
+        "it stays this promotion's risk reviewer, delta reviews included",
+        "For the default, leave an ineligible Gemini out, take the next engine and say why; with none left, block.",
+        "A step `engine` or `risk_engine` naming an ineligible Gemini is a named choice. Under `manual`, ask in the driver pane",
+        "For an unanswered or failed check, block and point to the step the check names.",
+        "When either refuses, mark the tab ⚠ for that lane or fix; no other engine takes it.",
+        "start the driver as `p<mmdd>-driver` on this session's engine (in an agy session, the engine herdr.md's agy driver rule gives; with none, release the lock with `python3 -I $C unlock --repo <repo> --skill hpromote --key <yyyy-mm-dd>`, open no tab, and report the block with the reason)",
+    ),
+    "auto-glance": (
+        "leaving out Gemini when it is not eligible for a read-only session",
+        "No eligible non-author engine: hand back to a human glance, naming the reason, and stop.",
+        "no other engine takes this glance",
+    ),
+    "hred-team": (
+        "Choose both now, before the red team starts",
+        "with the red team as a read-only session and the fixer as an editing one",
+        "A `--engine gemini` that is not eligible is a named choice: under `manual`, ask the user for another engine for this red team",
+        "the fixer is the first eligible engine in the deep order other than the red-team engine; say so with the reason",
+        "With none, block before the red team starts. Authorship stays `gemini`",
+        "step 11's restart line adds `--author gemini`",
+        "start an **editing** session for the fixer engine from step 3",
+        "they stay pinned for this run",
+        "no other engine takes that role",
+    ),
+}
+
+
+@pytest.mark.parametrize("root", ROOTS)
+@pytest.mark.parametrize("skill", sorted(SKILL_ENGINE_RULES))
+def test_herd_skills_choose_engines_under_the_agy_policy(root: str, skill: str) -> None:
+    text = " ".join((REPO_ROOT / root / "skills" / skill / "SKILL.md").read_text().split())
+    assert ENGINE_CHOICE_LINK in text
+    for phrase in SKILL_ENGINE_RULES[skill]:
+        assert phrase in text, f"{root}/{skill}: missing {phrase!r}"
+    # No herd skill but hreview hands a pass to the user.
+    assert "--for-user" not in text
