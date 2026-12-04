@@ -5,26 +5,31 @@ All notable user-visible changes to the `activeloom` CLI (npm package
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Each version is
 released from the signed tag `activeloom-v<version>`; see
-[RELEASING.md](RELEASING.md).
+[RELEASING.md](RELEASING.md). Release dates are npm publication dates, in UTC.
 
 ## [Unreleased]
 
-## [0.2.0]
+## [0.2.0] - 2026-12-03
 
-Tagged as `activeloom-v0.2.0` (commit `3f9ae848`).
+Tagged as `activeloom-v0.2.0` (commit `3f9ae848`) and published to npm on
+2026-12-03.
 
 ### Added
 
 - `review-config` command: shows or sets your per-user review profile by
   passing its arguments to the review-profile helper in the selected upstream
-  `--ref` or `--upstream-dir`; it does not need a personal skill install.
+  `--ref` or `--upstream-dir`; it does not need a personal skill install. Put
+  those options before the command, as in
+  `activeloom --ref <ref> review-config <command>`: every argument after
+  `review-config` goes to the helper.
 - `add` installs the skills a selected skill requires, and warns when an
   existing support file differs from upstream.
 - `add` points to `review-setup` for personal review settings and the
   per-repository auto-glance choice.
-- `init` lists `.github/workflows/review-glance-label.yml` with the shared
-  workflows in the generated `.activeloom-config.yml`, next to
-  `.github/workflows/dco.yml`.
+- `init` lists `.github/workflows/review-glance-label.yml` next to
+  `.github/workflows/dco.yml` in the `.activeloom-config.yml` it generates:
+  under `skip_targets` for tier 2, and under `allow_sensitive_writes` for
+  tiers 1 and 3. Rerunning `init` keeps an existing config unchanged.
 
 ### Changed
 
@@ -33,8 +38,9 @@ Tagged as `activeloom-v0.2.0` (commit `3f9ae848`).
   yourself. This is a convenience guard, not a security boundary. Other
   `review-config` commands pass through unchanged, and none can save
   `automated`.
-- Once the helper's `agy` policy is on, `init` with `--yes` or without a
-  terminal leaves the `agy` plan question unanswered and says so.
+- Once the helper's `agy` policy is on, `init` leaves the `agy` plan question
+  unanswered, with `--yes`, without a terminal or interactively, and its
+  next steps tell you to run `review-setup` in your agent to answer it.
 - `add` installs Codex skills into `~/.agents/skills` and Gemini/Agy skills
   into `~/.gemini/antigravity-cli/skills`, the directories each harness
   documents, instead of `~/.codex/skills` and `~/.agents/skills`. The new
