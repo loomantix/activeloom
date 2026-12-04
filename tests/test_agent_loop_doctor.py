@@ -376,6 +376,33 @@ def test_doctor_refuses_a_hook_literal_that_conflicts_with_the_pinned_settings(
     assert f"$AGENT_LOOP_{engine.upper()}_{field.upper()}" in result.stderr
 
 
+@pytest.mark.parametrize(
+    ("engine", "command", "flag", "value"),
+    [
+        ("claude", 'echo "$(claude --effort low)" /deepcritique', "--effort", "low"),
+        (
+            "codex",
+            'echo "$(codex exec -c model_reasoning_effort=low)" /deepcritique',
+            "-c model_reasoning_effort",
+            "low",
+        ),
+    ],
+)
+def test_doctor_refuses_a_literal_in_a_quoted_command_substitution(
+    tmp_path: Path, engine: str, command: str, flag: str, value: str
+) -> None:
+    project = _project(tmp_path)
+    _set_hooks(project, **{engine: command})
+    result = _run(
+        project,
+        path_stubs=("deepcritique", "claude", "codex", "echo"),
+        args=("--settings-from-env",),
+        extra_env=PINNED,
+    )
+    assert result.returncode == 1
+    assert f"{engine}_review_hook passes {flag} {value}" in result.stderr
+
+
 def test_doctor_resolves_the_profile_when_run_standalone(tmp_path: Path) -> None:
     project = _project(tmp_path)
     _set_hooks(project, claude="claude -p --effort low /deepcritique")
@@ -462,6 +489,12 @@ def test_doctor_settings_from_env_requires_the_pinned_variables(tmp_path: Path) 
         ("codex", "codex exec deepcritique now; python3 -m pytest -c model=x"),
         ("codex", "codex exec deepcritique || echo --model x"),
         ("claude", "claude -p '/deepcritique' && echo '--model x'"),
+        # Flag text in quoted prompts stays inert, including around a
+        # command substitution.
+        ("claude", 'echo "claude --effort low" /deepcritique'),
+        ("claude", 'claude -p "review $(date) --effort low" /deepcritique'),
+        ("claude", 'claude -p "$(echo "--effort low")" /deepcritique'),
+        ("codex", 'codex exec "$(date) -c model_reasoning_effort=low" /deepcritique'),
     ],
 )
 def test_doctor_reads_literals_only_from_the_engine_command(
