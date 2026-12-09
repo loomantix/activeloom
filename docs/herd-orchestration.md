@@ -599,6 +599,52 @@ The skills use one waiting rule everywhere: run the wait, and if the harness bac
 
 Each engine launches with its model and effort from your review profile and its arguments from your `herd.json`. The shared mechanics, including how each engine is launched and how a finished session looks, are in `references/herdr.md` in each harness root.
 
+## Multiple machines
+
+A herd runs on one machine, the execution host, inside that machine's herdr server. The host owns the checkout and worktrees, the helpers, the panes, the locks and state directories, `horch`'s completion-event inbox, restart approvals and silent-mode review stores. The herd skills drive only the server their own session runs in: they never pass `--machine`, list saved machines with `herdr machine`, or touch another machine's panes. A saved machine that is offline or unrelated therefore never affects local work.
+
+### Drive a herd on another machine
+
+To work on a repository whose herd runs elsewhere, attach to that host's herdr from your workstation and run the herd there:
+
+```bash
+herdr --remote dev@build-host.example
+herdr --remote dev@build-host.example --session herd
+```
+
+Then start or resume the session in the attached workspace (`/horch`, `/hreview 42`, and so on). Everything runs on the execution host; your workstation only shows the panes. If you ask a herd session to act on another machine, it tells you to attach there instead.
+
+To run builds off the execution host, use [Claude Cloud builds](#hloop-next-k--batch-loop) (`claude.worker.execution=cloud`). Remote builds through `herdr --machine` are not supported.
+
+### One coordinating host per repository
+
+Run the herd for a repository on one host at a time. Two hosts coordinating the same repository do not see each other:
+
+- Locks, state, the completion-event inbox and restart approvals live on each host, so neither host's lock stops the other.
+- Review-run ownership follows your authenticated GitHub login, not the host. Two hosts on the same login do not report each other's runs as foreign, so both can drive a chain on the same PR.
+- `hloop` keeps issues assigned to you, so two hosts on the same login can both build the same issue.
+- A silent review's findings stay in the store on the host that ran it.
+
+### Move coordination to another host
+
+The move is yours; no lock or command performs it.
+
+1. On the old host, stop new dispatch: put `horch` on hold, or end the push so it writes its handoff.
+2. Account for everything still in flight: build tabs and Cloud builds, review chains (`local-review-handoff.py run-state` for each PR), and silent reviews, which finish on the old host because their store is there.
+3. If the old host is unreachable and you cannot tell whether its sessions stopped, keep coordination paused until you can. A clear queue or a matching GitHub login does not show that they stopped.
+4. On the new host, start the herd and tell it the old host is stopped. A herd asked to take over waits for that confirmation before it dispatches.
+
+### Set up each host
+
+Each execution host needs its own copy of the setup in [Before you start](#before-you-start). Nothing syncs it between machines:
+
+- **The repository checkout**, with ActiveLoom installed. The synced skills come with the checkout.
+- **Personal skills**: `scripts/install-skills.sh --check` in a clone install, or `npx activeloom add` for the herd skills you drive.
+- **The review profile**: run `review-setup` on the host. It manages the review profile only, not `herd.json`.
+- **`~/.config/activeloom/herd.json`**: write it per host rather than copying it unchanged. `worktree_root` and `launch_args` often differ between machines.
+- **An authenticated `gh`** for the repository, plus herdr 0.9.0 or later.
+- **Claude settings for auto mode**, if you use it: the [auto-mode check](#claude-settings-for-auto-mode) reads that host's settings.
+
 ## Troubleshooting
 
 **"This session is not inside herdr."** Start the session from a herdr pane. `HERDR_ENV` is set only there.

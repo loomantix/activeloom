@@ -8,6 +8,8 @@ Shared mechanics for `hreview`, `auto-glance`, `hgrill`, `horch`, `hloop`, `hpro
 - `gh` authenticated for the repository, `git`, `jq`, Python 3.
 - The review surface the skill names (ledger helper, run controller, review profile) installed in the checkout. `<skills root>` below is the checkout's skills directory for the driving harness: `.claude/skills`, `.codex/skills` or `.agents/skills`, the same root the skill's own paths use. A missing one is a [missing skill](#missing-or-stale-skills).
 - The [permissions preflight](#permissions-preflight), including its [Claude auto-mode check](#claude-auto-mode), before the first engine launch.
+- One server: drive only the herdr server this session runs in. Never pass `--machine`, run `herdr machine` commands or act on another machine's panes. Work that belongs to another host is run from a session inside that host's herdr, which the user can reach with `herdr --remote <ssh-target>`; tell the user so and do not reach it yourself.
+- One coordinating host per repository. When asked to take over a repository's coordination from another host, dispatch nothing until the user confirms that host's herd has stopped dispatching and its outstanding builds and review runs are accounted for. A matching GitHub login or an empty queue does not show that.
 
 ## Live workspace discovery
 

@@ -134,6 +134,8 @@ Use `.codex` or `.agents` for those repository harnesses, or locate the helper b
 
 Submit the configuration through the repository's normal PR process. Validation checks the working file; activation waits for merge. `herd-config.py repo` reads the remote default branch first and then the named integration branch. If they differ, both must carry configuration naming the same integration branch. See [Herd configuration](herd-orchestration.md) for the full policy.
 
+If you use herdr on more than one machine, run each repository's herd on one host at a time and set each host up separately; see [Multiple machines](herd-orchestration.md#multiple-machines).
+
 **When to move up:** when re-running `init` by hand starts getting forgotten.
 
 Once the repository is installed, [Everyday workflows](workflows.md) shows how to use `issues`, `diagnosing-bugs`, `backlog-refinement`, `grill`, `product-grill`, `agent-loop`, `critique`, `deepcritique`, and the automatic review chain in it. [Set up for autonomous development](autonomous-development.md) carries it on to a refined backlog and a first `agent-loop` run.
