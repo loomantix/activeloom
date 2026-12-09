@@ -609,8 +609,10 @@ To work on a repository whose herd runs elsewhere, attach to that host's herdr f
 
 ```bash
 herdr --remote dev@build-host.example
-herdr --remote dev@build-host.example --session herd
+herdr --remote dev@build-host.example --session <name>
 ```
+
+The second form attaches to a named server; `<name>` must be the server the herd already runs in, because `--session` creates a new, empty server when no server has that name. Omit `--session` when the herd runs in the default server.
 
 Then start or resume the session in the attached workspace (`/horch`, `/hreview 42`, and so on). Everything runs on the execution host; your workstation only shows the panes. If you ask a herd session to act on another machine, it tells you to attach there instead.
 
@@ -620,7 +622,7 @@ To run builds off the execution host, use [Claude Cloud builds](#hloop-next-k--b
 
 Run the herd for a repository on one host at a time. Two hosts coordinating the same repository do not see each other:
 
-- Locks, state, the completion-event inbox and restart approvals live on each host, so neither host's lock stops the other.
+- Locks, state, the completion-event inbox, restart approvals and scope-split records live on each host, so neither host's lock stops the other.
 - Review-run ownership follows your authenticated GitHub login, not the host. Two hosts on the same login do not report each other's runs as foreign, so both can drive a chain on the same PR.
 - `hloop` keeps issues assigned to you, so two hosts on the same login can both build the same issue.
 - A silent review's findings stay in the store on the host that ran it.
@@ -629,10 +631,10 @@ Run the herd for a repository on one host at a time. Two hosts coordinating the 
 
 The move is yours; no lock or command performs it.
 
-1. On the old host, stop new dispatch: put `horch` on hold, or end the push so it writes its handoff.
-2. Account for everything still in flight: build tabs and Cloud builds, review chains (`local-review-handoff.py run-state` for each PR), and silent reviews, which finish on the old host because their store is there. A PR reviewed silently on the old host keeps its run records and silent pin in that host's clone, so the new host could treat an ended run as fresh or start a public review of a silent PR. Keep every such PR out of the new host's queue until you settle it on the old host.
+1. On the old host, stop new dispatch: put `horch` on hold, or end the push so it writes its handoff. An ordinary hold stops only new work: running chains continue and a converged PR still ships. Before the new host takes over, also hold shipping and running work on the old host explicitly (the hold line must say so), or let its active watchers drain and confirm each has finished, so that both hosts cannot act on the same PR.
+2. Account for everything still in flight: build tabs and Cloud builds, review chains (`local-review-handoff.py run-state` for each PR), and silent reviews, which finish on the old host because their store is there. A PR reviewed silently on the old host keeps its run records and silent pin in that host's clone, so the new host could treat an ended run as fresh or start a public review of a silent PR. Keep every such PR out of the new host's queue until you settle it on the old host. Scope splits need the same care: their records live under `$XDG_CONFIG_HOME/activeloom/herd-splits/` (default `~/.config`) on the old host, and without them the new host could restart the original PR automatically or give each replacement PR its own restart budget. Keep a split's original and replacement PRs on the old host until the split is settled, or move its records to the new host before the new host starts work.
 3. If the old host is unreachable and you cannot tell whether its sessions stopped, keep coordination paused until you can. A clear queue or a matching GitHub login does not show that they stopped.
-4. On the new host, start the herd with the old host's `horch` handoff (or your own notes covering the same ground) as its instruction file, and tell it the old host is stopped. Carry over every PR held back, the queue scope, the watchers still active and the PRs kept out by step 2, so that standing authority on the new host cannot ship or review a PR you held. A herd asked to take over waits for that confirmation before it dispatches.
+4. On the new host, start the herd with the old host's `horch` handoff (or your own notes covering the same ground) as its instruction file, and tell it the old host is stopped. Carry over every PR held back (including any shipping hold), the queue scope, the watchers still active and the PRs kept out by step 2, so that standing authority on the new host cannot ship or review a PR you held. A herd asked to take over waits for that confirmation before it dispatches.
 
 ### Set up each host
 
@@ -641,7 +643,7 @@ Each execution host needs its own copy of the setup in [Before you start](#befor
 - **The repository checkout**, with ActiveLoom installed. The synced skills come with the checkout.
 - **Personal skills**: in a clone install, `scripts/install-skills.sh` to install them, then `scripts/install-skills.sh --check` to verify; or `npx activeloom add` for the herd skills you drive.
 - **The review profile**: run `review-setup` on the host. It manages the review profile only, not `herd.json`.
-- **`~/.config/activeloom/herd.json`**: write it per host rather than copying it unchanged. `worktree_root` and `launch_args` often differ between machines.
+- **`~/.config/activeloom/herd.json`**: optional; the defaults apply when it is absent. Create it only on a host that needs overrides, and write it for that host rather than copying it unchanged, since `worktree_root` and `launch_args` often differ between machines.
 - **An authenticated `gh`** for the repository, plus herdr 0.9.0 or later.
 - **Claude settings for auto mode**, if you use it: the [auto-mode check](#claude-settings-for-auto-mode) reads that host's settings.
 
