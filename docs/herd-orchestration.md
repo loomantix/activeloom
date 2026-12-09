@@ -630,16 +630,16 @@ Run the herd for a repository on one host at a time. Two hosts coordinating the 
 The move is yours; no lock or command performs it.
 
 1. On the old host, stop new dispatch: put `horch` on hold, or end the push so it writes its handoff.
-2. Account for everything still in flight: build tabs and Cloud builds, review chains (`local-review-handoff.py run-state` for each PR), and silent reviews, which finish on the old host because their store is there.
+2. Account for everything still in flight: build tabs and Cloud builds, review chains (`local-review-handoff.py run-state` for each PR), and silent reviews, which finish on the old host because their store is there. A PR reviewed silently on the old host keeps its run records and silent pin in that host's clone, so the new host could treat an ended run as fresh or start a public review of a silent PR. Keep every such PR out of the new host's queue until you settle it on the old host.
 3. If the old host is unreachable and you cannot tell whether its sessions stopped, keep coordination paused until you can. A clear queue or a matching GitHub login does not show that they stopped.
-4. On the new host, start the herd and tell it the old host is stopped. A herd asked to take over waits for that confirmation before it dispatches.
+4. On the new host, start the herd with the old host's `horch` handoff (or your own notes covering the same ground) as its instruction file, and tell it the old host is stopped. Carry over every PR held back, the queue scope, the watchers still active and the PRs kept out by step 2, so that standing authority on the new host cannot ship or review a PR you held. A herd asked to take over waits for that confirmation before it dispatches.
 
 ### Set up each host
 
 Each execution host needs its own copy of the setup in [Before you start](#before-you-start). Nothing syncs it between machines:
 
 - **The repository checkout**, with ActiveLoom installed. The synced skills come with the checkout.
-- **Personal skills**: `scripts/install-skills.sh --check` in a clone install, or `npx activeloom add` for the herd skills you drive.
+- **Personal skills**: in a clone install, `scripts/install-skills.sh` to install them, then `scripts/install-skills.sh --check` to verify; or `npx activeloom add` for the herd skills you drive.
 - **The review profile**: run `review-setup` on the host. It manages the review profile only, not `herd.json`.
 - **`~/.config/activeloom/herd.json`**: write it per host rather than copying it unchanged. `worktree_root` and `launch_args` often differ between machines.
 - **An authenticated `gh`** for the repository, plus herdr 0.9.0 or later.
