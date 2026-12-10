@@ -211,9 +211,10 @@ case $? in 0) exit 0 ;; 2) exit 1 ;; *) exit 3 ;; esac
 ### Where it runs
 
 `review-ledger invariants check` is one shared receipt check for every entry:
-a herd build before it reports its PR, `agent-loop` after it opens the draft,
-`hreview` and the `horch` / `hloop` orchestrators before a review chain, and
-`horch`'s ship gate. A receipt bound to the repository, merge base, head, head
+a herd build before it reports its PR, `agent-loop` after it opens the draft
+and again with `--ship` before marking the PR ready, `hreview` and the `horch`
+/ `hloop` orchestrators before a review chain, and `horch`'s ship gate. A
+receipt bound to the repository, merge base, head, head
 tree, effective contract and runner version is kept locally and reused, so
 repeated entries do not rerun the commands. At ship time the target is read
 again: an unrelated advance reuses the receipt, but a changed target contract

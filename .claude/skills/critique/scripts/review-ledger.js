@@ -23164,7 +23164,9 @@ import {
   mkdirSync as mkdirSync3,
   mkdtempSync,
   readdirSync,
+  realpathSync,
   rmSync,
+  statSync as statSync2,
   symlinkSync,
   writeFileSync as writeFileSync2
 } from "fs";
@@ -23216,8 +23218,9 @@ function safeTarget(root, path) {
   const segments = path.split("/");
   if (path.length === 0 || path.startsWith("/") || segments.some((s) => s === "" || s === "." || s === ".." || s === ".git"))
     fail(`refusing unsafe tree path in snapshot: ${JSON.stringify(path)}`);
-  const target = resolve3(root, ...segments);
-  if (!target.startsWith(root + sep)) fail("tree path escapes the snapshot");
+  const absRoot = resolve3(root);
+  const target = resolve3(absRoot, ...segments);
+  if (!target.startsWith(absRoot + sep)) fail("tree path escapes the snapshot");
   return target;
 }
 function streamBlobs(oids, gitDir2, sink) {
@@ -23235,10 +23238,13 @@ function streamBlobs(oids, gitDir2, sink) {
     let index = 0;
     let error = null;
     let stderr = "";
+    child.stdin.on("error", () => {
+    });
     child.stderr.on("data", (chunk) => {
       if (stderr.length < 4096) stderr += chunk.toString("utf8");
     });
     child.stdout.on("data", (chunk) => {
+      if (error !== null) return;
       pending = pending.length === 0 ? chunk : Buffer.concat([pending, chunk]);
       try {
         for (; ; ) {
@@ -23294,7 +23300,27 @@ async function materializeSnapshot(commit, root, gitDir2) {
   const entries = treeEntries(commit, gitDir2);
   const files = /* @__PURE__ */ new Map();
   const links = [];
+  const seenFolded = /* @__PURE__ */ new Set();
+  const symlinkFolded = /* @__PURE__ */ new Set();
   for (const entry of entries) {
+    safeTarget(root, entry.path);
+    const folded = entry.path.toLowerCase();
+    if (seenFolded.has(folded))
+      fail(
+        `refusing case-colliding tree path in snapshot: ${JSON.stringify(entry.path)}`
+      );
+    seenFolded.add(folded);
+    if (entry.type === "blob" && entry.mode === "120000")
+      symlinkFolded.add(folded);
+  }
+  for (const entry of entries) {
+    const parts = entry.path.toLowerCase().split("/");
+    for (let i = 1; i < parts.length; i += 1) {
+      if (symlinkFolded.has(parts.slice(0, i).join("/")))
+        fail(
+          `refusing tree path traversing symlink in snapshot: ${JSON.stringify(entry.path)}`
+        );
+    }
     const target = safeTarget(root, entry.path);
     if (entry.type === "commit") {
       mkdirSync3(target, { recursive: true, mode: 448 });
@@ -23308,10 +23334,9 @@ async function materializeSnapshot(commit, root, gitDir2) {
       files.set(entry.oid, list);
     }
   }
+  const linkOids = new Set(links.map((l) => l.oid));
   const linkTargets = /* @__PURE__ */ new Map();
-  const wanted = [...files.keys(), ...links.map((l) => l.oid)].filter(
-    (oid, i, all) => all.indexOf(oid) === i
-  );
+  const wanted = [.../* @__PURE__ */ new Set([...files.keys(), ...linkOids])];
   await streamBlobs(wanted, gitDir2, (oid, bytes) => {
     for (const entry of files.get(oid) ?? []) {
       const target = safeTarget(root, entry.path);
@@ -23321,12 +23346,27 @@ async function materializeSnapshot(commit, root, gitDir2) {
         mode: entry.mode === "100755" ? 448 : 384
       });
     }
-    if (links.some((l) => l.oid === oid))
-      linkTargets.set(oid, bytes.toString("utf8"));
+    if (linkOids.has(oid)) linkTargets.set(oid, bytes.toString("utf8"));
   });
+  const absRoot = resolve3(root);
   for (const entry of links) {
-    const target = safeTarget(root, entry.path);
-    mkdirSync3(join3(target, ".."), { recursive: true, mode: 448 });
+    const target = safeTarget(absRoot, entry.path);
+    const segments = entry.path.split("/");
+    let cur = absRoot;
+    for (let i = 0; i < segments.length - 1; i += 1) {
+      cur = join3(cur, segments[i]);
+      let existing;
+      try {
+        existing = lstatSync5(cur);
+      } catch {
+        mkdirSync3(cur, { mode: 448 });
+        continue;
+      }
+      if (existing.isSymbolicLink())
+        fail(
+          `refusing symlink creation through symlink ancestor: ${JSON.stringify(entry.path)}`
+        );
+    }
     symlinkSync(linkTargets.get(entry.oid), target);
   }
   setTreeMode(root, false);
@@ -23339,11 +23379,28 @@ function baseResolvedArgv(argv, baseDir) {
     const segments = arg.split("/").filter((s) => s !== "" && s !== ".");
     if (segments.length === 0 || segments.some((s) => s === "..")) return arg;
     const candidate = join3(baseDir, ...segments);
+    let stat;
     try {
-      return lstatSync5(candidate).isFile() ? candidate : arg;
+      stat = lstatSync5(candidate);
     } catch {
       return arg;
     }
+    if (stat.isFile()) return candidate;
+    if (stat.isSymbolicLink()) {
+      const realBase = realpathSync(baseDir);
+      let realTarget;
+      try {
+        realTarget = realpathSync(candidate);
+      } catch {
+        fail(`rule argument symlink is broken at merge base: ${arg}`);
+      }
+      if (!realTarget.startsWith(realBase + sep))
+        fail(`rule argument symlink escapes merge base: ${arg}`);
+      if (!statSync2(realTarget).isFile())
+        fail(`rule argument symlink does not point to a regular file: ${arg}`);
+      return realTarget;
+    }
+    return arg;
   });
 }
 async function createWorkspace(base, head, gitDir2) {
@@ -23446,6 +23503,7 @@ function runRuleCommand(argv, options) {
       }, PIPE_GRACE_MS);
     };
     const timer = setTimeout(() => {
+      if (exited !== null) return;
       timedOut = true;
       killGroup(child.pid);
       release({ code: null, signal: null });
@@ -23458,6 +23516,7 @@ function runRuleCommand(argv, options) {
     );
     let exited = null;
     child.on("exit", (code2, signal) => {
+      clearTimeout(timer);
       exited = { code: code2, signal };
       killGroup(child.pid);
       release(exited);
@@ -23677,6 +23736,7 @@ function isApproved(repo, binding) {
   return record["rule_id"] === binding.rule_id && record["rule_sha256"] === binding.rule_sha256 && record["reason"] === binding.reason && record["matched_content_sha256"] === binding.matched_content_sha256;
 }
 function resolveComparison(repo, target, head) {
+  if (!REPO_RE.test(repo)) fail("--repo must be OWNER/REPO");
   resolveCommit(target, "base");
   resolveCommit(head, "head");
   let mergeBase;
@@ -23781,7 +23841,11 @@ async function pool(items, limit, work) {
       }
     }
   );
-  await Promise.all(lanes);
+  const results = await Promise.allSettled(lanes);
+  const rejected = results.find(
+    (r) => r.status === "rejected"
+  );
+  if (rejected) throw rejected.reason;
 }
 async function runRules(cmp) {
   const rules = cmp.base.contract?.rules ?? [];
@@ -23964,9 +24028,15 @@ function evaluate(cmp, receipt, options) {
     rules
   };
 }
+function sanitizeReportText(text, options) {
+  let clean = text.replace(/[\r\n\x00-\x1f\x7f]+/g, " ").replace(/<!--/g, "< !--").replace(/-->/g, "-- >").trim();
+  if (options?.code) clean = clean.replace(/`/g, "'");
+  if (options?.table) clean = clean.replace(/\|/g, "\\|");
+  return clean;
+}
 function listFiles(files) {
   if (files.length === 0) return "\u2014";
-  const shown = files.slice(0, MAX_LISTED_FILES).map((f) => `\`${f.replace(/`/g, "'")}\``);
+  const shown = files.slice(0, MAX_LISTED_FILES).map((f) => `\`${sanitizeReportText(f, { table: true, code: true })}\``);
   const more = files.length - shown.length;
   return `${shown.join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
 }
@@ -23984,20 +24054,24 @@ function renderReport(report2) {
     );
     for (const rule of report2.rules)
       lines.push(
-        `| \`${rule.id}\` | ${rule.status}${rule.detail ? ` (${rule.detail})` : ""} | ${rule.exit_code ?? "\u2014"} | ${listFiles(rule.matched_files)} |`
+        `| \`${sanitizeReportText(rule.id, { table: true, code: true })}\` | ${rule.status}${rule.detail ? ` (${sanitizeReportText(rule.detail, { table: true })})` : ""} | ${rule.exit_code ?? "\u2014"} | ${listFiles(rule.matched_files)} |`
       );
     lines.push("");
   }
   if (report2.contract.errors.length > 0) {
     lines.push("Contract errors:");
     for (const e of report2.contract.errors)
-      lines.push(`- ${e.revision} \`${e.path}\`: ${e.message}`);
+      lines.push(
+        `- ${e.revision} \`${sanitizeReportText(e.path, { code: true })}\`: ${sanitizeReportText(e.message)}`
+      );
     lines.push("");
   }
   if (report2.contract.changes.length > 0) {
     lines.push(
       "Contract changes, pending until merged (reviewers: audit these):",
-      ...report2.contract.changes.map((c) => `- \`${c.id}\`: ${c.change}`),
+      ...report2.contract.changes.map(
+        (c) => `- \`${sanitizeReportText(c.id, { code: true })}\`: ${c.change}`
+      ),
       ""
     );
   }
@@ -24006,12 +24080,16 @@ function renderReport(report2) {
     lines.push("Override requests (reviewers: audit these):");
     for (const r of overrides)
       lines.push(
-        `- \`${r.id}\` in ${short(r.override.commit)}: ${r.override.reason.replace(/[\r\n]+/g, " ")} \u2014 ${r.override.approved ? "approved by the operator" : r.status === "waiver-pending" ? "awaiting operator approval" : "not applied"}`
+        `- \`${sanitizeReportText(r.id, { code: true })}\` in ${short(r.override.commit)}: ${sanitizeReportText(r.override.reason)} \u2014 ${r.override.approved ? "approved by the operator" : r.status === "waiver-pending" ? "awaiting operator approval" : "not applied"}`
       );
     lines.push("");
   }
   if (report2.blockers.length > 0)
-    lines.push("Blocking:", ...report2.blockers.map((b) => `- ${b}`), "");
+    lines.push(
+      "Blocking:",
+      ...report2.blockers.map((b) => `- ${sanitizeReportText(b)}`),
+      ""
+    );
   return `${lines.join("\n").trimEnd()}
 `;
 }
@@ -24059,12 +24137,17 @@ async function checkInvariants(options) {
 }
 function promptLine(question) {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
-  return new Promise(
-    (done) => rl.question(question, (answer) => {
+  return new Promise((done) => {
+    let settled = false;
+    const finish = (answer) => {
+      if (settled) return;
+      settled = true;
       rl.close();
-      done(answer.trim());
-    })
-  );
+      done(answer);
+    };
+    rl.once("close", () => finish(""));
+    rl.question(question, (answer) => finish(answer.trim()));
+  });
 }
 async function approveOverride(options) {
   const interactive = options.interactive ?? (process.stdin.isTTY === true && process.stdout.isTTY === true);

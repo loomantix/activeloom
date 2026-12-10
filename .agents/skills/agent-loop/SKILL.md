@@ -304,7 +304,10 @@ and never copies issue bodies, model logs, or findings into GitHub.
     at Gemini. A non-fast-forward base move stops the loop.
 11. Re-attest unchanged issue requirements/readiness while excluding only the
     wrapper-captured PR from the open-PR addressed check, require every marked
-    review thread to contain a reply and be resolved, then mark the PR ready.
+    review thread to contain a reply and be resolved, re-run
+    `invariants check --ship` against the final head (stopping with
+    `invariant-blocked` and leaving the PR in draft if it fails or the target
+    contract drifted), then mark the PR ready.
 
 For an ordered contract-v3 allowlist, the wrapper also writes a private batch
 checkpoint containing the allowlist, cursor, per-issue status, and child run

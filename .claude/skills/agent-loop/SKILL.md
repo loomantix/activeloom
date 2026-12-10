@@ -402,8 +402,10 @@ wrong engine identity and corrupt the ledger's roster, so it is not a workaround
    `review_max_rounds` or the persisted active-execution budget and preserve the draft.
 10. Re-attest the exact issue contract and dependencies, excluding only the
     wrapper-captured PR from the addressed-by-open-PR check. Require a complete
-    clean round plus replies and resolutions on every marked thread, then mark
-    the PR ready.
+    clean round plus replies and resolutions on every marked thread, re-run
+    `invariants check --ship` against the final head (stopping with
+    `invariant-blocked` and leaving the PR in draft if it fails or the target
+    contract drifted), then mark the PR ready.
 
 Do not invoke `reviewit`, Copilot, or any GitHub-hosted AI reviewer, including
 hosted Gemini. This bans _hosted_ review, not the local `gemini` engine identity
@@ -603,7 +605,7 @@ Every stop names a category from a fixed list: `no-result/hook-ended-early`,
 `worker-failed`, `setup-failed`, `merge-conflict`, `publication-diff`,
 `base-diverged`, `dependency-blocked`, `issue-changed`, `checkpoint-failed`,
 `uncertain-mutation`, `child-resume-failed`, `batch-incomplete`,
-`human-glance`, `interrupted`, or `internal-error`. A stop that follows a hook carries that
+`human-glance`, `invariant-blocked`, `interrupted`, or `internal-error`. A stop that follows a hook carries that
 hook's phase and the path of its log (`hookLog`), never the output itself.
 A `recovered` event has `kind` `stranded-review-commits` with the rescue `ref`,
 `result-finalization` with the `round` and `engine` of the finalized pass,

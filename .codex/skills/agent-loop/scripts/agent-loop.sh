@@ -3757,7 +3757,6 @@ resume_review_run() {
     export AGENT_LOOP_WORKTREE="$ACTIVE_WORKTREE"
     export AGENT_LOOP_LOG_DIR
     export AGENT_LOOP_PROMPT="${PROMPT_TEMPLATE//\{ISSUE_ID\}/$SELECTED_ID}"
-    [ "$state_phase" != draft-open ] || stop_resumed_human_glance "$state_head" || return 1
     case "$state_phase" in
         worker-running|worker-complete|integrating|integrated|publishing|pushed)
             resume_initial_publication "$state_phase" "$state_head" || return 1
@@ -3771,10 +3770,13 @@ resume_review_run() {
     AGENT_LOOP_PR_URL="$(jq -r '.prUrl' <<<"$RESUME_STATE_JSON")" || return 1
     export AGENT_LOOP_PR_NUMBER AGENT_LOOP_PR_URL
     if [ "$state_phase" = draft-open ]; then
-        invariant_gate "$(jq -r '.baseSha' <<<"$RESUME_STATE_JSON")" "$current_head" || {
+        local resume_base_sha
+        resume_base_sha="$(jq -er '.baseSha' <<<"$RESUME_STATE_JSON")" || return 1
+        invariant_gate "$resume_base_sha" "$current_head" || {
             recovery_message "Invariant gate blocked the draft PR; no review chain was started." invariant-blocked
             return 1
         }
+        stop_resumed_human_glance "$current_head" || return 1
     fi
     export AGENT_LOOP_PR_HEAD_SHA="$current_head"
     export AGENT_LOOP_REVIEW_BASE="$BASE_REMOTE_REF"

@@ -409,6 +409,7 @@ function resolveComparison(
   target: string,
   head: string,
 ): Comparison {
+  if (!REPO_RE.test(repo)) fail('--repo must be OWNER/REPO');
   resolveCommit(target, 'base');
   resolveCommit(head, 'head');
   let mergeBase: string;
@@ -580,7 +581,11 @@ async function pool<T>(
       }
     },
   );
-  await Promise.all(lanes);
+  const results = await Promise.allSettled(lanes);
+  const rejected = results.find(
+    (r): r is PromiseRejectedResult => r.status === 'rejected',
+  );
+  if (rejected) throw rejected.reason;
 }
 
 async function runRules(cmp: Comparison): Promise<Receipt> {
@@ -778,11 +783,25 @@ function evaluate(
 
 // --- report ------------------------------------------------------------------
 
+function sanitizeReportText(
+  text: string,
+  options?: { table?: boolean; code?: boolean },
+): string {
+  let clean = text
+    .replace(/[\r\n\x00-\x1f\x7f]+/g, ' ')
+    .replace(/<!--/g, '< !--')
+    .replace(/-->/g, '-- >')
+    .trim();
+  if (options?.code) clean = clean.replace(/`/g, "'");
+  if (options?.table) clean = clean.replace(/\|/g, '\\|');
+  return clean;
+}
+
 function listFiles(files: readonly string[]): string {
   if (files.length === 0) return '—';
   const shown = files
     .slice(0, MAX_LISTED_FILES)
-    .map((f) => `\`${f.replace(/`/g, "'")}\``);
+    .map((f) => `\`${sanitizeReportText(f, { table: true, code: true })}\``);
   const more = files.length - shown.length;
   return `${shown.join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
 }
@@ -802,20 +821,24 @@ export function renderReport(report: InvariantReport): string {
     );
     for (const rule of report.rules)
       lines.push(
-        `| \`${rule.id}\` | ${rule.status}${rule.detail ? ` (${rule.detail})` : ''} | ${rule.exit_code ?? '—'} | ${listFiles(rule.matched_files)} |`,
+        `| \`${sanitizeReportText(rule.id, { table: true, code: true })}\` | ${rule.status}${rule.detail ? ` (${sanitizeReportText(rule.detail, { table: true })})` : ''} | ${rule.exit_code ?? '—'} | ${listFiles(rule.matched_files)} |`,
       );
     lines.push('');
   }
   if (report.contract.errors.length > 0) {
     lines.push('Contract errors:');
     for (const e of report.contract.errors)
-      lines.push(`- ${e.revision} \`${e.path}\`: ${e.message}`);
+      lines.push(
+        `- ${e.revision} \`${sanitizeReportText(e.path, { code: true })}\`: ${sanitizeReportText(e.message)}`,
+      );
     lines.push('');
   }
   if (report.contract.changes.length > 0) {
     lines.push(
       'Contract changes, pending until merged (reviewers: audit these):',
-      ...report.contract.changes.map((c) => `- \`${c.id}\`: ${c.change}`),
+      ...report.contract.changes.map(
+        (c) => `- \`${sanitizeReportText(c.id, { code: true })}\`: ${c.change}`,
+      ),
       '',
     );
   }
@@ -824,12 +847,16 @@ export function renderReport(report: InvariantReport): string {
     lines.push('Override requests (reviewers: audit these):');
     for (const r of overrides)
       lines.push(
-        `- \`${r.id}\` in ${short(r.override!.commit)}: ${r.override!.reason.replace(/[\r\n]+/g, ' ')} — ${r.override!.approved ? 'approved by the operator' : r.status === 'waiver-pending' ? 'awaiting operator approval' : 'not applied'}`,
+        `- \`${sanitizeReportText(r.id, { code: true })}\` in ${short(r.override!.commit)}: ${sanitizeReportText(r.override!.reason)} — ${r.override!.approved ? 'approved by the operator' : r.status === 'waiver-pending' ? 'awaiting operator approval' : 'not applied'}`,
       );
     lines.push('');
   }
   if (report.blockers.length > 0)
-    lines.push('Blocking:', ...report.blockers.map((b) => `- ${b}`), '');
+    lines.push(
+      'Blocking:',
+      ...report.blockers.map((b) => `- ${sanitizeReportText(b)}`),
+      '',
+    );
   return `${lines.join('\n').trimEnd()}\n`;
 }
 
@@ -905,12 +932,17 @@ export async function checkInvariants(
 
 function promptLine(question: string): Promise<string> {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
-  return new Promise((done) =>
-    rl.question(question, (answer) => {
+  return new Promise((done) => {
+    let settled = false;
+    const finish = (answer: string): void => {
+      if (settled) return;
+      settled = true;
       rl.close();
-      done(answer.trim());
-    }),
-  );
+      done(answer);
+    };
+    rl.once('close', () => finish(''));
+    rl.question(question, (answer) => finish(answer.trim()));
+  });
 }
 
 /**

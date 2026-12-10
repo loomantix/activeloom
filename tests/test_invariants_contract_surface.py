@@ -76,3 +76,17 @@ def test_agent_loop_gates_the_head_it_marks_ready(root: str) -> None:
     assert gate < body.index("update_run_state finalizing")
     assert gate < body.index('gh pr ready "$AGENT_LOOP_PR_NUMBER"')
     assert '--head "$head_sha" "${@:3}"' in loop
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize("root", (".claude", ".codex", ".agents"))
+def test_agent_loop_resume_runs_invariant_gate_before_human_glance(root: str) -> None:
+    loop = (ROOT / root / "skills/agent-loop/scripts/agent-loop.sh").read_text(
+        encoding="utf-8"
+    )
+    start = loop.index("\nresume_review_run() {")
+    body = loop[start : loop.index("\n}\n", start)]
+    gate = body.index('invariant_gate "$resume_base_sha" "$current_head"')
+    glance = body.index('stop_resumed_human_glance "$current_head"')
+    assert gate < glance
+    assert 'resume_base_sha="$(jq -er \'.baseSha\' <<<"$RESUME_STATE_JSON")"' in body

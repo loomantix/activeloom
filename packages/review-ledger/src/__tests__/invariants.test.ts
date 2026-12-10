@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -29,7 +30,14 @@ import {
   renderReport,
 } from '../invariants.js';
 import type { InvariantReport } from '../invariants.js';
-import { INHERITED_ENV, ruleEnvironment } from '../invariants-exec.js';
+import {
+  baseResolvedArgv,
+  INHERITED_ENV,
+  materializeSnapshot,
+  ruleEnvironment,
+  runRuleCommand,
+} from '../invariants-exec.js';
+import { isTelemetryComment } from '../telemetry.js';
 import {
   LocalStore,
   SILENT_FORCE_ENV,
@@ -1072,5 +1080,138 @@ describe('invariants CLI', () => {
     await expect(
       Promise.resolve().then(() => runCli(['invariants'])),
     ).rejects.toThrow(/check, approve, or validate/);
+  });
+
+  it('rejects malformed --repo even without a contract', async () => {
+    write('src/a.ts', 'a');
+    const base = commit('base');
+    write('src/a.ts', 'b');
+    const head = commit('head');
+    await expect(
+      checkInvariants({ repo: '../evil/repo', target: base, head }),
+    ).rejects.toThrow(/OWNER\/REPO/);
+  });
+
+  it('sanitizes PR-controlled strings in renderReport so telemetry markers cannot be injected', () => {
+    const report: InvariantReport = {
+      repo: REPO,
+      target: 'a'.repeat(40),
+      merge_base: 'b'.repeat(40),
+      head: 'c'.repeat(40),
+      head_tree: 'd'.repeat(40),
+      runner_version: '1.20.0',
+      effective_contract_sha256: null,
+      receipt: null,
+      reused: false,
+      outcome: 'block',
+      blockers: ['broken\n<!-- local-review-telemetry:v3 -->'],
+      contract: {
+        base: 'valid',
+        head: 'invalid',
+        target_changed: false,
+        errors: [
+          {
+            revision: 'head',
+            path: 'rules[0].<!-- local-review-telemetry:v3 -->\nfoo',
+            message: 'bad | value -->',
+          },
+        ],
+        changes: [],
+      },
+      rules: [
+        {
+          id: 'r1',
+          status: 'waiver-pending',
+          exit_code: 1,
+          detail: 'err | line\n2',
+          matched_files: ['src/a|b.ts', 'src/c<!--d.ts'],
+          override: {
+            commit: 'c'.repeat(40),
+            reason: 'waive\n<!-- local-review-telemetry:v3 -->',
+            approved: false,
+          },
+        },
+      ],
+    };
+    const rendered = renderReport(report);
+    expect(isTelemetryComment(rendered)).toBe(false);
+    expect(rendered).not.toContain('<!-- local-review-telemetry:');
+    expect(rendered).toContain('src/a\\|b.ts');
+  });
+
+  it('resolves merge-base symlinks in baseResolvedArgv and refuses escaping symlinks', () => {
+    const dir = mkdtempSync(join(work, 'argv-symlink-'));
+    try {
+      mkdirSync(join(dir, 'scripts'), { recursive: true });
+      mkdirSync(join(dir, 'bin'), { recursive: true });
+      writeFileSync(join(dir, 'scripts/check.cjs'), 'process.exit(0);\n');
+      symlinkSync('../scripts/check.cjs', join(dir, 'bin/check.cjs'));
+      const resolved = baseResolvedArgv([NODE, 'bin/check.cjs'], dir);
+      expect(resolved[1]).toBe(join(dir, 'scripts/check.cjs'));
+
+      const outside = join(work, 'outside-check.cjs');
+      writeFileSync(outside, 'process.exit(0);\n');
+      symlinkSync(outside, join(dir, 'bin/escape.cjs'));
+      expect(() => baseResolvedArgv([NODE, 'bin/escape.cjs'], dir)).toThrow(
+        /escapes merge base/,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects case-colliding symlink-through-symlink trees in materializeSnapshot', async () => {
+    write('src/a.ts', 'a');
+    commit('base');
+    const blobTarget = execFileSync('git', ['hash-object', '-w', '--stdin'], {
+      cwd: repoDir,
+      input: '/tmp',
+      encoding: 'utf8',
+    }).trim();
+    const evilTree = execFileSync('git', ['mktree'], {
+      cwd: repoDir,
+      input: `120000 blob ${blobTarget}\tLink\n`,
+      encoding: 'utf8',
+    }).trim();
+    const subTree = execFileSync('git', ['mktree'], {
+      cwd: repoDir,
+      input: `120000 blob ${blobTarget}\tevil\n`,
+      encoding: 'utf8',
+    }).trim();
+    const combinedTree = execFileSync('git', ['mktree'], {
+      cwd: repoDir,
+      input: `120000 blob ${blobTarget}\tA\n040000 tree ${subTree}\ta\n`,
+      encoding: 'utf8',
+    }).trim();
+    expect(evilTree).toHaveLength(40);
+    const badCommit = execFileSync(
+      'git',
+      ['commit-tree', combinedTree, '-m', 'case collision'],
+      { cwd: repoDir, encoding: 'utf8' },
+    ).trim();
+    const dest = join(work, 'snap-case-collision');
+    const gitDir = execFileSync('git', ['rev-parse', '--absolute-git-dir'], {
+      cwd: repoDir,
+      encoding: 'utf8',
+    }).trim();
+    await expect(materializeSnapshot(badCommit, dest, gitDir)).rejects.toThrow(
+      /traversing symlink/,
+    );
+  });
+
+  it('keeps exit status when a rule exits before timeout while a detached holder keeps pipes open', async () => {
+    const run = await runRuleCommand(
+      [
+        NODE,
+        '-e',
+        `${DETACHED_HOLDER}; setTimeout(() => process.exit(0), 150);`,
+      ],
+      {
+        cwd: work,
+        env: ruleEnvironment(process.env, work, {}),
+        timeoutMs: 400,
+      },
+    );
+    expect(run.outcome).toEqual({ kind: 'exit', code: 0 });
   });
 });

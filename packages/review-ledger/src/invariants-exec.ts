@@ -18,7 +18,9 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -97,8 +99,9 @@ function safeTarget(root: string, path: string): string {
     segments.some((s) => s === '' || s === '.' || s === '..' || s === '.git')
   )
     fail(`refusing unsafe tree path in snapshot: ${JSON.stringify(path)}`);
-  const target = resolve(root, ...segments);
-  if (!target.startsWith(root + sep)) fail('tree path escapes the snapshot');
+  const absRoot = resolve(root);
+  const target = resolve(absRoot, ...segments);
+  if (!target.startsWith(absRoot + sep)) fail('tree path escapes the snapshot');
   return target;
 }
 
@@ -125,10 +128,14 @@ function streamBlobs(
     let index = 0;
     let error: Error | null = null;
     let stderr = '';
+    child.stdin.on('error', () => {
+      // Ignore EPIPE when git exits early or is killed before stdin drains.
+    });
     child.stderr.on('data', (chunk: Buffer) => {
       if (stderr.length < 4096) stderr += chunk.toString('utf8');
     });
     child.stdout.on('data', (chunk: Buffer) => {
+      if (error !== null) return;
       pending = pending.length === 0 ? chunk : Buffer.concat([pending, chunk]);
       try {
         for (;;) {
@@ -194,7 +201,27 @@ export async function materializeSnapshot(
   const entries = treeEntries(commit, gitDir);
   const files = new Map<string, TreeEntry[]>();
   const links: TreeEntry[] = [];
+  const seenFolded = new Set<string>();
+  const symlinkFolded = new Set<string>();
   for (const entry of entries) {
+    safeTarget(root, entry.path);
+    const folded = entry.path.toLowerCase();
+    if (seenFolded.has(folded))
+      fail(
+        `refusing case-colliding tree path in snapshot: ${JSON.stringify(entry.path)}`,
+      );
+    seenFolded.add(folded);
+    if (entry.type === 'blob' && entry.mode === '120000')
+      symlinkFolded.add(folded);
+  }
+  for (const entry of entries) {
+    const parts = entry.path.toLowerCase().split('/');
+    for (let i = 1; i < parts.length; i += 1) {
+      if (symlinkFolded.has(parts.slice(0, i).join('/')))
+        fail(
+          `refusing tree path traversing symlink in snapshot: ${JSON.stringify(entry.path)}`,
+        );
+    }
     const target = safeTarget(root, entry.path);
     if (entry.type === 'commit') {
       mkdirSync(target, { recursive: true, mode: 0o700 });
@@ -208,10 +235,9 @@ export async function materializeSnapshot(
       files.set(entry.oid, list);
     }
   }
+  const linkOids = new Set(links.map((l) => l.oid));
   const linkTargets = new Map<string, string>();
-  const wanted = [...files.keys(), ...links.map((l) => l.oid)].filter(
-    (oid, i, all) => all.indexOf(oid) === i,
-  );
+  const wanted = [...new Set([...files.keys(), ...linkOids])];
   await streamBlobs(wanted, gitDir, (oid, bytes) => {
     for (const entry of files.get(oid) ?? []) {
       const target = safeTarget(root, entry.path);
@@ -221,13 +247,28 @@ export async function materializeSnapshot(
         mode: entry.mode === '100755' ? 0o700 : 0o600,
       });
     }
-    if (links.some((l) => l.oid === oid))
-      linkTargets.set(oid, bytes.toString('utf8'));
+    if (linkOids.has(oid)) linkTargets.set(oid, bytes.toString('utf8'));
   });
   // Links last, so no file write can pass through a link made earlier.
+  const absRoot = resolve(root);
   for (const entry of links) {
-    const target = safeTarget(root, entry.path);
-    mkdirSync(join(target, '..'), { recursive: true, mode: 0o700 });
+    const target = safeTarget(absRoot, entry.path);
+    const segments = entry.path.split('/');
+    let cur = absRoot;
+    for (let i = 0; i < segments.length - 1; i += 1) {
+      cur = join(cur, segments[i]!);
+      let existing;
+      try {
+        existing = lstatSync(cur);
+      } catch {
+        mkdirSync(cur, { mode: 0o700 });
+        continue;
+      }
+      if (existing.isSymbolicLink())
+        fail(
+          `refusing symlink creation through symlink ancestor: ${JSON.stringify(entry.path)}`,
+        );
+    }
     symlinkSync(linkTargets.get(entry.oid)!, target);
   }
   setTreeMode(root, false);
@@ -253,11 +294,28 @@ export function baseResolvedArgv(
     const segments = arg.split('/').filter((s) => s !== '' && s !== '.');
     if (segments.length === 0 || segments.some((s) => s === '..')) return arg;
     const candidate = join(baseDir, ...segments);
+    let stat;
     try {
-      return lstatSync(candidate).isFile() ? candidate : arg;
+      stat = lstatSync(candidate);
     } catch {
       return arg;
     }
+    if (stat.isFile()) return candidate;
+    if (stat.isSymbolicLink()) {
+      const realBase = realpathSync(baseDir);
+      let realTarget: string;
+      try {
+        realTarget = realpathSync(candidate);
+      } catch {
+        fail(`rule argument symlink is broken at merge base: ${arg}`);
+      }
+      if (!realTarget.startsWith(realBase + sep))
+        fail(`rule argument symlink escapes merge base: ${arg}`);
+      if (!statSync(realTarget).isFile())
+        fail(`rule argument symlink does not point to a regular file: ${arg}`);
+      return realTarget;
+    }
+    return arg;
   });
 }
 
@@ -416,6 +474,7 @@ export function runRuleCommand(
       }, PIPE_GRACE_MS);
     };
     const timer = setTimeout(() => {
+      if (exited !== null) return;
       timedOut = true;
       killGroup(child.pid);
       release({ code: null, signal: null });
@@ -427,6 +486,7 @@ export function runRuleCommand(
     );
     let exited: { code: number | null; signal: string | null } | null = null;
     child.on('exit', (code, signal) => {
+      clearTimeout(timer);
       exited = { code, signal };
       // Anything the command left running would hold its pipes open.
       killGroup(child.pid);
