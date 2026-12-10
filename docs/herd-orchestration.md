@@ -620,21 +620,16 @@ To run builds off the execution host, use [Claude Cloud builds](#hloop-next-k--b
 
 ### One coordinating host per repository
 
-Run the herd for a repository on one host at a time. Two hosts coordinating the same repository do not see each other:
-
-- Locks, state, the completion-event inbox, restart approvals and scope-split records live on each host, so neither host's lock stops the other.
-- Review-run ownership follows your authenticated GitHub login, not the host. Two hosts on the same login do not report each other's runs as foreign, so both can drive a chain on the same PR.
-- `hloop` keeps issues assigned to you, so two hosts on the same login can both build the same issue.
-- A silent review's findings stay in the store on the host that ran it.
+Run the herd for a repository on one host at a time. Locks, state, restart approvals, scope-split records, silent-review stores and `horch`'s completion-event inbox all live on the host, so two hosts coordinating the same repository do not see each other. Review-run ownership and `hloop`'s claims follow your GitHub login, not the host, so they do not keep two hosts apart either.
 
 ### Move coordination to another host
 
-The move is yours; no lock or command performs it.
+The move is yours; no lock or command performs it. Drain the old host completely before the new one starts:
 
-1. On the old host, stop new dispatch: put `horch` on hold, or end the push so it writes its handoff. An ordinary hold stops only new work: running chains continue and a converged PR still ships. Before the new host takes over, also hold shipping and running work on the old host explicitly (the hold line must say so), or let its active watchers drain and confirm each has finished, so that both hosts cannot act on the same PR.
-2. Account for everything still in flight: build tabs and Cloud builds, review chains (`local-review-handoff.py run-state` for each PR), and silent reviews, which finish on the old host because their store is there. A PR reviewed silently on the old host keeps its run records and silent pin in that host's clone, so the new host could treat an ended run as fresh or start a public review of a silent PR. Keep every such PR out of the new host's queue until you settle it on the old host. Scope splits need the same care: their records live under `$XDG_CONFIG_HOME/activeloom/herd-splits/` (default `~/.config`) on the old host, and without them the new host could restart the original PR automatically or give each replacement PR its own restart budget. Keep a split's original and replacement PRs on the old host until the split is settled, or move its records to the new host before the new host starts work.
-3. If the old host is unreachable and you cannot tell whether its sessions stopped, keep coordination paused until you can. A clear queue or a matching GitHub login does not show that they stopped.
-4. On the new host, start the herd with the old host's `horch` handoff (or your own notes covering the same ground) as its instruction file, and tell it the old host is stopped. Carry over every PR held back (including any shipping hold), the queue scope, the watchers still active and the PRs kept out by step 2, so that standing authority on the new host cannot ship or review a PR you held. A herd asked to take over waits for that confirmation before it dispatches.
+1. **Stop the old host.** Put `horch` on hold so it starts no new work. If anything is still running, hold shipping too, explicitly in the hold line: an ordinary hold lets running chains continue and a converged PR ship.
+2. **Wait for it to drain.** Every build (including Cloud builds), review chain, pending restart, scope split and silent review must finish and settle on the old host. Their records stay there and do not move. If the old host is unreachable and you cannot confirm its work has stopped, stay paused; a clear queue or a matching GitHub login does not show that it stopped.
+3. **Carry over the instructions.** Start the new host's herd with an instruction file that carries every active hold, the queue scope and any issues or PRs to exclude. The old host's `horch` handoff covers this.
+4. **Check the new host's settings before it starts work.** Run `review-profile.py show` and `review-profile.py silent --repo OWNER/REPO`, so a silent repository stays silent, and `herd-config.py policy`, so the autonomy mode and [full auto](#full-auto) are what you expect.
 
 ### Set up each host
 
