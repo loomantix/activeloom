@@ -48,12 +48,23 @@ def test_every_workflow_entry_uses_the_shared_receipt_check(root: str) -> None:
         "[Invariant gate](../../references/herdr.md#invariant-gate) at this head with `$L`"
         in hreview
     )
-    critique = (ROOT / root / "skills/critique/SKILL.md").read_text(encoding="utf-8")
+    # Glance and auto-glance routing end a PR's path before step 9, and review
+    # fixes move the head before the ready flip: both are gated too.
+    gate = "[Invariant gate](../../references/herdr.md#invariant-gate)"
+    routing = hreview.index("before any glance, auto-glance, dependency or chain routing")
+    assert hreview.rindex(gate, 0, routing) < hreview.index("**`glance.auto` is `true`**")
+    ship = hreview.index(f"{gate} with `--ship` at `$head`")
+    assert ship < hreview.index("Then run `gh pr ready <n>`")
+    critique =(ROOT / root / "skills/critique/SKILL.md").read_text(encoding="utf-8")
     assert "## Invariant report audit" in critique
     loop = (ROOT / root / "skills/agent-loop/scripts/agent-loop.sh").read_text(
         encoding="utf-8"
     )
-    assert 'node "$REVIEW_LEDGER" invariants check --repo "$GH_REPO"' in loop
+    # The codex copy's contract v4 runs every ledger call through the
+    # base-pinned runtime; the gate must not fall back to the checkout's copy.
+    runner = "run_review_ledger" if root == ".codex" else 'node "$REVIEW_LEDGER"'
+    assert f'{runner} invariants check --repo "$GH_REPO"' in loop
+    assert (root == ".codex") != ('node "$REVIEW_LEDGER" invariants check' in loop)
     gate = loop.index('invariant_gate "$initial_base_sha" "$initial_pr_sha"')
     assert loop.index('open_draft_pr "$SELECTED_ID" "$branch"') < gate
     assert loop.index("if human_glance_gate ", gate) < loop.index(

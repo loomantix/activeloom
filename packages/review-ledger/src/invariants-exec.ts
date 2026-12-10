@@ -281,7 +281,10 @@ export async function materializeSnapshot(
  * rewrite. An argument naming a regular file tracked at the merge base
  * resolves to that snapshot instead. A bare program name (argv[0] with no
  * slash) stays a PATH lookup; options, absolute paths and paths that are
- * absent at the merge base are unchanged.
+ * absent at the merge base are unchanged. Data arguments that exist at the
+ * merge base resolve there too, and directories are never pinned: rules read
+ * head content through INVARIANT_FILES / INVARIANT_HEAD_DIR (see the
+ * learning-loop doc's "How a rule runs").
  */
 export function baseResolvedArgv(
   argv: readonly string[],

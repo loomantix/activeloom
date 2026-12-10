@@ -781,6 +781,21 @@ function evaluate(
   };
 }
 
+// --- terminal ----------------------------------------------------------------
+
+/**
+ * Make author-influenced text safe to print to a terminal: every C0/C1
+ * control character (ESC, CR, LF, BEL, ...) becomes a visible `\\xNN` escape,
+ * so trailer reasons, file names and rule output cannot move the cursor,
+ * erase or forge lines, or send terminal commands.
+ */
+export function terminalSafe(text: string): string {
+  return text.replace(
+    /[\x00-\x1f\x7f-\x9f]/g,
+    (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, '0')}`,
+  );
+}
+
 // --- report ------------------------------------------------------------------
 
 function sanitizeReportText(
@@ -917,9 +932,9 @@ export async function checkInvariants(
   for (const run of receipt?.rules ?? []) {
     if (run.status !== 'violation' && run.status !== 'incomplete') continue;
     log(
-      `invariant ${run.id}: ${run.status}${run.detail ? ` (${run.detail})` : ''}; last ${OUTPUT_TAIL_LINES} lines of output:`,
+      `invariant ${run.id}: ${run.status}${run.detail ? ` (${terminalSafe(run.detail)})` : ''}; last ${OUTPUT_TAIL_LINES} lines of output:`,
     );
-    for (const line of run.output_tail) log(`  | ${line}`);
+    for (const line of run.output_tail) log(`  | ${terminalSafe(line)}`);
   }
   const report = evaluate(cmp, receipt, {
     ship: options.ship === true,
@@ -996,10 +1011,10 @@ export async function approveOverride(options: {
       `Rule:       ${rule.id}${rule.description ? ` — ${rule.description}` : ''}`,
       `  argv:     ${JSON.stringify(rule.argv)}`,
       `  paths:    ${JSON.stringify(rule.paths)}`,
-      `Result:     violation (exit ${run.exit_code}) on ${run.matched_files.length} file(s): ${run.matched_files.join(', ')}`,
-      `Reason:     ${request.reason}  (commit ${request.commit})`,
+      `Result:     violation (exit ${run.exit_code}) on ${run.matched_files.length} file(s): ${run.matched_files.map(terminalSafe).join(', ')}`,
+      `Reason:     ${terminalSafe(request.reason)}  (commit ${request.commit})`,
       'Output (last lines):',
-      ...run.output_tail.map((line) => `  | ${line}`),
+      ...run.output_tail.map((line) => `  | ${terminalSafe(line)}`),
       '',
       'The approval stays valid while the rule definition, the reason and the matched',
       'files are unchanged; editing any of them needs a new approval.',

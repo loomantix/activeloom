@@ -24028,6 +24028,12 @@ function evaluate(cmp, receipt, options) {
     rules
   };
 }
+function terminalSafe(text) {
+  return text.replace(
+    /[\x00-\x1f\x7f-\x9f]/g,
+    (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`
+  );
+}
 function sanitizeReportText(text, options) {
   let clean = text.replace(/[\r\n\x00-\x1f\x7f]+/g, " ").replace(/<!--/g, "< !--").replace(/-->/g, "-- >").trim();
   if (options?.code) clean = clean.replace(/`/g, "'");
@@ -24123,9 +24129,9 @@ async function checkInvariants(options) {
   for (const run of receipt?.rules ?? []) {
     if (run.status !== "violation" && run.status !== "incomplete") continue;
     log(
-      `invariant ${run.id}: ${run.status}${run.detail ? ` (${run.detail})` : ""}; last ${OUTPUT_TAIL_LINES} lines of output:`
+      `invariant ${run.id}: ${run.status}${run.detail ? ` (${terminalSafe(run.detail)})` : ""}; last ${OUTPUT_TAIL_LINES} lines of output:`
     );
-    for (const line of run.output_tail) log(`  | ${line}`);
+    for (const line of run.output_tail) log(`  | ${terminalSafe(line)}`);
   }
   const report2 = evaluate(cmp, receipt, {
     ship: options.ship === true,
@@ -24186,10 +24192,10 @@ async function approveOverride(options) {
       `Rule:       ${rule.id}${rule.description ? ` \u2014 ${rule.description}` : ""}`,
       `  argv:     ${JSON.stringify(rule.argv)}`,
       `  paths:    ${JSON.stringify(rule.paths)}`,
-      `Result:     violation (exit ${run.exit_code}) on ${run.matched_files.length} file(s): ${run.matched_files.join(", ")}`,
-      `Reason:     ${request.reason}  (commit ${request.commit})`,
+      `Result:     violation (exit ${run.exit_code}) on ${run.matched_files.length} file(s): ${run.matched_files.map(terminalSafe).join(", ")}`,
+      `Reason:     ${terminalSafe(request.reason)}  (commit ${request.commit})`,
       "Output (last lines):",
-      ...run.output_tail.map((line) => `  | ${line}`),
+      ...run.output_tail.map((line) => `  | ${terminalSafe(line)}`),
       "",
       "The approval stays valid while the rule definition, the reason and the matched",
       "files are unchanged; editing any of them needs a new approval.",

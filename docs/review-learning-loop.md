@@ -171,10 +171,23 @@ until they merge, so a pull request cannot run a command it introduced or
 weaken a rule it breaks. That includes the rule's own checker: an `argv`
 element naming a regular file tracked at the merge base, such as
 `scripts/check-db-access.mjs` above, resolves to the merge base's copy, so
-the change cannot rewrite it. A bare program name stays a `PATH` lookup. A
-command that loads code from the head it inspects (a test runner, a
-`package.json` script) still runs that head code; name a merge-base script
-when the check must not be weakened by the change it checks. A first opt-in PR therefore runs nothing: it passes
+the change cannot rewrite it. A bare program name stays a `PATH` lookup.
+
+That rewrite applies to **every** relative `argv` element that names a regular
+file (or an in-tree symlink to one) at the merge base, data arguments included:
+`["node", "scripts/check.mjs", "package.json"]` checks the merge base's
+`package.json`, never the head's. Read the content under check through
+`INVARIANT_FILES`, `INVARIANT_CHANGES` and `INVARIANT_HEAD_DIR`, not through
+`argv`. Nothing else is pinned. A directory (`python3 tools/check` with a
+`__main__.py`), a path absent at the merge base (`node_modules/.bin/tool`), a
+path inside an option (`--config=eslint.config.js`) and anything resolved from
+the working directory (`python3 -m pkg`, `npm run`, `npx`, a tool's config
+discovery, a test runner) run or load the head's copy. Such a rule is only as
+strong as head code the change can rewrite, and that code runs as the operator,
+so it can also write the local receipts and approvals the gate reads. Name a
+merge-base script when the check must not be weakened by the change it checks.
+
+A first opt-in PR therefore runs nothing: it passes
 once its contract validates, and reviewers audit the pending rules. Deleting
 the contract keeps the merge base's rules running for that PR.
 

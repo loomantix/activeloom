@@ -2892,7 +2892,8 @@ invariant_gate() {
         return 1
     }
     command -v node >/dev/null 2>&1 || { echo "invariant gate: node is unavailable" >&2; return 1; }
-    node "$REVIEW_LEDGER" invariants check --repo "$GH_REPO" --pr "$AGENT_LOOP_PR_NUMBER" \
+    # On contract v4 this runs the base-pinned runtime, like every other ledger call.
+    run_review_ledger invariants check --repo "$GH_REPO" --pr "$AGENT_LOOP_PR_NUMBER" \
         --base "$base_sha" --head "$head_sha" "${@:3}"
 }
 

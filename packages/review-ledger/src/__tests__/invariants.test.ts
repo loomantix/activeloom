@@ -28,6 +28,7 @@ import {
   matchingChanges,
   parseRawDiff,
   renderReport,
+  terminalSafe,
 } from '../invariants.js';
 import type { InvariantReport } from '../invariants.js';
 import {
@@ -897,6 +898,32 @@ describe('content-scoped waivers', () => {
     await approve(base, head);
     rmSync(approvalsDir(REPO), { recursive: true, force: true });
     expect((await check(base, head)).outcome).toBe('block');
+  });
+
+  it('escapes control characters on the approval screen', async () => {
+    setContract([probe('strict', 1)]);
+    write('src/a.ts', 'a');
+    const base = commit('base');
+    write('src/a.ts', 'b');
+    const head = commit(
+      'change\n\ninvariant-override: strict: fine\x1b[2K\x1b[1Aforged',
+    );
+    await check(base, head);
+    let screen = '';
+    await approveOverride({
+      repo: REPO,
+      target: base,
+      head,
+      rule: 'strict',
+      interactive: true,
+      confirm: async () => 'no',
+      print: (text) => {
+        screen += text;
+      },
+    });
+    expect(screen).toContain('fine\\x1b[2K\\x1b[1Aforged');
+    expect(screen).not.toMatch(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/);
+    expect(terminalSafe('a\rb\nc\u009bd')).toBe('a\\x0db\\x0ac\\x9bd');
   });
 
   it('never waives an incomplete check', async () => {

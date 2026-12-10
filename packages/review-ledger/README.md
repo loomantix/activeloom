@@ -410,8 +410,13 @@ is beside it), with a stripped allowlist environment and a private writable
 `TMPDIR`. An argv element that names a regular file tracked at the merge base
 (`scripts/check.mjs`) resolves to the merge base's copy, so the change under
 review cannot rewrite a rule's checker; a bare program name stays a `PATH`
-lookup. The command still starts in the head, and a tool that loads code from
-there (a test runner, a head `package.json` script) runs that head code.
+lookup. That applies to data arguments too (`package.json` in argv is the
+merge base's), so rules read head content through `INVARIANT_FILES` and
+`INVARIANT_HEAD_DIR`. Directories, paths absent at the merge base, paths inside
+options and anything resolved from the working directory (`python3 -m`,
+`npm run`, config discovery, test runners) are not pinned: the command starts
+in the head and runs that head code, which runs as the operator and can also
+write the local receipts and approvals.
 `check` resolves the contract and the changed files from the repository root,
 whichever directory it runs in. Exit 0 passes, exit 1 is a violation, and anything else (another exit
 code, a signal, a launch error or the timeout) is an incomplete check that
