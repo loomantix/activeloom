@@ -240,6 +240,22 @@ Never `source` or `.` a `.env` or other secrets file into a session's shell. It 
 
 Send the engine's exit (table above), then confirm the shell is in the foreground with `herdr pane process-info --pane <id>`. Retitle the pane with its outcome.
 
+## Invariant gate
+
+A repository opts in to command invariants by committing `.review/invariants.json` ([review learning loop](https://github.com/loomantix/activeloom/blob/main/docs/review-learning-loop.md#the-fourth-layer-executable-invariants)). One shared receipt check serves every workflow entry: a build before its `BUILD-PR` line, `horch` and `hloop` before they start a review chain, a direct `hreview` before a run, and `horch`'s ship gate. Run it in the PR's worktree with the skills root's ledger (`<skills root>/critique/scripts/review-ledger.js`, hreview's `$L`):
+
+```bash
+node <ledger> invariants check --repo <repo> --pr <n> --base <target tip> --head <full head> [--ship]
+```
+
+`<target tip>` is the integration branch's tip read fresh (`git ls-remote origin refs/heads/<base>`, then fetch that SHA). The helper resolves the merge base, runs only the merge base's rules, reuses a valid local receipt for the same comparison, and posts its `review-invariants:v1` report (kept in the local store on a silent PR). Add `--ship` only at the ship gate.
+
+- **Exit 0** passes, including a repository with no contract. Exit 3 blocks; read `blockers` and each rule's `status` in the JSON it prints. Any other exit also blocks: report its stderr.
+- **`violation` or `incomplete`:** a build failure. A build fixes it itself and checks again. Elsewhere, send the blockers, with the failing rules' output tail from the check's stderr, to the PR's build or a fix session as an existing-PR repair, then check again at the new head. An incomplete check (crash, timeout, unexpected exit) is never waivable.
+- **`waiver-pending`:** a commit trailer `invariant-override: <id>: <reason>` asks to waive a completed violation. Only the user approves it, in their own terminal: `node <absolute ledger path> invariants approve --repo <repo> --base <target tip> --head <full head> --rule <id>`. Never run `approve` or write an approval yourself; alert with that command and check again when the user says it is done.
+- **Contract errors** (`contract.errors`): the head or merge-base contract fails its schema. Fixing the head contract is a repair; an invalid merge-base contract needs a fix on the integration branch first.
+- **Contract drift** (`--ship` only): the target's contract changed since the merge base. Merge or rebase the target into the PR as a repair, then check again; the run's restart rules apply to the new head.
+
 ## Notifications
 
 - Routine (started, landed, relaunched): `herdr notification show "<title>" --body "<one line>"`.

@@ -384,6 +384,13 @@ wrong engine identity and corrupt the ledger's roster, so it is not a workaround
 6. Fetch and merge the base, inspect the diff, validate, push, and open a draft PR
    titled with the worker's first commit subject (so a merge-commit consumer gets
    a conventional merge subject), falling back to `agent-loop: resolve #N`.
+   When the repository commits `.review/invariants.json`, run the shared
+   receipt check (`review-ledger.js invariants check`) at the draft head: the
+   merge base's command rules run, the `review-invariants:v1` report is posted,
+   and anything but a pass stops here with stop category `invariant-blocked`
+   before any hook runs. Fix the reported rule failures, or have the operator
+   approve a requested waiver (`invariants approve`, never run by an agent),
+   then resume; resuming a `draft-open` checkpoint checks again.
 7. Classify the reviewed range. A range with no review-significant file stops
    here with stop category `human-glance`: the draft PR is left for a human to
    read and merge, and no hook, checkpoint, or marker is spent on it.

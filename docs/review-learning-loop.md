@@ -21,13 +21,17 @@ said "Sync from upstream". The rules themselves were good, and one had already
 been upstreamed independently into `gemini-platform`, which is why that engine's
 sync PR reverted four of the five rather than all five.
 
-## The three layers
+## The layers
 
-| Layer                                             | Owner        | Holds                                                                  |
-| ------------------------------------------------- | ------------ | ---------------------------------------------------------------------- |
-| Role prompts + `critique` / `deepcritique` skills | this repo    | Review heuristics true of **any** codebase                             |
-| `.review/addendum.local.md`                       | the consumer | That repo's **instances**: its flags, paths, invariants, past defects  |
-| `CLAUDE.md` / `AGENTS.md` / `GEMINI.md`           | the consumer | How to build, test, and ship — read by every session, not just reviews |
+| Layer                                             | Owner        | Holds                                                                             |
+| ------------------------------------------------- | ------------ | --------------------------------------------------------------------------------- |
+| Role prompts + `critique` / `deepcritique` skills | this repo    | Review heuristics true of **any** codebase                                        |
+| `.review/addendum.local.md`                       | the consumer | That repo's **instances**: its flags, paths, invariants, past defects             |
+| `CLAUDE.md` / `AGENTS.md` / `GEMINI.md`           | the consumer | How to build, test, and ship — read by every session, not just reviews            |
+| `.review/invariants.json`                         | the consumer | That repo's **executable** invariants: commands that block a change before review |
+
+The first three layers are read; the fourth runs. See
+[the fourth layer](#the-fourth-layer-executable-invariants).
 
 ### The routing test
 
@@ -109,8 +113,137 @@ harvesting are:
 - A **false positive** an engine keeps re-raising. Recording the settled answer
   in the addendum stops the whole fleet's next round from relitigating it.
 
+When a script can decide the lesson — a forbidden import, a file that must
+change with another, a generated file that must match its source — prefer a
+deterministic check over prose: a `kind: command` rule in
+[`.review/invariants.json`](#the-fourth-layer-executable-invariants) blocks the
+change before any reviewer reads it, where an addendum entry only asks a
+reviewer to notice. Keep the addendum for what needs judgement.
+
 Do not harvest routine findings. The addendum is a ledger of what the prompts
 cannot derive, not a log of every issue found.
+
+## The fourth layer: executable invariants
+
+`.review/invariants.json` is a repo-owned contract of command rules that run
+before review and again at the ship gate. It shares the addendum's
+guarantees: it is in no sync manifest and must stay out of every
+`allowed_destinations`, so nothing upstream can write it. A repo without the
+file is unaffected.
+
+```json
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "no-direct-db-access",
+      "kind": "command",
+      "severity": "block",
+      "description": "Handlers use the repository layer, never the driver.",
+      "paths": ["src/handlers/**/*.ts"],
+      "argv": ["node", "scripts/check-db-access.mjs"],
+      "timeout_seconds": 60
+    }
+  ]
+}
+```
+
+Validation is strict: an unknown key or `kind`, a missing field, or a duplicate
+`id` fails with the offending path (`rules[0].argv`), so a misspelled rule
+cannot be skipped silently. Check a draft with
+`node <skills root>/critique/scripts/review-ledger.js invariants validate --file .review/invariants.json`.
+
+- `id` is stable: 1–64 lowercase letters, digits and inner hyphens. Waivers and
+  reports refer to it.
+- `kind` is `command`, the deterministic option. `severity` is `block`; there is
+  no warning level, because a lesson that should not block belongs in the
+  addendum.
+- `paths` are globs anchored at the repo root, using `*`, `**` and `?`. A rule
+  runs only when a changed file matches: a rename matches on either path, a
+  deletion on its old path. Otherwise it is `not-applicable`.
+- `argv` runs without a shell. `timeout_seconds` defaults to 60.
+
+### How a rule runs
+
+The **merge base's** contract decides what runs. The head's contract is
+validated, and its added, edited and removed rules are reported as pending
+until they merge, so a pull request cannot run a command it introduced or
+weaken a rule it breaks. A first opt-in PR therefore runs nothing: it passes
+once its contract validates, and reviewers audit the pending rules. Deleting
+the contract keeps the merge base's rules running for that PR.
+
+Each rule's command runs in a disposable, read-only snapshot of the head (with
+no `.git`), with a stripped environment: `PATH`, locale and time zone survive;
+tokens, agent sockets and the operator's `HOME` do not. It gets a private
+writable `TMPDIR` and these variables:
+
+| Variable                                   | Value                                                            |
+| ------------------------------------------ | ---------------------------------------------------------------- |
+| `INVARIANT_BASE`, `INVARIANT_HEAD`         | Merge-base and head commit SHAs                                  |
+| `INVARIANT_TARGET`                         | The target branch tip the comparison was resolved from           |
+| `INVARIANT_BASE_DIR`, `INVARIANT_HEAD_DIR` | The two snapshots; the command starts in the head's              |
+| `INVARIANT_FILES`                          | A file of matched paths that exist at the head, NUL-separated    |
+| `INVARIANT_CHANGES`                        | A JSON file of matched changes: `status`, `old_path`, `new_path` |
+| `INVARIANT_RULE_ID`                        | The rule's `id`                                                  |
+
+This isolates the command from the operator's credentials, not from the
+machine: it still has the network and can read outside its snapshot. A
+contract is code the repository's maintainers merged; review it as such.
+
+**Exit 0 passes and exit 1 reports a violation.** Every other exit, a signal,
+a failure to start and the timeout are incomplete checks: they block, and they
+can never be waived, because the check did not run. Wrap a tool with a
+different convention:
+
+```bash
+#!/usr/bin/env bash
+# This tool exits 0 when clean, 2 on findings, and anything else on error.
+my-linter --null-separated-paths "$INVARIANT_FILES"
+case $? in 0) exit 0 ;; 2) exit 1 ;; *) exit 3 ;; esac
+```
+
+### Where it runs
+
+`review-ledger invariants check` is one shared receipt check for every entry:
+a herd build before it reports its PR, `agent-loop` after it opens the draft,
+`hreview` and the `horch` / `hloop` orchestrators before a review chain, and
+`horch`'s ship gate. A receipt bound to the repository, merge base, head, head
+tree, effective contract and runner version is kept locally and reused, so
+repeated entries do not rerun the commands. At ship time the target is read
+again: an unrelated advance reuses the receipt, but a changed target contract
+blocks until the PR merges or rebases the target.
+
+The check posts a `review-invariants:v1` report on the PR with each rule's
+status, exit code and matched files, the contract changes and any overrides.
+Command output never goes there; the last 40 lines stay in the local receipt
+and the terminal that ran the check. On a silent PR the report stays in the
+local store and appears in the end-of-loop summary.
+
+### Waivers
+
+A commit between the merge base and the head can ask to waive a completed
+violation with a trailer:
+
+```text
+invariant-override: no-direct-db-access: migration shim, removed in the follow-up issue
+```
+
+The trailer is only a request. The operator approves it in their own
+terminal; agents never run this command:
+
+```bash
+node <skills root>/critique/scripts/review-ledger.js invariants approve \
+  --repo <owner/repo> --base <target tip> --head <head> --rule no-direct-db-access
+```
+
+It shows the rule, the reason, the failed result, the target and the head,
+and records the approval under
+`$XDG_CONFIG_HOME/activeloom/invariant-approvals/<owner>__<repo>/`. The
+approval is bound to the rule's definition, the reason and the content of the
+matched files: unrelated commits and target advances keep it, while a change to
+a matched file or to the rule needs a new approval. Another machine without the
+approval runs the check again and needs its own. Reviewers audit every
+override and contract change the report lists.
 
 ## Hygiene
 

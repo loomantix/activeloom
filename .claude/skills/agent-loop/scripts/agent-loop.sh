@@ -626,7 +626,7 @@ INTERRUPTED=false
 
 # Every stop names one of these. tests/test_agent_loop.py holds each
 # recovery_message call site to this list.
-STOP_CATEGORIES="no-result/hook-ended-early invalid-result review-blocked ledger-evidence push-checkpoint-mismatch heads-misaligned worktree-state validation-red hook-failed hook-timeout budget-exhausted review-cap-exhausted worker-ambiguous-bail worker-no-commit worker-failed setup-failed merge-conflict publication-diff base-diverged dependency-blocked issue-changed checkpoint-failed uncertain-mutation child-resume-failed batch-incomplete human-glance interrupted internal-error"
+STOP_CATEGORIES="no-result/hook-ended-early invalid-result review-blocked ledger-evidence push-checkpoint-mismatch heads-misaligned worktree-state validation-red hook-failed hook-timeout budget-exhausted review-cap-exhausted worker-ambiguous-bail worker-no-commit worker-failed setup-failed merge-conflict publication-diff base-diverged dependency-blocked issue-changed checkpoint-failed uncertain-mutation child-resume-failed batch-incomplete human-glance invariant-blocked interrupted internal-error"
 
 # Append one supervision event. The stream is the supported way to watch a
 # batch; console glyph lines are for people and may change. Each line is
@@ -913,6 +913,10 @@ resume_initial_publication() {
     }
     open_draft_pr "$SELECTED_ID" "$AGENT_LOOP_BRANCH" "$(git rev-parse HEAD)" "$base" || {
         recovery_message "Initial publication could not be completed or reconciled." uncertain-mutation
+        return 1
+    }
+    invariant_gate "$base" "$(git rev-parse HEAD)" || {
+        recovery_message "Invariant gate blocked the draft PR; no review chain was started." invariant-blocked
         return 1
     }
     if human_glance_gate "$base" "$(git rev-parse HEAD)"; then
@@ -2723,6 +2727,22 @@ human_glance_need() {
     fi
 }
 
+# The repository's command invariants (.review/invariants.json) gate the review
+# chain through the shared receipt check: the merge base's rules run against
+# the draft head, a valid local receipt is reused, and the versioned report is
+# posted on the PR. A repository without a contract passes silently. Anything
+# other than a pass stops before review, including a missing helper.
+invariant_gate() {
+    local base_sha="$1" head_sha="$2"
+    [ -n "$REVIEW_LEDGER" ] && [ -f "$REVIEW_LEDGER" ] || {
+        echo "invariant gate: review-ledger.js is unavailable" >&2
+        return 1
+    }
+    command -v node >/dev/null 2>&1 || { echo "invariant gate: node is unavailable" >&2; return 1; }
+    node "$REVIEW_LEDGER" invariants check --repo "$GH_REPO" --pr "$AGENT_LOOP_PR_NUMBER" \
+        --base "$base_sha" --head "$head_sha"
+}
+
 human_glance_gate() {
     local base_sha="$1" head_sha="$2" report
     HUMAN_GLANCE_FILES=0
@@ -3672,6 +3692,12 @@ resume_review_run() {
     AGENT_LOOP_PR_NUMBER="$(jq -r '.prNumber' <<<"$RESUME_STATE_JSON")" || return 1
     AGENT_LOOP_PR_URL="$(jq -r '.prUrl' <<<"$RESUME_STATE_JSON")" || return 1
     export AGENT_LOOP_PR_NUMBER AGENT_LOOP_PR_URL
+    if [ "$state_phase" = draft-open ]; then
+        invariant_gate "$(jq -r '.baseSha' <<<"$RESUME_STATE_JSON")" "$current_head" || {
+            recovery_message "Invariant gate blocked the draft PR; no review chain was started." invariant-blocked
+            return 1
+        }
+    fi
     export AGENT_LOOP_PR_HEAD_SHA="$current_head"
     export AGENT_LOOP_REVIEW_BASE="$ISSUE_BASE_REMOTE_REF"
     REVIEW_ROUNDS_USED=0
@@ -4552,6 +4578,11 @@ while [ "$ITERATION" -lt "$MAX_ITERATIONS" ]; do
     fi
     initial_pr_sha="$(git rev-parse HEAD)"
     open_draft_pr "$SELECTED_ID" "$branch" "$initial_pr_sha" "$initial_base_sha"
+
+    invariant_gate "$initial_base_sha" "$initial_pr_sha" || {
+        recovery_message "Invariant gate blocked draft PR $AGENT_LOOP_PR_URL; fix what its report blocks on, or have the operator approve a requested waiver, then resume. No review chain was started." invariant-blocked
+        exit 1
+    }
 
     if human_glance_gate "$initial_base_sha" "$initial_pr_sha"; then
         if [ "$HUMAN_GLANCE_KIND" = dependency-update ]; then
