@@ -23440,7 +23440,7 @@ function runRuleCommand(argv, options) {
 
 // src/invariants.ts
 var REPORT_MARKER = "review-invariants:v1";
-var RECEIPT_VERSION = 1;
+var RECEIPT_VERSION = 2;
 var APPROVALS_ENV_ROOT = "XDG_CONFIG_HOME";
 var MAX_LISTED_FILES = 20;
 function gitDir() {
@@ -23508,11 +23508,13 @@ function parseRawDiff(raw) {
     const match = /^:(\d{6}) (\d{6}) ([0-9a-f]{40}) ([0-9a-f]{40}) ([A-Z])\d*$/.exec(meta);
     if (!match) fail(`unexpected git diff output: ${meta}`);
     const status = match[5];
+    const modes = { old_mode: match[1], new_mode: match[2] };
     const zero = /^0{40}$/;
     const oldBlob = zero.test(match[3]) ? null : match[3];
     const newBlob = zero.test(match[4]) ? null : match[4];
     if (status === "R" || status === "C") {
       changes.push({
+        ...modes,
         status,
         old_path: parts[i + 1],
         new_path: parts[i + 2],
@@ -23523,6 +23525,7 @@ function parseRawDiff(raw) {
     } else {
       const path = parts[i + 1];
       changes.push({
+        ...modes,
         status,
         old_path: status === "A" ? null : path,
         new_path: status === "D" ? null : path,
@@ -23562,6 +23565,8 @@ function matchedContentSha256(matched) {
     canonicalJson2(
       matched.map((c) => [
         c.status,
+        c.old_mode,
+        c.new_mode,
         c.old_path,
         c.new_path,
         c.old_blob,
@@ -23678,12 +23683,24 @@ function resolveComparison(repo, target, head) {
     key
   };
 }
+function validRuleRun(run, rule) {
+  if (!run || run.id !== rule.id || run.rule_sha256 !== ruleHash(rule) || !Array.isArray(run.matched_files) || !run.matched_files.every((p) => typeof p === "string") || !Array.isArray(run.output_tail) || !run.output_tail.every((line) => typeof line === "string") || !Number.isSafeInteger(run.duration_ms) || run.duration_ms < 0)
+    return false;
+  if (run.status === "not-applicable")
+    return run.matched_files.length === 0 && run.matched_content_sha256 === null && run.exit_code === null && run.detail === null;
+  if (!run.matched_files.length || typeof run.matched_content_sha256 !== "string" || !/^[a-f0-9]{64}$/.test(run.matched_content_sha256))
+    return false;
+  if (run.status === "incomplete")
+    return typeof run.detail === "string" && (run.exit_code === null || Number.isInteger(run.exit_code) && run.exit_code !== 0 && run.exit_code !== 1);
+  return run.detail === null && (run.status === "pass" && run.exit_code === 0 || run.status === "violation" && run.exit_code === 1);
+}
 function loadReceipt(cmp, options = {}) {
   if (cmp.key === null) return null;
   const stored = readPrivateJson(join4(receiptDir(cmp.repo), `${cmp.key}.json`));
   if (stored === null || typeof stored !== "object") return null;
   const receipt = stored;
-  const valid = receipt.version === RECEIPT_VERSION && receipt.key === cmp.key && receipt.repo === cmp.repo.toLowerCase() && receipt.merge_base === cmp.mergeBase && receipt.head === cmp.head && receipt.head_tree === cmp.headTree && receipt.effective_contract_sha256 === cmp.effectiveSha256 && receipt.runner_version === PACKAGE_VERSION && Array.isArray(receipt.rules) && // Only completed evidence is reused; an incomplete check runs again.
+  const rules = cmp.base.contract?.rules ?? [];
+  const valid = receipt.version === RECEIPT_VERSION && receipt.key === cmp.key && receipt.repo === cmp.repo.toLowerCase() && receipt.merge_base === cmp.mergeBase && receipt.head === cmp.head && receipt.head_tree === cmp.headTree && receipt.effective_contract_sha256 === cmp.effectiveSha256 && receipt.runner_version === PACKAGE_VERSION && Array.isArray(receipt.rules) && receipt.rules.length === rules.length && rules.every((rule, index) => validRuleRun(receipt.rules[index], rule)) && // Only completed evidence is reused; an incomplete check runs again.
   (options.allowIncomplete === true || receipt.rules.every((r) => r.status !== "incomplete"));
   return valid ? receipt : null;
 }
@@ -23728,7 +23745,7 @@ async function pool(items, limit, work) {
   );
   await Promise.all(lanes);
 }
-async function runRules(cmp, log) {
+async function runRules(cmp) {
   const rules = cmp.base.contract?.rules ?? [];
   const changes = changedFiles(cmp.mergeBase, cmp.head);
   const runs = /* @__PURE__ */ new Map();
@@ -23809,12 +23826,6 @@ async function runRules(cmp, log) {
             duration_ms: run.durationMs,
             output_tail: run.tail
           });
-          if (described.status !== "pass") {
-            log(
-              `invariant ${rule.id}: ${described.status}${described.detail ? ` (${described.detail})` : ""}; last ${OUTPUT_TAIL_LINES} lines of output:`
-            );
-            for (const line of run.tail) log(`  | ${line}`);
-          }
         }
       );
     } finally {
@@ -23965,10 +23976,10 @@ function renderReport(report2) {
 }
 function postReport(repo, pr, body) {
   const actor = currentActor();
-  const exists = getAllIssueComments(repo, pr).some(
-    (row) => row["body"] === body && row["user"]?.login === actor
+  const latest = getAllIssueComments(repo, pr).findLast(
+    (row) => typeof row["body"] === "string" && row["body"].startsWith(`<!-- ${REPORT_MARKER} head=`) && row["user"]?.login === actor
   );
-  if (exists) return;
+  if (latest?.["body"] === body) return;
   jsonOutput(["api", "-X", "POST", `repos/${repo}/issues/${pr}/comments`], {
     body
   });
@@ -23986,9 +23997,16 @@ async function checkInvariants(options) {
     receipt = options.rerun ? null : loadReceipt(cmp);
     reused = receipt !== null;
     if (receipt === null) {
-      receipt = await runRules(cmp, log);
+      receipt = await runRules(cmp);
       writePrivate(receiptDir(cmp.repo), `${cmp.key}.json`, receipt);
     }
+  }
+  for (const run of receipt?.rules ?? []) {
+    if (run.status !== "violation" && run.status !== "incomplete") continue;
+    log(
+      `invariant ${run.id}: ${run.status}${run.detail ? ` (${run.detail})` : ""}; last ${OUTPUT_TAIL_LINES} lines of output:`
+    );
+    for (const line of run.output_tail) log(`  | ${line}`);
   }
   const report2 = evaluate(cmp, receipt, {
     ship: options.ship === true,

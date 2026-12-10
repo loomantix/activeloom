@@ -54,13 +54,15 @@ import type { CommandOutcome } from './invariants-exec.js';
 import { reviewRoot } from './local-store.js';
 
 export const REPORT_MARKER = 'review-invariants:v1';
-export const RECEIPT_VERSION = 1;
+export const RECEIPT_VERSION = 2;
 export const APPROVALS_ENV_ROOT = 'XDG_CONFIG_HOME';
 const MAX_LISTED_FILES = 20;
 
 /** One changed file, as `git diff --raw -M` reports it. */
 export interface FileChange {
   status: string;
+  old_mode: string;
+  new_mode: string;
   old_path: string | null;
   new_path: string | null;
   old_blob: string | null;
@@ -207,11 +209,13 @@ export function parseRawDiff(raw: string): FileChange[] {
       /^:(\d{6}) (\d{6}) ([0-9a-f]{40}) ([0-9a-f]{40}) ([A-Z])\d*$/.exec(meta);
     if (!match) fail(`unexpected git diff output: ${meta}`);
     const status = match[5]!;
+    const modes = { old_mode: match[1]!, new_mode: match[2]! };
     const zero = /^0{40}$/;
     const oldBlob = zero.test(match[3]!) ? null : match[3]!;
     const newBlob = zero.test(match[4]!) ? null : match[4]!;
     if (status === 'R' || status === 'C') {
       changes.push({
+        ...modes,
         status,
         old_path: parts[i + 1]!,
         new_path: parts[i + 2]!,
@@ -222,6 +226,7 @@ export function parseRawDiff(raw: string): FileChange[] {
     } else {
       const path = parts[i + 1]!;
       changes.push({
+        ...modes,
         status,
         old_path: status === 'A' ? null : path,
         new_path: status === 'D' ? null : path,
@@ -270,6 +275,8 @@ function matchedContentSha256(matched: readonly FileChange[]): string {
     canonicalJson(
       matched.map((c) => [
         c.status,
+        c.old_mode,
+        c.new_mode,
         c.old_path,
         c.new_path,
         c.old_blob,
@@ -447,6 +454,47 @@ function resolveComparison(
   };
 }
 
+function validRuleRun(run: RuleRun, rule: CommandRule): boolean {
+  if (
+    !run ||
+    run.id !== rule.id ||
+    run.rule_sha256 !== ruleHash(rule) ||
+    !Array.isArray(run.matched_files) ||
+    !run.matched_files.every((p) => typeof p === 'string') ||
+    !Array.isArray(run.output_tail) ||
+    !run.output_tail.every((line) => typeof line === 'string') ||
+    !Number.isSafeInteger(run.duration_ms) ||
+    run.duration_ms < 0
+  )
+    return false;
+  if (run.status === 'not-applicable')
+    return (
+      run.matched_files.length === 0 &&
+      run.matched_content_sha256 === null &&
+      run.exit_code === null &&
+      run.detail === null
+    );
+  if (
+    !run.matched_files.length ||
+    typeof run.matched_content_sha256 !== 'string' ||
+    !/^[a-f0-9]{64}$/.test(run.matched_content_sha256)
+  )
+    return false;
+  if (run.status === 'incomplete')
+    return (
+      typeof run.detail === 'string' &&
+      (run.exit_code === null ||
+        (Number.isInteger(run.exit_code) &&
+          run.exit_code !== 0 &&
+          run.exit_code !== 1))
+    );
+  return (
+    run.detail === null &&
+    ((run.status === 'pass' && run.exit_code === 0) ||
+      (run.status === 'violation' && run.exit_code === 1))
+  );
+}
+
 function loadReceipt(
   cmp: Comparison,
   options: { allowIncomplete?: boolean } = {},
@@ -455,6 +503,7 @@ function loadReceipt(
   const stored = readPrivateJson(join(receiptDir(cmp.repo), `${cmp.key}.json`));
   if (stored === null || typeof stored !== 'object') return null;
   const receipt = stored as Receipt;
+  const rules = cmp.base.contract?.rules ?? [];
   const valid =
     receipt.version === RECEIPT_VERSION &&
     receipt.key === cmp.key &&
@@ -465,6 +514,8 @@ function loadReceipt(
     receipt.effective_contract_sha256 === cmp.effectiveSha256 &&
     receipt.runner_version === PACKAGE_VERSION &&
     Array.isArray(receipt.rules) &&
+    receipt.rules.length === rules.length &&
+    rules.every((rule, index) => validRuleRun(receipt.rules[index]!, rule)) &&
     // Only completed evidence is reused; an incomplete check runs again.
     (options.allowIncomplete === true ||
       receipt.rules.every((r) => r.status !== 'incomplete'));
@@ -522,10 +573,7 @@ async function pool<T>(
   await Promise.all(lanes);
 }
 
-async function runRules(
-  cmp: Comparison,
-  log: (line: string) => void,
-): Promise<Receipt> {
+async function runRules(cmp: Comparison): Promise<Receipt> {
   const rules = cmp.base.contract?.rules ?? [];
   const changes = changedFiles(cmp.mergeBase, cmp.head);
   const runs = new Map<string, RuleRun>();
@@ -607,12 +655,6 @@ async function runRules(
             duration_ms: run.durationMs,
             output_tail: run.tail,
           });
-          if (described.status !== 'pass') {
-            log(
-              `invariant ${rule.id}: ${described.status}${described.detail ? ` (${described.detail})` : ''}; last ${OUTPUT_TAIL_LINES} lines of output:`,
-            );
-            for (const line of run.tail) log(`  | ${line}`);
-          }
         },
       );
     } finally {
@@ -780,12 +822,13 @@ export function renderReport(report: InvariantReport): string {
 
 function postReport(repo: string, pr: number, body: string): void {
   const actor = currentActor();
-  const exists = getAllIssueComments(repo, pr).some(
+  const latest = getAllIssueComments(repo, pr).findLast(
     (row) =>
-      row['body'] === body &&
+      typeof row['body'] === 'string' &&
+      row['body'].startsWith(`<!-- ${REPORT_MARKER} head=`) &&
       (row['user'] as { login?: string } | undefined)?.login === actor,
   );
-  if (exists) return;
+  if (latest?.['body'] === body) return;
   jsonOutput(['api', '-X', 'POST', `repos/${repo}/issues/${pr}/comments`], {
     body,
   });
@@ -827,9 +870,16 @@ export async function checkInvariants(
     receipt = options.rerun ? null : loadReceipt(cmp);
     reused = receipt !== null;
     if (receipt === null) {
-      receipt = await runRules(cmp, log);
+      receipt = await runRules(cmp);
       writePrivate(receiptDir(cmp.repo), `${cmp.key}.json`, receipt);
     }
+  }
+  for (const run of receipt?.rules ?? []) {
+    if (run.status !== 'violation' && run.status !== 'incomplete') continue;
+    log(
+      `invariant ${run.id}: ${run.status}${run.detail ? ` (${run.detail})` : ''}; last ${OUTPUT_TAIL_LINES} lines of output:`,
+    );
+    for (const line of run.output_tail) log(`  | ${line}`);
   }
   const report = evaluate(cmp, receipt, {
     ship: options.ship === true,

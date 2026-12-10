@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -187,6 +188,8 @@ describe('changed-file matching', () => {
     expect(parseRawDiff(raw)).toEqual([
       {
         status: 'R',
+        old_mode: '100644',
+        new_mode: '100644',
         old_path: 'old/x.ts',
         new_path: 'new/x.ts',
         old_blob: a,
@@ -194,6 +197,8 @@ describe('changed-file matching', () => {
       },
       {
         status: 'D',
+        old_mode: '100644',
+        new_mode: '000000',
         old_path: 'gone/y.ts',
         new_path: null,
         old_blob: a,
@@ -201,6 +206,8 @@ describe('changed-file matching', () => {
       },
       {
         status: 'A',
+        old_mode: '000000',
+        new_mode: '100644',
         old_path: null,
         new_path: 'docs/z.md',
         old_blob: null,
@@ -628,6 +635,29 @@ describe('invariants check against a repository', () => {
     expect(runs('flaky')).toBe(2);
   });
 
+  it('runs again when a receipt has lost its rule evidence', async () => {
+    setContract([probe('counted', 1)]);
+    write('src/a.ts', 'a');
+    const base = commit('base');
+    write('src/a.ts', 'b');
+    const head = commit('head');
+    const first = await check(base, head);
+    const path = join(
+      work,
+      'review-root',
+      'invariants',
+      'example__app',
+      `${first.receipt}.json`,
+    );
+    const stored = JSON.parse(readFileSync(path, 'utf8'));
+    writeFileSync(path, JSON.stringify({ ...stored, rules: [] }));
+    expect(await check(base, head)).toMatchObject({
+      outcome: 'block',
+      reused: false,
+    });
+    expect(runs('counted')).toBe(2);
+  });
+
   it('reuses the receipt across unrelated target advances and blocks contract drift at ship', async () => {
     setContract([probe('counted', 0)]);
     write('src/a.ts', 'a');
@@ -756,6 +786,17 @@ describe('content-scoped waivers', () => {
     );
   });
 
+  it('expires when the matched file changes executable mode', async () => {
+    const { base, head } = await violating();
+    await check(base, head);
+    await approve(base, head);
+    chmodSync(join(repoDir, 'src/a.ts'), 0o755);
+    const changed = commit('make matched file executable');
+    expect((await check(base, changed)).rules[0]!.status).toBe(
+      'waiver-pending',
+    );
+  });
+
   it('expires when the approval is missing on another machine', async () => {
     const { base, head } = await violating();
     await check(base, head);
@@ -789,7 +830,9 @@ describe('the PR report', () => {
     write('src/a.ts', 'b');
     const head = commit('head');
     await check(base, head, { pr: PR });
-    await check(base, head, { pr: PR });
+    const log = vi.fn();
+    await check(base, head, { pr: PR, log });
+    expect(log).toHaveBeenCalledWith('  | probe output line');
     expect(posted).toHaveLength(1);
     const body = posted[0]!;
     expect(body).toMatch(
@@ -799,6 +842,13 @@ describe('the PR report', () => {
     );
     expect(body).toContain('| `noisy` | violation | 1 | `src/a.ts` |');
     expect(body).not.toContain('probe output line');
+    issueComments.push({
+      id: 2,
+      body: body.replace('outcome=block', 'outcome=pass'),
+      user: { login: 'operator' },
+    });
+    await check(base, head, { pr: PR });
+    expect(posted).toEqual([body, body]);
   });
 
   it('routes a silent PR to the local store and the end-of-loop summary', async () => {
