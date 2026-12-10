@@ -50,10 +50,10 @@ def test_every_workflow_entry_uses_the_shared_receipt_check(root: str) -> None:
     )
     # Glance and auto-glance routing end a PR's path before step 9, and review
     # fixes move the head before the ready flip: both are gated too.
-    gate = "[Invariant gate](../../references/herdr.md#invariant-gate)"
+    link = "[Invariant gate](../../references/herdr.md#invariant-gate)"
     routing = hreview.index("before any glance, auto-glance, dependency or chain routing")
-    assert hreview.rindex(gate, 0, routing) < hreview.index("**`glance.auto` is `true`**")
-    ship = hreview.index(f"{gate} with `--ship` at `$head`")
+    assert hreview.rindex(link, 0, routing) < hreview.index("**`glance.auto` is `true`**")
+    ship = hreview.index(f"{link} with `--ship` at `$head`")
     assert ship < hreview.index("Then run `gh pr ready <n>`")
     critique =(ROOT / root / "skills/critique/SKILL.md").read_text(encoding="utf-8")
     assert "## Invariant report audit" in critique
