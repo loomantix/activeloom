@@ -1184,11 +1184,7 @@ describe('invariants CLI', () => {
       encoding: 'utf8',
     }).trim();
     expect(evilTree).toHaveLength(40);
-    const badCommit = execFileSync(
-      'git',
-      ['commit-tree', combinedTree, '-m', 'case collision'],
-      { cwd: repoDir, encoding: 'utf8' },
-    ).trim();
+    const badCommit = git('commit-tree', combinedTree, '-m', 'case collision');
     const dest = join(work, 'snap-case-collision');
     const gitDir = execFileSync('git', ['rev-parse', '--absolute-git-dir'], {
       cwd: repoDir,
