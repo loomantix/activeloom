@@ -52,6 +52,10 @@ def test_every_workflow_entry_uses_the_shared_receipt_check(root: str) -> None:
     # fixes move the head before the ready flip: both are gated too.
     link = "[Invariant gate](../../references/herdr.md#invariant-gate)"
     routing = hreview.index("before any glance, auto-glance, dependency or chain routing")
+    early_gate = hreview.index(link)
+    silent = hreview.index("For an explicit `--silent`")
+    assert silent < hreview.index("node $L silent-pin", silent) < early_gate
+    assert "verify `silent: true`" in hreview[silent:early_gate]
     assert hreview.rindex(link, 0, routing) < hreview.index("**`glance.auto` is `true`**")
     ship = hreview.index(f"{link} with `--ship` at `$head`")
     assert ship < hreview.index("Then run `gh pr ready <n>`")

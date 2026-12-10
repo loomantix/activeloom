@@ -84,6 +84,15 @@ unreadable owner or destination, unsupported base, or different receipt blocks
 before startup. Never infer ordinary mode from an error. Keep all lifecycle,
 foreign-owner, restart and round guards below.
 
+For an explicit `--silent`, the first invariant report in step 6 already needs
+the local destination. After the verified zero-file exit, use the read-only
+classification to identify the route and its assigned engines. For a chain,
+resolve its order as in step 7 (use the saved order for an active run). Complete
+the binding checks above for the assigned engines, then run
+`node $L silent-pin --repo $repo --pr <n>` and verify `silent: true` with
+`silent-status` before invoking the step-6 invariant gate on any route.
+A refused pin, failed check or unverified destination stops before the report.
+
 ## Preflight (per PR)
 
 1. `test "${HERDR_ENV:-}" = 1`, or say this session is not inside herdr and stop. Then the permissions preflight and its Claude auto-mode check (herdr.md) for every engine in the review order.
