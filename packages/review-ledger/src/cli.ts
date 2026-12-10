@@ -87,6 +87,11 @@ import {
   storeIssueSource,
 } from './export.js';
 import { setupMetricsStore } from './telemetry-store.js';
+import {
+  approveOverride,
+  checkInvariants,
+  validateContractFile,
+} from './invariants.js';
 import { metricsReport } from './metrics-report.js';
 import type { ExportLine } from './export.js';
 import { formatFindings } from './format.js';
@@ -201,6 +206,11 @@ interface CliArgs {
   allowedLogins?: string | undefined;
   expectedSummarySha256?: string | undefined;
   confirmed?: boolean | undefined;
+  /** The second word of a two-word command such as `invariants check`. */
+  subcommand?: string | undefined;
+  rule?: string | undefined;
+  ship?: boolean | undefined;
+  rerun?: boolean | undefined;
 }
 
 function writeSortedJson(value: unknown): void {
@@ -371,6 +381,28 @@ export function parseCliArgs(argv: string[]): CliArgs {
 
     if (!arg.startsWith('-') && args.command === undefined) {
       args.command = arg;
+      i++;
+      continue;
+    }
+
+    if (
+      !arg.startsWith('-') &&
+      args.command === 'invariants' &&
+      args.subcommand === undefined
+    ) {
+      args.subcommand = arg;
+      i++;
+      continue;
+    }
+
+    if (arg === '--ship') {
+      args.ship = true;
+      i++;
+      continue;
+    }
+
+    if (arg === '--rerun') {
+      args.rerun = true;
       i++;
       continue;
     }
@@ -605,6 +637,9 @@ export function parseCliArgs(argv: string[]): CliArgs {
       case '--expected-summary-sha256':
         args.expectedSummarySha256 = parseVal(arg);
         break;
+      case '--rule':
+        args.rule = parseVal(arg);
+        break;
       default:
         failUsage(`unknown argument: ${arg}`);
     }
@@ -704,7 +739,7 @@ function telemetryFailure(error: unknown): EmitTelemetryResult {
   };
 }
 
-function runCliCommand(argv: string[]): number {
+function runCliCommand(argv: string[]): number | Promise<number> {
   const args = parseCliArgs(argv);
 
   if (args.version) {
@@ -1635,6 +1670,8 @@ function runCliCommand(argv: string[]): number {
       });
       break;
     }
+    case 'invariants':
+      return runInvariants(args);
     case 'read-ledger': {
       if (!args.repo || args.pr === undefined)
         failUsage('read-ledger requires --repo and --pr');
@@ -1651,6 +1688,50 @@ function runCliCommand(argv: string[]): number {
   }
 
   return 0;
+}
+
+/**
+ * `invariants check|approve|validate`. Exit 0 passes (or there is no
+ * contract), 3 means the gate blocks; any other failure throws.
+ */
+async function runInvariants(args: CliArgs): Promise<number> {
+  const sub = args.subcommand;
+  if (sub === 'check') {
+    if (!args.repo || !args.base || !args.head)
+      failUsage('invariants check requires --repo, --base, and --head');
+    const report = await checkInvariants({
+      repo: args.repo,
+      target: args.base,
+      head: args.head,
+      pr: args.pr,
+      ship: args.ship === true,
+      rerun: args.rerun === true,
+    });
+    if (report === null) return 0;
+    writeSortedJson(report);
+    return report.outcome === 'pass' ? 0 : 3;
+  }
+  if (sub === 'approve') {
+    if (!args.repo || !args.base || !args.head || !args.rule)
+      failUsage(
+        'invariants approve requires --repo, --base, --head, and --rule',
+      );
+    const out = await approveOverride({
+      repo: args.repo,
+      target: args.base,
+      head: args.head,
+      rule: args.rule,
+    });
+    return out.approved ? 0 : 3;
+  }
+  if (sub === 'validate') {
+    if (!args.file) failUsage('invariants validate requires --file');
+    assertRegularFile(args.file, 'contract must be a regular non-symlink file');
+    const out = validateContractFile(args.file);
+    writeSortedJson(out);
+    return out.valid ? 0 : 3;
+  }
+  failUsage('invariants requires a subcommand: check, approve, or validate');
 }
 
 function silentRunner(): SilentRunner {
@@ -1750,6 +1831,8 @@ function commandFromArgv(argv: readonly string[]): string | undefined {
     '--dry-run',
     '--force-review',
     '--confirmed',
+    '--ship',
+    '--rerun',
     '--help',
     '-h',
   ]);
@@ -1764,21 +1847,27 @@ function commandFromArgv(argv: readonly string[]): string | undefined {
 }
 
 /** Parse argv, dispatch the requested subcommand, and return an exit code. */
-export function runCli(argv: string[] = process.argv.slice(2)): number {
+export function runCli(
+  argv: string[] = process.argv.slice(2),
+): number | Promise<number> {
   const help = helpRequest(argv);
   if (help !== undefined) {
     process.stdout.write(help);
     return 0;
   }
-  try {
-    return dispatchCli(argv);
-  } catch (error) {
+  const withUsage = (error: unknown): never => {
     if (error instanceof UsageError) {
       throw new UsageError(
         `${error.message}\n${usageHint(commandFromArgv(argv))}`,
       );
     }
     throw error;
+  };
+  try {
+    const result = dispatchCli(argv);
+    return typeof result === 'number' ? result : result.catch(withUsage);
+  } catch (error) {
+    return withUsage(error);
   }
 }
 
@@ -1802,7 +1891,7 @@ function helpRequest(argv: readonly string[]): string | undefined {
   return commandHelp(command);
 }
 
-function dispatchCli(argv: string[]): number {
+function dispatchCli(argv: string[]): number | Promise<number> {
   resetGitHubRunner();
   setGitHubRunner(
     new SilentRunner(

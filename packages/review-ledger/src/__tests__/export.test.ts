@@ -652,7 +652,7 @@ describe('export command', () => {
         return true;
       });
     try {
-      const code = runCli(['export', '--repo', REPO, ...argv]);
+      const code = runCli(['export', '--repo', REPO, ...argv]) as number;
       expect(stdout.endsWith('\n')).toBe(true);
       return {
         code,
