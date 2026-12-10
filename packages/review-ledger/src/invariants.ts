@@ -45,6 +45,7 @@ import type {
 } from './invariants-contract.js';
 import {
   OUTPUT_TAIL_LINES,
+  baseResolvedArgv,
   createWorkspace,
   gitBlobBytes,
   ruleEnvironment,
@@ -143,7 +144,15 @@ function gitDir(): string {
 }
 
 function readContractAt(commit: string, dir: string): ContractAt {
-  const listing = runGit(['ls-tree', '-z', commit, '--', CONTRACT_PATH]);
+  // --full-tree: the pathspec is repo-relative even when run from a subdirectory.
+  const listing = runGit([
+    'ls-tree',
+    '-z',
+    '--full-tree',
+    commit,
+    '--',
+    CONTRACT_PATH,
+  ]);
   const entry = listing.split('\0').find((line) => line.length > 0);
   if (entry === undefined)
     return {
@@ -247,6 +256,7 @@ function changedFiles(mergeBase: string, head: string): FileChange[] {
       'diff',
       '--raw',
       '-z',
+      '--no-relative',
       '--no-abbrev',
       '-M',
       '--no-ext-diff',
@@ -638,11 +648,14 @@ async function runRules(cmp: Comparison): Promise<Receipt> {
             INVARIANT_FILES: filesPath,
             INVARIANT_CHANGES: manifestPath,
           });
-          const run = await runRuleCommand(rule.argv, {
-            cwd: workspace.headDir,
-            env,
-            timeoutMs: rule.timeout_seconds * 1000,
-          });
+          const run = await runRuleCommand(
+            baseResolvedArgv(rule.argv, workspace.baseDir),
+            {
+              cwd: workspace.headDir,
+              env,
+              timeoutMs: rule.timeout_seconds * 1000,
+            },
+          );
           const described = describeOutcome(run.outcome);
           runs.set(rule.id, {
             id: rule.id,

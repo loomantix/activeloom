@@ -407,7 +407,13 @@ base's rules; the head's contract is validated and its additions, edits and
 removals are reported as pending. Each matching `command` rule runs its argv
 without a shell in a disposable read-only snapshot of the head (the merge base
 is beside it), with a stripped allowlist environment and a private writable
-`TMPDIR`. Exit 0 passes, exit 1 is a violation, and anything else (another exit
+`TMPDIR`. An argv element that names a regular file tracked at the merge base
+(`scripts/check.mjs`) resolves to the merge base's copy, so the change under
+review cannot rewrite a rule's checker; a bare program name stays a `PATH`
+lookup. The command still starts in the head, and a tool that loads code from
+there (a test runner, a head `package.json` script) runs that head code.
+`check` resolves the contract and the changed files from the repository root,
+whichever directory it runs in. Exit 0 passes, exit 1 is a violation, and anything else (another exit
 code, a signal, a launch error or the timeout) is an incomplete check that
 blocks and cannot be waived. Rules run in parallel up to the CPU count.
 

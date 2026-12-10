@@ -168,7 +168,13 @@ cannot be skipped silently. Check a draft with
 The **merge base's** contract decides what runs. The head's contract is
 validated, and its added, edited and removed rules are reported as pending
 until they merge, so a pull request cannot run a command it introduced or
-weaken a rule it breaks. A first opt-in PR therefore runs nothing: it passes
+weaken a rule it breaks. That includes the rule's own checker: an `argv`
+element naming a regular file tracked at the merge base, such as
+`scripts/check-db-access.mjs` above, resolves to the merge base's copy, so
+the change cannot rewrite it. A bare program name stays a `PATH` lookup. A
+command that loads code from the head it inspects (a test runner, a
+`package.json` script) still runs that head code; name a merge-base script
+when the check must not be weakened by the change it checks. A first opt-in PR therefore runs nothing: it passes
 once its contract validates, and reviewers audit the pending rules. Deleting
 the contract keeps the merge base's rules running for that PR.
 

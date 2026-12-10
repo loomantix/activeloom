@@ -23172,6 +23172,7 @@ import { tmpdir } from "os";
 import { join as join3, resolve as resolve3, sep } from "path";
 var OUTPUT_TAIL_LINES = 40;
 var TAIL_BYTES = 64 * 1024;
+var PIPE_GRACE_MS = 1e3;
 var GIT_MAX_BUFFER = 64 * 1024 * 1024;
 var INHERITED_ENV = [
   "PATH",
@@ -23330,6 +23331,21 @@ async function materializeSnapshot(commit, root, gitDir2) {
   }
   setTreeMode(root, false);
 }
+function baseResolvedArgv(argv, baseDir) {
+  return argv.map((arg, index) => {
+    if (arg.length === 0 || arg.startsWith("-") || arg.startsWith("/"))
+      return arg;
+    if (index === 0 && !arg.includes("/")) return arg;
+    const segments = arg.split("/").filter((s) => s !== "" && s !== ".");
+    if (segments.length === 0 || segments.some((s) => s === "..")) return arg;
+    const candidate = join3(baseDir, ...segments);
+    try {
+      return lstatSync5(candidate).isFile() ? candidate : arg;
+    } catch {
+      return arg;
+    }
+  });
+}
 async function createWorkspace(base, head, gitDir2) {
   const root = mkdtempSync(join3(tmpdir(), "review-invariants-"));
   const dispose2 = () => {
@@ -23398,6 +23414,7 @@ function runRuleCommand(argv, options) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(grace);
       const lines = tail.toString("utf8").replace(/\n$/, "").split("\n").slice(-OUTPUT_TAIL_LINES);
       done({
         outcome,
@@ -23413,9 +23430,25 @@ function runRuleCommand(argv, options) {
       shell: false,
       windowsHide: true
     });
+    const conclude = (status) => {
+      if (timedOut) finish({ kind: "timeout" });
+      else if (status.signal !== null)
+        finish({ kind: "signal", signal: status.signal });
+      else finish({ kind: "exit", code: status.code ?? -1 });
+    };
+    let grace;
+    const release = (status) => {
+      if (grace !== void 0) return;
+      grace = setTimeout(() => {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        conclude(status);
+      }, PIPE_GRACE_MS);
+    };
     const timer = setTimeout(() => {
       timedOut = true;
       killGroup(child.pid);
+      release({ code: null, signal: null });
     }, options.timeoutMs);
     child.stdout?.on("data", keep);
     child.stderr?.on("data", keep);
@@ -23427,13 +23460,10 @@ function runRuleCommand(argv, options) {
     child.on("exit", (code2, signal) => {
       exited = { code: code2, signal };
       killGroup(child.pid);
+      release(exited);
     });
     child.on("close", (code2, signal) => {
-      const status = exited ?? { code: code2, signal };
-      if (timedOut) finish({ kind: "timeout" });
-      else if (status.signal !== null)
-        finish({ kind: "signal", signal: status.signal });
-      else finish({ kind: "exit", code: status.code ?? -1 });
+      conclude(exited ?? { code: code2, signal });
     });
   });
 }
@@ -23447,7 +23477,14 @@ function gitDir() {
   return runGit(["rev-parse", "--absolute-git-dir"]).trim();
 }
 function readContractAt(commit, dir) {
-  const listing = runGit(["ls-tree", "-z", commit, "--", CONTRACT_PATH]);
+  const listing = runGit([
+    "ls-tree",
+    "-z",
+    "--full-tree",
+    commit,
+    "--",
+    CONTRACT_PATH
+  ]);
   const entry = listing.split("\0").find((line) => line.length > 0);
   if (entry === void 0)
     return {
@@ -23545,6 +23582,7 @@ function changedFiles(mergeBase, head) {
       "diff",
       "--raw",
       "-z",
+      "--no-relative",
       "--no-abbrev",
       "-M",
       "--no-ext-diff",
@@ -23809,11 +23847,14 @@ async function runRules(cmp) {
             INVARIANT_FILES: filesPath,
             INVARIANT_CHANGES: manifestPath
           });
-          const run = await runRuleCommand(rule.argv, {
-            cwd: workspace.headDir,
-            env,
-            timeoutMs: rule.timeout_seconds * 1e3
-          });
+          const run = await runRuleCommand(
+            baseResolvedArgv(rule.argv, workspace.baseDir),
+            {
+              cwd: workspace.headDir,
+              env,
+              timeoutMs: rule.timeout_seconds * 1e3
+            }
+          );
           const described = describeOutcome(run.outcome);
           runs.set(rule.id, {
             id: rule.id,

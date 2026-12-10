@@ -2740,7 +2740,7 @@ invariant_gate() {
     }
     command -v node >/dev/null 2>&1 || { echo "invariant gate: node is unavailable" >&2; return 1; }
     node "$REVIEW_LEDGER" invariants check --repo "$GH_REPO" --pr "$AGENT_LOOP_PR_NUMBER" \
-        --base "$base_sha" --head "$head_sha"
+        --base "$base_sha" --head "$head_sha" "${@:3}"
 }
 
 human_glance_gate() {
@@ -3478,6 +3478,12 @@ finalize_pr() {
         --base "$REVIEWED_BASE_SHA" --head "$final_sha" 2>/dev/null)" &&
         [ "$(jq -r '.dependencyPaths | length' <<<"$dependency_report" 2>/dev/null)" = 0 ] || {
         recovery_message "Review converged at $final_sha, but the range changes dependency files or could not be classified. Run the dependency analysis (dep-analysis) at that head before marking PR $AGENT_LOOP_PR_URL ready; it stays in draft." human-glance
+        return 1
+    }
+    # Marking ready ships this head. Review rounds may have pushed fixes since
+    # the draft-open check, so gate the final head as a ship would.
+    invariant_gate "$REVIEWED_BASE_SHA" "$final_sha" --ship || {
+        recovery_message "Invariant gate blocked marking PR $AGENT_LOOP_PR_URL ready at $final_sha; fix what its report blocks on, or have the operator approve a requested waiver, then resume. It stays in draft." invariant-blocked
         return 1
     }
     update_run_state finalizing "$REVIEW_ROUNDS_USED" "$REVIEWED_BASE_SHA" \

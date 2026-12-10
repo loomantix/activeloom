@@ -41,6 +41,10 @@ import { renderSummary } from '../silent-summary.js';
 const REPO = 'example/app';
 const PR = 12;
 const NODE = process.execPath;
+/** Starts a process in its own session that keeps the rule's stdout open. */
+const DETACHED_HOLDER = `require('child_process').spawn(${JSON.stringify(
+  NODE,
+)}, ['-e', 'setTimeout(() => {}, 15000)'], { detached: true, stdio: ['ignore', 'inherit', 'inherit'] }).unref()`;
 
 function contractBytes(value: unknown): Uint8Array {
   return new TextEncoder().encode(JSON.stringify(value));
@@ -273,6 +277,7 @@ let repoDir: string;
 let out: string;
 let posted: string[];
 let issueComments: Array<Record<string, unknown>>;
+let fixtureRunner: Record<string, unknown>;
 const savedEnv: Record<string, string | undefined> = {};
 
 function git(...args: string[]): string {
@@ -390,7 +395,7 @@ beforeEach(() => {
   git('init', '-q');
   posted = [];
   issueComments = [];
-  setGitHubRunner({
+  fixtureRunner = {
     runGit: (args: string[]) =>
       execFileSync('git', args, { cwd: repoDir, encoding: 'utf8' }),
     runGh: (args: string[], payload?: unknown) => {
@@ -412,7 +417,8 @@ beforeEach(() => {
     },
     currentActor: () => 'operator',
     liveActor: () => 'operator',
-  } as never);
+  };
+  setGitHubRunner(fixtureRunner as never);
 });
 
 afterEach(() => {
@@ -564,6 +570,12 @@ describe('invariants check against a repository', () => {
       60,
       /killed by SIGTERM/,
     ],
+    [
+      'a timeout while a detached process holds the output',
+      [NODE, '-e', `${DETACHED_HOLDER};setTimeout(() => {}, 60000)`],
+      1,
+      /timed out/,
+    ],
   ])(
     'blocks %s as incomplete',
     async (_name, argv, timeout, detail) => {
@@ -581,13 +593,87 @@ describe('invariants check against a repository', () => {
       const base = commit('base');
       write('src/a.ts', 'b');
       const head = commit('head');
+      const started = Date.now();
       const report = await check(base, head);
+      expect(Date.now() - started).toBeLessThan(8_000);
       expect(report.rules[0]!.status).toBe('incomplete');
       expect(report.rules[0]!.detail).toMatch(detail);
       expect(report.outcome).toBe('block');
     },
     20_000,
   );
+
+  it('settles a passing rule that leaves a detached process holding its output', async () => {
+    setContract([
+      {
+        id: 'r',
+        kind: 'command',
+        severity: 'block',
+        paths: ['src/**'],
+        argv: [NODE, '-e', `${DETACHED_HOLDER};process.exit(0)`],
+      },
+    ]);
+    write('src/a.ts', 'a');
+    const base = commit('base');
+    write('src/a.ts', 'b');
+    const head = commit('head');
+    const started = Date.now();
+    const report = await check(base, head);
+    expect(Date.now() - started).toBeLessThan(8_000);
+    expect(report.rules[0]).toMatchObject({ status: 'pass', exit_code: 0 });
+  }, 20_000);
+
+  it('runs the merge base copy of a rule script the head rewrites', async () => {
+    write(
+      'scripts/check.cjs',
+      "const fs = require('fs');\n" +
+        "const bad = fs.readFileSync(process.env.INVARIANT_FILES, 'utf8').split('\\0').filter(Boolean)\n" +
+        "  .some((f) => fs.readFileSync(f, 'utf8').includes('bad'));\n" +
+        'process.exit(bad ? 1 : 0);\n',
+    );
+    setContract([
+      {
+        id: 'no-bad',
+        kind: 'command',
+        severity: 'block',
+        paths: ['src/**'],
+        argv: ['node', 'scripts/check.cjs'],
+      },
+    ]);
+    write('src/a.ts', 'good');
+    const base = commit('base');
+    write('scripts/check.cjs', 'process.exit(0);\n');
+    write('src/a.ts', 'bad');
+    const head = commit('weaken the checker');
+    const report = await check(base, head);
+    expect(report.rules[0]).toMatchObject({
+      id: 'no-bad',
+      status: 'violation',
+    });
+    expect(report.outcome).toBe('block');
+  });
+
+  it('reads the contract from the repository root when run from a subdirectory', async () => {
+    setContract([probe('rule', 1)]);
+    write('src/a.ts', 'a');
+    const base = commit('base');
+    write('src/a.ts', 'b');
+    const head = commit('head');
+    git('config', 'diff.relative', 'true');
+    const sub = join(repoDir, 'src');
+    setGitHubRunner({
+      ...fixtureRunner,
+      runGit: (args: string[]) =>
+        execFileSync('git', args, { cwd: sub, encoding: 'utf8' }),
+    } as never);
+    const report = await check(base, head);
+    expect(report.contract).toMatchObject({ base: 'valid', head: 'valid' });
+    expect(report.rules[0]).toMatchObject({
+      id: 'rule',
+      status: 'violation',
+      matched_files: ['src/a.ts'],
+    });
+  });
 
   it('runs the base definition of an edited rule and keeps base rules when the contract is deleted', async () => {
     setContract([probe('base-def', 0)]);

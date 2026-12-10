@@ -28,6 +28,8 @@ import { fail } from './errors.js';
 
 export const OUTPUT_TAIL_LINES = 40;
 const TAIL_BYTES = 64 * 1024;
+/** How long output may keep arriving after the command exits or times out. */
+const PIPE_GRACE_MS = 1000;
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
 
 /** Environment variables a rule command inherits; everything else is dropped. */
@@ -231,6 +233,34 @@ export async function materializeSnapshot(
   setTreeMode(root, false);
 }
 
+/**
+ * Pin a rule's own code to the merge base. The command runs in the head
+ * snapshot, so a relative argv path such as `scripts/check.mjs` would
+ * otherwise execute the head's copy, which the change under review can
+ * rewrite. An argument naming a regular file tracked at the merge base
+ * resolves to that snapshot instead. A bare program name (argv[0] with no
+ * slash) stays a PATH lookup; options, absolute paths and paths that are
+ * absent at the merge base are unchanged.
+ */
+export function baseResolvedArgv(
+  argv: readonly string[],
+  baseDir: string,
+): string[] {
+  return argv.map((arg, index) => {
+    if (arg.length === 0 || arg.startsWith('-') || arg.startsWith('/'))
+      return arg;
+    if (index === 0 && !arg.includes('/')) return arg;
+    const segments = arg.split('/').filter((s) => s !== '' && s !== '.');
+    if (segments.length === 0 || segments.some((s) => s === '..')) return arg;
+    const candidate = join(baseDir, ...segments);
+    try {
+      return lstatSync(candidate).isFile() ? candidate : arg;
+    } catch {
+      return arg;
+    }
+  });
+}
+
 /** A disposable working area: two snapshots plus writable scratch space. */
 export interface Workspace {
   root: string;
@@ -341,6 +371,7 @@ export function runRuleCommand(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(grace);
       const lines = tail
         .toString('utf8')
         .replace(/\n$/, '')
@@ -360,9 +391,34 @@ export function runRuleCommand(
       shell: false,
       windowsHide: true,
     });
+    const conclude = (status: {
+      code: number | null;
+      signal: string | null;
+    }): void => {
+      if (timedOut) finish({ kind: 'timeout' });
+      else if (status.signal !== null)
+        finish({ kind: 'signal', signal: status.signal });
+      else finish({ kind: 'exit', code: status.code ?? -1 });
+    };
+    // A process that left the group (setsid, a daemonised server) survives
+    // killGroup and can hold the pipes open, so `close` may never come. Stop
+    // reading after a short grace period and settle on what is known.
+    let grace: NodeJS.Timeout | undefined;
+    const release = (status: {
+      code: number | null;
+      signal: string | null;
+    }): void => {
+      if (grace !== undefined) return;
+      grace = setTimeout(() => {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        conclude(status);
+      }, PIPE_GRACE_MS);
+    };
     const timer = setTimeout(() => {
       timedOut = true;
       killGroup(child.pid);
+      release({ code: null, signal: null });
     }, options.timeoutMs);
     child.stdout?.on('data', keep);
     child.stderr?.on('data', keep);
@@ -374,13 +430,10 @@ export function runRuleCommand(
       exited = { code, signal };
       // Anything the command left running would hold its pipes open.
       killGroup(child.pid);
+      release(exited);
     });
     child.on('close', (code, signal) => {
-      const status = exited ?? { code, signal };
-      if (timedOut) finish({ kind: 'timeout' });
-      else if (status.signal !== null)
-        finish({ kind: 'signal', signal: status.signal });
-      else finish({ kind: 'exit', code: status.code ?? -1 });
+      conclude(exited ?? { code, signal });
     });
   });
 }

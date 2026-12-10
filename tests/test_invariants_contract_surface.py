@@ -60,3 +60,19 @@ def test_every_workflow_entry_uses_the_shared_receipt_check(root: str) -> None:
         "\n    run_review_convergence 1"
     )
     assert gate < loop.index("\n    run_review_convergence 1")
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize("root", (".claude", ".codex", ".agents"))
+def test_agent_loop_gates_the_head_it_marks_ready(root: str) -> None:
+    loop = (ROOT / root / "skills/agent-loop/scripts/agent-loop.sh").read_text(
+        encoding="utf-8"
+    )
+    start = loop.index("\nfinalize_pr() {")
+    body = loop[start : loop.index("\n}\n", start)]
+    gate = body.index('invariant_gate "$REVIEWED_BASE_SHA" "$final_sha" --ship')
+    # Review rounds can push fixes after the draft-open check: the head that
+    # becomes ready is gated before the finalizing checkpoint and the flip.
+    assert gate < body.index("update_run_state finalizing")
+    assert gate < body.index('gh pr ready "$AGENT_LOOP_PR_NUMBER"')
+    assert '--head "$head_sha" "${@:3}"' in loop
