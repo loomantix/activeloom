@@ -72,7 +72,8 @@ export interface CheckerSettings {
 }
 
 export type CheckerState =
-  { ok: true; settings: CheckerSettings } | { ok: false; reason: string };
+  | { ok: true; settings: CheckerSettings }
+  | { ok: false; reason: string };
 
 /** Read and validate `checker` from the review profile. Never defaults. */
 export function readCheckerSettings(
@@ -250,7 +251,8 @@ function checkerEnv(): Record<string, string> {
 export type StripStatus = 'stripped' | 'unsupported' | 'error';
 
 export type StripResult =
-  { status: 'stripped'; text: string } | { status: 'unsupported' | 'error' };
+  | { status: 'stripped'; text: string }
+  | { status: 'unsupported' | 'error' };
 
 function extensionOf(path: string): string {
   const base = path.slice(path.lastIndexOf('/') + 1);

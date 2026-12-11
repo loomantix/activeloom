@@ -239,7 +239,7 @@ function resolveCommit(rev: string, label: string): string {
 export function parseRawDiff(raw: string): FileChange[] {
   const parts = raw.split('\0');
   const changes: FileChange[] = [];
-  for (let i = 0; i < parts.length;) {
+  for (let i = 0; i < parts.length; ) {
     const meta = parts[i]!;
     if (meta === '') {
       i += 1;
