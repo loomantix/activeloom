@@ -98,33 +98,44 @@ def _setting_variable(engine: str, field: str) -> str:
 def _command_segments(hook: str) -> tuple[list[tuple[int, int]], set[int]]:
     """Spans of the simple commands in a hook, and the offsets inside quotes.
 
-    Commands split at unquoted ; & | and newlines outside `$(...)`.
+    Commands split at unquoted ; & | and newlines outside `$(...)`. A `$(...)`
+    inside double quotes is executable, so its offsets are not quoted; text in
+    quotes opened within it is.
     """
     segments: list[tuple[int, int]] = []
     quoted: set[int] = set()
     start = 0
-    quote = ""
-    depth = 0
+    # Open contexts, innermost last: a quote character, or "(" for `$(`.
+    stack: list[str] = []
     index = 0
     while index < len(hook):
         char = hook[index]
-        if char == "\\" and quote != "'":
-            if quote:
+        top = stack[-1] if stack else ""
+        if char == "\\" and top != "'":
+            if top == '"':
                 quoted.update((index, index + 1))
             index += 2
             continue
-        if quote:
+        if top == "'":
             quoted.add(index)
-            if char == quote:
-                quote = ""
+            if char == "'":
+                stack.pop()
+        elif top == '"':
+            quoted.add(index)
+            if hook.startswith("$(", index):
+                quoted.add(index + 1)
+                stack.append("(")
+                index += 1
+            elif char == '"':
+                stack.pop()
         elif char in "'\"":
-            quote = char
+            stack.append(char)
         elif hook.startswith("$(", index):
-            depth += 1
+            stack.append("(")
             index += 1
-        elif char == ")" and depth:
-            depth -= 1
-        elif char in ";&|\n" and not depth:
+        elif char == ")" and top == "(":
+            stack.pop()
+        elif char in ";&|\n" and not stack:
             segments.append((start, index))
             start = index + 1
         index += 1
