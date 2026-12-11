@@ -44,7 +44,7 @@ export const CHECKER_TIMEOUT_MS = 30_000;
 /** Most checker calls in flight at once, across every classifier rule. */
 export const CHECKER_CONCURRENCY = 4;
 /** Bumped whenever stripping or diffing could produce different input. */
-export const PREPROCESSING_VERSION = 2;
+export const PREPROCESSING_VERSION = 3;
 const VERDICT_VERSION = 1;
 /** Larger blobs are not read for classification; they block instead. */
 export const MAX_SOURCE_BYTES = 8 * 1024 * 1024;
@@ -288,16 +288,24 @@ export function stripComments(source: string, path: string): StripResult {
       offset = comment.end;
     }
     out += source.slice(offset);
-    const kept: string[] = [];
-    out.split(LINE_BREAK).forEach((text, index) => {
-      if (!touched.has(index)) {
-        kept.push(text);
-        return;
+    // Each kept line keeps its own separator, so a CRLF or U+2028 inside a
+    // string or template literal is unchanged; a dropped line takes its own.
+    let stripped = '';
+    let index = 0;
+    let start = 0;
+    const keep = (text: string, separator: string): void => {
+      if (!touched.has(index)) stripped += text + separator;
+      else {
+        const trimmed = text.replace(/[ \t]+$/, '');
+        if (trimmed.trim() !== '') stripped += trimmed + separator;
       }
-      const trimmed = text.replace(/[ \t]+$/, '');
-      if (trimmed.trim() !== '') kept.push(trimmed);
-    });
-    const stripped = kept.join('\n');
+      index += 1;
+    };
+    for (const match of out.matchAll(LINE_BREAK)) {
+      keep(out.slice(start, match.index), match[0]);
+      start = match.index + match[0].length;
+    }
+    keep(out.slice(start), '');
     const reparsed = parseSource(stripped, extension);
     if ((reparsed.comments ?? []).length > 0)
       throw new Error('comments survived stripping');

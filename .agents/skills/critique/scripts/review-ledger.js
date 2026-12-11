@@ -44,7 +44,7 @@ import { createHash } from "crypto";
 
 // src/constants.ts
 var PROTOCOL_VERSION = 3;
-var PACKAGE_VERSION = true ? "1.21.1" : "0.0.0-dev";
+var PACKAGE_VERSION = true ? "1.21.2" : "0.0.0-dev";
 var SUBPROCESS_MAX_BUFFER = 256 * 1024 * 1024;
 var EXPECTED_ACTOR_ENV = "AGENT_LOOP_REVIEW_ACTOR";
 var EXPECTED_THREADS_SHA256_ENV = "AGENT_LOOP_REVIEW_THREADS_SHA256";
@@ -23729,7 +23729,7 @@ var CHECKER_PROFILE_SCHEMA = 8;
 var CHECKER_ENGINES = ["claude", "codex"];
 var CHECKER_TIMEOUT_MS = 3e4;
 var CHECKER_CONCURRENCY = 4;
-var PREPROCESSING_VERSION = 2;
+var PREPROCESSING_VERSION = 3;
 var VERDICT_VERSION = 1;
 var MAX_SOURCE_BYTES = 8 * 1024 * 1024;
 var MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,79}$/;
@@ -23898,16 +23898,22 @@ function stripComments(source, path) {
       offset = comment.end;
     }
     out += source.slice(offset);
-    const kept = [];
-    out.split(LINE_BREAK).forEach((text, index) => {
-      if (!touched.has(index)) {
-        kept.push(text);
-        return;
+    let stripped = "";
+    let index = 0;
+    let start = 0;
+    const keep = (text, separator) => {
+      if (!touched.has(index)) stripped += text + separator;
+      else {
+        const trimmed = text.replace(/[ \t]+$/, "");
+        if (trimmed.trim() !== "") stripped += trimmed + separator;
       }
-      const trimmed = text.replace(/[ \t]+$/, "");
-      if (trimmed.trim() !== "") kept.push(trimmed);
-    });
-    const stripped = kept.join("\n");
+      index += 1;
+    };
+    for (const match of out.matchAll(LINE_BREAK)) {
+      keep(out.slice(start, match.index), match[0]);
+      start = match.index + match[0].length;
+    }
+    keep(out.slice(start), "");
     const reparsed = parseSource(stripped, extension);
     if ((reparsed.comments ?? []).length > 0)
       throw new Error("comments survived stripping");
@@ -24815,6 +24821,9 @@ function sanitizeReportText(text, options) {
   if (options?.table) clean = clean.replace(/\|/g, "\\|");
   return clean;
 }
+function detailSpan(text) {
+  return `\`${sanitizeReportText(text, { table: true, code: true })}\``;
+}
 function listFiles(files) {
   if (files.length === 0) return "\u2014";
   const shown = files.slice(0, MAX_LISTED_FILES).map((f) => `\`${sanitizeReportText(f, { table: true, code: true })}\``);
@@ -24835,7 +24844,7 @@ function renderReport(report2) {
     );
     for (const rule of report2.rules)
       lines.push(
-        `| \`${sanitizeReportText(rule.id, { table: true, code: true })}\` | ${rule.status}${rule.detail ? ` (${sanitizeReportText(rule.detail, { table: true })})` : ""} | ${rule.exit_code ?? "\u2014"} | ${listFiles(rule.matched_files)} |`
+        `| \`${sanitizeReportText(rule.id, { table: true, code: true })}\` | ${rule.status}${rule.detail ? ` (${detailSpan(rule.detail)})` : ""} | ${rule.exit_code ?? "\u2014"} | ${listFiles(rule.matched_files)} |`
       );
     lines.push("");
   }
@@ -24852,11 +24861,11 @@ function renderReport(report2) {
     for (const { rule, file } of verdictRows.slice(0, MAX_VERDICT_ROWS)) {
       const cell = (variant) => {
         if (file.detail !== null)
-          return variant === "raw" ? `blocked (${sanitizeReportText(file.detail, { table: true })})` : "\u2014";
+          return variant === "raw" ? `blocked (${detailSpan(file.detail)})` : "\u2014";
         const v = file.variants.find((x) => x.variant === variant);
         if (v === void 0) return "\u2014";
         if (v.result === "incomplete")
-          return `incomplete (${sanitizeReportText(v.detail ?? "", { table: true })})`;
+          return `incomplete (${detailSpan(v.detail ?? "")})`;
         return v.result === "unchanged" ? "unchanged" : v.result.toUpperCase();
       };
       lines.push(

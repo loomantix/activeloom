@@ -162,6 +162,25 @@ describe('comment stripping', () => {
     if (result.status === 'stripped') expect(result.text).toContain('return\n');
   });
 
+  it('keeps line separators inside literals: CRLF templates and U+2028 strings', () => {
+    const crlf = stripComments(
+      '// note\r\nconst a = `x\r\ny`; // why\r\nconst b = 1;\r\n',
+      'src/crlf.ts',
+    );
+    expect(crlf).toEqual({
+      status: 'stripped',
+      text: 'const a = `x\r\ny`;\r\nconst b = 1;\r\n',
+    });
+    const separator = stripComments(
+      '// note\nconst a = "x y";\n',
+      'src/sep.ts',
+    );
+    expect(separator).toEqual({
+      status: 'stripped',
+      text: 'const a = "x y";\n',
+    });
+  });
+
   it('strips JSX comments and keeps JSX text', () => {
     const result = stripComments(
       'const el = <div>\n  {/* hidden */}\n  // visible text\n</div>;\n',
@@ -748,6 +767,7 @@ describe('classifier rules against a repository', () => {
     );
     const original = readFileSync(path, 'utf8');
     for (const defect of [
+      'pass over a YES',
       'missing file',
       'missing variant',
       'unknown status',
@@ -936,6 +956,7 @@ describe('classifier rules against a repository', () => {
   });
 
   it('renders verdicts without model prose and escapes paths', () => {
+    const LINKED = 'src/![x](https://example.invalid/p.png)@org/team.bin';
     const body = renderReport({
       outcome: 'block',
       repo: REPO,
@@ -961,8 +982,8 @@ describe('classifier rules against a repository', () => {
           kind: 'classifier',
           status: 'incomplete',
           exit_code: null,
-          detail: 'x',
-          matched_files: ['src/a|b.ts'],
+          detail: `${LINKED} is binary or not UTF-8`,
+          matched_files: ['src/a|b.ts', LINKED],
           override: null,
           classifier: {
             checker: { engine: 'claude', model: 'm', effort: 'low' },
@@ -981,13 +1002,25 @@ describe('classifier rules against a repository', () => {
                   },
                 ],
               },
+              {
+                path: LINKED,
+                strip: null,
+                detail: `${LINKED} is binary or not UTF-8`,
+                variants: [],
+              },
             ],
           },
         },
       ],
     });
     expect(body).toContain(
-      '| `no-danger` | `src/a\\|b.ts` | stripped | NO | incomplete (checker timed out < !-- x -- >) |',
+      '| `no-danger` | `src/a\\|b.ts` | stripped | NO | incomplete (`checker timed out < !-- x -- >`) |',
     );
+    // A path quoted in a detail stays inside a code span: no live link,
+    // image or mention reaches the PR comment.
+    const quoted = `\`${LINKED} is binary or not UTF-8\``;
+    expect(body).toContain(`| incomplete (${quoted}) |`);
+    expect(body).toContain(`| blocked (${quoted}) | — |`);
+    expect(body.replace(/`[^`\n]*`/g, '')).not.toMatch(/\]\(|@org/);
   });
 });

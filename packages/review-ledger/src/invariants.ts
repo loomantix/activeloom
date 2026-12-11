@@ -1012,6 +1012,11 @@ function sanitizeReportText(
   return clean;
 }
 
+/** A detail can quote a repository path, so it is never live Markdown. */
+function detailSpan(text: string): string {
+  return `\`${sanitizeReportText(text, { table: true, code: true })}\``;
+}
+
 function listFiles(files: readonly string[]): string {
   if (files.length === 0) return '—';
   const shown = files
@@ -1036,7 +1041,7 @@ export function renderReport(report: InvariantReport): string {
     );
     for (const rule of report.rules)
       lines.push(
-        `| \`${sanitizeReportText(rule.id, { table: true, code: true })}\` | ${rule.status}${rule.detail ? ` (${sanitizeReportText(rule.detail, { table: true })})` : ''} | ${rule.exit_code ?? '—'} | ${listFiles(rule.matched_files)} |`,
+        `| \`${sanitizeReportText(rule.id, { table: true, code: true })}\` | ${rule.status}${rule.detail ? ` (${detailSpan(rule.detail)})` : ''} | ${rule.exit_code ?? '—'} | ${listFiles(rule.matched_files)} |`,
       );
     lines.push('');
   }
@@ -1054,12 +1059,12 @@ export function renderReport(report: InvariantReport): string {
       const cell = (variant: 'raw' | 'stripped'): string => {
         if (file.detail !== null)
           return variant === 'raw'
-            ? `blocked (${sanitizeReportText(file.detail, { table: true })})`
+            ? `blocked (${detailSpan(file.detail)})`
             : '—';
         const v = file.variants.find((x) => x.variant === variant);
         if (v === undefined) return '—';
         if (v.result === 'incomplete')
-          return `incomplete (${sanitizeReportText(v.detail ?? '', { table: true })})`;
+          return `incomplete (${detailSpan(v.detail ?? '')})`;
         return v.result === 'unchanged' ? 'unchanged' : v.result.toUpperCase();
       };
       lines.push(
