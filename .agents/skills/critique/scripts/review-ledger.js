@@ -23853,11 +23853,11 @@ function codeTokens(parsed, source, comments) {
   if (!Array.isArray(tokens)) throw new Error("parser tokens are unavailable");
   const out = [];
   for (const value of tokens) {
-    const token = sourceToken(value, source.length);
-    if (comments.has(`${token.start}:${token.end}`)) continue;
-    let text = source.slice(token.start, token.end);
-    if (token.label === "jsxText") text = text.replace(/\s+/g, " ").trim();
-    out.push(`${token.label}\0${text}`);
+    const span = sourceToken(value, source.length);
+    if (comments.has(`${span.start}:${span.end}`)) continue;
+    let text = source.slice(span.start, span.end);
+    if (span.label === "jsxText") text = text.replace(/\s+/g, " ").trim();
+    out.push(`${span.label}\0${text}`);
   }
   return out;
 }

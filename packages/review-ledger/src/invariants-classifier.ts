@@ -230,12 +230,12 @@ function codeTokens(
   if (!Array.isArray(tokens)) throw new Error('parser tokens are unavailable');
   const out: string[] = [];
   for (const value of tokens) {
-    const token = sourceToken(value, source.length);
-    if (comments.has(`${token.start}:${token.end}`)) continue;
-    let text = source.slice(token.start, token.end);
+    const span = sourceToken(value, source.length);
+    if (comments.has(`${span.start}:${span.end}`)) continue;
+    let text = source.slice(span.start, span.end);
     // Removing a whole comment line changes only the layout of JSX text.
-    if (token.label === 'jsxText') text = text.replace(/\s+/g, ' ').trim();
-    out.push(`${token.label}\u0000${text}`);
+    if (span.label === 'jsxText') text = text.replace(/\s+/g, ' ').trim();
+    out.push(`${span.label}\u0000${text}`);
   }
   return out;
 }
