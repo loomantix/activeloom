@@ -709,6 +709,66 @@ describe('classifier rules against a repository', () => {
     expect(recorded()).toEqual([]);
   });
 
+  it('sends path and mode changes even when content hunks are empty', async () => {
+    const { base } = scenario(
+      { 'src/old.ts': null, 'src/new.ts': 'x();\n', 'src/empty.ts': '' },
+      [classifier()],
+      { 'src/old.ts': 'x();\n', 'src/script.ts': 'y();\n' },
+    );
+    chmodSync(join(repoDir, 'src/script.ts'), 0o755);
+    const report = await check(base, commit('change mode'));
+    expect(report.outcome).toBe('pass');
+    const inputs = recorded().map((call) => call.input);
+    for (const diff of [
+      '--- a/src/old.ts\n+++ b/src/new.ts',
+      'old mode 100644\nnew mode 100755',
+      '--- /dev/null\n+++ b/src/empty.ts',
+    ])
+      expect(inputs.filter((input) => input.includes(diff))).toHaveLength(2);
+  });
+
+  it('reports an oversized blob alongside verdicts for other files', async () => {
+    const { base, head } = scenario({
+      'src/large.ts': Buffer.alloc(65 * 1024 * 1024),
+      'src/small.ts': 'danger();\n',
+    });
+    const report = await check(base, head);
+    expect(report.rules[0]?.status).toBe('incomplete');
+    expect(verdicts(report)['src/large.ts']?.detail).toContain('larger than');
+    expect(verdicts(report)['src/small.ts']).toMatchObject({ raw: 'yes' });
+  });
+
+  it('re-evaluates incomplete evidence in a stored completed receipt', async () => {
+    const { base, head } = scenario({ 'src/a.ts': 'danger();\n' });
+    const first = await check(base, head);
+    const path = join(
+      work,
+      'review-root/invariants/example__app',
+      first.receipt + '.json',
+    );
+    const original = readFileSync(path, 'utf8');
+    for (const defect of [
+      'missing file',
+      'missing variant',
+      'unknown status',
+    ]) {
+      const receipt = JSON.parse(original);
+      const rule = receipt.rules[0];
+      rule.status = 'pass';
+      if (defect === 'missing file') rule.classifier.files = [];
+      if (defect === 'missing variant') rule.classifier.files[0].variants = [];
+      if (defect === 'unknown status') {
+        rule.status = 'unknown';
+        for (const variant of rule.classifier.files[0].variants)
+          variant.result = 'no';
+      }
+      writeFileSync(path, JSON.stringify(receipt));
+      const checked = await check(base, head);
+      expect(checked.reused).toBe(false);
+      expect(checked.rules[0]?.status).toBe('violation');
+    }
+  });
+
   it('blocks an invalid answer as incomplete, caches nothing, and evaluates again after recovery', async () => {
     mode('garbage');
     const { base, head } = scenario({ 'src/a.ts': 'export const a = 2;\n' });

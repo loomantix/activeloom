@@ -44,7 +44,7 @@ import { createHash } from "crypto";
 
 // src/constants.ts
 var PROTOCOL_VERSION = 3;
-var PACKAGE_VERSION = true ? "1.21.0" : "0.0.0-dev";
+var PACKAGE_VERSION = true ? "1.21.1" : "0.0.0-dev";
 var SUBPROCESS_MAX_BUFFER = 256 * 1024 * 1024;
 var EXPECTED_ACTOR_ENV = "AGENT_LOOP_REVIEW_ACTOR";
 var EXPECTED_THREADS_SHA256_ENV = "AGENT_LOOP_REVIEW_THREADS_SHA256";
@@ -23265,6 +23265,15 @@ function gitBlobBytes(oid, gitDir2) {
     maxBuffer: GIT_MAX_BUFFER
   });
 }
+function gitBlobSize(oid, gitDir2) {
+  if (!/^[0-9a-f]{40}$/.test(oid)) fail("invalid blob id");
+  const size = execFileSync3("git", ["cat-file", "-s", oid], {
+    cwd: gitDir2,
+    encoding: "utf8"
+  }).trim();
+  if (!/^\d+$/.test(size)) fail("invalid blob size");
+  return Number(size);
+}
 function treeEntries(commit, gitDir2) {
   const out = execFileSync3(
     "git",
@@ -23720,7 +23729,7 @@ var CHECKER_PROFILE_SCHEMA = 8;
 var CHECKER_ENGINES = ["claude", "codex"];
 var CHECKER_TIMEOUT_MS = 3e4;
 var CHECKER_CONCURRENCY = 4;
-var PREPROCESSING_VERSION = 1;
+var PREPROCESSING_VERSION = 2;
 var VERDICT_VERSION = 1;
 var MAX_SOURCE_BYTES = 8 * 1024 * 1024;
 var MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,79}$/;
@@ -23970,20 +23979,21 @@ function createLimiter(max) {
 function decode(bytes) {
   if (bytes.includes(0)) return null;
   try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+      bytes
+    );
   } catch {
     return null;
   }
 }
 function readSide(blob, path, gitDir2) {
   if (blob === null || path === null) return null;
-  const bytes = gitBlobBytes(blob, gitDir2);
-  if (bytes.length > MAX_SOURCE_BYTES)
+  if (gitBlobSize(blob, gitDir2) > MAX_SOURCE_BYTES)
     return `${path} is larger than ${MAX_SOURCE_BYTES} bytes`;
-  const text = decode(bytes);
+  const text = decode(gitBlobBytes(blob, gitDir2));
   return text === null ? `${path} is binary or not UTF-8` : { path, text };
 }
-function unifiedDiff(oldSide, newSide, oldText, newText, workRoot) {
+function unifiedDiff(change, oldText, newText, workRoot) {
   const dir = mkdtempSync2(join4(workRoot, "diff-"));
   try {
     const a = join4(dir, "a");
@@ -23991,10 +24001,13 @@ function unifiedDiff(oldSide, newSide, oldText, newText, workRoot) {
     writeFileSync3(a, oldText, { mode: 384 });
     writeFileSync3(b, newText, { mode: 384 });
     const hunks = gitDiffFiles(a, b, dir);
-    if (hunks === "") return "";
-    const from = oldSide === null ? "/dev/null" : `a/${oldSide.path}`;
-    const to = newSide === null ? "/dev/null" : `b/${newSide.path}`;
-    return `--- ${from}
+    const mode = change.old_mode === change.new_mode ? "" : `old mode ${change.old_mode}
+new mode ${change.new_mode}
+`;
+    if (!hunks && !mode && change.old_path === change.new_path) return "";
+    const from = change.old_path === null ? "/dev/null" : `a/${change.old_path}`;
+    const to = change.new_path === null ? "/dev/null" : `b/${change.new_path}`;
+    return `${mode}--- ${from}
 +++ ${to}
 ${hunks}`;
   } finally {
@@ -24133,7 +24146,7 @@ async function evaluateFile(rule, change, settings, ctx) {
       rule,
       path,
       "raw",
-      unifiedDiff(oldSide, newSide, text(oldSide), text(newSide), ctx.workRoot),
+      unifiedDiff(change, text(oldSide), text(newSide), ctx.workRoot),
       settings,
       ctx
     )
@@ -24147,7 +24160,7 @@ async function evaluateFile(rule, change, settings, ctx) {
         rule,
         path,
         "stripped",
-        unifiedDiff(oldSide, newSide, oldStripped, newStripped, ctx.workRoot),
+        unifiedDiff(change, oldStripped, newStripped, ctx.workRoot),
         settings,
         ctx
       )
@@ -24460,29 +24473,40 @@ function resolveComparison(repo, target, head) {
 function checkerSettings(state) {
   return state?.ok === true ? state.settings : null;
 }
-function validClassifierRun(run) {
+function validClassifierRun(run, rule, checker) {
   const c = run.classifier;
   if (run.exit_code !== null || run.output_tail.length !== 0 || c === null || typeof c !== "object" || !Array.isArray(c.files))
     return false;
-  const results = c.files.flatMap(
-    (f) => Array.isArray(f?.variants) ? f.variants.map((v) => v?.result) : [null]
-  );
-  const blocked = c.files.some((f) => f?.detail !== null);
   if (run.status === "incomplete")
     return typeof run.detail === "string" && run.detail.length > 0;
-  if (run.detail !== null || blocked || c.checker === null) return false;
-  if (results.some((r) => r !== "yes" && r !== "no" && r !== "unchanged"))
+  if (run.status !== "pass" && run.status !== "violation" || run.detail !== null || checker === null || canonicalJson2(c.checker) !== canonicalJson2(checker) || c.files.length !== run.matched_files.length)
     return false;
-  return run.status === "violation" ? results.includes("yes") : !results.includes("yes");
+  let violated = false;
+  for (const [index, file] of c.files.entries()) {
+    if (file?.path !== run.matched_files[index] || file.detail !== null || !Array.isArray(file.variants))
+      return false;
+    const stripped = file.strip === "stripped";
+    if (!stripped && (rule.strip_required || file.strip !== "unsupported" && file.strip !== "error"))
+      return false;
+    if (file.variants.length !== (stripped ? 2 : 1)) return false;
+    for (const [i, variant] of file.variants.entries()) {
+      if (variant?.variant !== (i === 0 ? "raw" : "stripped") || variant.detail !== null || typeof variant.cached !== "boolean")
+        return false;
+      if (variant.result === "yes") violated = true;
+      else if (variant.result !== "no" && !(i === 1 && variant.result === "unchanged"))
+        return false;
+    }
+  }
+  return violated === (run.status === "violation");
 }
-function validRuleRun(run, rule) {
+function validRuleRun(run, rule, checker) {
   if (!run || run.id !== rule.id || run.kind !== rule.kind || run.rule_sha256 !== ruleHash(rule) || !Array.isArray(run.matched_files) || !run.matched_files.every((p) => typeof p === "string") || !Array.isArray(run.output_tail) || !run.output_tail.every((line) => typeof line === "string") || !Number.isSafeInteger(run.duration_ms) || run.duration_ms < 0)
     return false;
   if (run.status === "not-applicable")
     return run.matched_files.length === 0 && run.matched_content_sha256 === null && run.exit_code === null && run.detail === null && run.classifier === null;
   if (!run.matched_files.length || typeof run.matched_content_sha256 !== "string" || !/^[a-f0-9]{64}$/.test(run.matched_content_sha256))
     return false;
-  if (rule.kind === "classifier") return validClassifierRun(run);
+  if (rule.kind === "classifier") return validClassifierRun(run, rule, checker);
   if (run.classifier !== null) return false;
   if (run.status === "incomplete")
     return typeof run.detail === "string" && (run.exit_code === null || Number.isInteger(run.exit_code) && run.exit_code !== 0 && run.exit_code !== 1);
@@ -24494,7 +24518,9 @@ function loadReceipt(cmp, options = {}) {
   if (stored === null || typeof stored !== "object") return null;
   const receipt = stored;
   const rules = cmp.base.contract?.rules ?? [];
-  const valid = receipt.version === RECEIPT_VERSION && receipt.key === cmp.key && receipt.repo === cmp.repo.toLowerCase() && receipt.merge_base === cmp.mergeBase && receipt.head === cmp.head && receipt.head_tree === cmp.headTree && receipt.effective_contract_sha256 === cmp.effectiveSha256 && receipt.runner_version === PACKAGE_VERSION && canonicalJson2(receipt.checker ?? null) === canonicalJson2(checkerSettings(cmp.checker)) && Array.isArray(receipt.rules) && receipt.rules.length === rules.length && rules.every((rule, index) => validRuleRun(receipt.rules[index], rule)) && // Only completed evidence is reused; an incomplete check runs again.
+  const valid = receipt.version === RECEIPT_VERSION && receipt.key === cmp.key && receipt.repo === cmp.repo.toLowerCase() && receipt.merge_base === cmp.mergeBase && receipt.head === cmp.head && receipt.head_tree === cmp.headTree && receipt.effective_contract_sha256 === cmp.effectiveSha256 && receipt.runner_version === PACKAGE_VERSION && canonicalJson2(receipt.checker ?? null) === canonicalJson2(checkerSettings(cmp.checker)) && Array.isArray(receipt.rules) && receipt.rules.length === rules.length && rules.every(
+    (rule, index) => validRuleRun(receipt.rules[index], rule, checkerSettings(cmp.checker))
+  ) && // Only completed evidence is reused; an incomplete check runs again.
   (options.allowIncomplete === true || receipt.rules.every((r) => r.status !== "incomplete"));
   return valid ? receipt : null;
 }

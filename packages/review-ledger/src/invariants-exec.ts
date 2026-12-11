@@ -62,6 +62,16 @@ export function gitBlobBytes(oid: string, gitDir: string): Buffer {
   });
 }
 
+export function gitBlobSize(oid: string, gitDir: string): number {
+  if (!/^[0-9a-f]{40}$/.test(oid)) fail('invalid blob id');
+  const size = execFileSync('git', ['cat-file', '-s', oid], {
+    cwd: gitDir,
+    encoding: 'utf8',
+  }).trim();
+  if (!/^\d+$/.test(size)) fail('invalid blob size');
+  return Number(size);
+}
+
 interface TreeEntry {
   mode: string;
   type: string;

@@ -30,6 +30,7 @@ import { canonicalJson } from './invariants-contract.js';
 import type { ClassifierRule } from './invariants-contract.js';
 import {
   gitBlobBytes,
+  gitBlobSize,
   gitDiffFiles,
   runCheckerCommand,
 } from './invariants-exec.js';
@@ -43,7 +44,7 @@ export const CHECKER_TIMEOUT_MS = 30_000;
 /** Most checker calls in flight at once, across every classifier rule. */
 export const CHECKER_CONCURRENCY = 4;
 /** Bumped whenever stripping or diffing could produce different input. */
-export const PREPROCESSING_VERSION = 1;
+export const PREPROCESSING_VERSION = 2;
 const VERDICT_VERSION = 1;
 /** Larger blobs are not read for classification; they block instead. */
 export const MAX_SOURCE_BYTES = 8 * 1024 * 1024;
@@ -437,7 +438,9 @@ export function createLimiter(
 function decode(bytes: Buffer): string | null {
   if (bytes.includes(0)) return null;
   try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
+      bytes,
+    );
   } catch {
     return null;
   }
@@ -451,16 +454,14 @@ function readSide(
   gitDir: string,
 ): Side | string {
   if (blob === null || path === null) return null;
-  const bytes = gitBlobBytes(blob, gitDir);
-  if (bytes.length > MAX_SOURCE_BYTES)
+  if (gitBlobSize(blob, gitDir) > MAX_SOURCE_BYTES)
     return `${path} is larger than ${MAX_SOURCE_BYTES} bytes`;
-  const text = decode(bytes);
+  const text = decode(gitBlobBytes(blob, gitDir));
   return text === null ? `${path} is binary or not UTF-8` : { path, text };
 }
 
 function unifiedDiff(
-  oldSide: Side,
-  newSide: Side,
+  change: ClassifiedChange,
   oldText: string,
   newText: string,
   workRoot: string,
@@ -472,10 +473,15 @@ function unifiedDiff(
     writeFileSync(a, oldText, { mode: 0o600 });
     writeFileSync(b, newText, { mode: 0o600 });
     const hunks = gitDiffFiles(a, b, dir);
-    if (hunks === '') return '';
-    const from = oldSide === null ? '/dev/null' : `a/${oldSide.path}`;
-    const to = newSide === null ? '/dev/null' : `b/${newSide.path}`;
-    return `--- ${from}\n+++ ${to}\n${hunks}`;
+    const mode =
+      change.old_mode === change.new_mode
+        ? ''
+        : `old mode ${change.old_mode}\nnew mode ${change.new_mode}\n`;
+    if (!hunks && !mode && change.old_path === change.new_path) return '';
+    const from =
+      change.old_path === null ? '/dev/null' : `a/${change.old_path}`;
+    const to = change.new_path === null ? '/dev/null' : `b/${change.new_path}`;
+    return `${mode}--- ${from}\n+++ ${to}\n${hunks}`;
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -643,7 +649,7 @@ async function evaluateFile(
       rule,
       path,
       'raw',
-      unifiedDiff(oldSide, newSide, text(oldSide), text(newSide), ctx.workRoot),
+      unifiedDiff(change, text(oldSide), text(newSide), ctx.workRoot),
       settings,
       ctx,
     ),
@@ -658,7 +664,7 @@ async function evaluateFile(
         rule,
         path,
         'stripped',
-        unifiedDiff(oldSide, newSide, oldStripped, newStripped, ctx.workRoot),
+        unifiedDiff(change, oldStripped, newStripped, ctx.workRoot),
         settings,
         ctx,
       ),

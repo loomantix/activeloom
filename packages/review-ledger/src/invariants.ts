@@ -525,7 +525,11 @@ function checkerSettings(state: CheckerState | null): CheckerSettings | null {
   return state?.ok === true ? state.settings : null;
 }
 
-function validClassifierRun(run: RuleRun): boolean {
+function validClassifierRun(
+  run: RuleRun,
+  rule: ClassifierRule,
+  checker: CheckerSettings | null,
+): boolean {
   const c = run.classifier;
   if (
     run.exit_code !== null ||
@@ -535,21 +539,55 @@ function validClassifierRun(run: RuleRun): boolean {
     !Array.isArray(c.files)
   )
     return false;
-  const results = c.files.flatMap((f) =>
-    Array.isArray(f?.variants) ? f.variants.map((v) => v?.result) : [null],
-  );
-  const blocked = c.files.some((f) => f?.detail !== null);
   if (run.status === 'incomplete')
     return typeof run.detail === 'string' && run.detail.length > 0;
-  if (run.detail !== null || blocked || c.checker === null) return false;
-  if (results.some((r) => r !== 'yes' && r !== 'no' && r !== 'unchanged'))
+  if (
+    (run.status !== 'pass' && run.status !== 'violation') ||
+    run.detail !== null ||
+    checker === null ||
+    canonicalJson(c.checker) !== canonicalJson(checker) ||
+    c.files.length !== run.matched_files.length
+  )
     return false;
-  return run.status === 'violation'
-    ? results.includes('yes')
-    : !results.includes('yes');
+  let violated = false;
+  for (const [index, file] of c.files.entries()) {
+    if (
+      file?.path !== run.matched_files[index] ||
+      file.detail !== null ||
+      !Array.isArray(file.variants)
+    )
+      return false;
+    const stripped = file.strip === 'stripped';
+    if (
+      !stripped &&
+      (rule.strip_required ||
+        (file.strip !== 'unsupported' && file.strip !== 'error'))
+    )
+      return false;
+    if (file.variants.length !== (stripped ? 2 : 1)) return false;
+    for (const [i, variant] of file.variants.entries()) {
+      if (
+        variant?.variant !== (i === 0 ? 'raw' : 'stripped') ||
+        variant.detail !== null ||
+        typeof variant.cached !== 'boolean'
+      )
+        return false;
+      if (variant.result === 'yes') violated = true;
+      else if (
+        variant.result !== 'no' &&
+        !(i === 1 && variant.result === 'unchanged')
+      )
+        return false;
+    }
+  }
+  return violated === (run.status === 'violation');
 }
 
-function validRuleRun(run: RuleRun, rule: InvariantRule): boolean {
+function validRuleRun(
+  run: RuleRun,
+  rule: InvariantRule,
+  checker: CheckerSettings | null,
+): boolean {
   if (
     !run ||
     run.id !== rule.id ||
@@ -577,7 +615,7 @@ function validRuleRun(run: RuleRun, rule: InvariantRule): boolean {
     !/^[a-f0-9]{64}$/.test(run.matched_content_sha256)
   )
     return false;
-  if (rule.kind === 'classifier') return validClassifierRun(run);
+  if (rule.kind === 'classifier') return validClassifierRun(run, rule, checker);
   if (run.classifier !== null) return false;
   if (run.status === 'incomplete')
     return (
@@ -616,7 +654,9 @@ function loadReceipt(
       canonicalJson(checkerSettings(cmp.checker)) &&
     Array.isArray(receipt.rules) &&
     receipt.rules.length === rules.length &&
-    rules.every((rule, index) => validRuleRun(receipt.rules[index]!, rule)) &&
+    rules.every((rule, index) =>
+      validRuleRun(receipt.rules[index]!, rule, checkerSettings(cmp.checker)),
+    ) &&
     // Only completed evidence is reused; an incomplete check runs again.
     (options.allowIncomplete === true ||
       receipt.rules.every((r) => r.status !== 'incomplete'));
