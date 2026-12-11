@@ -71,6 +71,12 @@ def test_role_file_carries_its_heuristic(root: str, lens: str, anchor: str) -> N
 
 
 @pytest.mark.parametrize("root", ROLE_ROOTS)
+def test_red_before_green_advisory_is_deep_only(root: str) -> None:
+    role = read(f"{root}/references/roles/pr-test-analyzer.md")
+    assert f"Missing {RED_BEFORE_GREEN} (Deep reviews only)" in role
+
+
+@pytest.mark.parametrize("root", ROLE_ROOTS)
 @pytest.mark.parametrize(
     ("lens", "anchor"),
     [
