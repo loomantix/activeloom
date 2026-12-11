@@ -150,7 +150,7 @@ git show origin/<base>:<path> > <path>
 cp <scratch>/<file>.fixed <path>
 ```
 
-For a bug fix, keep the test command and the failure it printed for the PR body in Step 5, and confirm the failure is the bug's symptom rather than a setup or import error.
+For a bug fix, confirm the failure matches the reported symptom. For Step 5, record the command and a short description of the failing assertion. Before saving or posting evidence, redact sensitive command arguments and omit user content and identifying values from failure and reproduction details, following [the diagnosis capture rules](../diagnosing-bugs/SKILL.md#handling-what-the-loop-captures).
 
 Use this copy-and-restore rather than `git stash`, whose stack is shared by every worktree of the repository and can hand another session's work back to you. Track multi-part issues with <<TODO_TOOL>>.
 
