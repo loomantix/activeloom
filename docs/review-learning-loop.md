@@ -125,8 +125,8 @@ cannot derive, not a log of every issue found.
 
 ## The fourth layer: executable invariants
 
-`.review/invariants.json` is a repo-owned contract of command rules that run
-before review and again at the ship gate. It shares the addendum's
+`.review/invariants.json` is a repo-owned contract of command and classifier
+rules that run before review and again at the ship gate. It shares the addendum's
 guarantees: it is in no sync manifest and must stay out of every
 `allowed_destinations`, so nothing upstream can write it. A repo without the
 file is unaffected.
@@ -155,9 +155,10 @@ cannot be skipped silently. Check a draft with
 
 - `id` is stable: 1–64 lowercase letters, digits and inner hyphens. Waivers and
   reports refer to it.
-- `kind` is `command`, the deterministic option. `severity` is `block`; there is
-  no warning level, because a lesson that should not block belongs in the
-  addendum.
+- `kind` is `command`, the deterministic option, or `classifier`, a yes/no
+  question a model answers (see [Classifier rules](#classifier-rules)).
+  `severity` is `block`; there is no warning level, because a lesson that
+  should not block belongs in the addendum.
 - `paths` are globs anchored at the repo root, using `*`, `**` and `?`. A rule
   runs only when a changed file matches: a rename matches on either path, a
   deletion on its old path. Otherwise it is `not-applicable`.
@@ -221,6 +222,64 @@ my-linter --null-separated-paths "$INVARIANT_FILES"
 case $? in 0) exit 0 ;; 2) exit 1 ;; *) exit 3 ;; esac
 ```
 
+### Classifier rules
+
+A `classifier` rule asks a question a deterministic check cannot answer, such
+as "does this handler await independent requests one after another?". The
+question is phrased so that **YES means violated**:
+
+```json
+{
+  "id": "no-sequential-awaits",
+  "kind": "classifier",
+  "severity": "block",
+  "paths": ["src/**/*.ts"],
+  "question": "Does this change await two independent requests one after the other instead of together?",
+  "max_bytes": 20000,
+  "strip_required": false
+}
+```
+
+The operator chooses the model in their review profile with the `review-setup`
+skill: `checker.engine` (`claude` or `codex`), `checker.model` and
+`checker.effort`. There is no default model. Until one is set, a matching
+classifier rule blocks and names `review-setup`.
+
+For each matched file the checker is asked twice: once with the raw diff and
+once with a diff of the file with every comment removed, so a persuasive
+comment cannot talk it out of a YES. Either YES is a violation. Each call
+carries only the question, the file's repository-relative path and that one
+diff. The checker CLI runs headless from an empty temporary directory, at most
+four calls at a time, 30 seconds each. Claude runs with no tools, MCP servers
+or customizations. Codex offers no switch for its shell tool, so it runs in its
+read-only sandbox without the user's Codex config or rules: it cannot write,
+but it could still read files the operator can. It still
+uses the operator's sign-in and sends that input to the model provider, so a
+classifier rule sends the matched diffs off the machine; the merge-base
+authorization above means only a merged rule can do that.
+
+Comments are stripped from the complete base and head files before they are
+diffed, with the bundled JavaScript parser, for `.js`, `.jsx`, `.mjs`, `.cjs`,
+`.ts`, `.tsx`, `.mts` and `.cts`. The result is checked: it must parse with no
+comments left and the same code tokens, so string, template and regex literals
+are untouched. Any other file type is `unsupported`, and a file the parser
+rejects is `error`; either way only the raw diff is asked, unless the rule sets
+`strip_required`, which makes it block instead.
+
+Only an exact `YES` or `NO` on the first line of the answer counts. Each of
+these blocks as an incomplete check, which can never be waived: no checker, any
+other answer, the CLI missing or exiting with an error (retried once), the
+timeout, a binary or non-UTF-8 file, and a diff over `max_bytes`. A diff is
+never truncated; split the change or raise the limit. A completed YES can be
+waived like a command violation.
+
+Valid verdicts are cached locally, keyed by the rule, its question, the
+checker's fixed instructions, the path, the variant, the exact input, the
+checker settings and the preprocessing version; a silent PR keeps its cache in
+its own silent store. An identical question is answered from the cache rather
+than asked again, even with `--rerun`. A failed call caches nothing, so the
+next check asks again.
+
 ### Where it runs
 
 `review-ledger invariants check` is one shared receipt check for every entry:
@@ -228,14 +287,16 @@ a herd build before it reports its PR, `agent-loop` after it opens the draft
 and again with `--ship` before marking the PR ready, `hreview` and the `horch`
 / `hloop` orchestrators before a review chain, and `horch`'s ship gate. A
 receipt bound to the repository, merge base, head, head
-tree, effective contract and runner version is kept locally and reused, so
+tree, effective contract, runner version and, for a contract with classifier
+rules, the checker settings is kept locally and reused, so
 repeated entries do not rerun the commands. At ship time the target is read
 again: an unrelated advance reuses the receipt, but a changed target contract
 blocks until the PR merges or rebases the target.
 
 The check posts a `review-invariants:v1` report on the PR with each rule's
-status, exit code and matched files, the contract changes and any overrides.
-Command output never goes there; the last 40 lines stay in the local receipt
+status, exit code and matched files, each classifier file's strip status and
+per-variant verdicts, the contract changes and any overrides. Command output
+and model prose never go there; the last 40 lines stay in the local receipt
 and the terminal that ran the check. On a silent PR the report stays in the
 local store and appears in the end-of-loop summary.
 

@@ -418,7 +418,8 @@ def test_defaults_prefill_worker_settings_from_reviewer_values(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     defaults = json.loads(run(capsys, "defaults")[1])
-    assert defaults["schema_version"] == 6
+    assert defaults["schema_version"] == 8
+    assert "checker" not in defaults  # the checker has no default
     for settings in defaults["engines"].values():
         assert settings["worker"] == {
             "model": settings["model"],
@@ -1260,13 +1261,11 @@ class ActivePolicy:
         text = (SOURCE / "review-profile.py").read_text()
         for off, on in (
             ("\nAGY_POLICY_ACTIVE = False\n", "\nAGY_POLICY_ACTIVE = True\n"),
-            ("\nSCHEMA_VERSION = 6\n", "\nSCHEMA_VERSION = 7\n"),
         ):
             assert text.count(off) == 1
             text = text.replace(off, on)
         self.script.write_text(text)
         defaults = json.loads((SOURCE / "review-profile.defaults.json").read_text())
-        defaults["schema_version"] = 7
         (directory / "review-profile.defaults.json").write_text(json.dumps(defaults))
 
     def load(self) -> ModuleType:
@@ -1374,7 +1373,8 @@ def test_agy_policy_ships_off_and_nothing_outside_the_code_turns_it_on(
 ) -> None:
     module = load()
     assert module.AGY_POLICY_ACTIVE is False
-    assert module.SCHEMA_VERSION == 6
+    assert module.SCHEMA_VERSION == 8
+    assert module.AGY_SCHEMA_VERSION == 7
     for value in ("1", "true"):
         monkeypatch.setenv("AGY_POLICY_ACTIVE", value)
         monkeypatch.setenv("ACTIVELOOM_AGY_POLICY_ACTIVE", value)
@@ -1408,12 +1408,12 @@ def test_agy_policy_ships_off_and_nothing_outside_the_code_turns_it_on(
         assert run(capsys, "init", "--replace", "--from-file", str(source))[0] == 2
         assert profile.read_bytes() == before
     del document["agy"]
-    document["min_reader_version"] = 7
+    document["min_reader_version"] = load().SCHEMA_VERSION + 1
     source.write_text(json.dumps(document))
     assert run(capsys, "init", "--replace", "--from-file", str(source))[0] == 2
     assert profile.read_bytes() == before
     # A profile cannot turn it on either, whatever schema it claims.
-    for version in (6, 7):
+    for version in (6, 7, 8):
         write_profile(profile, schema_version=version, agy=agy_section("adc", "manual"))
         assert check() == inactive
 
@@ -1663,7 +1663,9 @@ def test_a_newer_profile_with_unknown_agy_settings_blocks_agy(
             "risk_ack": {**ACK, "scope": "x"},
         },
     ):
-        write_profile(active.profile, schema_version=8, agy=section)
+        write_profile(
+            active.profile, schema_version=active.load().SCHEMA_VERSION + 1, agy=section
+        )
         assert active.blocked() == "profile-newer"
         assert active.run("resolve", "--engine", "claude")[0] == 0
         assert active.run("set", "agy.orchestration=manual")[0] == 1
@@ -1831,11 +1833,13 @@ def test_reader_floors_combine_and_drop_independently(active: ActivePolicy) -> N
     assert floor() == 6
 
 
-def test_schema_6_refuses_manual_and_reads_automated(
+def test_a_policy_off_reader_refuses_manual_and_reads_automated(
     active: ActivePolicy, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # The shipped module, with the policy off, is the schema 6 reader.
-    assert load().SCHEMA_VERSION == 6
+    # The shipped module has the policy off. Although it is a schema 8 reader,
+    # it models no agy section, so it must treat one as a pre-7 reader did.
+    shipped = load()
+    assert shipped.SCHEMA_VERSION == 8 and shipped.AGY_POLICY_ACTIVE is False
     assert active.run("init", "--accept-defaults")[0] == 0
     assert active.stored()["schema_version"] == 2
     assert "min_reader_version" not in active.stored()
@@ -2518,3 +2522,234 @@ def test_bare_agy_check_is_a_launch_with_no_arguments(
     assert json.loads(bare[1])["decision"] in ("allowed", "blocked")
     # With the policy off, the bare form is a launch too: policy-inactive, not a misuse.
     assert run(capsys, "agy-check") == (0, '{"decision": "policy-inactive"}\n', "")
+
+
+# --- the invariant classifier's checker slot (schema 8) ---------------------
+
+CHECKER = {"engine": "claude", "model": "example-small-model", "effort": "low"}
+
+
+def test_checker_is_set_changed_and_cleared_at_the_lowest_fitting_version(
+    profile: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_profile(profile, schema_version=2)
+    assert json.loads(run(capsys, "show")[1])["checker"] is None
+
+    status, _, err = run(
+        capsys,
+        "set",
+        "checker.engine=claude",
+        "checker.model=example-small-model",
+        "checker.effort=low",
+    )
+    assert status == 0, err
+    stored = json.loads(profile.read_text())
+    # Version 7 stays reserved for the agy policy; no reader floor is raised,
+    # so an older checkout still reads the profile and sets the checker aside.
+    assert stored["schema_version"] == 8
+    assert stored["checker"] == CHECKER
+    assert "min_reader_version" not in stored
+    assert "schema_version 8 (was 2)" in err
+
+    assert run(capsys, "set", "checker.engine=codex", "checker.effort=minimal")[0] == 0
+    assert json.loads(profile.read_text())["checker"] == {
+        "engine": "codex",
+        "model": "example-small-model",
+        "effort": "minimal",
+    }
+    assert json.loads(run(capsys, "show")[1])["checker"]["engine"] == "codex"
+
+    assert run(capsys, "set", "checker=none")[0] == 0
+    stored = json.loads(profile.read_text())
+    assert "checker" not in stored
+    # Back to the oldest version that holds what is left.
+    assert stored["schema_version"] < 7
+
+
+@pytest.mark.parametrize(
+    ("assignments", "message"),
+    [
+        (["checker.engine=gemini", "checker.model=m", "checker.effort=low"], "checker.engine"),
+        (["checker.engine=claude", "checker.model=inherit", "checker.effort=low"], "explicit model"),
+        (["checker.engine=claude", "checker.model=m", "checker.effort=minimal"], "invalid effort"),
+        (["checker.engine=claude", "checker.model=m"], "all required"),
+        (["checker.timeout=30"], "unknown setting checker.timeout"),
+    ],
+)
+def test_checker_must_be_a_complete_explicit_claude_or_codex_setting(
+    profile: Path,
+    capsys: pytest.CaptureFixture[str],
+    assignments: list[str],
+    message: str,
+) -> None:
+    write_profile(profile)
+    before = profile.read_bytes()
+    status, _, err = run(capsys, "set", *assignments)
+    assert status == 2
+    assert message in err
+    assert profile.read_bytes() == before
+
+
+def test_checker_is_global_only(
+    profile: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_profile(profile)
+    before = profile.read_bytes()
+    for assignment in ("checker.effort=high", "checker=none"):
+        status, _, err = run(capsys, "set", "--repo", "example/project", assignment)
+        assert status == 2
+        assert "global only" in err
+    assert profile.read_bytes() == before
+
+
+def test_check_reports_a_missing_checker_only_when_asked(
+    profile: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run(capsys, "init", "--accept-defaults")
+    # Optional: a complete profile without a checker is still complete.
+    assert run(capsys, "check")[0] == 0
+    status, out, _ = run(capsys, "check", "--need", "checker")
+    assert status == 3
+    assert json.loads(out)["missing"] == [
+        "checker.engine",
+        "checker.model",
+        "checker.effort",
+    ]
+    run(capsys, "set", *(f"checker.{k}={v}" for k, v in CHECKER.items()))
+    assert run(capsys, "check", "--need", "checker")[0] == 0
+
+
+def test_profiles_without_a_checker_migrate_unchanged(
+    profile: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for version in (1, 2, 6):
+        write_profile(profile, schema_version=version)
+        before = profile.read_bytes()
+        assert run(capsys, "resolve", "--engine", "claude")[0] == 0
+        assert json.loads(run(capsys, "show")[1])["checker"] is None
+        assert profile.read_bytes() == before
+
+
+def test_an_unknown_checker_key_at_the_current_version_is_an_error(
+    profile: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_profile(profile, schema_version=8, checker={**CHECKER, "timeout": 30})
+    assert run(capsys, "show")[0] == 2
+
+
+def run_as_pre_checker_reader(
+    capsys: pytest.CaptureFixture[str], *argv: str
+) -> tuple[int, str, str]:
+    """A schema 6 copy: it models no `checker` key at all."""
+    module = load()
+    setattr(module, "SCHEMA_VERSION", 6)
+    setattr(module, "PROFILE_KEYS", module.PROFILE_KEYS - {"checker"})
+    status = module.main(list(argv))
+    captured = capsys.readouterr()
+    return status, captured.out, captured.err
+
+
+def test_an_older_reader_sets_the_checker_aside_and_refuses_to_write(
+    profile: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run(capsys, "init", "--accept-defaults")
+    run(capsys, "set", *(f"checker.{k}={v}" for k, v in CHECKER.items()))
+    before = profile.read_bytes()
+    assert json.loads(before)["schema_version"] == 8
+
+    status, out, _ = run_as_pre_checker_reader(capsys, "resolve", "--engine", "codex")
+    assert status == 0
+    assert json.loads(out)["engine"] == "codex"
+    assert run_as_pre_checker_reader(capsys, "order", "--tier", "lean")[0] == 0
+
+    status, _, err = run_as_pre_checker_reader(capsys, "set", "claude.effort=high")
+    assert status == 1
+    assert "checker" in err and "sync this checkout" in err
+    assert profile.read_bytes() == before
+
+
+def test_a_newer_checker_key_is_set_aside_not_rejected(
+    profile: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_profile(profile, schema_version=9, checker={**CHECKER, "concurrency": 2})
+    before = profile.read_bytes()
+    assert json.loads(run(capsys, "show")[1])["checker"] == CHECKER
+    status, _, err = run(capsys, "set", "claude.effort=high")
+    assert status == 1
+    assert "checker.concurrency" in err
+    assert profile.read_bytes() == before
+
+
+def test_checker_and_agy_policy_coexist_with_agy_schema_7_reserved(
+    active: ActivePolicy,
+) -> None:
+    module = active.load()
+    assert module.AGY_SCHEMA_VERSION == 7
+    assert module.SCHEMA_VERSION == module.CHECKER_SCHEMA_VERSION == 8
+    assert active.run("init", "--accept-defaults")[0] == 0
+    assert active.run("set", "agy.plan=api-key")[0] == 0
+    assert active.stored()["schema_version"] == 7
+    assert active.stored()["min_reader_version"] == 7
+    assert active.run("set", *(f"checker.{k}={v}" for k, v in CHECKER.items()))[0] == 0
+    stored = active.stored()
+    assert stored["schema_version"] == 8
+    # The checker raises no floor of its own; agy manual keeps its 7.
+    assert stored["min_reader_version"] == 7
+    assert stored["checker"] == CHECKER
+    assert active.run("set", "checker=none")[0] == 0
+    assert active.stored()["schema_version"] == 7
+
+
+@pytest.mark.parametrize("schema_version", [7, 8, 9])
+def test_inactive_agy_policy_refuses_manual_floor_and_sets_aside_automated(
+    profile: Path, capsys: pytest.CaptureFixture[str], schema_version: int
+) -> None:
+    write_profile(
+        profile,
+        schema_version=schema_version,
+        min_reader_version=7,
+        agy={"plan": "api-key", "orchestration": "manual"},
+    )
+    status, _, err = run(capsys, "show")
+    assert status == 2
+    assert "requires a reader of at least version 7" in err
+
+    write_profile(
+        profile,
+        schema_version=schema_version,
+        agy={"plan": "api-key", "orchestration": "automated"},
+    )
+    before = profile.read_bytes()
+    assert run(capsys, "resolve", "--engine", "claude")[0] == 0
+    assert "agy" not in json.loads(run(capsys, "show")[1])
+    status, _, err = run(capsys, "set", "claude.effort=high")
+    assert status == 1
+    assert "agy" in err
+    assert profile.read_bytes() == before
+
+
+def test_checker_rejects_unavailable_engine_and_check_reports_it(
+    profile: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run(capsys, "init", "--accept-defaults")
+    assert (
+        run(capsys, "set", "claude.availability=unavailable", "order.lean=codex", "order.deep=codex,gemini")[0]
+        == 0
+    )
+    status, _, err = run(
+        capsys, "set", *(f"checker.{k}={v}" for k, v in CHECKER.items())
+    )
+    assert status == 1
+    assert "checker.engine names unavailable engine claude" in err
+
+    # Hand-crafted profile with an unavailable checker engine: check --need checker reports it.
+    data = json.loads(profile.read_text(encoding="utf-8"))
+    data["schema_version"] = 8
+    data["checker"] = dict(CHECKER)
+    profile.write_text(json.dumps(data), encoding="utf-8")
+    status, out, err = run(capsys, "check", "--need", "checker")
+    assert status == 1
+    assert "marked unavailable: checker" in err
+    report = json.loads(out)
+    assert report["complete"] is False
+    assert report["unavailable"] == ["checker"]

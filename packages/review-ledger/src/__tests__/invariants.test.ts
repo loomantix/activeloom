@@ -79,7 +79,8 @@ describe('contract schema', () => {
     );
     expect(parsed.ok).toBe(true);
     if (parsed.ok) {
-      expect(parsed.contract.rules[0]!.timeout_seconds).toBe(60);
+      const first = parsed.contract.rules[0]!;
+      expect(first.kind === 'command' && first.timeout_seconds).toBe(60);
       expect(parsed.sha256).toMatch(/^[0-9a-f]{64}$/);
     }
   });
@@ -90,7 +91,8 @@ describe('contract schema', () => {
     [{ version: 2, rules: [] }, '$.version'],
     [{ version: 1 }, '$.rules'],
     [{ version: 1, rules: [rule({ when: 'always' })] }, 'rules[0].when'],
-    [{ version: 1, rules: [rule({ kind: 'classifier' })] }, 'rules[0].kind'],
+    [{ version: 1, rules: [rule({ kind: 'lint' })] }, 'rules[0].kind'],
+    [{ version: 1, rules: [rule({ kind: 'classifier' })] }, 'rules[0].argv'],
     [{ version: 1, rules: [rule({ kind: undefined })] }, 'rules[0].kind'],
     [{ version: 1, rules: [rule({ severity: 'warn' })] }, 'rules[0].severity'],
     [
@@ -1029,6 +1031,8 @@ describe('the PR report', () => {
       rules: [
         {
           id: 'strict',
+          kind: 'command',
+          classifier: null,
           status: 'waiver-pending',
           exit_code: 1,
           detail: null,
@@ -1091,7 +1095,7 @@ describe('invariants CLI', () => {
     const file = join(work, 'contract.json');
     writeFileSync(
       file,
-      JSON.stringify({ version: 1, rules: [rule({ kind: 'classifier' })] }),
+      JSON.stringify({ version: 1, rules: [rule({ kind: 'lint' })] }),
     );
     const stdout = capture();
     try {
@@ -1148,6 +1152,8 @@ describe('invariants CLI', () => {
       rules: [
         {
           id: 'r1',
+          kind: 'command',
+          classifier: null,
           status: 'waiver-pending',
           exit_code: 1,
           detail: 'err | line\n2',

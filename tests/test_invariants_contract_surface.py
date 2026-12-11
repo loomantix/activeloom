@@ -22,7 +22,9 @@ def test_no_sync_target_writes_under_review() -> None:
 def test_the_learning_loop_documents_the_fourth_layer() -> None:
     body = (ROOT / "docs/review-learning-loop.md").read_text(encoding="utf-8")
     assert "## The fourth layer: executable invariants" in body
-    assert "`kind` is `command`, the deterministic option." in body
+    assert "`kind` is `command`, the deterministic option, or `classifier`" in body
+    assert "### Classifier rules" in body
+    assert "**YES means violated**" in body
     # Every workflow entry links to this section by anchor.
     herdr = (ROOT / "prompts/references/herdr.md").read_text(encoding="utf-8")
     assert "review-learning-loop.md#the-fourth-layer-executable-invariants" in herdr

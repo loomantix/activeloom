@@ -422,13 +422,28 @@ whichever directory it runs in. Exit 0 passes, exit 1 is a violation, and anythi
 code, a signal, a launch error or the timeout) is an incomplete check that
 blocks and cannot be waived. Rules run in parallel up to the CPU count.
 
+Each matching `classifier` rule sends its question, the file's path and one
+bounded diff per call to the checker set in the review profile (`checker`,
+Claude or Codex, configured with `review-setup`), once for the raw diff and once
+for a diff of the comment-stripped base and head files. JS/TS comments are
+stripped with the bundled `@babel/parser` and the result is token-checked;
+other files are raw-only unless `strip_required`. The CLI runs headless from an
+empty temporary directory, four calls at a time, 30 seconds each with one retry
+on a CLI error: Claude with no tools, Codex in its read-only sandbox (it has no
+switch for its shell tool). An exact `YES` on the first answer line is a
+violation; a missing checker, any other answer, a timeout, binary,
+undecodable or oversized input, and a path containing a control character or
+line separator are incomplete. Valid verdicts are cached under
+`invariants/<owner>__<repo>/verdicts/` (or in the PR's silent store) and reused.
+
 The result is a local receipt bound to the repository, merge base, head, head
-tree, effective contract and runner version, kept under the review state root
+tree, effective contract, runner version and (with classifier rules) checker
+settings, kept under the review state root
 (`<git-common-dir>/activeloom-review/invariants/`) with each failing rule's last
 40 output lines. A later check of the same comparison reuses a completed
 receipt. With `--pr` it posts a `review-invariants:v1` report — rule IDs,
-statuses, exit codes, matched files, contract changes and overrides, never
-command output — once per distinct report; on a silent PR it stays in the local
+statuses, exit codes, matched files, classifier verdicts per file and variant,
+contract changes and overrides, never command output or model prose — once per distinct report; on a silent PR it stays in the local
 store, where `read-ledger` and the end-of-loop `summary` show it. With `--ship`
 it also blocks when the target's contract differs from the merge base's.
 
@@ -440,8 +455,8 @@ result, the target and the head, and records the approval under
 rule and refuses to run without a terminal.
 
 This command is the package's one audited exception to "subprocesses are local
-`git` only": `src/invariants-exec.ts` starts `git` and the rule argv, and
-`network-boundary.test.ts` holds it to that shape. It does not contain the rule
+`git` only": `src/invariants-exec.ts` starts `git`, the rule argv and the
+classifier checker CLI, and `network-boundary.test.ts` holds it to that shape. It does not contain the rule
 command: a rule keeps the operator's network and can read outside its
 snapshot until a shared OS-level containment runtime exists.
 

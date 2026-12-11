@@ -3,12 +3,15 @@
  * "network only through gh, subprocesses only git" architecture
  * (see `__tests__/network-boundary.test.ts`).
  *
- * It does exactly three things: read Git objects, materialize a read-only
- * snapshot of one commit's tree, and run one rule's argv without a shell in
- * such a snapshot with a stripped environment. It opens no network route of
- * its own. OS-level network and filesystem containment is not provided here;
- * a rule command keeps the operator's network and can read outside the
- * snapshot. That is a documented, deliberate deferral.
+ * It does exactly five things: read Git objects, materialize a read-only
+ * snapshot of one commit's tree, run one rule's argv without a shell in such a
+ * snapshot with a stripped environment, diff two private files with Git, and
+ * run the configured classifier checker CLI (an argv the classifier module
+ * builds, never one from the contract) with its input on stdin. It opens no
+ * network route of its own; the checker CLI reaches its own model provider.
+ * OS-level network and filesystem containment is not provided here; a rule
+ * command keeps the operator's network and can read outside the snapshot.
+ * That is a documented, deliberate deferral.
  */
 
 import { execFileSync, spawn } from 'node:child_process';
@@ -57,6 +60,16 @@ export function gitBlobBytes(oid: string, gitDir: string): Buffer {
     stdio: ['ignore', 'pipe', 'pipe'],
     maxBuffer: GIT_MAX_BUFFER,
   });
+}
+
+export function gitBlobSize(oid: string, gitDir: string): number {
+  if (!/^[0-9a-f]{40}$/.test(oid)) fail('invalid blob id');
+  const size = execFileSync('git', ['cat-file', '-s', oid], {
+    cwd: gitDir,
+    encoding: 'utf8',
+  }).trim();
+  if (!/^\d+$/.test(size)) fail('invalid blob size');
+  return Number(size);
 }
 
 interface TreeEntry {
@@ -498,5 +511,166 @@ export function runRuleCommand(
     child.on('close', (code, signal) => {
       conclude(exited ?? { code, signal });
     });
+  });
+}
+
+/**
+ * Unified diff of two private files with Git, `-U3`, no external drivers, no
+ * colour and a fixed algorithm, so the same pair always diffs the same way.
+ * Returns only the hunks (from the first `@@`), or '' when they are equal;
+ * the caller writes its own header with repository paths.
+ */
+export function gitDiffFiles(
+  oldFile: string,
+  newFile: string,
+  cwd: string,
+): string {
+  const args = [
+    '-c',
+    'core.quotePath=false',
+    'diff',
+    '--no-index',
+    '--no-color',
+    '--no-ext-diff',
+    '--no-textconv',
+    '--text',
+    '--diff-algorithm=myers',
+    '--unified=3',
+    '--',
+    oldFile,
+    newFile,
+  ];
+  const env: Record<string, string> = {
+    PATH: process.env['PATH'] ?? '',
+    HOME: cwd,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    LC_ALL: 'C',
+  };
+  let out: string;
+  try {
+    out = execFileSync('git', args, {
+      cwd,
+      env,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      maxBuffer: GIT_MAX_BUFFER,
+    });
+  } catch (error) {
+    const failure = error as { status?: number; stdout?: string };
+    // --no-index exits 1 when the files differ; anything else is an error.
+    if (failure.status !== 1 || typeof failure.stdout !== 'string') throw error;
+    out = failure.stdout;
+  }
+  const first = out.indexOf('\n@@');
+  if (out.startsWith('@@')) return out;
+  return first < 0 ? '' : out.slice(first + 1);
+}
+
+/** Bytes of checker stdout kept: the answer is its first line. */
+const CHECKER_STDOUT_BYTES = 16 * 1024;
+
+export type CheckerOutcome =
+  | { kind: 'exit'; code: number; stdout: string }
+  | { kind: 'signal'; signal: string }
+  | { kind: 'timeout' }
+  | { kind: 'spawn-error'; code: string | null; message: string };
+
+/**
+ * Run the classifier checker CLI once with no shell, `input` on stdin, in its
+ * own process group so a timeout stops everything it started. Only the start
+ * of stdout is kept; stderr is drained and dropped.
+ */
+export function runCheckerCommand(
+  argv: readonly string[],
+  options: {
+    cwd: string;
+    env: Record<string, string>;
+    timeoutMs: number;
+    input: string;
+  },
+): Promise<CheckerOutcome> {
+  return new Promise((done) => {
+    let stdout: Buffer = Buffer.alloc(0);
+    let settled = false;
+    let timedOut = false;
+    let exited: { code: number | null; signal: string | null } | null = null;
+    let grace: NodeJS.Timeout | undefined;
+    const finish = (outcome: CheckerOutcome): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearTimeout(grace);
+      done(outcome);
+    };
+    const conclude = (status: {
+      code: number | null;
+      signal: string | null;
+    }): void => {
+      if (timedOut) finish({ kind: 'timeout' });
+      else if (status.signal !== null)
+        finish({ kind: 'signal', signal: status.signal });
+      else
+        finish({
+          kind: 'exit',
+          code: status.code ?? -1,
+          stdout: stdout.toString('utf8'),
+        });
+    };
+    const child = spawn(argv[0]!, argv.slice(1), {
+      cwd: options.cwd,
+      env: options.env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      detached: true,
+      shell: false,
+      windowsHide: true,
+    });
+    const release = (status: {
+      code: number | null;
+      signal: string | null;
+    }): void => {
+      if (grace !== undefined) return;
+      grace = setTimeout(() => {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        conclude(status);
+      }, PIPE_GRACE_MS);
+    };
+    const timer = setTimeout(() => {
+      if (exited !== null) return;
+      timedOut = true;
+      killGroup(child.pid);
+      release({ code: null, signal: null });
+    }, options.timeoutMs);
+    child.stdout?.on('data', (chunk: Buffer) => {
+      if (stdout.length < CHECKER_STDOUT_BYTES)
+        stdout = Buffer.concat([stdout, chunk]).subarray(
+          0,
+          CHECKER_STDOUT_BYTES,
+        );
+    });
+    child.stderr?.on('data', () => {
+      // Dropped: checker diagnostics may echo the input or model prose.
+    });
+    child.stdin?.on('error', () => {
+      // EPIPE when the CLI exits before reading all of its input.
+    });
+    child.on('error', (error: NodeJS.ErrnoException) =>
+      finish({
+        kind: 'spawn-error',
+        code: typeof error.code === 'string' ? error.code : null,
+        message: error.message,
+      }),
+    );
+    child.on('exit', (code, signal) => {
+      clearTimeout(timer);
+      exited = { code, signal };
+      killGroup(child.pid);
+      release(exited);
+    });
+    child.on('close', (code, signal) => {
+      conclude(exited ?? { code, signal });
+    });
+    child.stdin?.end(options.input);
   });
 }

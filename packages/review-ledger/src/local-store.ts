@@ -117,7 +117,7 @@ export function reviewRoot(gitCommonDir: () => string): string {
 
 // --- Review profile: the `silent.repos` list only ---------------------------
 
-function profilePath(): string {
+export function profilePath(): string {
   const explicit = process.env['ACTIVELOOM_REVIEW_PROFILE'];
   if (explicit) {
     if (!isAbsolute(explicit))
