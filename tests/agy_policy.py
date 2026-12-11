@@ -25,7 +25,6 @@ def write_active_helper(directory: Path, *, notice_version: int = 1) -> Path:
     text = (PROFILE_SOURCE / "review-profile.py").read_text(encoding="utf-8")
     replacements = [
         ("\nAGY_POLICY_ACTIVE = False\n", "\nAGY_POLICY_ACTIVE = True\n"),
-        ("\nSCHEMA_VERSION = 6\n", "\nSCHEMA_VERSION = 7\n"),
     ]
     if notice_version != 1:
         replacements.append(
@@ -37,7 +36,6 @@ def write_active_helper(directory: Path, *, notice_version: int = 1) -> Path:
     helper = directory / "review-profile.py"
     helper.write_text(text, encoding="utf-8")
     defaults = json.loads((PROFILE_SOURCE / "review-profile.defaults.json").read_text())
-    defaults["schema_version"] = 7
     (directory / "review-profile.defaults.json").write_text(json.dumps(defaults))
     return helper
 

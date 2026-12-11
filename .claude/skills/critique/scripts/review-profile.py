@@ -18,14 +18,24 @@ profile is shared by every repository's synced copy of this helper, so it is
 written at the oldest version that holds it: 1 without version 2 settings, 2
 without the version 3 `reviewit` setting, 3 without the version 4 worker
 `execution` setting, 4 without the version 5 `silent` list, 5 without the
-version 6 reviewer `launch` setting. Older copies can read those; a copy older
-than version 6 sets `launch` aside and keeps launching in a pane. A profile holding `silent` also sets `min_reader_version` 5: an
+version 6 reviewer `launch` setting, 7 (reserved for the `agy` policy) without
+the version 8 `checker` slot. Older copies can read those; a copy older
+than version 6 sets `launch` aside and keeps launching in a pane, and a copy
+older than version 8 sets `checker` aside, which leaves invariant classifier
+rules blocked until it syncs. A profile holding `silent` also sets `min_reader_version` 5: an
 older copy would set the list aside and post to a repository the user asked to
 keep quiet, so it must refuse instead.
 
+The optional global `checker` is `{engine, model, effort}`: the headless Claude
+or Codex model that answers the repository's invariant classifier rules. It has
+no default and is set and cleared only on request; `inherit` is not accepted,
+because a checker's model must be chosen explicitly.
+
 The `agy` policy is off while `AGY_POLICY_ACTIVE` is false: nothing can store an
-`agy` section, `agy-enable` refuses, and `agy-check` reports `policy-inactive`.
-Turned on (with schema version 7), the global section holds `plan`,
+`agy` section, `agy-enable` refuses, `agy-check` reports `policy-inactive`, and
+a stored section is set aside as content this copy does not model (a `manual`
+one, whose floor is 7, is refused, as a pre-7 reader refuses it).
+Turned on (schema version 7 holds it), the global section holds `plan`,
 `orchestration` (`manual` or `automated`) and, only for consumer + automated,
 `risk_ack`. It is always written whole. `set` and `init` can save a plan only as
 `manual`; only `agy-enable`, in a terminal, saves `automated`. `manual` sets
@@ -60,11 +70,13 @@ import tempfile
 from pathlib import Path
 from typing import Any, NoReturn
 
-SCHEMA_VERSION = 6
-# Turning the policy on means setting this and moving SCHEMA_VERSION to
-# AGY_SCHEMA_VERSION together. Nothing at run time may change it.
+SCHEMA_VERSION = 8
+# Turning the policy on means setting this; SCHEMA_VERSION already covers
+# AGY_SCHEMA_VERSION. Nothing at run time may change it.
 AGY_POLICY_ACTIVE = False
+# Version 7 is reserved for the agy policy, so the checker slot is version 8.
 AGY_SCHEMA_VERSION = 7
+CHECKER_SCHEMA_VERSION = 8
 # The oldest schema this reader still understands. A profile NEWER than
 # SCHEMA_VERSION is read rather than rejected: the writer below stores the
 # lowest version that fits, so a bump means new content exists, not that old
@@ -85,7 +97,7 @@ AVAILABILITY = ("available", "unavailable")
 # harder to see, because nothing fails.
 PROFILE_REQUIRED_KEYS = frozenset({"schema_version", "defaults_version", "confirmed_at"})
 PROFILE_OPTIONAL_KEYS = frozenset(
-    {"engines", "order", "repos", "min_reader_version", "reviewit", "silent"}
+    {"engines", "order", "repos", "min_reader_version", "reviewit", "silent", "checker"}
 )
 PROFILE_KEYS = PROFILE_REQUIRED_KEYS | PROFILE_OPTIONAL_KEYS
 ENGINE_WORKER_KEYS = frozenset({*PAIR, "fallback"})
@@ -97,6 +109,10 @@ EXECUTION_ENGINES = ("claude",)
 # model, effort or roster.
 LAUNCH = ("pane", "user")
 REPO_OVERRIDE_KEYS = frozenset({"engines", "order"})
+# The invariant classifier's checker: a headless print-mode engine, Claude or
+# Codex only. All three keys are always stored together.
+CHECKER_ENGINES = ("claude", "codex")
+CHECKER_KEYS = ("engine", "model", "effort")
 
 AGY_PLANS = ("consumer", "api-key", "adc", "business-sign-in")
 AGY_ORCHESTRATION = ("manual", "automated")
@@ -366,6 +382,10 @@ def prune_foreign(document: dict[str, Any]) -> dict[str, Any]:
     if isinstance(silent, dict):
         _foreign("silent.", set(silent) - {"repos"})
         pruned["silent"] = {k: v for k, v in silent.items() if k == "repos"}
+    checker = pruned.get("checker")
+    if isinstance(checker, dict):
+        _foreign("checker.", set(checker) - set(CHECKER_KEYS))
+        pruned["checker"] = {k: v for k, v in checker.items() if k in CHECKER_KEYS}
     agy = pruned.get("agy")
     if isinstance(agy, dict):
         # agy_decision blocks on these: content set aside here may restrict agy.
@@ -411,6 +431,15 @@ def validate_profile(
     )
     if tolerate_foreign and written_by_newer:
         document = prune_foreign(document)
+    # With the policy off this copy models no agy section, whatever the
+    # version, so it reads one the way a pre-7 copy did: set aside, or refused
+    # below when its floor says the restriction must be enforced.
+    holds_inactive_agy = (
+        not AGY_POLICY_ACTIVE and isinstance(document, dict) and "agy" in document
+    )
+    if tolerate_foreign and holds_inactive_agy:
+        document = {key: value for key, value in document.items() if key != "agy"}
+        _foreign("", {"agy"})
     required = PROFILE_REQUIRED_KEYS
     unknown = set(document) - profile_keys()
     if unknown:
@@ -429,7 +458,9 @@ def validate_profile(
     floor = document.get("min_reader_version", 1)
     if not isinstance(floor, int) or isinstance(floor, bool) or floor < 1:
         _fail(f"invalid min_reader_version {floor!r}")
-    if floor > SCHEMA_VERSION:
+    if floor > SCHEMA_VERSION or (
+        holds_inactive_agy and floor >= AGY_MANUAL_MIN_READER
+    ):
         _fail(
             f"profile requires a reader of at least version {floor} and this one "
             f"is version {SCHEMA_VERSION}: {_sync_remedy()}"
@@ -454,6 +485,8 @@ def validate_profile(
     silent = None
     if "silent" in document:
         silent = validate_silent(document["silent"])
+    if "checker" in document:
+        validate_checker(document["checker"])
     if "agy" in document:
         if stored < AGY_SCHEMA_VERSION:
             _fail(f"an agy section requires schema_version {AGY_SCHEMA_VERSION}")
@@ -506,6 +539,29 @@ def validate_silent(silent: Any) -> dict[str, Any]:
         if pattern.lower() not in normalized:
             normalized.append(pattern.lower())
     return {"repos": normalized}
+
+
+def validate_checker(checker: Any) -> None:
+    """A complete explicit {engine, model, effort}; never `inherit`."""
+    if not isinstance(checker, dict):
+        _fail("checker: settings must be an object")
+    unknown = set(checker) - set(CHECKER_KEYS)
+    if unknown:
+        _fail(f"checker: unknown keys {sorted(unknown)}")
+    if set(checker) != set(CHECKER_KEYS):
+        _fail(
+            "checker: engine, model and effort are all required; "
+            "set them together or clear the checker with checker=none"
+        )
+    engine = checker["engine"]
+    if engine not in CHECKER_ENGINES:
+        _fail(
+            f"checker.engine: invalid value {engine!r}; "
+            f"expected one of {', '.join(CHECKER_ENGINES)}"
+        )
+    if checker["model"] == INHERIT:
+        _fail("checker.model: an explicit model is required; inherit is not supported")
+    validate_pair(engine, "checker", {"model": checker["model"], "effort": checker["effort"]})
 
 
 def validate_agy(agy: Any) -> None:
@@ -629,6 +685,8 @@ def require_profile() -> dict[str, Any]:
 
 def storage_schema_version(document: dict[str, Any]) -> int:
     """The oldest schema that holds the document, so older readers keep accepting it."""
+    if "checker" in document:
+        return CHECKER_SCHEMA_VERSION
     if "agy" in document:
         return AGY_SCHEMA_VERSION
     engines = document.get("engines", {})
@@ -754,7 +812,11 @@ def effective(document: dict[str, Any], repo: str | None) -> dict[str, Any]:
         order.update(
             {tier: list(value) for tier, value in override.get("order", {}).items()}
         )
-    return {"engines": engines, "order": order, "repo_override": bool(override)}
+    result = {"engines": engines, "order": order, "repo_override": bool(override)}
+    if "checker" in document:
+        # Global only: a repository override cannot change it.
+        result["checker"] = dict(document["checker"])
+    return result
 
 
 # A need names what one run requires: ("reviewer" | "worker", engine) or
@@ -778,11 +840,13 @@ def parse_need(text: str) -> Need:
         section == "reviewit" and (not dot or field == "availability")
     ):
         return ("hosted", "reviewit")
+    if text == "checker":
+        return ("checker", "checker")
     if AGY_POLICY_ACTIVE and text == "agy":
         return ("policy", "agy")
     _fail(
-        f"invalid need {text!r}; expected ENGINE, ENGINE.worker, order.TIER or reviewit "
-        f"with ENGINE one of {', '.join(ENGINES)}"
+        f"invalid need {text!r}; expected ENGINE, ENGINE.worker, order.TIER, "
+        f"reviewit or checker with ENGINE one of {', '.join(ENGINES)}"
     )
 
 
@@ -800,6 +864,10 @@ def missing_keys(merged: dict[str, Any], needs: list[Need]) -> list[str]:
                 missing.append(f"order.{name}")
             continue
         if kind in ("hosted", "policy"):
+            continue
+        if kind == "checker":
+            present = merged.get("checker") or {}
+            missing.extend(f"checker.{key}" for key in CHECKER_KEYS if key not in present)
             continue
         settings = merged["engines"].get(name, {})
         if settings.get("availability") == "unavailable":
@@ -920,7 +988,21 @@ def set_agy_field(target: dict[str, Any], field: str, value: str) -> None:
 def apply_assignments(target: dict[str, Any], assignments: list[str]) -> None:
     """Apply assignments; save_profile validates the complete result."""
     for assignment in assignments:
+        if assignment == "checker=none":
+            target.pop("checker", None)
+            continue
         section, field, value = parse_assignment(assignment)
+        if section == "checker":
+            if field not in CHECKER_KEYS:
+                _fail(
+                    f"unknown setting checker.{field}; expected checker.engine, "
+                    "checker.model, checker.effort or checker=none"
+                )
+            checker = target.setdefault("checker", {})
+            if not isinstance(checker, dict):
+                _fail("checker: settings must be an object")
+            checker[field] = value
+            continue
         if section == "order":
             order = [engine.strip() for engine in value.split(",")]
             validate_order(field, order)
@@ -990,6 +1072,7 @@ def command_show(args: argparse.Namespace) -> None:
         )
         if "reviewit" in document:
             report["reviewit"] = document["reviewit"]
+        report["checker"] = document.get("checker")
         if AGY_POLICY_ACTIVE:
             report["agy"] = document.get("agy")
     print(json.dumps(report, indent=2, sort_keys=True))
@@ -1050,7 +1133,9 @@ def propose_from_choices(document: dict[str, Any], assignments: list[str]) -> No
     A worker value the user did not assign follows that engine's reviewer
     value, and a proposed order leaves out engines marked unavailable.
     """
-    assigned = {parse_assignment(item)[:2] for item in assignments}
+    assigned = {
+        parse_assignment(item)[:2] for item in assignments if item != "checker=none"
+    }
     for engine, settings in document["engines"].items():
         for field in PAIR:
             if (engine, field) in assigned and (
@@ -1070,12 +1155,16 @@ def command_set(args: argparse.Namespace) -> None:
     document = require_profile()
     if args.repo is not None:
         for assignment in args.assignments:
+            if assignment == "checker=none":
+                _fail("checker: global only; a repository override cannot change it")
             sec, _, _ = parse_assignment(assignment)
             if sec == "reviewit":
                 _fail(
                     "reviewit: availability is global only; "
                     "a repository override cannot change it"
                 )
+            if sec == "checker":
+                _fail("checker: global only; a repository override cannot change it")
             if AGY_POLICY_ACTIVE and sec == "agy":
                 _fail("agy: global only; a repository override cannot change it")
         repo = repository_key(args.repo)
@@ -1661,7 +1750,7 @@ def parser() -> argparse.ArgumentParser:
         "--need",
         nargs="+",
         action="extend",
-        metavar="ENGINE[.worker]|order.TIER",
+        metavar="ENGINE[.worker]|order.TIER|checker",
     )
     check.add_argument("--repo")
     silent = commands.add_parser(
