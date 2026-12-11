@@ -150,6 +150,8 @@ git show origin/<base>:<path> > <path>
 cp <scratch>/<file>.fixed <path>
 ```
 
+For a bug fix, keep the test command and the failure it printed for the PR body in Step 5, and confirm the failure is the bug's symptom rather than a setup or import error.
+
 Use this copy-and-restore rather than `git stash`, whose stack is shared by every worktree of the repository and can hand another session's work back to you. Track multi-part issues with <<TODO_TOOL>>.
 
 <<SUBAGENT_GUIDANCE>>

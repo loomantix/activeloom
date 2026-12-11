@@ -98,7 +98,7 @@ def test_claude_code_reviewer_agent_carries_inherited_defaults() -> None:
 
 
 def test_shared_thresholds_stay_out_of_per_pr_lenses() -> None:
-    assert SHARED_THRESHOLD not in read(".claude/skills/critique/SKILL.md")
+    assert SHARED_THRESHOLD not in flat(read(".claude/skills/critique/SKILL.md"))
     for root in ROLE_ROOTS:
         for role in (ROOT / root / "references/roles").glob("*.md"):
             assert SHARED_THRESHOLD not in flat(role.read_text(encoding="utf-8"))
