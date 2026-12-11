@@ -431,8 +431,9 @@ other files are raw-only unless `strip_required`. The CLI runs headless from an
 empty temporary directory, four calls at a time, 30 seconds each with one retry
 on a CLI error: Claude with no tools, Codex in its read-only sandbox (it has no
 switch for its shell tool). An exact `YES` on the first answer line is a
-violation; a missing checker, any other answer, a timeout, and binary,
-undecodable or oversized input are incomplete. Valid verdicts are cached under
+violation; a missing checker, any other answer, a timeout, binary,
+undecodable or oversized input, and a path containing a control character or
+line separator are incomplete. Valid verdicts are cached under
 `invariants/<owner>__<repo>/verdicts/` (or in the PR's silent store) and reused.
 
 The result is a local receipt bound to the repository, merge base, head, head

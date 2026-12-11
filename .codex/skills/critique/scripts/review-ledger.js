@@ -44,7 +44,7 @@ import { createHash } from "crypto";
 
 // src/constants.ts
 var PROTOCOL_VERSION = 3;
-var PACKAGE_VERSION = true ? "1.21.4" : "0.0.0-dev";
+var PACKAGE_VERSION = true ? "1.21.5" : "0.0.0-dev";
 var SUBPROCESS_MAX_BUFFER = 256 * 1024 * 1024;
 var EXPECTED_ACTOR_ENV = "AGENT_LOOP_REVIEW_ACTOR";
 var EXPECTED_THREADS_SHA256_ENV = "AGENT_LOOP_REVIEW_THREADS_SHA256";
@@ -24016,6 +24016,7 @@ function decode(bytes) {
     return null;
   }
 }
+var UNSAFE_PATH = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 function readSide(blob, path, gitDir2) {
   if (blob === null || path === null) return null;
   if (gitBlobSize(blob, gitDir2) > MAX_SOURCE_BYTES)
@@ -24161,6 +24162,12 @@ async function evaluateFile(rule, change, settings, ctx) {
     detail,
     variants: []
   });
+  if ([change.old_path, change.new_path].some(
+    (p) => p !== null && UNSAFE_PATH.test(p)
+  ))
+    return blocked(
+      "the path contains a control character or line separator, so it is never sent to the checker"
+    );
   if (change.old_mode === "160000" || change.new_mode === "160000")
     return blocked("a submodule entry, not a file");
   const oldSide = readSide(change.old_blob, change.old_path, ctx.gitDir);

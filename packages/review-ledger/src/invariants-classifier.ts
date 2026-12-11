@@ -498,6 +498,9 @@ function decode(bytes: Buffer): string | null {
   }
 }
 
+/** C0 and C1 controls, DEL, and the Unicode line and paragraph separators. */
+const UNSAFE_PATH = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+
 type Side = { path: string; text: string } | null;
 
 function readSide(
@@ -685,6 +688,16 @@ async function evaluateFile(
     detail,
     variants: [],
   });
+  // The path is written into the prompt verbatim, so a line break in it could
+  // close the diff block; such a path never reaches the checker.
+  if (
+    [change.old_path, change.new_path].some(
+      (p) => p !== null && UNSAFE_PATH.test(p),
+    )
+  )
+    return blocked(
+      'the path contains a control character or line separator, so it is never sent to the checker',
+    );
   if (change.old_mode === '160000' || change.new_mode === '160000')
     return blocked('a submodule entry, not a file');
   const oldSide = readSide(change.old_blob, change.old_path, ctx.gitDir);
