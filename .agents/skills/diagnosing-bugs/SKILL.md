@@ -151,7 +151,7 @@ A correct seam exercises the real bug pattern as it occurs at the call site. If 
 Where a seam exists:
 
 1. Turn the minimised repro into a failing test there.
-2. Watch it fail.
+2. Watch it fail, and keep the command and the failure it printed: that is the red half of the evidence Phase 6 records. Confirm the failure is the symptom, not a setup or import error.
 3. Apply the fix.
 4. Watch it pass.
 5. Re-run the Phase 1 loop against the original, un-minimised scenario.
@@ -162,6 +162,7 @@ Before declaring done:
 
 - [ ] The original repro no longer reproduces — re-run the Phase 1 loop.
 - [ ] The regression test passes, or the absence of a seam is written down.
+- [ ] The PR body records red-before-green evidence, quoted under the rules in [Handling what the loop captures](#handling-what-the-loop-captures): the regression command, the pre-fix failure matching the symptom, and the same test passing after the fix. A strict expected-failure marker (`xfail(strict=True)`, `test.failing()`) removed in the fix commit qualifies only alongside an earlier run or record identifying the intended failure, because a setup error trips the marker too. With no correct seam, record that limitation and the reproduction evidence you have.
 - [ ] Every `[DEBUG-...]` line is gone — grep the prefix.
 - [ ] Throwaway harnesses deleted, or moved somewhere clearly marked.
 - [ ] No captured artifact containing real data survives in the working tree.

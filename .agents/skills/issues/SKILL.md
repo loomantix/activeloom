@@ -168,7 +168,7 @@ git push -u origin HEAD
 gh pr create --draft --base <base> --title "<type>(<scope>): <summary>" --body-file <body-file>
 ```
 
-Write the body to a file unique to this run — the session scratch directory, or a path from `mktemp` — since a fixed `/tmp` name is shared by concurrent sessions. It states what changed, any behavior change a reviewer should know about, the validation commands with their results and the commit SHA, and `Closes #<n>`. Keep it under ~250 words.
+Write the body to a file unique to this run — the session scratch directory, or a path from `mktemp` — since a fixed `/tmp` name is shared by concurrent sessions. It states what changed, any behavior change a reviewer should know about, the validation commands with their results and the commit SHA, and `Closes #<n>`. For a bug fix, it also carries Step 3's red-before-green evidence: the regression command and the failure it showed against the base, then the same test passing — or, where no regression test fits, why not and the reproduction evidence you have. Keep it under ~250 words.
 
 Done when `gh pr view --json url,isDraft,baseRefName` shows a draft against `<base>`. Report the PR URL, the worktree path, and anything left undone. Review runs afterwards in a fresh session, per .agents/REVIEW_WORKFLOW.md; do not start it from this one.
 

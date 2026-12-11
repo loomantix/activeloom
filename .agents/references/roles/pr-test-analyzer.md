@@ -22,6 +22,9 @@ lowers the bar set here. If it is absent, review from this prompt alone.
 - Mode-variant test completeness: when behavior varies by a mode flag (delivery mode, tenant variant, feature flag, platform), flag suites that exercise a new state under a single mode configuration without asserting the alternate mode branches.
 - Missing negative, boundary, compatibility, migration, and packaging tests.
 - Weak assertions that would pass if the feature were broken.
+- Tests that can pass without checking anything: when the diff adds or changes tests, fixtures, or runner configuration, check whether a required assertion disappears — a silent skip or early return on missing setup, a fixture or config loader that ignores unknown keys so a misspelled check never runs, or a path that evaluates no assertion. Assertions in helpers count.
+- Missing red-before-green evidence: when the PR or its linked issue identifies a bug fix and the diff adds or changes its regression test, check the PR body for the pre-fix failing command and the failure it showed, a strict expected-failure marker removed in the fix commit with an earlier run identifying the intended failure, or a recorded seam limitation with the reproduction evidence available. Flag a missing record as advisory: some fixes have no suitable test seam.
+- Comments that rationalize a skipped test: judge what the test does independently of comments that explain the skip away.
 - CI workflow gaps, publish dry-run gaps, and commands that do not exercise changed files.
 - Fixture realism and whether mocks hide integration failures.
 
