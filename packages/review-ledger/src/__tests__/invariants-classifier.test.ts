@@ -7,6 +7,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -179,6 +180,14 @@ describe('comment stripping', () => {
       status: 'stripped',
       text: 'const a = "x y";\n',
     });
+    const trailingSpacesInTemplate = stripComments(
+      'const s = /* note */ `hello   \nworld`;\n',
+      'src/tpl.ts',
+    );
+    expect(trailingSpacesInTemplate).toEqual({
+      status: 'stripped',
+      text: 'const s =   `hello   \nworld`;\n',
+    });
   });
 
   it('strips JSX comments and keeps JSX text', () => {
@@ -244,6 +253,41 @@ describe('checker settings and calls', () => {
         }),
       ),
     ).toMatchObject({ ok: false, reason: expect.stringContaining('sync') });
+    for (const badFloor of ['9', true, 0, 1.5])
+      expect(
+        readCheckerSettings(
+          profile({
+            ...base,
+            min_reader_version: badFloor,
+            checker: { engine: 'claude', model: 'm', effort: 'low' },
+          }),
+        ),
+      ).toMatchObject({
+        ok: false,
+        reason: expect.stringContaining('min_reader_version'),
+      });
+    expect(readCheckerSettings(profile([]))).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining('not a JSON object'),
+    });
+    const dangling = join(dir, 'dangling.json');
+    symlinkSync(join(dir, 'nonexistent.json'), dangling);
+    expect(readCheckerSettings(dangling)).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining('unreadable'),
+    });
+    expect(
+      readCheckerSettings(
+        profile({
+          ...base,
+          engines: { claude: { availability: 'unavailable' } },
+          checker: { engine: 'claude', model: 'm', effort: 'low' },
+        }),
+      ),
+    ).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining('unavailable'),
+    });
     expect(
       readCheckerSettings(
         profile({
@@ -975,7 +1019,9 @@ describe('classifier rules against a repository', () => {
         changes: [],
         target_changed: false,
       },
-      blockers: [],
+      blockers: [
+        `rule no-danger did not complete (${LINKED}: ${LINKED} is binary or not UTF-8); incomplete checks cannot be waived`,
+      ],
       rules: [
         {
           id: 'no-danger',

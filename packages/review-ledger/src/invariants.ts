@@ -239,7 +239,7 @@ function resolveCommit(rev: string, label: string): string {
 export function parseRawDiff(raw: string): FileChange[] {
   const parts = raw.split('\0');
   const changes: FileChange[] = [];
-  for (let i = 0; i < parts.length; ) {
+  for (let i = 0; i < parts.length;) {
     const meta = parts[i]!;
     if (meta === '') {
       i += 1;
@@ -733,7 +733,7 @@ async function runClassifierRules(
   const workRoot = mkdtempSync(join(tmpdir(), 'review-invariants-classifier-'));
   const limit = createLimiter(CHECKER_CONCURRENCY);
   try {
-    await Promise.all(
+    const settled = await Promise.allSettled(
       applicable.map(async ({ rule, matched }) => {
         const started = Date.now();
         const outcome = await evaluateClassifierRule(rule, matched, {
@@ -759,6 +759,10 @@ async function runClassifierRules(
         });
       }),
     );
+    const rejected = settled.find(
+      (r): r is PromiseRejectedResult => r.status === 'rejected',
+    );
+    if (rejected) throw rejected.reason;
   } finally {
     rmSync(workRoot, { recursive: true, force: true });
   }
@@ -1107,7 +1111,9 @@ export function renderReport(report: InvariantReport): string {
   if (report.blockers.length > 0)
     lines.push(
       'Blocking:',
-      ...report.blockers.map((b) => `- ${sanitizeReportText(b)}`),
+      ...report.blockers.map(
+        (b) => `- \`${sanitizeReportText(b, { code: true })}\``,
+      ),
       '',
     );
   return `${lines.join('\n').trimEnd()}\n`;

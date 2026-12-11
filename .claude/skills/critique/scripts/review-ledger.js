@@ -44,7 +44,7 @@ import { createHash } from "crypto";
 
 // src/constants.ts
 var PROTOCOL_VERSION = 3;
-var PACKAGE_VERSION = true ? "1.21.2" : "0.0.0-dev";
+var PACKAGE_VERSION = true ? "1.21.3" : "0.0.0-dev";
 var SUBPROCESS_MAX_BUFFER = 256 * 1024 * 1024;
 var EXPECTED_ACTOR_ENV = "AGENT_LOOP_REVIEW_ACTOR";
 var EXPECTED_THREADS_SHA256_ENV = "AGENT_LOOP_REVIEW_THREADS_SHA256";
@@ -23729,7 +23729,7 @@ var CHECKER_PROFILE_SCHEMA = 8;
 var CHECKER_ENGINES = ["claude", "codex"];
 var CHECKER_TIMEOUT_MS = 3e4;
 var CHECKER_CONCURRENCY = 4;
-var PREPROCESSING_VERSION = 3;
+var PREPROCESSING_VERSION = 4;
 var VERDICT_VERSION = 1;
 var MAX_SOURCE_BYTES = 8 * 1024 * 1024;
 var MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,79}$/;
@@ -23746,24 +23746,31 @@ var CHECKER_INSTRUCTIONS = [
   "Answer with exactly YES or NO on the first line and nothing before it."
 ].join("\n");
 function readCheckerSettings(path = profilePath()) {
-  if (!existsSync2(path))
-    return { ok: false, reason: `no review profile exists; ${SETUP}` };
   let document;
   try {
     if (!lstatSync6(path).isFile()) throw new Error("not a regular file");
     document = JSON.parse(readFileSync6(path, "utf8"));
-  } catch {
+  } catch (error) {
+    if (typeof error === "object" && error !== null && error.code === "ENOENT")
+      return { ok: false, reason: `no review profile exists; ${SETUP}` };
     return { ok: false, reason: `the review profile is unreadable; ${SETUP}` };
   }
-  if (typeof document !== "object" || document === null)
+  if (typeof document !== "object" || document === null || Array.isArray(document))
     return { ok: false, reason: "the review profile is not a JSON object" };
   const record = document;
   const floor = record["min_reader_version"];
-  if (typeof floor === "number" && floor > CHECKER_PROFILE_SCHEMA)
-    return {
-      ok: false,
-      reason: "the review profile requires a newer reader; sync this checkout before checking invariants"
-    };
+  if (floor !== void 0) {
+    if (typeof floor !== "number" || !Number.isInteger(floor) || floor < 1)
+      return {
+        ok: false,
+        reason: `the review profile has an invalid min_reader_version; ${SETUP}`
+      };
+    if (floor > CHECKER_PROFILE_SCHEMA)
+      return {
+        ok: false,
+        reason: "the review profile requires a newer reader; sync this checkout before checking invariants"
+      };
+  }
   const checker = record["checker"];
   if (checker === void 0 || checker === null)
     return { ok: false, reason: `no checker is configured; ${SETUP}` };
@@ -23780,6 +23787,15 @@ function readCheckerSettings(path = profilePath()) {
       ok: false,
       reason: `the profile's checker is not a complete Claude or Codex setting this ledger understands; ${SETUP}, or sync this checkout`
     };
+  const engines = record["engines"];
+  if (typeof engines === "object" && engines !== null && !Array.isArray(engines)) {
+    const engineEntry = engines[engine];
+    if (typeof engineEntry === "object" && engineEntry !== null && !Array.isArray(engineEntry) && engineEntry["availability"] === "unavailable")
+      return {
+        ok: false,
+        reason: `the checker engine ${engine} is marked unavailable in the review profile; ${SETUP}`
+      };
+  }
   return {
     ok: true,
     settings: { engine, model, effort }
@@ -23886,6 +23902,7 @@ function stripComments(source, path) {
     let line = 0;
     let offset = 0;
     const touched = /* @__PURE__ */ new Set();
+    const trimEnd = /* @__PURE__ */ new Set();
     for (const comment of comments) {
       if (comment.start < offset) throw new Error("comments overlap");
       const before = source.slice(offset, comment.start);
@@ -23894,6 +23911,9 @@ function stripComments(source, path) {
       const breaks = (source.slice(comment.start, comment.end).match(LINE_BREAK) ?? []).length;
       out += breaks > 0 ? "\n".repeat(breaks) : " ";
       for (let i = line; i <= line + breaks; i += 1) touched.add(i);
+      if (breaks > 0) trimEnd.add(line);
+      if (/^[ \t]*(?:\r\n|[\n\r\u2028\u2029]|$)/.test(source.slice(comment.end)))
+        trimEnd.add(line + breaks);
       line += breaks;
       offset = comment.end;
     }
@@ -23903,9 +23923,9 @@ function stripComments(source, path) {
     let start = 0;
     const keep = (text, separator) => {
       if (!touched.has(index)) stripped += text + separator;
-      else {
-        const trimmed = text.replace(/[ \t]+$/, "");
-        if (trimmed.trim() !== "") stripped += trimmed + separator;
+      else if (text.trim() !== "") {
+        const kept = trimEnd.has(index) ? text.replace(/[ \t]+$/, "") : text;
+        stripped += kept + separator;
       }
       index += 1;
     };
@@ -23959,19 +23979,24 @@ function writeVerdict(dir, key, verdict) {
   mkdirSync4(dir, { recursive: true, mode: 448 });
   const target = join4(dir, `${key}.json`);
   const temp = `${target}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-  writeFileSync3(
-    temp,
-    `${JSON.stringify({ version: VERDICT_VERSION, key, verdict, created_at: (/* @__PURE__ */ new Date()).toISOString().replace(/\.\d{3}Z$/, "Z") })}
+  try {
+    writeFileSync3(
+      temp,
+      `${JSON.stringify({ version: VERDICT_VERSION, key, verdict, created_at: (/* @__PURE__ */ new Date()).toISOString().replace(/\.\d{3}Z$/, "Z") })}
 `,
-    { mode: 384, flag: "wx" }
-  );
-  renameSync4(temp, target);
+      { mode: 384, flag: "wx" }
+    );
+    renameSync4(temp, target);
+  } catch (error) {
+    rmSync2(temp, { force: true });
+    throw error;
+  }
 }
 function createLimiter(max) {
   let active = 0;
   const waiting = [];
   return async (work) => {
-    if (active >= max)
+    while (active >= max)
       await new Promise((resume) => waiting.push(resume));
     active += 1;
     try {
@@ -24121,6 +24146,14 @@ async function evaluateVariant(rule, path, variant, diff, settings, ctx) {
 function sideStrip(side) {
   return side === null ? null : stripComments(side.text, side.path);
 }
+async function allSettledOrThrow(promises) {
+  const settled = await Promise.allSettled(promises);
+  const rejected = settled.find(
+    (r) => r.status === "rejected"
+  );
+  if (rejected) throw rejected.reason;
+  return settled.map((r) => r.value);
+}
 async function evaluateFile(rule, change, settings, ctx) {
   const path = change.new_path ?? change.old_path;
   const blocked = (detail, strip2 = null) => ({
@@ -24147,32 +24180,35 @@ async function evaluateFile(rule, change, settings, ctx) {
       strip
     );
   const text = (side) => side?.text ?? "";
-  const variants = [
-    evaluateVariant(
-      rule,
-      path,
-      "raw",
-      unifiedDiff(change, text(oldSide), text(newSide), ctx.workRoot),
-      settings,
-      ctx
-    )
-  ];
+  const rawDiff = unifiedDiff(
+    change,
+    text(oldSide),
+    text(newSide),
+    ctx.workRoot
+  );
+  let strippedDiff = null;
   if (strip === "stripped") {
     const strippedText = (result) => result?.status === "stripped" ? result.text : "";
-    const oldStripped = strippedText(oldStrip);
-    const newStripped = strippedText(newStrip);
-    variants.push(
-      evaluateVariant(
-        rule,
-        path,
-        "stripped",
-        unifiedDiff(change, oldStripped, newStripped, ctx.workRoot),
-        settings,
-        ctx
-      )
+    strippedDiff = unifiedDiff(
+      change,
+      strippedText(oldStrip),
+      strippedText(newStrip),
+      ctx.workRoot
     );
   }
-  return { path, strip, detail: null, variants: await Promise.all(variants) };
+  const variants = [
+    evaluateVariant(rule, path, "raw", rawDiff, settings, ctx)
+  ];
+  if (strippedDiff !== null)
+    variants.push(
+      evaluateVariant(rule, path, "stripped", strippedDiff, settings, ctx)
+    );
+  return {
+    path,
+    strip,
+    detail: null,
+    variants: await allSettledOrThrow(variants)
+  };
 }
 function firstProblem(files) {
   const problems = [];
@@ -24194,7 +24230,7 @@ async function evaluateClassifierRule(rule, matched, ctx) {
       files: []
     };
   const settings = ctx.checker.settings;
-  const files = await Promise.all(
+  const files = await allSettledOrThrow(
     matched.map((change) => evaluateFile(rule, change, settings, ctx))
   );
   const problem = firstProblem(files);
@@ -24580,7 +24616,7 @@ async function runClassifierRules(cmp, applicable, runs, options) {
   const workRoot = mkdtempSync3(join5(tmpdir2(), "review-invariants-classifier-"));
   const limit = createLimiter(CHECKER_CONCURRENCY);
   try {
-    await Promise.all(
+    const settled = await Promise.allSettled(
       applicable.map(async ({ rule, matched }) => {
         const started = Date.now();
         const outcome = await evaluateClassifierRule(rule, matched, {
@@ -24606,6 +24642,10 @@ async function runClassifierRules(cmp, applicable, runs, options) {
         });
       })
     );
+    const rejected = settled.find(
+      (r) => r.status === "rejected"
+    );
+    if (rejected) throw rejected.reason;
   } finally {
     rmSync3(workRoot, { recursive: true, force: true });
   }
@@ -24908,7 +24948,9 @@ function renderReport(report2) {
   if (report2.blockers.length > 0)
     lines.push(
       "Blocking:",
-      ...report2.blockers.map((b) => `- ${sanitizeReportText(b)}`),
+      ...report2.blockers.map(
+        (b) => `- \`${sanitizeReportText(b, { code: true })}\``
+      ),
       ""
     );
   return `${lines.join("\n").trimEnd()}

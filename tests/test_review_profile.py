@@ -2698,3 +2698,58 @@ def test_checker_and_agy_policy_coexist_with_agy_schema_7_reserved(
     assert stored["checker"] == CHECKER
     assert active.run("set", "checker=none")[0] == 0
     assert active.stored()["schema_version"] == 7
+
+
+@pytest.mark.parametrize("schema_version", [7, 8, 9])
+def test_inactive_agy_policy_refuses_manual_floor_and_sets_aside_automated(
+    profile: Path, capsys: pytest.CaptureFixture[str], schema_version: int
+) -> None:
+    write_profile(
+        profile,
+        schema_version=schema_version,
+        min_reader_version=7,
+        agy={"plan": "api-key", "orchestration": "manual"},
+    )
+    status, _, err = run(capsys, "show")
+    assert status == 2
+    assert "requires a reader of at least version 7" in err
+
+    write_profile(
+        profile,
+        schema_version=schema_version,
+        agy={"plan": "api-key", "orchestration": "automated"},
+    )
+    before = profile.read_bytes()
+    assert run(capsys, "resolve", "--engine", "claude")[0] == 0
+    assert "agy" not in json.loads(run(capsys, "show")[1])
+    status, _, err = run(capsys, "set", "claude.effort=high")
+    assert status == 1
+    assert "agy" in err
+    assert profile.read_bytes() == before
+
+
+def test_checker_rejects_unavailable_engine_and_check_reports_it(
+    profile: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run(capsys, "init", "--accept-defaults")
+    assert (
+        run(capsys, "set", "claude.availability=unavailable", "order.lean=codex", "order.deep=codex,gemini")[0]
+        == 0
+    )
+    status, _, err = run(
+        capsys, "set", *(f"checker.{k}={v}" for k, v in CHECKER.items())
+    )
+    assert status == 1
+    assert "checker.engine names unavailable engine claude" in err
+
+    # Hand-crafted profile with an unavailable checker engine: check --need checker reports it.
+    data = json.loads(profile.read_text(encoding="utf-8"))
+    data["schema_version"] = 8
+    data["checker"] = dict(CHECKER)
+    profile.write_text(json.dumps(data), encoding="utf-8")
+    status, out, err = run(capsys, "check", "--need", "checker")
+    assert status == 1
+    assert "marked unavailable: checker" in err
+    report = json.loads(out)
+    assert report["complete"] is False
+    assert report["unavailable"] == ["checker"]

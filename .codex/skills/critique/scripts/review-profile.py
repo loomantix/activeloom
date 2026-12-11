@@ -429,15 +429,16 @@ def validate_profile(
         and not isinstance(document.get("schema_version"), bool)
         and document["schema_version"] > SCHEMA_VERSION
     )
-    if tolerate_foreign and written_by_newer:
-        document = prune_foreign(document)
     # With the policy off this copy models no agy section, whatever the
     # version, so it reads one the way a pre-7 copy did: set aside, or refused
-    # below when its floor says the restriction must be enforced.
+    # below when its floor says the restriction must be enforced. Compute this
+    # before prune_foreign strips "agy" on profiles written by a newer schema.
     holds_inactive_agy = (
         not AGY_POLICY_ACTIVE and isinstance(document, dict) and "agy" in document
     )
-    if tolerate_foreign and holds_inactive_agy:
+    if tolerate_foreign and written_by_newer:
+        document = prune_foreign(document)
+    if tolerate_foreign and holds_inactive_agy and "agy" in document:
         document = {key: value for key, value in document.items() if key != "agy"}
         _foreign("", {"agy"})
     required = PROFILE_REQUIRED_KEYS
@@ -610,6 +611,13 @@ def unavailable_engines(document: dict[str, Any]) -> set[str]:
 
 def require_consistent_orders(document: dict[str, Any]) -> None:
     unavailable = unavailable_engines(document)
+    checker = document.get("checker")
+    if isinstance(checker, dict) and checker.get("engine") in unavailable:
+        _fail(
+            f"checker.engine names unavailable engine {checker['engine']}; "
+            "change the checker or the availability in the same command",
+            EXIT_REFUSED,
+        )
     scopes = [("", document)] + [
         (f"repos.{repo} ", override)
         for repo, override in document.get("repos", {}).items()
@@ -1302,9 +1310,16 @@ def command_check(args: argparse.Namespace) -> None:
             if explicit
             and (
                 (
-                    kind != "order"
-                    and kind != "hosted"
+                    kind not in ("order", "hosted", "checker", "policy")
                     and merged["engines"].get(name, {}).get("availability")
+                    == "unavailable"
+                )
+                or (
+                    kind == "checker"
+                    and isinstance(merged.get("checker"), dict)
+                    and merged["engines"]
+                    .get(merged["checker"].get("engine"), {})
+                    .get("availability")
                     == "unavailable"
                 )
                 or (
