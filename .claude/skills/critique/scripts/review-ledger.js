@@ -44,7 +44,7 @@ import { createHash } from "crypto";
 
 // src/constants.ts
 var PROTOCOL_VERSION = 3;
-var PACKAGE_VERSION = true ? "1.21.3" : "0.0.0-dev";
+var PACKAGE_VERSION = true ? "1.21.4" : "0.0.0-dev";
 var SUBPROCESS_MAX_BUFFER = 256 * 1024 * 1024;
 var EXPECTED_ACTOR_ENV = "AGENT_LOOP_REVIEW_ACTOR";
 var EXPECTED_THREADS_SHA256_ENV = "AGENT_LOOP_REVIEW_THREADS_SHA256";
@@ -23730,7 +23730,7 @@ var CHECKER_ENGINES = ["claude", "codex"];
 var CHECKER_TIMEOUT_MS = 3e4;
 var CHECKER_CONCURRENCY = 4;
 var PREPROCESSING_VERSION = 4;
-var VERDICT_VERSION = 1;
+var VERDICT_VERSION = 2;
 var MAX_SOURCE_BYTES = 8 * 1024 * 1024;
 var MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,79}$/;
 var EFFORTS = {
@@ -23854,9 +23854,8 @@ ${diff}${diff.endsWith("\n") ? "" : "\n"}</diff>
 `;
 }
 function parseAnswer(text) {
-  const first = text.replace(/^\uFEFF/, "").split(/\r?\n/).find((line) => line.trim() !== "");
-  const value = first?.trim();
-  return value === "YES" || value === "NO" ? value : null;
+  const [first] = text.split(/\r?\n/, 1);
+  return first === "YES" || first === "NO" ? first : null;
 }
 function checkerEnv() {
   const env = {};

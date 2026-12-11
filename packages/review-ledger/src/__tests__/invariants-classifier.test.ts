@@ -341,7 +341,9 @@ describe('checker settings and calls', () => {
 
   it('accepts only an exact YES or NO on the first answer line', () => {
     expect(parseAnswer('YES\n')).toBe('YES');
-    expect(parseAnswer('\n  NO  \nbecause')).toBe('NO');
+    expect(parseAnswer('NO\r\nbecause')).toBe('NO');
+    for (const text of ['\nNO', '\r\nYES', ' NO', 'YES ', '\uFEFFNO'])
+      expect(parseAnswer(text)).toBeNull();
     for (const text of ['yes', 'YES.', 'Answer: YES', '', 'NO, but', 'MAYBE'])
       expect(parseAnswer(text)).toBeNull();
   });

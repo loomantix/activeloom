@@ -45,7 +45,7 @@ export const CHECKER_TIMEOUT_MS = 30_000;
 export const CHECKER_CONCURRENCY = 4;
 /** Bumped whenever stripping or diffing could produce different input. */
 export const PREPROCESSING_VERSION = 4;
-const VERDICT_VERSION = 1;
+const VERDICT_VERSION = 2;
 /** Larger blobs are not read for classification; they block instead. */
 export const MAX_SOURCE_BYTES = 8 * 1024 * 1024;
 const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,79}$/;
@@ -227,12 +227,8 @@ export function checkerTask(
 
 /** The exact first answer line, or null. */
 export function parseAnswer(text: string): 'YES' | 'NO' | null {
-  const first = text
-    .replace(/^\uFEFF/, '')
-    .split(/\r?\n/)
-    .find((line) => line.trim() !== '');
-  const value = first?.trim();
-  return value === 'YES' || value === 'NO' ? value : null;
+  const [first] = text.split(/\r?\n/, 1);
+  return first === 'YES' || first === 'NO' ? first : null;
 }
 
 /** The checker inherits the operator's environment, minus repository pointers. */
