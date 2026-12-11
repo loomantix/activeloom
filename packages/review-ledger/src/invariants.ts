@@ -1,21 +1,24 @@
 /**
  * The invariant gate: `review-ledger invariants check|approve|validate`.
  *
- * The merge base's `.review/invariants.json` authorizes which commands run;
- * the head's contract is validated and its changes are reported as pending
- * until they merge. One receipt check serves every workflow entry: a valid
- * local receipt is reused, otherwise the rules run again.
+ * The merge base's `.review/invariants.json` authorizes which commands run
+ * and which classifier questions are sent to the configured checker; the
+ * head's contract is validated and its changes are reported as pending until
+ * they merge. One receipt check serves every workflow entry: a valid local
+ * receipt is reused, otherwise the rules run again.
  */
 
 import {
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   renameSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
-import { availableParallelism, homedir } from 'node:os';
+import { availableParallelism, homedir, tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { PACKAGE_VERSION, REPO_RE, SHA_RE } from './constants.js';
@@ -23,6 +26,7 @@ import { fail, LedgerError } from './errors.js';
 import {
   currentActor,
   getAllIssueComments,
+  getGitHubRunner,
   jsonOutput,
   runGit,
 } from './github.js';
@@ -38,11 +42,25 @@ import {
   ruleHash,
 } from './invariants-contract.js';
 import type {
+  ClassifierRule,
   CommandRule,
   ContractChange,
   ContractError,
   InvariantContract,
+  InvariantRule,
 } from './invariants-contract.js';
+import {
+  CHECKER_CONCURRENCY,
+  CHECKER_TIMEOUT_MS,
+  createLimiter,
+  evaluateClassifierRule,
+  readCheckerSettings,
+} from './invariants-classifier.js';
+import type {
+  CheckerSettings,
+  CheckerState,
+  FileEvaluation,
+} from './invariants-classifier.js';
 import {
   OUTPUT_TAIL_LINES,
   baseResolvedArgv,
@@ -53,11 +71,13 @@ import {
 } from './invariants-exec.js';
 import type { CommandOutcome } from './invariants-exec.js';
 import { reviewRoot } from './local-store.js';
+import { SilentRunner } from './silent-runner.js';
 
 export const REPORT_MARKER = 'review-invariants:v1';
-export const RECEIPT_VERSION = 2;
+export const RECEIPT_VERSION = 3;
 export const APPROVALS_ENV_ROOT = 'XDG_CONFIG_HOME';
 const MAX_LISTED_FILES = 20;
+const MAX_VERDICT_ROWS = 50;
 
 /** One changed file, as `git diff --raw -M` reports it. */
 export interface FileChange {
@@ -73,8 +93,15 @@ export interface FileChange {
 export type RawStatus = 'pass' | 'violation' | 'incomplete' | 'not-applicable';
 export type RuleStatus = RawStatus | 'waived' | 'waiver-pending';
 
+/** A classifier rule's per-file, per-variant verdicts. Never model prose. */
+export interface ClassifierRun {
+  checker: CheckerSettings | null;
+  files: FileEvaluation[];
+}
+
 export interface RuleRun {
   id: string;
+  kind: InvariantRule['kind'];
   rule_sha256: string;
   status: RawStatus;
   exit_code: number | null;
@@ -83,6 +110,7 @@ export interface RuleRun {
   matched_content_sha256: string | null;
   duration_ms: number;
   output_tail: string[];
+  classifier: ClassifierRun | null;
 }
 
 /** Local evidence bound to the exact comparison it describes. */
@@ -95,6 +123,7 @@ export interface Receipt {
   head_tree: string;
   effective_contract_sha256: string;
   runner_version: string;
+  checker: CheckerSettings | null;
   base_contract_blob: string | null;
   created_at: string;
   rules: RuleRun[];
@@ -102,10 +131,12 @@ export interface Receipt {
 
 export interface RuleReport {
   id: string;
+  kind: InvariantRule['kind'];
   status: RuleStatus;
   exit_code: number | null;
   detail: string | null;
   matched_files: string[];
+  classifier: ClassifierRun | null;
   override: { reason: string; commit: string; approved: boolean } | null;
 }
 
@@ -329,6 +360,21 @@ function receiptDir(repo: string): string {
   return join(root, 'invariants', repoKey(repo));
 }
 
+/**
+ * Where valid classifier verdicts are cached: a silent PR's own store, so
+ * nothing about it lands in the shared one, otherwise the repository's.
+ */
+export function verdictDir(repo: string, pr: number | undefined): string {
+  const runner = getGitHubRunner();
+  const store =
+    pr !== undefined && runner instanceof SilentRunner
+      ? runner.storeFor(repo, pr)
+      : null;
+  return store !== null
+    ? join(store.dir, 'invariant-verdicts')
+    : join(receiptDir(repo), 'verdicts');
+}
+
 /** `$XDG_CONFIG_HOME/activeloom/invariant-approvals/<owner>__<repo>`. */
 export function approvalsDir(repo: string): string {
   const configured = process.env[APPROVALS_ENV_ROOT];
@@ -401,6 +447,7 @@ interface Comparison {
   targetContract: ContractAt;
   changes: ContractChange[];
   effectiveSha256: string | null;
+  checker: CheckerState | null;
   key: string | null;
 }
 
@@ -436,6 +483,13 @@ function resolveComparison(
       : sha256Text(
           canonicalJson({ base: base.sha256, head: headContract.sha256 }),
         );
+  // Only a contract with classifier rules depends on the checker, so only
+  // then does a checker change make an existing receipt stale.
+  const checker = (base.contract?.rules ?? []).some(
+    (r) => r.kind === 'classifier',
+  )
+    ? readCheckerSettings()
+    : null;
   const key =
     effectiveSha256 === null
       ? null
@@ -447,6 +501,7 @@ function resolveComparison(
             head_tree: headTree,
             effective_contract_sha256: effectiveSha256,
             runner_version: PACKAGE_VERSION,
+            checker: checkerSettings(checker),
           }),
         );
   return {
@@ -461,14 +516,44 @@ function resolveComparison(
     targetContract,
     changes,
     effectiveSha256,
+    checker,
     key,
   };
 }
 
-function validRuleRun(run: RuleRun, rule: CommandRule): boolean {
+function checkerSettings(state: CheckerState | null): CheckerSettings | null {
+  return state?.ok === true ? state.settings : null;
+}
+
+function validClassifierRun(run: RuleRun): boolean {
+  const c = run.classifier;
+  if (
+    run.exit_code !== null ||
+    run.output_tail.length !== 0 ||
+    c === null ||
+    typeof c !== 'object' ||
+    !Array.isArray(c.files)
+  )
+    return false;
+  const results = c.files.flatMap((f) =>
+    Array.isArray(f?.variants) ? f.variants.map((v) => v?.result) : [null],
+  );
+  const blocked = c.files.some((f) => f?.detail !== null);
+  if (run.status === 'incomplete')
+    return typeof run.detail === 'string' && run.detail.length > 0;
+  if (run.detail !== null || blocked || c.checker === null) return false;
+  if (results.some((r) => r !== 'yes' && r !== 'no' && r !== 'unchanged'))
+    return false;
+  return run.status === 'violation'
+    ? results.includes('yes')
+    : !results.includes('yes');
+}
+
+function validRuleRun(run: RuleRun, rule: InvariantRule): boolean {
   if (
     !run ||
     run.id !== rule.id ||
+    run.kind !== rule.kind ||
     run.rule_sha256 !== ruleHash(rule) ||
     !Array.isArray(run.matched_files) ||
     !run.matched_files.every((p) => typeof p === 'string') ||
@@ -483,7 +568,8 @@ function validRuleRun(run: RuleRun, rule: CommandRule): boolean {
       run.matched_files.length === 0 &&
       run.matched_content_sha256 === null &&
       run.exit_code === null &&
-      run.detail === null
+      run.detail === null &&
+      run.classifier === null
     );
   if (
     !run.matched_files.length ||
@@ -491,6 +577,8 @@ function validRuleRun(run: RuleRun, rule: CommandRule): boolean {
     !/^[a-f0-9]{64}$/.test(run.matched_content_sha256)
   )
     return false;
+  if (rule.kind === 'classifier') return validClassifierRun(run);
+  if (run.classifier !== null) return false;
   if (run.status === 'incomplete')
     return (
       typeof run.detail === 'string' &&
@@ -524,6 +612,8 @@ function loadReceipt(
     receipt.head_tree === cmp.headTree &&
     receipt.effective_contract_sha256 === cmp.effectiveSha256 &&
     receipt.runner_version === PACKAGE_VERSION &&
+    canonicalJson(receipt.checker ?? null) ===
+      canonicalJson(checkerSettings(cmp.checker)) &&
     Array.isArray(receipt.rules) &&
     receipt.rules.length === rules.length &&
     rules.every((rule, index) => validRuleRun(receipt.rules[index]!, rule)) &&
@@ -588,16 +678,68 @@ async function pool<T>(
   if (rejected) throw rejected.reason;
 }
 
-async function runRules(cmp: Comparison): Promise<Receipt> {
+interface ClassifierRunOptions {
+  cacheDir: string;
+  timeoutMs: number;
+}
+
+async function runClassifierRules(
+  cmp: Comparison,
+  applicable: ReadonlyArray<{ rule: ClassifierRule; matched: FileChange[] }>,
+  runs: Map<string, RuleRun>,
+  options: ClassifierRunOptions,
+): Promise<void> {
+  if (applicable.length === 0) return;
+  const workRoot = mkdtempSync(join(tmpdir(), 'review-invariants-classifier-'));
+  const limit = createLimiter(CHECKER_CONCURRENCY);
+  try {
+    await Promise.all(
+      applicable.map(async ({ rule, matched }) => {
+        const started = Date.now();
+        const outcome = await evaluateClassifierRule(rule, matched, {
+          gitDir: cmp.gitDir,
+          checker: cmp.checker ?? readCheckerSettings(),
+          cacheDir: options.cacheDir,
+          workRoot,
+          timeoutMs: options.timeoutMs,
+          limit,
+        });
+        runs.set(rule.id, {
+          id: rule.id,
+          kind: 'classifier',
+          rule_sha256: ruleHash(rule),
+          status: outcome.status,
+          exit_code: null,
+          detail: outcome.detail,
+          matched_files: matched.map((c) => c.new_path ?? c.old_path!),
+          matched_content_sha256: matchedContentSha256(matched),
+          duration_ms: Date.now() - started,
+          output_tail: [],
+          classifier: { checker: outcome.checker, files: outcome.files },
+        });
+      }),
+    );
+  } finally {
+    rmSync(workRoot, { recursive: true, force: true });
+  }
+}
+
+async function runRules(
+  cmp: Comparison,
+  classifierOptions: ClassifierRunOptions,
+): Promise<Receipt> {
   const rules = cmp.base.contract?.rules ?? [];
   const changes = changedFiles(cmp.mergeBase, cmp.head);
   const runs = new Map<string, RuleRun>();
   const applicable: Array<{ rule: CommandRule; matched: FileChange[] }> = [];
+  const classifiers: Array<{ rule: ClassifierRule; matched: FileChange[] }> =
+    [];
   for (const rule of rules) {
     const matched = matchingChanges(changes, rule.paths);
     if (matched.length === 0)
       runs.set(rule.id, {
         id: rule.id,
+        kind: rule.kind,
         rule_sha256: ruleHash(rule),
         status: 'not-applicable',
         exit_code: null,
@@ -606,10 +748,13 @@ async function runRules(cmp: Comparison): Promise<Receipt> {
         matched_content_sha256: null,
         duration_ms: 0,
         output_tail: [],
+        classifier: null,
       });
+    else if (rule.kind === 'classifier') classifiers.push({ rule, matched });
     else applicable.push({ rule, matched });
   }
-  if (applicable.length > 0) {
+  const runCommands = async (): Promise<void> => {
+    if (applicable.length === 0) return;
     const workspace = await createWorkspace(
       cmp.mergeBase,
       cmp.head,
@@ -664,6 +809,7 @@ async function runRules(cmp: Comparison): Promise<Receipt> {
           const described = describeOutcome(run.outcome);
           runs.set(rule.id, {
             id: rule.id,
+            kind: 'command',
             rule_sha256: ruleHash(rule),
             status: described.status,
             exit_code: described.exit,
@@ -672,13 +818,24 @@ async function runRules(cmp: Comparison): Promise<Receipt> {
             matched_content_sha256: matchedContentSha256(matched),
             duration_ms: run.durationMs,
             output_tail: run.tail,
+            classifier: null,
           });
         },
       );
     } finally {
       workspace.dispose();
     }
-  }
+  };
+  // Commands and classifier calls run side by side; both finish before a
+  // failure in either is reported, so neither leaves work running.
+  const settled = await Promise.allSettled([
+    runCommands(),
+    runClassifierRules(cmp, classifiers, runs, classifierOptions),
+  ]);
+  const rejected = settled.find(
+    (r): r is PromiseRejectedResult => r.status === 'rejected',
+  );
+  if (rejected) throw rejected.reason;
   return {
     version: RECEIPT_VERSION,
     key: cmp.key!,
@@ -688,6 +845,7 @@ async function runRules(cmp: Comparison): Promise<Receipt> {
     head_tree: cmp.headTree,
     effective_contract_sha256: cmp.effectiveSha256!,
     runner_version: PACKAGE_VERSION,
+    checker: checkerSettings(cmp.checker),
     base_contract_blob: cmp.base.blob,
     created_at: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
     rules: rules.map((rule) => runs.get(rule.id)!),
@@ -751,10 +909,12 @@ function evaluate(
       );
     return {
       id: run.id,
+      kind: run.kind,
       status,
       exit_code: run.exit_code,
       detail: run.detail,
       matched_files: run.matched_files,
+      classifier: run.classifier,
       override,
     };
   });
@@ -840,6 +1000,39 @@ export function renderReport(report: InvariantReport): string {
       );
     lines.push('');
   }
+  const verdictRows = report.rules.flatMap((rule) =>
+    (rule.classifier?.files ?? []).map((file) => ({ rule, file })),
+  );
+  if (verdictRows.length > 0) {
+    lines.push(
+      'Classifier verdicts (YES means violated):',
+      '',
+      '| Rule | File | Comments stripped | Raw | Stripped |',
+      '| --- | --- | --- | --- | --- |',
+    );
+    for (const { rule, file } of verdictRows.slice(0, MAX_VERDICT_ROWS)) {
+      const cell = (variant: 'raw' | 'stripped'): string => {
+        if (file.detail !== null)
+          return variant === 'raw'
+            ? `blocked (${sanitizeReportText(file.detail, { table: true })})`
+            : '—';
+        const v = file.variants.find((x) => x.variant === variant);
+        if (v === undefined) return '—';
+        if (v.result === 'incomplete')
+          return `incomplete (${sanitizeReportText(v.detail ?? '', { table: true })})`;
+        return v.result === 'unchanged' ? 'unchanged' : v.result.toUpperCase();
+      };
+      lines.push(
+        `| \`${sanitizeReportText(rule.id, { table: true, code: true })}\` | \`${sanitizeReportText(file.path, { table: true, code: true })}\` | ${file.strip ?? '—'} | ${cell('raw')} | ${cell('stripped')} |`,
+      );
+    }
+    if (verdictRows.length > MAX_VERDICT_ROWS)
+      lines.push(
+        '',
+        `${verdictRows.length - MAX_VERDICT_ROWS} more files are in the local receipt.`,
+      );
+    lines.push('');
+  }
   if (report.contract.errors.length > 0) {
     lines.push('Contract errors:');
     for (const e of report.contract.errors)
@@ -899,6 +1092,10 @@ export interface CheckOptions {
   ship?: boolean | undefined;
   rerun?: boolean | undefined;
   log?: ((line: string) => void) | undefined;
+  /** Overrides the classifier verdict cache; tests only. */
+  verdictDir?: string | undefined;
+  /** Per-call checker timeout; tests shorten it. */
+  checkerTimeoutMs?: number | undefined;
 }
 
 /**
@@ -925,12 +1122,29 @@ export async function checkInvariants(
     receipt = options.rerun ? null : loadReceipt(cmp);
     reused = receipt !== null;
     if (receipt === null) {
-      receipt = await runRules(cmp);
+      receipt = await runRules(cmp, {
+        cacheDir: options.verdictDir ?? verdictDir(cmp.repo, options.pr),
+        timeoutMs: options.checkerTimeoutMs ?? CHECKER_TIMEOUT_MS,
+      });
       writePrivate(receiptDir(cmp.repo), `${cmp.key}.json`, receipt);
     }
   }
   for (const run of receipt?.rules ?? []) {
     if (run.status !== 'violation' && run.status !== 'incomplete') continue;
+    if (run.classifier !== null) {
+      log(
+        `invariant ${run.id}: ${run.status}${run.detail ? ` (${terminalSafe(run.detail)})` : ''}; verdicts:`,
+      );
+      for (const file of run.classifier.files) {
+        const variants = file.variants
+          .map((v) => `${v.variant}=${v.result}${v.cached ? ' (cached)' : ''}`)
+          .join(' ');
+        log(
+          `  | ${terminalSafe(file.path)} strip=${file.strip ?? '-'} ${file.detail ? `blocked: ${terminalSafe(file.detail)}` : variants}`,
+        );
+      }
+      continue;
+    }
     log(
       `invariant ${run.id}: ${run.status}${run.detail ? ` (${terminalSafe(run.detail)})` : ''}; last ${OUTPUT_TAIL_LINES} lines of output:`,
     );
@@ -1002,19 +1216,32 @@ export async function approveOverride(options: {
       `no "${OVERRIDE_TRAILER}: ${options.rule}: <reason>" commit trailer between the merge base and the head`,
     );
   const rule = cmp.base.contract!.rules.find((r) => r.id === options.rule)!;
+  const yes = (run.classifier?.files ?? []).flatMap((file) =>
+    file.variants
+      .filter((v) => v.result === 'yes')
+      .map((v) => `${terminalSafe(file.path)} (${v.variant})`),
+  );
   print(
     [
       `Repository: ${cmp.repo}`,
       `Target:     ${cmp.target}`,
       `Merge base: ${cmp.mergeBase}`,
       `Head:       ${cmp.head}`,
-      `Rule:       ${rule.id}${rule.description ? ` — ${rule.description}` : ''}`,
-      `  argv:     ${JSON.stringify(rule.argv)}`,
+      `Rule:       ${rule.id}${rule.description ? ` — ${terminalSafe(rule.description)}` : ''}`,
+      ...(rule.kind === 'command'
+        ? [`  argv:     ${JSON.stringify(rule.argv)}`]
+        : [`  question: ${terminalSafe(rule.question)}`]),
       `  paths:    ${JSON.stringify(rule.paths)}`,
-      `Result:     violation (exit ${run.exit_code}) on ${run.matched_files.length} file(s): ${run.matched_files.map(terminalSafe).join(', ')}`,
+      rule.kind === 'command'
+        ? `Result:     violation (exit ${run.exit_code}) on ${run.matched_files.length} file(s): ${run.matched_files.map(terminalSafe).join(', ')}`
+        : `Result:     violation: the checker answered YES for ${yes.join(', ')}`,
       `Reason:     ${terminalSafe(request.reason)}  (commit ${request.commit})`,
-      'Output (last lines):',
-      ...run.output_tail.map((line) => `  | ${terminalSafe(line)}`),
+      ...(rule.kind === 'command'
+        ? [
+            'Output (last lines):',
+            ...run.output_tail.map((line) => `  | ${terminalSafe(line)}`),
+          ]
+        : []),
       '',
       'The approval stays valid while the rule definition, the reason and the matched',
       'files are unchanged; editing any of them needs a new approval.',

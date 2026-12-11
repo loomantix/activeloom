@@ -252,10 +252,11 @@ const COMMANDS: Record<string, CommandUsage> = {
   },
   invariants: {
     summary:
-      'Run, approve a waiver for, or validate .review/invariants.json command rules.',
+      'Run, approve a waiver for, or validate .review/invariants.json command and classifier rules.',
     synopsis: `(check --repo <owner/repo> --base <target-sha> --head ${SHA} [--pr <number>] [--ship] [--rerun] | approve --repo <owner/repo> --base <target-sha> --head ${SHA} --rule <id> | validate --file <file>)`,
     notes: [
       'check: --base is the target branch tip; rules come from the merge base. Exit 0 passes or finds no contract, 3 blocks; prints the JSON report. --pr posts the review-invariants:v1 report (silent PRs keep it local). --ship also blocks when the target contract changed since the merge base. A valid local receipt is reused unless --rerun.',
+      "classifier rules: the review profile's checker (Claude or Codex, set with review-setup) answers each rule question per matched file, on the raw and the comment-stripped diff; either YES is a violation. A missing checker, an invalid answer, a CLI error or timeout, and binary or oversized input block as incomplete. Valid verdicts are cached locally (in the silent store for silent PRs) and reused, even with --rerun.",
       'approve: operator only, in an interactive terminal; agents never run it. Records approval of an invariant-override trailer for a completed violation.',
       'validate: strict schema check of a contract file.',
     ],

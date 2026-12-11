@@ -4,8 +4,9 @@ import { describe, expect, it } from 'vitest';
 
 /**
  * The one audited exception: invariant execution may start processes, but
- * only `git` and the rule argv, never through a shell, and only through the
- * named functions below. It opens no network route of its own; OS-level
+ * only `git` and an argv (a rule's, or the classifier checker CLI's that
+ * invariants-classifier.ts builds), never through a shell, and only through
+ * the named functions below. It opens no network route of its own; OS-level
  * containment of a rule command is deferred (see invariants-exec.ts).
  */
 const INVARIANT_EXEC = 'invariants-exec.ts';
@@ -166,12 +167,15 @@ describe('GitHub-only network architecture', () => {
     ).toEqual([]);
   });
 
-  it('keeps the carve-out to invariant execution alone', () => {
-    expect(
-      networkViolations(
-        'invariants.ts',
-        "import { spawn } from 'node:child_process'; spawn(argv[0]!, [], { shell: false });",
-      ),
-    ).toContain('node:child_process');
-  });
+  it.each(['invariants.ts', 'invariants-classifier.ts'])(
+    'keeps the carve-out to invariant execution alone: %s',
+    (name) => {
+      expect(
+        networkViolations(
+          name,
+          "import { spawn } from 'node:child_process'; spawn(argv[0]!, [], { shell: false });",
+        ),
+      ).toContain('node:child_process');
+    },
+  );
 });
