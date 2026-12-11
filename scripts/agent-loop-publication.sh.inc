@@ -168,6 +168,10 @@ resume_initial_publication() {
         recovery_message "Initial publication could not be completed or reconciled." uncertain-mutation
         return 1
     }
+    invariant_gate "$base" "$(git rev-parse HEAD)" || {
+        recovery_message "Invariant gate blocked the draft PR; no review chain was started." invariant-blocked
+        return 1
+    }
     if human_glance_gate "$base" "$(git rev-parse HEAD)"; then
         recovery_message "Draft PR requires $(human_glance_need); no review chain was started." human-glance
         return 1

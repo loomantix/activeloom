@@ -28,6 +28,8 @@ export interface SilentSummary {
 
 const RUN_END_RE =
   /^<!-- local-review-run-end:v1 id=[0-9a-f]{64} outcome=(converged|exhausted|aborted) /;
+const INVARIANTS_RE =
+  /^<!-- review-invariants:v1 head=([0-9a-f]{40}) merge-base=[0-9a-f]{40} contract=\S+ outcome=(pass|block) -->/;
 const MAX_FIX_TEXT = 140;
 
 function prose(body: string): string {
@@ -117,9 +119,12 @@ export function renderSummary(
     }
   }
   let outcome: string | null = null;
+  let invariants: { head: string; outcome: string } | null = null;
   for (const row of state.issue_comments) {
     const match = RUN_END_RE.exec(row.body);
     if (match) outcome = match[1]!;
+    const check = INVARIANTS_RE.exec(row.body);
+    if (check) invariants = { head: check[1]!, outcome: check[2]! };
   }
 
   const parts = ['**Review summary**', ''];
@@ -131,6 +136,11 @@ export function renderSummary(
   if (open > 0) counts.push(`${open} still open`);
   if (counts.length > 0)
     parts.push(`Other findings: ${counts.join(', ')}.`, '');
+  if (invariants !== null)
+    parts.push(
+      `Invariant check: ${invariants.outcome === 'pass' ? 'passed' : 'blocked'} at ${invariants.head.slice(0, 7)}.`,
+      '',
+    );
   parts.push(
     outcome === 'converged' && open === 0
       ? 'Result: the review converged with no open findings.'

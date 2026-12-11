@@ -20,13 +20,18 @@ const BOOLEAN_FLAGS = new Set([
   '--dry-run',
   '--force-review',
   '--confirmed',
+  '--ship',
+  '--rerun',
 ]);
 
 function flagsOf(command: string): string[] {
   return [...new Set(commandSynopsis(command)!.match(/--[a-z0-9-]+/g) ?? [])];
 }
 
-function captureStdout(run: () => number): { code: number; out: string } {
+function captureStdout(run: () => number | Promise<number>): {
+  code: number;
+  out: string;
+} {
   let out = '';
   const spy = vi
     .spyOn(process.stdout, 'write')
@@ -35,7 +40,10 @@ function captureStdout(run: () => number): { code: number; out: string } {
       return true;
     });
   try {
-    return { code: run(), out };
+    const code = run();
+    if (typeof code !== 'number')
+      throw new Error('expected a synchronous command');
+    return { code, out };
   } finally {
     spy.mockRestore();
   }

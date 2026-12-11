@@ -250,6 +250,16 @@ const COMMANDS: Record<string, CommandUsage> = {
     summary: 'Print the PR ledger comments and threads.',
     synopsis: SCOPE,
   },
+  invariants: {
+    summary:
+      'Run, approve a waiver for, or validate .review/invariants.json command rules.',
+    synopsis: `(check --repo <owner/repo> --base <target-sha> --head ${SHA} [--pr <number>] [--ship] [--rerun] | approve --repo <owner/repo> --base <target-sha> --head ${SHA} --rule <id> | validate --file <file>)`,
+    notes: [
+      'check: --base is the target branch tip; rules come from the merge base. Exit 0 passes or finds no contract, 3 blocks; prints the JSON report. --pr posts the review-invariants:v1 report (silent PRs keep it local). --ship also blocks when the target contract changed since the merge base. A valid local receipt is reused unless --rerun.',
+      'approve: operator only, in an interactive terminal; agents never run it. Records approval of an invariant-override trailer for a completed violation.',
+      'validate: strict schema check of a contract file.',
+    ],
+  },
 };
 
 /** Every documented subcommand name, in table order. */

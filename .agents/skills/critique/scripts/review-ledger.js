@@ -22,7 +22,7 @@ THE SOFTWARE.
 */
 
 // src/cli.ts
-import { readFileSync as readFileSync6, writeFileSync as writeFileSync2 } from "fs";
+import { readFileSync as readFileSync7, writeFileSync as writeFileSync4 } from "fs";
 
 // src/errors.ts
 var LedgerError = class extends Error {
@@ -44,7 +44,7 @@ import { createHash } from "crypto";
 
 // src/constants.ts
 var PROTOCOL_VERSION = 3;
-var PACKAGE_VERSION = true ? "1.19.0" : "0.0.0-dev";
+var PACKAGE_VERSION = true ? "1.20.0" : "0.0.0-dev";
 var SUBPROCESS_MAX_BUFFER = 256 * 1024 * 1024;
 var EXPECTED_ACTOR_ENV = "AGENT_LOOP_REVIEW_ACTOR";
 var EXPECTED_THREADS_SHA256_ENV = "AGENT_LOOP_REVIEW_THREADS_SHA256";
@@ -2138,6 +2138,15 @@ var COMMANDS = {
   "read-ledger": {
     summary: "Print the PR ledger comments and threads.",
     synopsis: SCOPE
+  },
+  invariants: {
+    summary: "Run, approve a waiver for, or validate .review/invariants.json command rules.",
+    synopsis: `(check --repo <owner/repo> --base <target-sha> --head ${SHA} [--pr <number>] [--ship] [--rerun] | approve --repo <owner/repo> --base <target-sha> --head ${SHA} --rule <id> | validate --file <file>)`,
+    notes: [
+      "check: --base is the target branch tip; rules come from the merge base. Exit 0 passes or finds no contract, 3 blocks; prints the JSON report. --pr posts the review-invariants:v1 report (silent PRs keep it local). --ship also blocks when the target contract changed since the merge base. A valid local receipt is reused unless --rerun.",
+      "approve: operator only, in an interactive terminal; agents never run it. Records approval of an invariant-override trailer for a completed violation.",
+      "validate: strict schema check of a contract file."
+    ]
   }
 };
 var COMMAND_NAMES = Object.keys(COMMANDS);
@@ -21228,6 +21237,8 @@ var SilentRunner = class {
     });
     const marker = /^<!-- (local-review[a-z-]*:v[0-9]+)/.exec(body)?.[1];
     if (marker) store.note(`- ${row.created_at} ${marker}`);
+    else if (body.startsWith("<!-- review-invariants:v1 "))
+      store.note(`- ${row.created_at} review-invariants:v1 ${headline(body)}`);
     return row;
   }
   single(store, review, id, method, body) {
@@ -22594,7 +22605,7 @@ function coverage(params) {
   const rosterStale = roster.present && roster.head !== params.head;
   const soloDeclared = roster.present && roster.reviewers.length === 0;
   const soloAcknowledged = soloDeclared && roster.version === 2 && !rosterStale;
-  const report = {
+  const report2 = {
     head: params.head,
     rosterPresent: roster.present,
     rosterVersion: roster.version,
@@ -22614,36 +22625,36 @@ function coverage(params) {
     verified: true
   };
   verifyHead(params.repo, params.pr, params.head);
-  return report;
+  return report2;
 }
 function verifyCoverage(params) {
-  const report = coverage(params);
-  if (!report.rosterPresent) {
+  const report2 = coverage(params);
+  if (!report2.rosterPresent) {
     fail(
       "no local-review roster is declared on this pull request; run post-roster before claiming coverage"
     );
   }
-  if (report.missingReviewers.length > 0) {
+  if (report2.missingReviewers.length > 0) {
     fail(
-      `declared reviewers have not attested this head: ${report.missingReviewers.join(", ")}`
+      `declared reviewers have not attested this head: ${report2.missingReviewers.join(", ")}`
     );
   }
-  if (report.soloDeclared && report.rosterVersion !== 2) {
+  if (report2.soloDeclared && report2.rosterVersion !== 2) {
     fail(
       "this solo relay is declared in the roster:v1 grammar, whose declaration sits outside its own hash; re-post it with post-roster to record the same choice as roster:v2 evidence"
     );
   }
-  if (report.soloDeclared && report.rosterStale) {
+  if (report2.soloDeclared && report2.rosterStale) {
     fail(
-      `this solo relay was declared at ${report.rosterHead ?? "<no head>"}, not at ${report.head}; re-post it with post-roster --head ${report.head} to declare the same choice over the code that is here now`
+      `this solo relay was declared at ${report2.rosterHead ?? "<no head>"}, not at ${report2.head}; re-post it with post-roster --head ${report2.head} to declare the same choice over the code that is here now`
     );
   }
-  if (report.soloAcknowledged && !report.authorAttested) {
+  if (report2.soloAcknowledged && !report2.authorAttested) {
     fail(
       "a declared solo relay still requires the author engine to attest this head"
     );
   }
-  return report;
+  return report2;
 }
 
 // src/export.ts
@@ -22892,6 +22903,1336 @@ function exportTelemetry(params) {
   return trailer;
 }
 
+// src/invariants.ts
+import {
+  existsSync as existsSync2,
+  lstatSync as lstatSync6,
+  mkdirSync as mkdirSync4,
+  readFileSync as readFileSync6,
+  renameSync as renameSync4,
+  writeFileSync as writeFileSync3
+} from "fs";
+import { availableParallelism, homedir as homedir2 } from "os";
+import { isAbsolute as isAbsolute2, join as join4 } from "path";
+import { createInterface } from "readline";
+
+// src/invariants-contract.ts
+var CONTRACT_PATH = ".review/invariants.json";
+var CONTRACT_VERSION = 1;
+var CONTRACT_MAX_BYTES = 256 * 1024;
+var DEFAULT_TIMEOUT_SECONDS = 60;
+var MAX_TIMEOUT_SECONDS = 3600;
+var RULE_KINDS = ["command"];
+var RULE_SEVERITIES = ["block"];
+var RULE_ID_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+var OVERRIDE_TRAILER = "invariant-override";
+var TOP_KEYS = /* @__PURE__ */ new Set(["version", "rules"]);
+var RULE_KEYS = /* @__PURE__ */ new Set([
+  "id",
+  "kind",
+  "severity",
+  "paths",
+  "argv",
+  "timeout_seconds",
+  "description"
+]);
+function isObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function canonicalJson2(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson2).join(",")}]`;
+  if (isObject(value)) {
+    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson2(value[key])}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+function ruleHash(rule) {
+  return sha256Text(canonicalJson2(rule));
+}
+function globProblem(pattern) {
+  if (pattern.length === 0) return "must not be empty";
+  if (pattern.startsWith("/")) return "must be relative to the repository root";
+  if (/[\\[\]{}!\0]/.test(pattern))
+    return "may use only `*`, `**` and `?` wildcards";
+  const segments = pattern.split("/");
+  if (segments.some((s) => s === "" || s === "." || s === ".."))
+    return "must not contain empty, `.` or `..` segments";
+  if (segments.some((s) => s.includes("**") && s !== "**"))
+    return "`**` must be a whole path segment";
+  return null;
+}
+var globCache = /* @__PURE__ */ new Map();
+function globRegExp(pattern) {
+  const cached = globCache.get(pattern);
+  if (cached) return cached;
+  const segments = pattern.split("/");
+  let source = "";
+  segments.forEach((segment, index) => {
+    const last = index === segments.length - 1;
+    if (segment === "**") {
+      source += last ? ".*" : "(?:[^/]+/)*";
+      return;
+    }
+    for (const char of segment) {
+      if (char === "*") source += "[^/]*";
+      else if (char === "?") source += "[^/]";
+      else source += char.replace(/[.+^$()|]/g, "\\$&");
+    }
+    if (!last) source += "/";
+  });
+  const compiled = new RegExp(`^${source}$`, "s");
+  globCache.set(pattern, compiled);
+  return compiled;
+}
+function pathMatches(path, patterns) {
+  return patterns.some((pattern) => globRegExp(pattern).test(path));
+}
+function validateRule(raw, where, errors) {
+  if (!isObject(raw)) {
+    errors.push({ path: where, message: "must be an object" });
+    return null;
+  }
+  const before = errors.length;
+  for (const key of Object.keys(raw)) {
+    if (!RULE_KEYS.has(key))
+      errors.push({ path: `${where}.${key}`, message: "is not a known key" });
+  }
+  const { id, kind, severity, paths, argv, timeout_seconds, description } = raw;
+  if (typeof id !== "string" || !RULE_ID_RE.test(id))
+    errors.push({
+      path: `${where}.id`,
+      message: "is required: 1-64 lowercase letters, digits and inner hyphens"
+    });
+  if (kind === void 0)
+    errors.push({ path: `${where}.kind`, message: "is required" });
+  else if (!RULE_KINDS.includes(kind))
+    errors.push({
+      path: `${where}.kind`,
+      message: `must be one of: ${RULE_KINDS.join(", ")}`
+    });
+  if (severity === void 0)
+    errors.push({ path: `${where}.severity`, message: "is required" });
+  else if (!RULE_SEVERITIES.includes(severity))
+    errors.push({
+      path: `${where}.severity`,
+      message: `must be one of: ${RULE_SEVERITIES.join(", ")}`
+    });
+  if (!Array.isArray(paths) || paths.length === 0)
+    errors.push({
+      path: `${where}.paths`,
+      message: "is required: a non-empty array of globs"
+    });
+  else
+    paths.forEach((pattern, i) => {
+      const problem = typeof pattern === "string" ? globProblem(pattern) : "must be a string";
+      if (problem)
+        errors.push({ path: `${where}.paths[${i}]`, message: problem });
+    });
+  if (!Array.isArray(argv) || argv.length === 0)
+    errors.push({
+      path: `${where}.argv`,
+      message: "is required: a non-empty array of strings, run without a shell"
+    });
+  else
+    argv.forEach((arg, i) => {
+      if (typeof arg !== "string" || i === 0 && arg.length === 0)
+        errors.push({
+          path: `${where}.argv[${i}]`,
+          message: i === 0 ? "must be a non-empty string" : "must be a string"
+        });
+      else if (arg.includes("\0"))
+        errors.push({
+          path: `${where}.argv[${i}]`,
+          message: "must not contain NUL"
+        });
+    });
+  if (timeout_seconds !== void 0 && (typeof timeout_seconds !== "number" || !Number.isInteger(timeout_seconds) || timeout_seconds < 1 || timeout_seconds > MAX_TIMEOUT_SECONDS))
+    errors.push({
+      path: `${where}.timeout_seconds`,
+      message: `must be an integer from 1 to ${MAX_TIMEOUT_SECONDS}`
+    });
+  if (description !== void 0 && typeof description !== "string")
+    errors.push({ path: `${where}.description`, message: "must be a string" });
+  if (errors.length > before) return null;
+  const rule = {
+    id,
+    kind: "command",
+    severity: "block",
+    paths: [...paths],
+    argv: [...argv],
+    timeout_seconds: timeout_seconds ?? DEFAULT_TIMEOUT_SECONDS
+  };
+  if (description !== void 0) rule.description = description;
+  return rule;
+}
+function parseContract(bytes) {
+  if (bytes.byteLength > CONTRACT_MAX_BYTES)
+    return {
+      ok: false,
+      errors: [
+        { path: "$", message: `is larger than ${CONTRACT_MAX_BYTES} bytes` }
+      ]
+    };
+  let text;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return { ok: false, errors: [{ path: "$", message: "is not UTF-8" }] };
+  }
+  let raw;
+  try {
+    raw = JSON.parse(text);
+  } catch (error) {
+    return {
+      ok: false,
+      errors: [
+        {
+          path: "$",
+          message: `is not valid JSON: ${error.message}`
+        }
+      ]
+    };
+  }
+  const errors = [];
+  if (!isObject(raw))
+    return { ok: false, errors: [{ path: "$", message: "must be an object" }] };
+  for (const key of Object.keys(raw)) {
+    if (!TOP_KEYS.has(key))
+      errors.push({ path: `$.${key}`, message: "is not a known key" });
+  }
+  if (raw["version"] !== CONTRACT_VERSION)
+    errors.push({
+      path: "$.version",
+      message: `is required and must be ${CONTRACT_VERSION}`
+    });
+  const rules = [];
+  if (!Array.isArray(raw["rules"]))
+    errors.push({ path: "$.rules", message: "is required: an array of rules" });
+  else {
+    const seen = /* @__PURE__ */ new Set();
+    raw["rules"].forEach((entry, i) => {
+      const rule = validateRule(entry, `rules[${i}]`, errors);
+      if (rule === null) return;
+      if (seen.has(rule.id))
+        errors.push({
+          path: `rules[${i}].id`,
+          message: `duplicates rule id ${rule.id}`
+        });
+      seen.add(rule.id);
+      rules.push(rule);
+    });
+  }
+  if (errors.length > 0) return { ok: false, errors };
+  const contract = { version: CONTRACT_VERSION, rules };
+  return { ok: true, contract, sha256: sha256Text(canonicalJson2(contract)) };
+}
+function compareContracts(base, head) {
+  const baseRules = new Map((base?.rules ?? []).map((r) => [r.id, r]));
+  const headRules = new Map((head?.rules ?? []).map((r) => [r.id, r]));
+  const changes = [];
+  for (const [id, rule] of headRules) {
+    const prior = baseRules.get(id);
+    if (prior === void 0) changes.push({ id, change: "added" });
+    else if (ruleHash(prior) !== ruleHash(rule))
+      changes.push({ id, change: "edited" });
+  }
+  for (const id of baseRules.keys()) {
+    if (!headRules.has(id)) changes.push({ id, change: "removed" });
+  }
+  return changes.sort((a, b) => a.id.localeCompare(b.id));
+}
+function overrideRequests(entries) {
+  const requests = /* @__PURE__ */ new Map();
+  for (const { commit, value } of entries) {
+    const match = /^\s*([a-z0-9-]+)\s*:\s*(\S.*?)\s*$/s.exec(value);
+    if (!match || !RULE_ID_RE.test(match[1])) continue;
+    if (!requests.has(match[1]))
+      requests.set(match[1], {
+        id: match[1],
+        reason: match[2].replace(/\s+/g, " "),
+        commit
+      });
+  }
+  return requests;
+}
+
+// src/invariants-exec.ts
+import { execFileSync as execFileSync3, spawn } from "child_process";
+import {
+  chmodSync,
+  lstatSync as lstatSync5,
+  mkdirSync as mkdirSync3,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  statSync as statSync2,
+  symlinkSync,
+  writeFileSync as writeFileSync2
+} from "fs";
+import { tmpdir } from "os";
+import { join as join3, resolve as resolve3, sep } from "path";
+var OUTPUT_TAIL_LINES = 40;
+var TAIL_BYTES = 64 * 1024;
+var PIPE_GRACE_MS = 1e3;
+var GIT_MAX_BUFFER = 64 * 1024 * 1024;
+var INHERITED_ENV = [
+  "PATH",
+  "LANG",
+  "LANGUAGE",
+  "LC_ALL",
+  "LC_CTYPE",
+  "LC_MESSAGES",
+  "TZ",
+  "SYSTEMROOT",
+  "WINDIR",
+  "PATHEXT",
+  "COMSPEC"
+];
+function gitBlobBytes(oid, gitDir2) {
+  if (!/^[0-9a-f]{40}$/.test(oid)) fail("invalid blob id");
+  return execFileSync3("git", ["cat-file", "blob", oid], {
+    cwd: gitDir2,
+    stdio: ["ignore", "pipe", "pipe"],
+    maxBuffer: GIT_MAX_BUFFER
+  });
+}
+function treeEntries(commit, gitDir2) {
+  const out = execFileSync3(
+    "git",
+    ["ls-tree", "-r", "-z", "--full-tree", commit],
+    {
+      cwd: gitDir2,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      maxBuffer: GIT_MAX_BUFFER
+    }
+  );
+  return out.split("\0").filter((line) => line.length > 0).map((line) => {
+    const tab = line.indexOf("	");
+    const [mode, type, oid] = line.slice(0, tab).split(" ");
+    return { mode, type, oid, path: line.slice(tab + 1) };
+  });
+}
+function safeTarget(root, path) {
+  const segments = path.split("/");
+  if (path.length === 0 || path.startsWith("/") || segments.some((s) => s === "" || s === "." || s === ".." || s === ".git"))
+    fail(`refusing unsafe tree path in snapshot: ${JSON.stringify(path)}`);
+  const absRoot = resolve3(root);
+  const target = resolve3(absRoot, ...segments);
+  if (!target.startsWith(absRoot + sep)) fail("tree path escapes the snapshot");
+  return target;
+}
+function streamBlobs(oids, gitDir2, sink) {
+  return new Promise((done, reject) => {
+    if (oids.length === 0) {
+      done();
+      return;
+    }
+    const child = spawn("git", ["cat-file", "--batch"], {
+      cwd: gitDir2,
+      stdio: ["pipe", "pipe", "pipe"],
+      shell: false
+    });
+    let pending = Buffer.alloc(0);
+    let index = 0;
+    let error = null;
+    let stderr = "";
+    child.stdin.on("error", () => {
+    });
+    child.stderr.on("data", (chunk) => {
+      if (stderr.length < 4096) stderr += chunk.toString("utf8");
+    });
+    child.stdout.on("data", (chunk) => {
+      if (error !== null) return;
+      pending = pending.length === 0 ? chunk : Buffer.concat([pending, chunk]);
+      try {
+        for (; ; ) {
+          const newline = pending.indexOf(10);
+          if (newline < 0) break;
+          const header = pending.subarray(0, newline).toString("utf8");
+          const match = /^([0-9a-f]{40}) blob (\d+)$/.exec(header);
+          if (!match)
+            throw new Error(`unexpected git object header: ${header}`);
+          const size = Number(match[2]);
+          if (pending.length < newline + 1 + size + 1) break;
+          const bytes = pending.subarray(newline + 1, newline + 1 + size);
+          if (match[1] !== oids[index])
+            throw new Error("git returned objects out of order");
+          sink(match[1], Buffer.from(bytes));
+          index += 1;
+          pending = pending.subarray(newline + 1 + size + 1);
+        }
+      } catch (caught) {
+        error = caught;
+        child.kill("SIGKILL");
+      }
+    });
+    child.on("error", reject);
+    child.on("close", (code2) => {
+      if (error) reject(error);
+      else if (code2 !== 0 || index !== oids.length)
+        reject(
+          new Error(`git cat-file failed: ${stderr.trim() || `exit ${code2}`}`)
+        );
+      else done();
+    });
+    child.stdin.end(oids.join("\n") + "\n");
+  });
+}
+function setTreeMode(root, writable) {
+  const walk = (dir) => {
+    if (writable) chmodSync(dir, 448);
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join3(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile() && !writable) {
+        const exec = (lstatSync5(full).mode & 64) !== 0;
+        chmodSync(full, exec ? 365 : 292);
+      }
+    }
+    if (!writable) chmodSync(dir, 365);
+  };
+  walk(root);
+}
+async function materializeSnapshot(commit, root, gitDir2) {
+  mkdirSync3(root, { recursive: false, mode: 448 });
+  const entries = treeEntries(commit, gitDir2);
+  const files = /* @__PURE__ */ new Map();
+  const links = [];
+  const seenFolded = /* @__PURE__ */ new Set();
+  const symlinkFolded = /* @__PURE__ */ new Set();
+  for (const entry of entries) {
+    safeTarget(root, entry.path);
+    const folded = entry.path.toLowerCase();
+    if (seenFolded.has(folded))
+      fail(
+        `refusing case-colliding tree path in snapshot: ${JSON.stringify(entry.path)}`
+      );
+    seenFolded.add(folded);
+    if (entry.type === "blob" && entry.mode === "120000")
+      symlinkFolded.add(folded);
+  }
+  for (const entry of entries) {
+    const parts = entry.path.toLowerCase().split("/");
+    for (let i = 1; i < parts.length; i += 1) {
+      if (symlinkFolded.has(parts.slice(0, i).join("/")))
+        fail(
+          `refusing tree path traversing symlink in snapshot: ${JSON.stringify(entry.path)}`
+        );
+    }
+    const target = safeTarget(root, entry.path);
+    if (entry.type === "commit") {
+      mkdirSync3(target, { recursive: true, mode: 448 });
+      continue;
+    }
+    if (entry.type !== "blob") fail(`unexpected tree entry type ${entry.type}`);
+    if (entry.mode === "120000") links.push(entry);
+    else {
+      const list = files.get(entry.oid) ?? [];
+      list.push(entry);
+      files.set(entry.oid, list);
+    }
+  }
+  const linkOids = new Set(links.map((l) => l.oid));
+  const linkTargets = /* @__PURE__ */ new Map();
+  const wanted = [.../* @__PURE__ */ new Set([...files.keys(), ...linkOids])];
+  await streamBlobs(wanted, gitDir2, (oid, bytes) => {
+    for (const entry of files.get(oid) ?? []) {
+      const target = safeTarget(root, entry.path);
+      mkdirSync3(join3(target, ".."), { recursive: true, mode: 448 });
+      writeFileSync2(target, bytes, {
+        flag: "wx",
+        mode: entry.mode === "100755" ? 448 : 384
+      });
+    }
+    if (linkOids.has(oid)) linkTargets.set(oid, bytes.toString("utf8"));
+  });
+  const absRoot = resolve3(root);
+  for (const entry of links) {
+    const target = safeTarget(absRoot, entry.path);
+    const segments = entry.path.split("/");
+    let cur = absRoot;
+    for (let i = 0; i < segments.length - 1; i += 1) {
+      cur = join3(cur, segments[i]);
+      let existing;
+      try {
+        existing = lstatSync5(cur);
+      } catch {
+        mkdirSync3(cur, { mode: 448 });
+        continue;
+      }
+      if (existing.isSymbolicLink())
+        fail(
+          `refusing symlink creation through symlink ancestor: ${JSON.stringify(entry.path)}`
+        );
+    }
+    symlinkSync(linkTargets.get(entry.oid), target);
+  }
+  setTreeMode(root, false);
+}
+function baseResolvedArgv(argv, baseDir) {
+  return argv.map((arg, index) => {
+    if (arg.length === 0 || arg.startsWith("-") || arg.startsWith("/"))
+      return arg;
+    if (index === 0 && !arg.includes("/")) return arg;
+    const segments = arg.split("/").filter((s) => s !== "" && s !== ".");
+    if (segments.length === 0 || segments.some((s) => s === "..")) return arg;
+    const candidate = join3(baseDir, ...segments);
+    let stat;
+    try {
+      stat = lstatSync5(candidate);
+    } catch {
+      return arg;
+    }
+    if (stat.isFile()) return candidate;
+    if (stat.isSymbolicLink()) {
+      const realBase = realpathSync(baseDir);
+      let realTarget;
+      try {
+        realTarget = realpathSync(candidate);
+      } catch {
+        fail(`rule argument symlink is broken at merge base: ${arg}`);
+      }
+      if (!realTarget.startsWith(realBase + sep))
+        fail(`rule argument symlink escapes merge base: ${arg}`);
+      if (!statSync2(realTarget).isFile())
+        fail(`rule argument symlink does not point to a regular file: ${arg}`);
+      return realTarget;
+    }
+    return arg;
+  });
+}
+async function createWorkspace(base, head, gitDir2) {
+  const root = mkdtempSync(join3(tmpdir(), "review-invariants-"));
+  const dispose2 = () => {
+    try {
+      setTreeMode(root, true);
+    } catch {
+    }
+    rmSync(root, { recursive: true, force: true });
+  };
+  try {
+    const baseDir = join3(root, "base");
+    const headDir = join3(root, "head");
+    const scratch = join3(root, "scratch");
+    mkdirSync3(scratch, { mode: 448 });
+    await materializeSnapshot(base, baseDir, gitDir2);
+    await materializeSnapshot(head, headDir, gitDir2);
+    return { root, baseDir, headDir, scratch, dispose: dispose2 };
+  } catch (error) {
+    dispose2();
+    throw error;
+  }
+}
+function ruleEnvironment(source, scratch, extra) {
+  const env = {};
+  for (const name of INHERITED_ENV) {
+    const value = source[name];
+    if (value !== void 0) env[name] = value;
+  }
+  const home = join3(scratch, "home");
+  const tmp = join3(scratch, "tmp");
+  mkdirSync3(home, { recursive: true, mode: 448 });
+  mkdirSync3(tmp, { recursive: true, mode: 448 });
+  return {
+    ...env,
+    HOME: home,
+    TMPDIR: tmp,
+    TMP: tmp,
+    TEMP: tmp,
+    XDG_CONFIG_HOME: join3(home, ".config"),
+    XDG_CACHE_HOME: join3(home, ".cache"),
+    XDG_DATA_HOME: join3(home, ".local", "share"),
+    XDG_STATE_HOME: join3(home, ".local", "state"),
+    NO_COLOR: "1",
+    ...extra
+  };
+}
+function killGroup(pid) {
+  if (pid === void 0) return;
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+  }
+}
+function runRuleCommand(argv, options) {
+  const started = Date.now();
+  return new Promise((done) => {
+    let tail = Buffer.alloc(0);
+    const keep = (chunk) => {
+      tail = Buffer.concat([tail, chunk]);
+      if (tail.length > TAIL_BYTES)
+        tail = tail.subarray(tail.length - TAIL_BYTES);
+    };
+    let settled = false;
+    let timedOut = false;
+    const finish = (outcome) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearTimeout(grace);
+      const lines = tail.toString("utf8").replace(/\n$/, "").split("\n").slice(-OUTPUT_TAIL_LINES);
+      done({
+        outcome,
+        tail: lines.length === 1 && lines[0] === "" ? [] : lines,
+        durationMs: Date.now() - started
+      });
+    };
+    const child = spawn(argv[0], argv.slice(1), {
+      cwd: options.cwd,
+      env: options.env,
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: true,
+      shell: false,
+      windowsHide: true
+    });
+    const conclude = (status) => {
+      if (timedOut) finish({ kind: "timeout" });
+      else if (status.signal !== null)
+        finish({ kind: "signal", signal: status.signal });
+      else finish({ kind: "exit", code: status.code ?? -1 });
+    };
+    let grace;
+    const release = (status) => {
+      if (grace !== void 0) return;
+      grace = setTimeout(() => {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        conclude(status);
+      }, PIPE_GRACE_MS);
+    };
+    const timer = setTimeout(() => {
+      if (exited !== null) return;
+      timedOut = true;
+      killGroup(child.pid);
+      release({ code: null, signal: null });
+    }, options.timeoutMs);
+    child.stdout?.on("data", keep);
+    child.stderr?.on("data", keep);
+    child.on(
+      "error",
+      (error) => finish({ kind: "spawn-error", message: error.message })
+    );
+    let exited = null;
+    child.on("exit", (code2, signal) => {
+      clearTimeout(timer);
+      exited = { code: code2, signal };
+      killGroup(child.pid);
+      release(exited);
+    });
+    child.on("close", (code2, signal) => {
+      conclude(exited ?? { code: code2, signal });
+    });
+  });
+}
+
+// src/invariants.ts
+var REPORT_MARKER = "review-invariants:v1";
+var RECEIPT_VERSION = 2;
+var APPROVALS_ENV_ROOT = "XDG_CONFIG_HOME";
+var MAX_LISTED_FILES = 20;
+function gitDir() {
+  return runGit(["rev-parse", "--absolute-git-dir"]).trim();
+}
+function readContractAt(commit, dir) {
+  const listing = runGit([
+    "ls-tree",
+    "-z",
+    "--full-tree",
+    commit,
+    "--",
+    CONTRACT_PATH
+  ]);
+  const entry = listing.split("\0").find((line) => line.length > 0);
+  if (entry === void 0)
+    return {
+      state: "absent",
+      blob: null,
+      contract: null,
+      sha256: null,
+      errors: []
+    };
+  const [mode, type, oid] = entry.slice(0, entry.indexOf("	")).split(" ");
+  if (type !== "blob" || mode !== "100644" && mode !== "100755")
+    return {
+      state: "invalid",
+      blob: oid ?? null,
+      contract: null,
+      sha256: null,
+      errors: [
+        { path: "$", message: `${CONTRACT_PATH} must be a regular file` }
+      ]
+    };
+  const parsed = parseContract(gitBlobBytes(oid, dir));
+  return parsed.ok ? {
+    state: "valid",
+    blob: oid,
+    contract: parsed.contract,
+    sha256: parsed.sha256,
+    errors: []
+  } : {
+    state: "invalid",
+    blob: oid,
+    contract: null,
+    sha256: null,
+    errors: parsed.errors
+  };
+}
+function resolveCommit(rev, label) {
+  if (!SHA_RE.test(rev))
+    fail(`--${label} must be a full 40-character lowercase commit SHA`);
+  const resolved = runGit([
+    "rev-parse",
+    "--verify",
+    "--end-of-options",
+    `${rev}^{commit}`
+  ]).trim();
+  if (resolved !== rev)
+    fail(`--${label} does not name a commit in this repository`);
+  return resolved;
+}
+function parseRawDiff(raw) {
+  const parts = raw.split("\0");
+  const changes = [];
+  for (let i = 0; i < parts.length; ) {
+    const meta = parts[i];
+    if (meta === "") {
+      i += 1;
+      continue;
+    }
+    const match = /^:(\d{6}) (\d{6}) ([0-9a-f]{40}) ([0-9a-f]{40}) ([A-Z])\d*$/.exec(meta);
+    if (!match) fail(`unexpected git diff output: ${meta}`);
+    const status = match[5];
+    const modes = { old_mode: match[1], new_mode: match[2] };
+    const zero = /^0{40}$/;
+    const oldBlob = zero.test(match[3]) ? null : match[3];
+    const newBlob = zero.test(match[4]) ? null : match[4];
+    if (status === "R" || status === "C") {
+      changes.push({
+        ...modes,
+        status,
+        old_path: parts[i + 1],
+        new_path: parts[i + 2],
+        old_blob: oldBlob,
+        new_blob: newBlob
+      });
+      i += 3;
+    } else {
+      const path = parts[i + 1];
+      changes.push({
+        ...modes,
+        status,
+        old_path: status === "A" ? null : path,
+        new_path: status === "D" ? null : path,
+        old_blob: oldBlob,
+        new_blob: newBlob
+      });
+      i += 2;
+    }
+  }
+  return changes;
+}
+function changedFiles(mergeBase, head) {
+  return parseRawDiff(
+    runGit([
+      "-c",
+      "core.quotePath=false",
+      "diff",
+      "--raw",
+      "-z",
+      "--no-relative",
+      "--no-abbrev",
+      "-M",
+      "--no-ext-diff",
+      "--no-textconv",
+      mergeBase,
+      head,
+      "--"
+    ])
+  );
+}
+function matchingChanges(changes, patterns) {
+  return changes.filter(
+    (change) => change.old_path !== null && pathMatches(change.old_path, patterns) || change.new_path !== null && pathMatches(change.new_path, patterns)
+  );
+}
+function matchedContentSha256(matched) {
+  return sha256Text(
+    canonicalJson2(
+      matched.map((c) => [
+        c.status,
+        c.old_mode,
+        c.new_mode,
+        c.old_path,
+        c.new_path,
+        c.old_blob,
+        c.new_blob
+      ])
+    )
+  );
+}
+function trailerEntries(mergeBase, head) {
+  const raw = runGit([
+    "log",
+    "-z",
+    `--format=%H%x1f%(trailers:key=${OVERRIDE_TRAILER},valueonly,unfold,separator=%x1e)`,
+    `${mergeBase}..${head}`
+  ]);
+  const entries = [];
+  for (const record of raw.split("\0")) {
+    const [commit, values] = record.replace(/^\n/, "").split("");
+    if (!commit || !SHA_RE.test(commit) || !values) continue;
+    for (const value of values.split("")) {
+      if (value.trim()) entries.push({ commit, value: value.trim() });
+    }
+  }
+  return entries;
+}
+function repoKey(repo) {
+  if (!REPO_RE.test(repo)) fail("--repo must be OWNER/REPO");
+  return repo.toLowerCase().replace("/", "__");
+}
+function receiptDir(repo) {
+  const root = reviewRoot(() => runGit(["rev-parse", "--git-common-dir"]));
+  return join4(root, "invariants", repoKey(repo));
+}
+function approvalsDir(repo) {
+  const configured = process.env[APPROVALS_ENV_ROOT];
+  const base = configured && isAbsolute2(configured) ? configured : join4(homedir2(), ".config");
+  return join4(base, "activeloom", "invariant-approvals", repoKey(repo));
+}
+function writePrivate(dir, name, value) {
+  mkdirSync4(dir, { recursive: true, mode: 448 });
+  const target = join4(dir, name);
+  const temp = `${target}.${process.pid}.tmp`;
+  writeFileSync3(temp, `${JSON.stringify(value, null, 2)}
+`, {
+    mode: 384,
+    flag: "w"
+  });
+  renameSync4(temp, target);
+  return target;
+}
+function readPrivateJson(path) {
+  if (!existsSync2(path)) return null;
+  const stat = lstatSync6(path);
+  if (!stat.isFile()) fail(`${path} must be a regular file`);
+  try {
+    return JSON.parse(readFileSync6(path, "utf8"));
+  } catch {
+    return null;
+  }
+}
+function approvalName(binding) {
+  return `${sha256Text(canonicalJson2(binding))}.json`;
+}
+function isApproved(repo, binding) {
+  const stored = readPrivateJson(
+    join4(approvalsDir(repo), approvalName(binding))
+  );
+  if (stored === null || typeof stored !== "object") return false;
+  const record = stored;
+  return record["rule_id"] === binding.rule_id && record["rule_sha256"] === binding.rule_sha256 && record["reason"] === binding.reason && record["matched_content_sha256"] === binding.matched_content_sha256;
+}
+function resolveComparison(repo, target, head) {
+  if (!REPO_RE.test(repo)) fail("--repo must be OWNER/REPO");
+  resolveCommit(target, "base");
+  resolveCommit(head, "head");
+  let mergeBase;
+  try {
+    mergeBase = runGit(["merge-base", target, head]).trim();
+  } catch (error) {
+    throw new LedgerError("--base and --head share no merge base", {
+      cause: error
+    });
+  }
+  const headTree = runGit(["rev-parse", `${head}^{tree}`]).trim();
+  const dir = gitDir();
+  const base = readContractAt(mergeBase, dir);
+  const headContract = readContractAt(head, dir);
+  const targetContract = target === mergeBase ? base : readContractAt(target, dir);
+  const changes = base.state === "invalid" || headContract.state === "invalid" ? [] : compareContracts(base.contract, headContract.contract);
+  const effectiveSha256 = base.state === "invalid" || headContract.state === "invalid" ? null : sha256Text(
+    canonicalJson2({ base: base.sha256, head: headContract.sha256 })
+  );
+  const key = effectiveSha256 === null ? null : sha256Text(
+    canonicalJson2({
+      repo: repo.toLowerCase(),
+      merge_base: mergeBase,
+      head,
+      head_tree: headTree,
+      effective_contract_sha256: effectiveSha256,
+      runner_version: PACKAGE_VERSION
+    })
+  );
+  return {
+    gitDir: dir,
+    repo,
+    target,
+    mergeBase,
+    head,
+    headTree,
+    base,
+    headContract,
+    targetContract,
+    changes,
+    effectiveSha256,
+    key
+  };
+}
+function validRuleRun(run, rule) {
+  if (!run || run.id !== rule.id || run.rule_sha256 !== ruleHash(rule) || !Array.isArray(run.matched_files) || !run.matched_files.every((p) => typeof p === "string") || !Array.isArray(run.output_tail) || !run.output_tail.every((line) => typeof line === "string") || !Number.isSafeInteger(run.duration_ms) || run.duration_ms < 0)
+    return false;
+  if (run.status === "not-applicable")
+    return run.matched_files.length === 0 && run.matched_content_sha256 === null && run.exit_code === null && run.detail === null;
+  if (!run.matched_files.length || typeof run.matched_content_sha256 !== "string" || !/^[a-f0-9]{64}$/.test(run.matched_content_sha256))
+    return false;
+  if (run.status === "incomplete")
+    return typeof run.detail === "string" && (run.exit_code === null || Number.isInteger(run.exit_code) && run.exit_code !== 0 && run.exit_code !== 1);
+  return run.detail === null && (run.status === "pass" && run.exit_code === 0 || run.status === "violation" && run.exit_code === 1);
+}
+function loadReceipt(cmp, options = {}) {
+  if (cmp.key === null) return null;
+  const stored = readPrivateJson(join4(receiptDir(cmp.repo), `${cmp.key}.json`));
+  if (stored === null || typeof stored !== "object") return null;
+  const receipt = stored;
+  const rules = cmp.base.contract?.rules ?? [];
+  const valid = receipt.version === RECEIPT_VERSION && receipt.key === cmp.key && receipt.repo === cmp.repo.toLowerCase() && receipt.merge_base === cmp.mergeBase && receipt.head === cmp.head && receipt.head_tree === cmp.headTree && receipt.effective_contract_sha256 === cmp.effectiveSha256 && receipt.runner_version === PACKAGE_VERSION && Array.isArray(receipt.rules) && receipt.rules.length === rules.length && rules.every((rule, index) => validRuleRun(receipt.rules[index], rule)) && // Only completed evidence is reused; an incomplete check runs again.
+  (options.allowIncomplete === true || receipt.rules.every((r) => r.status !== "incomplete"));
+  return valid ? receipt : null;
+}
+function describeOutcome(outcome) {
+  switch (outcome.kind) {
+    case "exit":
+      if (outcome.code === 0) return { status: "pass", exit: 0, detail: null };
+      if (outcome.code === 1)
+        return { status: "violation", exit: 1, detail: null };
+      return {
+        status: "incomplete",
+        exit: outcome.code,
+        detail: `exit ${outcome.code}: only 0 (pass) and 1 (violation) are results`
+      };
+    case "signal":
+      return {
+        status: "incomplete",
+        exit: null,
+        detail: `killed by ${outcome.signal}`
+      };
+    case "timeout":
+      return { status: "incomplete", exit: null, detail: "timed out" };
+    case "spawn-error":
+      return {
+        status: "incomplete",
+        exit: null,
+        detail: `could not start: ${outcome.message}`
+      };
+  }
+}
+async function pool(items, limit, work) {
+  let next = 0;
+  const lanes = Array.from(
+    { length: Math.min(limit, items.length) },
+    async () => {
+      while (next < items.length) {
+        const item = items[next];
+        next += 1;
+        await work(item);
+      }
+    }
+  );
+  const results = await Promise.allSettled(lanes);
+  const rejected = results.find(
+    (r) => r.status === "rejected"
+  );
+  if (rejected) throw rejected.reason;
+}
+async function runRules(cmp) {
+  const rules = cmp.base.contract?.rules ?? [];
+  const changes = changedFiles(cmp.mergeBase, cmp.head);
+  const runs = /* @__PURE__ */ new Map();
+  const applicable = [];
+  for (const rule of rules) {
+    const matched = matchingChanges(changes, rule.paths);
+    if (matched.length === 0)
+      runs.set(rule.id, {
+        id: rule.id,
+        rule_sha256: ruleHash(rule),
+        status: "not-applicable",
+        exit_code: null,
+        detail: null,
+        matched_files: [],
+        matched_content_sha256: null,
+        duration_ms: 0,
+        output_tail: []
+      });
+    else applicable.push({ rule, matched });
+  }
+  if (applicable.length > 0) {
+    const workspace = await createWorkspace(
+      cmp.mergeBase,
+      cmp.head,
+      cmp.gitDir
+    );
+    try {
+      await pool(
+        applicable,
+        Math.max(1, availableParallelism()),
+        async ({ rule, matched }) => {
+          const dir = join4(workspace.scratch, rule.id);
+          mkdirSync4(dir, { mode: 448 });
+          const files = matched.map((c) => c.new_path).filter((p) => p !== null);
+          const filesPath = join4(dir, "files");
+          writeFileSync3(filesPath, files.map((f) => `${f}\0`).join(""), {
+            mode: 384
+          });
+          const manifestPath = join4(dir, "changes.json");
+          writeFileSync3(
+            manifestPath,
+            `${JSON.stringify(
+              matched.map((c) => ({
+                status: c.status,
+                old_path: c.old_path,
+                new_path: c.new_path
+              })),
+              null,
+              2
+            )}
+`,
+            { mode: 384 }
+          );
+          const env = ruleEnvironment(process.env, dir, {
+            INVARIANT_RULE_ID: rule.id,
+            INVARIANT_TARGET: cmp.target,
+            INVARIANT_BASE: cmp.mergeBase,
+            INVARIANT_HEAD: cmp.head,
+            INVARIANT_BASE_DIR: workspace.baseDir,
+            INVARIANT_HEAD_DIR: workspace.headDir,
+            INVARIANT_FILES: filesPath,
+            INVARIANT_CHANGES: manifestPath
+          });
+          const run = await runRuleCommand(
+            baseResolvedArgv(rule.argv, workspace.baseDir),
+            {
+              cwd: workspace.headDir,
+              env,
+              timeoutMs: rule.timeout_seconds * 1e3
+            }
+          );
+          const described = describeOutcome(run.outcome);
+          runs.set(rule.id, {
+            id: rule.id,
+            rule_sha256: ruleHash(rule),
+            status: described.status,
+            exit_code: described.exit,
+            detail: described.detail,
+            matched_files: matched.map((c) => c.new_path ?? c.old_path),
+            matched_content_sha256: matchedContentSha256(matched),
+            duration_ms: run.durationMs,
+            output_tail: run.tail
+          });
+        }
+      );
+    } finally {
+      workspace.dispose();
+    }
+  }
+  return {
+    version: RECEIPT_VERSION,
+    key: cmp.key,
+    repo: cmp.repo.toLowerCase(),
+    merge_base: cmp.mergeBase,
+    head: cmp.head,
+    head_tree: cmp.headTree,
+    effective_contract_sha256: cmp.effectiveSha256,
+    runner_version: PACKAGE_VERSION,
+    base_contract_blob: cmp.base.blob,
+    created_at: (/* @__PURE__ */ new Date()).toISOString().replace(/\.\d{3}Z$/, "Z"),
+    rules: rules.map((rule) => runs.get(rule.id))
+  };
+}
+function evaluate(cmp, receipt, options) {
+  const blockers = [];
+  const errors = [
+    ...cmp.base.errors.map((e) => ({ ...e, revision: "base" })),
+    ...cmp.headContract.errors.map((e) => ({
+      ...e,
+      revision: "head"
+    }))
+  ];
+  if (cmp.base.state === "invalid")
+    blockers.push(
+      `the merge base's ${CONTRACT_PATH} is invalid, so no rule is authorized`
+    );
+  if (cmp.headContract.state === "invalid")
+    blockers.push(`the head's ${CONTRACT_PATH} is invalid`);
+  const targetChanged = cmp.targetContract.blob !== cmp.base.blob;
+  if (options.ship && targetChanged)
+    blockers.push(
+      `the target's ${CONTRACT_PATH} changed since the merge base; merge or rebase the target into the PR, then check again`
+    );
+  const requests = receipt === null ? /* @__PURE__ */ new Map() : overrideRequests(trailerEntries(cmp.mergeBase, cmp.head));
+  const rules = (receipt?.rules ?? []).map((run) => {
+    const request = requests.get(run.id);
+    let status = run.status;
+    let override = null;
+    if (request !== void 0) {
+      const approved = run.status === "violation" && isApproved(cmp.repo, {
+        rule_id: run.id,
+        rule_sha256: run.rule_sha256,
+        reason: request.reason,
+        matched_content_sha256: run.matched_content_sha256
+      });
+      override = { reason: request.reason, commit: request.commit, approved };
+      if (run.status === "violation")
+        status = approved ? "waived" : "waiver-pending";
+    }
+    if (status === "violation")
+      blockers.push(`rule ${run.id} reported a violation`);
+    else if (status === "incomplete")
+      blockers.push(
+        `rule ${run.id} did not complete (${run.detail}); incomplete checks cannot be waived`
+      );
+    else if (status === "waiver-pending")
+      blockers.push(
+        `rule ${run.id} has an override request that needs the operator's local approval`
+      );
+    return {
+      id: run.id,
+      status,
+      exit_code: run.exit_code,
+      detail: run.detail,
+      matched_files: run.matched_files,
+      override
+    };
+  });
+  return {
+    outcome: blockers.length === 0 ? "pass" : "block",
+    repo: cmp.repo,
+    target: cmp.target,
+    merge_base: cmp.mergeBase,
+    head: cmp.head,
+    head_tree: cmp.headTree,
+    runner_version: PACKAGE_VERSION,
+    effective_contract_sha256: cmp.effectiveSha256,
+    receipt: receipt?.key ?? null,
+    reused: options.reused,
+    contract: {
+      base: cmp.base.state,
+      head: cmp.headContract.state,
+      errors,
+      changes: cmp.changes,
+      target_changed: targetChanged
+    },
+    blockers,
+    rules
+  };
+}
+function terminalSafe(text) {
+  return text.replace(
+    /[\x00-\x1f\x7f-\x9f]/g,
+    (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`
+  );
+}
+function sanitizeReportText(text, options) {
+  let clean = text.replace(/[\r\n\x00-\x1f\x7f]+/g, " ").replace(/<!--/g, "< !--").replace(/-->/g, "-- >").trim();
+  if (options?.code) clean = clean.replace(/`/g, "'");
+  if (options?.table) clean = clean.replace(/\|/g, "\\|");
+  return clean;
+}
+function listFiles(files) {
+  if (files.length === 0) return "\u2014";
+  const shown = files.slice(0, MAX_LISTED_FILES).map((f) => `\`${sanitizeReportText(f, { table: true, code: true })}\``);
+  const more = files.length - shown.length;
+  return `${shown.join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
+}
+function renderReport(report2) {
+  const short = (sha) => sha.slice(0, 12);
+  const lines = [
+    `<!-- ${REPORT_MARKER} head=${report2.head} merge-base=${report2.merge_base} contract=${report2.effective_contract_sha256 ?? "invalid"} outcome=${report2.outcome} -->`,
+    `**Invariant check: ${report2.outcome === "pass" ? "passed" : "blocked"}** at \`${short(report2.head)}\` (merge base \`${short(report2.merge_base)}\`, runner ${report2.runner_version})`,
+    ""
+  ];
+  if (report2.rules.length > 0) {
+    lines.push(
+      "| Rule | Status | Exit | Matched files |",
+      "| --- | --- | --- | --- |"
+    );
+    for (const rule of report2.rules)
+      lines.push(
+        `| \`${sanitizeReportText(rule.id, { table: true, code: true })}\` | ${rule.status}${rule.detail ? ` (${sanitizeReportText(rule.detail, { table: true })})` : ""} | ${rule.exit_code ?? "\u2014"} | ${listFiles(rule.matched_files)} |`
+      );
+    lines.push("");
+  }
+  if (report2.contract.errors.length > 0) {
+    lines.push("Contract errors:");
+    for (const e of report2.contract.errors)
+      lines.push(
+        `- ${e.revision} \`${sanitizeReportText(e.path, { code: true })}\`: ${sanitizeReportText(e.message)}`
+      );
+    lines.push("");
+  }
+  if (report2.contract.changes.length > 0) {
+    lines.push(
+      "Contract changes, pending until merged (reviewers: audit these):",
+      ...report2.contract.changes.map(
+        (c) => `- \`${sanitizeReportText(c.id, { code: true })}\`: ${c.change}`
+      ),
+      ""
+    );
+  }
+  const overrides = report2.rules.filter((r) => r.override !== null);
+  if (overrides.length > 0) {
+    lines.push("Override requests (reviewers: audit these):");
+    for (const r of overrides)
+      lines.push(
+        `- \`${sanitizeReportText(r.id, { code: true })}\` in ${short(r.override.commit)}: ${sanitizeReportText(r.override.reason)} \u2014 ${r.override.approved ? "approved by the operator" : r.status === "waiver-pending" ? "awaiting operator approval" : "not applied"}`
+      );
+    lines.push("");
+  }
+  if (report2.blockers.length > 0)
+    lines.push(
+      "Blocking:",
+      ...report2.blockers.map((b) => `- ${sanitizeReportText(b)}`),
+      ""
+    );
+  return `${lines.join("\n").trimEnd()}
+`;
+}
+function postReport(repo, pr, body) {
+  const actor = currentActor();
+  const latest = getAllIssueComments(repo, pr).findLast(
+    (row) => typeof row["body"] === "string" && row["body"].startsWith(`<!-- ${REPORT_MARKER} head=`) && row["user"]?.login === actor
+  );
+  if (latest?.["body"] === body) return;
+  jsonOutput(["api", "-X", "POST", `repos/${repo}/issues/${pr}/comments`], {
+    body
+  });
+}
+async function checkInvariants(options) {
+  const log = options.log ?? ((line) => process.stderr.write(`${line}
+`));
+  const cmp = resolveComparison(options.repo, options.target, options.head);
+  const targetMatters = options.ship === true && cmp.targetContract.state !== "absent";
+  if (cmp.base.state === "absent" && cmp.headContract.state === "absent" && !targetMatters)
+    return null;
+  let receipt = null;
+  let reused = false;
+  if (cmp.key !== null) {
+    receipt = options.rerun ? null : loadReceipt(cmp);
+    reused = receipt !== null;
+    if (receipt === null) {
+      receipt = await runRules(cmp);
+      writePrivate(receiptDir(cmp.repo), `${cmp.key}.json`, receipt);
+    }
+  }
+  for (const run of receipt?.rules ?? []) {
+    if (run.status !== "violation" && run.status !== "incomplete") continue;
+    log(
+      `invariant ${run.id}: ${run.status}${run.detail ? ` (${terminalSafe(run.detail)})` : ""}; last ${OUTPUT_TAIL_LINES} lines of output:`
+    );
+    for (const line of run.output_tail) log(`  | ${terminalSafe(line)}`);
+  }
+  const report2 = evaluate(cmp, receipt, {
+    ship: options.ship === true,
+    reused
+  });
+  if (options.pr !== void 0)
+    postReport(options.repo, options.pr, renderReport(report2));
+  return report2;
+}
+function promptLine(question) {
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  return new Promise((done) => {
+    let settled = false;
+    const finish = (answer) => {
+      if (settled) return;
+      settled = true;
+      rl.close();
+      done(answer);
+    };
+    rl.once("close", () => finish(""));
+    rl.question(question, (answer) => finish(answer.trim()));
+  });
+}
+async function approveOverride(options) {
+  const interactive = options.interactive ?? (process.stdin.isTTY === true && process.stdout.isTTY === true);
+  if (!interactive)
+    fail(
+      "invariants approve is an operator command: run it yourself in an interactive terminal. Agents never run it."
+    );
+  const print = options.print ?? ((text) => process.stdout.write(text));
+  const cmp = resolveComparison(options.repo, options.target, options.head);
+  const receipt = loadReceipt(cmp, { allowIncomplete: true });
+  if (receipt === null)
+    fail(
+      "no receipt for this comparison: run `review-ledger invariants check` first"
+    );
+  const run = receipt.rules.find((r) => r.id === options.rule);
+  if (run === void 0)
+    fail(`rule ${options.rule} is not in the merge base's contract`);
+  if (run.status !== "violation")
+    fail(
+      `rule ${options.rule} is ${run.status}; only a completed violation can be waived`
+    );
+  const request = overrideRequests(trailerEntries(cmp.mergeBase, cmp.head)).get(
+    options.rule
+  );
+  if (request === void 0)
+    fail(
+      `no "${OVERRIDE_TRAILER}: ${options.rule}: <reason>" commit trailer between the merge base and the head`
+    );
+  const rule = cmp.base.contract.rules.find((r) => r.id === options.rule);
+  print(
+    [
+      `Repository: ${cmp.repo}`,
+      `Target:     ${cmp.target}`,
+      `Merge base: ${cmp.mergeBase}`,
+      `Head:       ${cmp.head}`,
+      `Rule:       ${rule.id}${rule.description ? ` \u2014 ${rule.description}` : ""}`,
+      `  argv:     ${JSON.stringify(rule.argv)}`,
+      `  paths:    ${JSON.stringify(rule.paths)}`,
+      `Result:     violation (exit ${run.exit_code}) on ${run.matched_files.length} file(s): ${run.matched_files.map(terminalSafe).join(", ")}`,
+      `Reason:     ${terminalSafe(request.reason)}  (commit ${request.commit})`,
+      "Output (last lines):",
+      ...run.output_tail.map((line) => `  | ${terminalSafe(line)}`),
+      "",
+      "The approval stays valid while the rule definition, the reason and the matched",
+      "files are unchanged; editing any of them needs a new approval.",
+      ""
+    ].join("\n")
+  );
+  const answer = await (options.confirm ?? promptLine)(
+    `Type the rule id (${rule.id}) to approve, anything else to cancel: `
+  );
+  if (answer !== rule.id) {
+    print("Not approved.\n");
+    return { approved: false, path: null };
+  }
+  const binding = {
+    rule_id: run.id,
+    rule_sha256: run.rule_sha256,
+    reason: request.reason,
+    matched_content_sha256: run.matched_content_sha256
+  };
+  const path = writePrivate(approvalsDir(cmp.repo), approvalName(binding), {
+    ...binding,
+    approved_at: (/* @__PURE__ */ new Date()).toISOString().replace(/\.\d{3}Z$/, "Z"),
+    approved_for: {
+      target: cmp.target,
+      merge_base: cmp.mergeBase,
+      head: cmp.head
+    }
+  });
+  print(`Approved. Recorded ${path}
+`);
+  return { approved: true, path };
+}
+function validateContractFile(path) {
+  const parsed = parseContract(readFileSync6(path));
+  return parsed.ok ? { valid: true, errors: [], rules: parsed.contract.rules.map((r) => r.id) } : { valid: false, errors: parsed.errors, rules: [] };
+}
+
 // src/metrics-report.ts
 var CANONICAL_TOKEN_BUCKETS2 = [
   "input",
@@ -23004,6 +24345,7 @@ function formatFindings(findings) {
 
 // src/silent-summary.ts
 var RUN_END_RE = /^<!-- local-review-run-end:v1 id=[0-9a-f]{64} outcome=(converged|exhausted|aborted) /;
+var INVARIANTS_RE = /^<!-- review-invariants:v1 head=([0-9a-f]{40}) merge-base=[0-9a-f]{40} contract=\S+ outcome=(pass|block) -->/;
 var MAX_FIX_TEXT = 140;
 function prose(body) {
   return body.split("\n").slice(1).join(" ").replace(/\s+/g, " ").trim();
@@ -23061,9 +24403,12 @@ function renderSummary(store, state) {
     }
   }
   let outcome = null;
+  let invariants = null;
   for (const row of state.issue_comments) {
     const match = RUN_END_RE.exec(row.body);
     if (match) outcome = match[1];
+    const check = INVARIANTS_RE.exec(row.body);
+    if (check) invariants = { head: check[1], outcome: check[2] };
   }
   const parts = ["**Review summary**", ""];
   if (lines.length > 0) parts.push("Fixed:", ...lines, "");
@@ -23074,6 +24419,11 @@ function renderSummary(store, state) {
   if (open > 0) counts.push(`${open} still open`);
   if (counts.length > 0)
     parts.push(`Other findings: ${counts.join(", ")}.`, "");
+  if (invariants !== null)
+    parts.push(
+      `Invariant check: ${invariants.outcome === "pass" ? "passed" : "blocked"} at ${invariants.head.slice(0, 7)}.`,
+      ""
+    );
   parts.push(
     outcome === "converged" && open === 0 ? "Result: the review converged with no open findings." : `Result: the review ended ${outcome ?? "without a recorded outcome"}.`
   );
@@ -23144,7 +24494,7 @@ function writeSortedJson(value) {
 function readJsonFile(pathValue, label) {
   assertRegularFile(pathValue, `${label} must be a regular non-symlink file`);
   return parseJsonOrFail(
-    readFileSync6(pathValue, "utf8"),
+    readFileSync7(pathValue, "utf8"),
     `${label} must contain valid UTF-8 JSON`
   );
 }
@@ -23180,7 +24530,7 @@ function resolveChangesetReport(args) {
       "diff file must be a regular non-symlink file"
     );
     return classifyFiles(
-      parseDiffPatch(readFileSync6(args.diffFile, "utf8")),
+      parseDiffPatch(readFileSync7(args.diffFile, "utf8")),
       options
     );
   }
@@ -23247,6 +24597,21 @@ function parseCliArgs(argv) {
     }
     if (!arg.startsWith("-") && args.command === void 0) {
       args.command = arg;
+      i++;
+      continue;
+    }
+    if (!arg.startsWith("-") && args.command === "invariants" && args.subcommand === void 0) {
+      args.subcommand = arg;
+      i++;
+      continue;
+    }
+    if (arg === "--ship") {
+      args.ship = true;
+      i++;
+      continue;
+    }
+    if (arg === "--rerun") {
+      args.rerun = true;
       i++;
       continue;
     }
@@ -23473,6 +24838,9 @@ function parseCliArgs(argv) {
         break;
       case "--expected-summary-sha256":
         args.expectedSummarySha256 = parseVal(arg);
+        break;
+      case "--rule":
+        args.rule = parseVal(arg);
         break;
       default:
         failUsage(`unknown argument: ${arg}`);
@@ -24010,18 +25378,18 @@ function runCliCommand(argv) {
       break;
     }
     case "classify-changeset": {
-      const report = resolveChangesetReport(args);
+      const report2 = resolveChangesetReport(args);
       writeSortedJson({
-        ...report.changeset,
-        skip: report.skip,
-        smallChange: report.smallChange,
-        smallChangeLines: report.smallChangeLines,
+        ...report2.changeset,
+        skip: report2.skip,
+        smallChange: report2.smallChange,
+        smallChangeLines: report2.smallChangeLines,
         smallChangeLimit: SMALL_CHANGE_LINE_LIMIT,
-        dependencyUpdate: report.dependencyUpdate,
-        dependencyPaths: report.dependencyPaths,
-        dependencyReviewForced: report.dependencyReviewForced,
-        reviewSignificantFiles: report.reviewSignificantFiles,
-        classifications: report.classifications
+        dependencyUpdate: report2.dependencyUpdate,
+        dependencyPaths: report2.dependencyPaths,
+        dependencyReviewForced: report2.dependencyReviewForced,
+        reviewSignificantFiles: report2.reviewSignificantFiles,
+        classifications: report2.classifications
       });
       break;
     }
@@ -24241,7 +25609,7 @@ function runCliCommand(argv) {
         "findings file must be a regular non-symlink file"
       );
       const parsed = parseJsonOrFail(
-        readFileSync6(jsonPath, "utf8"),
+        readFileSync7(jsonPath, "utf8"),
         "findings file must contain valid UTF-8 JSON"
       );
       if (!Array.isArray(parsed) || parsed.some(
@@ -24270,7 +25638,7 @@ function runCliCommand(argv) {
         "utf8"
       );
       const sha256 = sha256Bytes(bytes);
-      writeFileSync2(args.threadsFile, bytes, { flag: "wx", mode: 384 });
+      writeFileSync4(args.threadsFile, bytes, { flag: "wx", mode: 384 });
       const threads = loadReviewThreads(args.threadsFile, sha256);
       writeSortedJson({
         path: args.threadsFile,
@@ -24279,6 +25647,8 @@ function runCliCommand(argv) {
       });
       break;
     }
+    case "invariants":
+      return runInvariants(args);
     case "read-ledger": {
       if (!args.repo || args.pr === void 0)
         failUsage("read-ledger requires --repo and --pr");
@@ -24294,6 +25664,45 @@ function runCliCommand(argv) {
       failUsage(`unknown command: ${args.command}`);
   }
   return 0;
+}
+async function runInvariants(args) {
+  const sub = args.subcommand;
+  if (sub === "check") {
+    if (!args.repo || !args.base || !args.head)
+      failUsage("invariants check requires --repo, --base, and --head");
+    const report2 = await checkInvariants({
+      repo: args.repo,
+      target: args.base,
+      head: args.head,
+      pr: args.pr,
+      ship: args.ship === true,
+      rerun: args.rerun === true
+    });
+    if (report2 === null) return 0;
+    writeSortedJson(report2);
+    return report2.outcome === "pass" ? 0 : 3;
+  }
+  if (sub === "approve") {
+    if (!args.repo || !args.base || !args.head || !args.rule)
+      failUsage(
+        "invariants approve requires --repo, --base, --head, and --rule"
+      );
+    const out = await approveOverride({
+      repo: args.repo,
+      target: args.base,
+      head: args.head,
+      rule: args.rule
+    });
+    return out.approved ? 0 : 3;
+  }
+  if (sub === "validate") {
+    if (!args.file) failUsage("invariants validate requires --file");
+    assertRegularFile(args.file, "contract must be a regular non-symlink file");
+    const out = validateContractFile(args.file);
+    writeSortedJson(out);
+    return out.valid ? 0 : 3;
+  }
+  failUsage("invariants requires a subcommand: check, approve, or validate");
 }
 function silentRunner() {
   const runner = getGitHubRunner();
@@ -24337,7 +25746,7 @@ function localGh(argv) {
   const input = ghArgs.indexOf("--input");
   if (input >= 0 && ghArgs[input + 1] === "-") {
     payload = parseJsonOrFail(
-      readFileSync6(0, "utf8"),
+      readFileSync7(0, "utf8"),
       "local-gh stdin must be JSON"
     );
     ghArgs = [...ghArgs.slice(0, input), ...ghArgs.slice(input + 2)];
@@ -24361,6 +25770,8 @@ function commandFromArgv(argv) {
     "--dry-run",
     "--force-review",
     "--confirmed",
+    "--ship",
+    "--rerun",
     "--help",
     "-h"
   ]);
@@ -24379,9 +25790,7 @@ function runCli(argv = process.argv.slice(2)) {
     process.stdout.write(help);
     return 0;
   }
-  try {
-    return dispatchCli(argv);
-  } catch (error) {
+  const withUsage = (error) => {
     if (error instanceof UsageError) {
       throw new UsageError(
         `${error.message}
@@ -24389,6 +25798,12 @@ ${usageHint(commandFromArgv(argv))}`
       );
     }
     throw error;
+  };
+  try {
+    const result = dispatchCli(argv);
+    return typeof result === "number" ? result : result.catch(withUsage);
+  } catch (error) {
+    return withUsage(error);
   }
 }
 function helpRequest(argv) {
@@ -24430,12 +25845,7 @@ function dispatchCli(argv) {
 }
 
 // src/bin.ts
-try {
-  const exitCode = runCli();
-  if (exitCode !== 0) {
-    process.exitCode = exitCode;
-  }
-} catch (error) {
+function report(error) {
   const err = error;
   const kind = err.name === "LedgerError" ? "" : "unexpected error: ";
   const cause = err.cause === void 0 ? "" : `
@@ -24444,4 +25854,16 @@ try {
     `review-ledger: ${kind}${err.message ?? String(error)}${cause}`
   );
   process.exitCode = 1;
+}
+function settle(exitCode) {
+  if (exitCode !== 0) {
+    process.exitCode = exitCode;
+  }
+}
+try {
+  const result = runCli();
+  if (typeof result === "number") settle(result);
+  else result.then(settle, report);
+} catch (error) {
+  report(error);
 }

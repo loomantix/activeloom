@@ -158,6 +158,17 @@ Preserve findings posted before an interruption; unknown counts are not zeros.
 If counts cannot be established, report `telemetry not emitted: findings measurement unavailable`
 and follow the existing nonfatal telemetry path.
 
+## Invariant report audit
+
+When the PR carries a `review-invariants:v1` report for the head under review
+(on a silent PR, read it with `read-ledger`), audit what it hands to reviewers
+rather than re-running passing rules. For each override request, check that the
+reason is true and that waiving the rule is right for this change. For each
+contract change, which stays pending until it merges, check that an added or
+edited rule enforces what it claims and that a removal or edit gives up no
+guarantee the repository still needs. A weak waiver or a weakening contract
+change is a finding like any other.
+
 Run a bounded local Claude review against an open draft PR. GitHub review
 threads are the durable context ledger: later reviewers must see what earlier
 reviewers found, how it was fixed, and why a thread was resolved.
