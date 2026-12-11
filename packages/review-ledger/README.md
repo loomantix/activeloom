@@ -428,8 +428,9 @@ Claude or Codex, configured with `review-setup`), once for the raw diff and once
 for a diff of the comment-stripped base and head files. JS/TS comments are
 stripped with the bundled `@babel/parser` and the result is token-checked;
 other files are raw-only unless `strip_required`. The CLI runs headless from an
-empty temporary directory with its tools off, four calls at a time, 30 seconds
-each with one retry on a CLI error. An exact `YES` on the first answer line is a
+empty temporary directory, four calls at a time, 30 seconds each with one retry
+on a CLI error: Claude with no tools, Codex in its read-only sandbox (it has no
+switch for its shell tool). An exact `YES` on the first answer line is a
 violation; a missing checker, any other answer, a timeout, and binary,
 undecodable or oversized input are incomplete. Valid verdicts are cached under
 `invariants/<owner>__<repo>/verdicts/` (or in the PR's silent store) and reused.

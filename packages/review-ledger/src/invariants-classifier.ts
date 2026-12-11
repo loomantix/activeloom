@@ -6,9 +6,11 @@
  * The checker is a headless Claude or Codex CLI, configured in the user's
  * review profile (`checker`), never defaulted. Each call carries only the
  * rule's question, the file's repository-relative path and one bounded diff
- * variant, runs in an empty private directory with the CLI's workspace tools
- * off, and is started through `invariants-exec.ts`, the package's one audited
- * subprocess module.
+ * variant, runs in an empty private directory, and is started through
+ * `invariants-exec.ts`, the package's one audited subprocess module. Claude
+ * runs with no tools at all. Codex has no switch for its shell tool, so it runs
+ * in its read-only sandbox without the user's config or rules: it cannot
+ * write, but it can still read what the operator can.
  */
 
 import {
@@ -125,7 +127,10 @@ export function readCheckerSettings(
   };
 }
 
-/** The argv for one headless call. Workspace tools, MCP and customizations are off. */
+/**
+ * The argv for one headless call. Claude: no tools, MCP servers or
+ * customizations. Codex: read-only sandbox, user config and rules ignored.
+ */
 export function checkerArgv(
   settings: CheckerSettings,
   cwd: string,

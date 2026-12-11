@@ -249,9 +249,11 @@ For each matched file the checker is asked twice: once with the raw diff and
 once with a diff of the file with every comment removed, so a persuasive
 comment cannot talk it out of a YES. Either YES is a violation. Each call
 carries only the question, the file's repository-relative path and that one
-diff. The checker CLI runs headless from an empty temporary directory with its
-workspace tools, MCP servers and customizations off (Codex additionally in its
-read-only sandbox), at most four calls at a time, 30 seconds each. It still
+diff. The checker CLI runs headless from an empty temporary directory, at most
+four calls at a time, 30 seconds each. Claude runs with no tools, MCP servers
+or customizations. Codex offers no switch for its shell tool, so it runs in its
+read-only sandbox without the user's Codex config or rules: it cannot write,
+but it could still read files the operator can. It still
 uses the operator's sign-in and sends that input to the model provider, so a
 classifier rule sends the matched diffs off the machine; the merge-base
 authorization above means only a merged rule can do that.
