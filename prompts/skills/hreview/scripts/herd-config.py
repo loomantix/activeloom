@@ -1733,12 +1733,17 @@ def policy_report(repo: str | None = None, prs: list[int] | None = None) -> dict
     return report
 
 
-def _automatic_restart_gate(repo: str, pr: int, head: str, record: dict[str, Any] | None = None) -> dict[str, Any]:
+def _automatic_restart_gate(repo: str, pr: int, head: str, record: dict[str, Any] | None = None,
+                            scope_decision: str | None = None) -> dict[str, Any]:
     policy = _policy_report()
     if not policy["protected"] or policy["mode"] != "full" or policy["launch_blocked"]:
         raise ApprovalError(f"automatic restart denied: {policy['reason']}")
     if "restart" in policy["stops"]:
         raise ApprovalError("automatic restart denied: restart stop")
+    if record is not None:
+        scope_decision = record.get("scope_decision")
+    if scope_decision is not None and "scope-decision" in policy["stops"]:
+        raise ApprovalError("automatic restart denied: scope-decision stop; the user decides this PR's scope")
     if record is not None and record["policy_sha256"] != policy["policy_sha256"]:
         raise ApprovalError("policy changed since the restart record was created")
     try:
@@ -1803,9 +1808,13 @@ def _reserved_budget_used(repo: str, pr: int, used: int) -> int:
 
 @contextmanager
 def _split_budget_lock(repo: str, pr: int) -> Iterator[None]:
-    """Serialize sibling reservations through publication using their original's split lock."""
+    """Serialize sibling reservations through publication using their original's split lock.
+
+    Local records suffice: an unrecorded replacement is refused by the budget
+    check inside the lock, and a user's restart needs no lineage at all.
+    """
     try:
-        found = _split_origin(repo, pr)
+        found = _split_origin(repo, pr, confirm=False)
     except SplitError as exc:
         raise ApprovalError(f"cannot read split lineage for {repo}#{pr}: {exc}") from exc
     if found is None:
@@ -1825,7 +1834,7 @@ def record_policy_restart(repo: str, pr: int, head: str, scope_decision: str | N
             prior = _load_approval(target, repo, pr, head, transaction=True)
             if prior.get("used") is None:
                 raise ApprovalError("restart record already exists; resume it instead of replacing it")
-        values = _automatic_restart_gate(repo, pr, head)
+        values = _automatic_restart_gate(repo, pr, head, scope_decision=scope_decision)
         if prior is not None:
             archive = target.with_name(f"{target.stem}.{prior['id']}.used.json")
             _write_approval(archive, prior)
@@ -2202,8 +2211,11 @@ class SplitError(Exception):
     disagrees with the live PR), `restart-pending` (a restart record for this
     head is unused or reserved, or the run is no longer ended: follow the
     restart instead), `budget-spent` (the original's automatic restart budget
-    is spent, and a split would be charged one more) or `refused` for
-    everything else, which blocks.
+    is spent, and a split full auto chose would be charged one more),
+    `policy-denied` (a split full auto chose fails another automatic-restart
+    guard or a stop), `lineage-unrecorded` (GitHub marks the PR as a
+    replacement no local split record names) or `refused` for everything
+    else, which blocks.
     """
 
     def __init__(self, message: str, reason: str = "refused") -> None:
@@ -2212,7 +2224,16 @@ class SplitError(Exception):
 
 
 SPLIT_VERSION = 1
+SPLIT_AUTHORITIES = ("user", "policy")
 PARTITION_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+# A replacement PR's body names its original and partition, so lineage survives a missing local record.
+# Only a marker on a line of its own counts, so prose quoting an example is not read as lineage.
+SPLIT_MARKER_RE = re.compile(r"^[ \t]*<!--[ \t]*activeloom-split:[ \t]*original=(?P<original>[1-9][0-9]*)[ \t]+"
+                             r"partition=(?P<partition>[a-z0-9][a-z0-9-]{0,31})[ \t]*-->[ \t]*\r?$", re.MULTILINE)
+
+
+def split_marker(original: int, partition: str) -> str:
+    return f"<!-- activeloom-split: original={original} partition={partition} -->"
 
 
 def splits_dir(repo: str) -> Path:
@@ -2239,7 +2260,12 @@ def _valid_split_record(record: Any) -> bool:
     # Every nullable key must be present: later reads index it directly.
     if "superseded" not in record or (record["superseded"] is not None and not _is_text(record["superseded"])):
         return False
-    if not _is_text(record.get("base")) or type(record.get("budget_used")) is not int or record["budget_used"] < 1:
+    # Records written before `chosen_by` existed were charged as policy splits.
+    chosen_by = record.get("chosen_by", "policy")
+    if chosen_by not in SPLIT_AUTHORITIES or not _is_text(record.get("base")):
+        return False
+    minimum_charge = 0 if chosen_by == "user" else 1
+    if type(record.get("budget_used")) is not int or record["budget_used"] < minimum_charge:
         return False
     paths, parts = record.get("paths"), record.get("partitions")
     if not isinstance(paths, list) or not all(_is_text(path) for path in paths) or not isinstance(parts, list):
@@ -2366,17 +2392,64 @@ def _live_pr_scope(repo: str, pr: int) -> tuple[str, list[str], str]:
     return head, paths, base
 
 
-def _split_origin(repo: str, pr: int) -> tuple[dict[str, Any], dict[str, Any]] | None:
-    """The split record that created `pr` as a replacement, and its partition, if any."""
+def _split_records(repo: str) -> list[dict[str, Any]]:
     directory = splits_dir(repo)
     if not directory.is_dir():
-        return None
-    for path in sorted(directory.glob("pr-*.json")):
-        record = _read_split(path)
-        for part in record["partitions"] if record else []:
+        return []
+    return [record for path in sorted(directory.glob("pr-*.json")) if (record := _read_split(path)) is not None]
+
+
+def _split_origin(repo: str, pr: int, *, confirm: bool = True) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """The split record that created `pr` as a replacement, and its partition, if any.
+
+    With `confirm`, `None` only when GitHub also shows no sign that `pr` is a
+    replacement; without it, local records alone.
+    """
+    records = _split_records(repo)
+    for record in records:
+        for part in record["partitions"]:
             if part["replacement_pr"] == pr:
                 return record, part
+    if confirm:
+        _refuse_unrecorded_lineage(repo, pr, records)
     return None
+
+
+def _refuse_unrecorded_lineage(repo: str, pr: int, records: list[dict[str, Any]]) -> None:
+    """Fail closed when GitHub shows `pr` is a replacement that no local split record names.
+
+    A split marker in its body, or a head branch some record holds for a
+    partition, marks a replacement whose record is missing, not yet updated, or
+    on another machine. Treating it as an ordinary PR would give it a fresh
+    budget, let it be split again and drop its original's findings.
+    """
+    info = _github_read(lambda controller: controller._json_output(["api", f"repos/{repo}/pulls/{pr}"]),
+                        f"{repo}#{pr}")
+    if not isinstance(info, dict) or info.get("number") != pr:
+        raise SplitError(f"GitHub returned no PR {repo}#{pr}; cannot confirm its split lineage")
+    body, head = info.get("body"), info.get("head")
+    if ("body" not in info or (body is not None and not isinstance(body, str))
+            or not isinstance(head, dict) or not _is_text(head.get("ref"))):
+        raise SplitError(f"GitHub returned an incomplete PR {repo}#{pr}; cannot confirm its split lineage")
+    branch = head["ref"]
+    marker = SPLIT_MARKER_RE.search(body or "")
+    if marker is not None:
+        raise SplitError(f"{repo}#{pr} carries a split marker for partition {marker['partition']!r} of"
+                         f" #{marker['original']}, but no local split record names it as a replacement;"
+                         " restore that record or record the PR with split-record before continuing; if this PR"
+                         " is no replacement, remove the marker line from its body",
+                         "lineage-unrecorded")
+    for record in records:
+        for part in record["partitions"]:
+            if part["branch"] == branch:
+                head_repo = head.get("repo")
+                if not isinstance(head_repo, dict) or not _is_text(head_repo.get("full_name")):
+                    raise SplitError(f"cannot confirm the repository for partition branch {branch!r} on {repo}#{pr}")
+                if head_repo["full_name"].lower() != repo.lower():
+                    return
+                raise SplitError(f"{repo}#{pr} is on branch {branch!r}, recorded for partition {part['id']!r} of"
+                                 f" #{record['pr']}, but that record names no replacement PR for it;"
+                                 " record the PR with split-record before continuing", "lineage-unrecorded")
 
 
 def _split_lineage(repo: str, pr: int) -> int | None:
@@ -2400,10 +2473,11 @@ def _head_changed(repo: str, pr: int, target: Path, recorded: str, observed: str
                       f" (record {target}, recorded head {recorded}, observed head {observed})", "head-changed")
 
 
-def _require_no_restart(repo: str, pr: int, head: str) -> int:
+def _require_no_restart(repo: str, pr: int, head: str) -> dict[str, Any]:
     """Refuse a new split while a restart for this head is pending or its run is live.
 
-    Returns the original's automatic restart count. The caller holds the head's restart lock.
+    Returns the original's restart inventory, its automatic restart count
+    checked. The caller holds the head's restart lock.
     """
     target = _approval_target(repo, pr, head)
     if target.exists() or target.is_symlink():
@@ -2425,25 +2499,58 @@ def _require_no_restart(repo: str, pr: int, head: str) -> int:
     used = inventory.get("budget_used")
     if type(used) is not int or used < 0:
         raise SplitError(f"cannot read {repo}#{pr}'s automatic restart budget")
-    return used
+    return inventory
 
 
-def _split_charge(repo: str, pr: int, used: int) -> int:
-    """The automatic restart ordinal a split consumes; refused when full auto's budget is spent."""
+def _split_charge(repo: str, pr: int, head: str, inventory: dict[str, Any], chosen_by: str) -> int:
+    """The original's automatic restart count once this split is recorded.
+
+    A split the user chose is the user's authority: it passes no policy guard
+    and draws nothing from the automatic budget. A split full auto chose is
+    charged as one automatic restart and passes every guard an automatic
+    restart does, failing closed when the policy is unreadable.
+    """
+    used = inventory["budget_used"]
+    if chosen_by == "user":
+        return used
     policy = _policy_report()
-    if policy.get("protected") and policy.get("mode") == "full" and used >= policy["restart_budget"]:
-        raise SplitError(f"automatic restart budget spent for {repo}#{pr}: {used}/{policy['restart_budget']} used;"
-                         " a split is charged as one more, so it needs the user", "budget-spent")
+    stops = policy.get("stops")
+    if (not policy.get("protected") or policy.get("mode") != "full" or policy.get("launch_blocked") is not False
+            or not isinstance(stops, list)):
+        raise SplitError(f"full auto cannot split {repo}#{pr}: {policy.get('reason') or 'policy unavailable'}",
+                         "policy-denied")
+    for stop in ("restart", "scope-decision"):
+        if stop in stops:
+            raise SplitError(f"full auto cannot split {repo}#{pr}: {stop} stop; alert the user, who decides this PR's scope",
+                             "policy-denied")
+    latest, end = inventory.get("latest"), inventory.get("end")
+    if latest is None or not isinstance(end, dict):
+        raise SplitError(f"full auto cannot split {repo}#{pr}: it needs an authenticated ended run", "policy-denied")
+    if end.get("outcome") == "exhausted":
+        if end.get("head") == head:
+            raise SplitError(f"full auto cannot split {repo}#{pr}: exhausted head is unchanged", "policy-denied")
+        if "restart-after-exhausted" in stops:
+            raise SplitError(f"full auto cannot split {repo}#{pr}: restart-after-exhausted stop", "policy-denied")
+    budget = policy.get("restart_budget")
+    if type(budget) is not int:
+        raise SplitError(f"full auto cannot split {repo}#{pr}: restart budget unreadable", "policy-denied")
+    if used >= budget:
+        raise SplitError(f"automatic restart budget spent for {repo}#{pr}: {used}/{budget} used;"
+                         " a split full auto chooses is charged as one more, so it needs the user", "budget-spent")
     return used + 1
 
 
-def split_plan(repo: str, pr: int, head: str, plan: Any) -> dict[str, Any]:
+def split_plan(repo: str, pr: int, head: str, plan: Any, chosen_by: str) -> dict[str, Any]:
     """Persist a split partition plan once; an identical replan resumes it.
 
     A new plan must cover exactly the live PR's changed files at the live head.
+    `chosen_by` says whose split it is: `user` (typed by the user) or `policy`
+    (chosen by full auto, so every automatic-restart guard applies).
     """
     if not SHA_RE.fullmatch(head):
         raise UsageError("--head must be a full 40-character lowercase SHA")
+    if chosen_by not in SPLIT_AUTHORITIES:
+        raise UsageError("--chosen-by must be user or policy")
     target = _split_target(repo, pr)
     paths, partitions = _validate_plan(plan)
     # Lock order: the head's restart lock, then the split lock. The restart gate
@@ -2472,9 +2579,9 @@ def split_plan(repo: str, pr: int, head: str, plan: Any) -> dict[str, Any]:
             extra = sorted(set(paths) - set(live_paths))
             raise SplitError(f"plan.paths differ from {repo}#{pr}'s changed files: missing {missing}, extra {extra}",
                              "scope-mismatch")
-        charged = _split_charge(repo, pr, _require_no_restart(repo, pr, head))
+        charged = _split_charge(repo, pr, head, _require_no_restart(repo, pr, head), chosen_by)
         record = {"version": SPLIT_VERSION, "repo": repo, "pr": pr, "head": head, "base": live_base,
-                  "budget_used": charged, "created": _iso(_now()),
+                  "budget_used": charged, "chosen_by": chosen_by, "created": _iso(_now()),
                   "paths": paths, "partitions": partitions, "superseded": None}
         _write_approval(target, record)
         return {"path": str(target), "resumed": False, **split_summary(record)}
@@ -2539,7 +2646,8 @@ def split_record(repo: str, pr: int, head: str, partition: str, branch: str | No
             other = _recorded_elsewhere(repo, pr, replacement_pr)
             if other is not None:
                 raise SplitError(f"{repo}#{replacement_pr} is already recorded in the split of #{other}")
-            _verify_replacement_pr(repo, replacement_pr, branch or entry["branch"], record["base"])
+            _verify_replacement_pr(repo, replacement_pr, branch or entry["branch"], record["base"],
+                                   marker=split_marker(pr, partition))
         for key, value in (("branch", branch), ("replacement_pr", replacement_pr)):
             if value is not None:
                 entry[key] = value
@@ -2549,14 +2657,15 @@ def split_record(repo: str, pr: int, head: str, partition: str, branch: str | No
 
 def _verify_replacement_pr(repo: str, number: int, branch: str, base: str, *,
                            paths: list[str] | None = None, foreign: list[str] | None = None,
-                           recorded: bool = False) -> None:
+                           recorded: bool = False, marker: str | None = None) -> None:
     """Refuse a replacement PR that GitHub does not show as this partition's own draft.
 
     A `recorded` replacement, rechecked before the original is superseded, may
     since have been marked ready or merged, but never closed unmerged. With
     `paths`, its complete changed-file list must include every one of those
     paths and none of `foreign` (the other partitions' paths). Other paths, such
-    as a test its own review added, are reviewed there and do not block.
+    as a test its own review added, are reviewed there and do not block. With
+    `marker`, its body must carry that split marker and no other.
     """
     info = _github_read(lambda controller: controller._json_output(["api", f"repos/{repo}/pulls/{number}"]),
                         f"{repo}#{number}")
@@ -2573,6 +2682,11 @@ def _verify_replacement_pr(repo: str, number: int, branch: str, base: str, *,
         raise SplitError(f"replacement {repo}#{number} is not on the partition's branch {branch!r}")
     if (info.get("base") or {}).get("ref") != base:
         raise SplitError(f"replacement {repo}#{number} does not target the original's base branch {base!r}")
+    if marker is not None:
+        body = info.get("body") or ""
+        found = [match.groupdict() for match in SPLIT_MARKER_RE.finditer(body)] if isinstance(body, str) else []
+        if found != [match.groupdict() for match in SPLIT_MARKER_RE.finditer(marker)]:
+            raise SplitError(f"replacement {repo}#{number}'s body must carry exactly this split marker: {marker}")
     if paths is None:
         return
     rows = _github_read(lambda controller: controller._flatten_pages(
@@ -2761,6 +2875,8 @@ def main(argv: list[str] | None = None) -> int:
     plan = commands.add_parser("split-plan", help="persist a scope split's partition plan (identical replan resumes)")
     plan.add_argument("--plan-file", required=True, type=Path,
                       help='JSON {"paths": [original PR paths], "partitions": [{"id": slug, "paths": [...]}]}')
+    plan.add_argument("--chosen-by", required=True, choices=SPLIT_AUTHORITIES,
+                      help="user: the user typed the split; policy: full auto chose it, so its guards and budget apply")
     record = commands.add_parser("split-record", help="record a partition's created branch or replacement PR")
     record.add_argument("--partition", required=True)
     record.add_argument("--branch")
@@ -2794,7 +2910,7 @@ def main(argv: list[str] | None = None) -> int:
                 plan_value = json.loads(args.plan_file.read_text(encoding="utf-8"))
             except (OSError, ValueError) as exc:
                 raise UsageError(f"cannot read {args.plan_file}: {exc}") from exc
-            _emit(split_plan(args.repo, args.pr, args.head, plan_value))
+            _emit(split_plan(args.repo, args.pr, args.head, plan_value, args.chosen_by))
         elif args.command == "split-record":
             _emit(split_record(args.repo, args.pr, args.head, args.partition, args.branch, args.replacement_pr))
         elif args.command == "split-status":
