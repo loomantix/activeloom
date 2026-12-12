@@ -191,15 +191,14 @@ def _fsync_dir(path: Path) -> None:
         os.close(fd)
 
 
-def _regular_entry(path: Path) -> bool:
-    """True for a regular file, False when absent; EventError for a symlink or anything else."""
+def _acknowledged_entry(path: Path) -> os.stat_result | None:
     try:
         info = os.lstat(path)
     except FileNotFoundError:
-        return False
+        return None
     if not stat.S_ISREG(info.st_mode):
         raise EventError("acknowledged entry is not a regular file")
-    return True
+    return info
 
 
 class Inbox:
@@ -268,13 +267,18 @@ class Inbox:
         with self._lock():
             pending = self.pending_dir / name
             acked = self.acked_dir / name
-            replay = _regular_entry(acked)
-            if not replay:
+            replay = _acknowledged_entry(acked)
+            if replay is None:
                 self._link_acknowledged(pending, acked, eid)
+            else:
+                # After an interrupted ack, both names refer to the same regular file.
+                with contextlib.suppress(FileNotFoundError):
+                    if not os.path.samestat(replay, pending.lstat()):
+                        raise EventError("pending entry does not match acknowledgement")
             _fsync_dir(self.acked_dir)
             pending.unlink(missing_ok=True)
             _fsync_dir(self.pending_dir)
-        return "already-acknowledged" if replay else "acknowledged"
+        return "already-acknowledged" if replay is not None else "acknowledged"
 
     def _link_acknowledged(self, pending: Path, acked: Path, eid: str) -> None:
         """Hard-link a verified regular pending entry into acked/, never through a symlink."""

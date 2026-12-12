@@ -438,6 +438,23 @@ def test_ack_refuses_to_write_through_a_symlinked_acknowledgement(tmp_path: Path
     assert inbox.pending()["events"] == [event]
 
 
+@pytest.mark.parametrize("symlink", [False, True])
+def test_replayed_ack_preserves_a_mismatched_pending_entry(tmp_path: Path, symlink: bool) -> None:
+    inbox = ce.Inbox(tmp_path / "events")
+    event = ce.build_event(kind="build", repo=REPO, outcome="question", issue=3)
+    inbox.record(event)
+    pending = inbox.pending_dir / f"{event['id']}.json"
+    acked = inbox.acked_dir / pending.name
+    acked.write_bytes(pending.read_bytes())
+    if symlink:
+        pending.unlink()
+        pending.symlink_to(acked)
+    with pytest.raises(ce.EventError, match="does not match acknowledgement"):
+        inbox.ack(event["id"])
+    assert pending.exists() and pending.is_symlink() == symlink
+    assert json.loads(pending.read_bytes()) == event
+
+
 def test_ack_refuses_a_pending_entry_that_is_not_the_event(tmp_path: Path) -> None:
     inbox = ce.Inbox(tmp_path / "events")
     eid = "7" * 32
