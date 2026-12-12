@@ -14,9 +14,17 @@ Contract:
   temporary file, fsynced, and hard-linked into `pending/`. Readers sync the
   directory after listing it so only durable entries can wake a waiter.
 - The event ID is a digest of the identity fields. Recording the same event
-  again, before or after acknowledgement, changes nothing (`duplicate`).
+  again, before or after acknowledgement, changes nothing (`duplicate`). The run
+  ID is what tells two events of the same kind and outcome at the same head
+  apart: without one, the second is a duplicate and the orchestrator finds it on
+  its next 300-second watchdog poll instead.
 - `ack` moves an event from `pending/` to `acked/`; acknowledging it again
-  changes nothing (`already-acknowledged`).
+  changes nothing (`already-acknowledged`). It opens the pending entry without
+  following symlinks and refuses an entry on either side that is not a regular
+  file, so it never writes through a link.
+- Every write holds the inbox lock, and waits at most 10 seconds for it. A
+  command that cannot take the lock exits 2 without changing the inbox, and the
+  orchestrator falls back to timed polling.
 - A `pending/` entry that can never be read as a valid event (bad content, a
   name that is not its ID, not a regular file, a symlink, unreadable, larger
   than 4 KiB) is moved to `quarantine/` and counted once in `invalid`, so it
@@ -26,7 +34,8 @@ Contract:
 
 The helper launches no process and makes no network or GitHub calls.
 
-Exit codes: 0 success, 2 invalid input or inbox, 124 `wait` reached its timeout.
+Exit codes: 0 success, 2 invalid input or inbox (including a lock timeout), 124
+`wait` reached its timeout.
 """
 
 from __future__ import annotations
@@ -68,6 +77,8 @@ TOKEN_RE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 ID_RE = re.compile(r"[0-9a-f]{32}")
 TS_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 MAX_EVENT_BYTES = 4096
+LOCK_TIMEOUT_SECONDS = 10.0
+LOCK_RETRY_SECONDS = 0.05
 # Errors opening a pending entry that retrying cannot fix: a symlink, a directory, no read
 # permission, or a socket or device node.
 PERMANENT_ENTRY_ERRNOS = {errno.ELOOP, errno.EISDIR, errno.EACCES, errno.ENXIO}
@@ -180,6 +191,17 @@ def _fsync_dir(path: Path) -> None:
         os.close(fd)
 
 
+def _regular_entry(path: Path) -> bool:
+    """True for a regular file, False when absent; EventError for a symlink or anything else."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(info.st_mode):
+        raise EventError("acknowledged entry is not a regular file")
+    return True
+
+
 class Inbox:
     def __init__(self, root: Path):
         self.root = _private_dir(root)
@@ -192,12 +214,24 @@ class Inbox:
 
     @contextlib.contextmanager
     def _lock(self) -> Iterator[None]:
+        """Hold the inbox lock, or raise EventError once LOCK_TIMEOUT_SECONDS pass without it."""
         fd = os.open(self.root / ".lock", os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            yield
+            deadline = time.monotonic() + LOCK_TIMEOUT_SECONDS
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise EventError("inbox lock timeout") from None
+                    time.sleep(min(LOCK_RETRY_SECONDS, remaining))
+            try:
+                yield
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
         finally:
-            fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)
 
     def _name(self, eid: str) -> str:
@@ -234,15 +268,40 @@ class Inbox:
         with self._lock():
             pending = self.pending_dir / name
             acked = self.acked_dir / name
-            replay = acked.exists()
+            replay = _regular_entry(acked)
             if not replay:
-                if not pending.exists():
-                    raise EventError("unknown event")
-                os.link(pending, acked)
+                self._link_acknowledged(pending, acked, eid)
             _fsync_dir(self.acked_dir)
             pending.unlink(missing_ok=True)
             _fsync_dir(self.pending_dir)
         return "already-acknowledged" if replay else "acknowledged"
+
+    def _link_acknowledged(self, pending: Path, acked: Path, eid: str) -> None:
+        """Hard-link a verified regular pending entry into acked/, never through a symlink."""
+        try:
+            fd = os.open(pending, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            raise EventError("unknown event") from None
+        except OSError as error:
+            if error.errno in PERMANENT_ENTRY_ERRNOS:
+                raise EventError("pending entry is not a regular file") from None
+            raise
+        with os.fdopen(fd, "rb") as handle:
+            opened = os.fstat(handle.fileno())
+            if not stat.S_ISREG(opened.st_mode):
+                raise EventError("pending entry is not a regular file")
+            data = handle.read(MAX_EVENT_BYTES + 1)
+        try:
+            if len(data) > MAX_EVENT_BYTES or validate(json.loads(data.decode("utf-8")))["id"] != eid:
+                raise EventError("pending entry is not this event")
+        except (ValueError, TypeError, KeyError, RecursionError):
+            raise EventError("pending entry is not this event") from None
+        os.link(pending, acked, follow_symlinks=False)
+        linked = os.lstat(acked)
+        if (linked.st_dev, linked.st_ino) != (opened.st_dev, opened.st_ino):
+            # The pending entry was replaced between the check and the link.
+            acked.unlink()
+            raise EventError("pending entry changed during acknowledgement")
 
     def pending(self) -> dict[str, Any]:
         events: list[dict[str, Any]] = []
