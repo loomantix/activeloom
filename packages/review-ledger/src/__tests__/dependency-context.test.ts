@@ -686,6 +686,63 @@ const cases: [string, string, string, string, boolean][] = [
     '@v5\n      - run: "echo # don\'t\n          image: node:23',
     false,
   ],
+  // A quote inside a plain scalar opens nothing (#623).
+  [
+    '.github/workflows/ci.yml',
+    `jobs:\n  validate:\n    steps:\n      - name: Validate the worker's inputs\n        uses: example/setup-tool@${'a'.repeat(40)} # v6.1.0\n`,
+    `${'a'.repeat(40)} # v6.1.0`,
+    `${'b'.repeat(40)} # v6.1.1`,
+    true,
+  ],
+  [
+    '.github/workflows/ci.yml',
+    `name: Check the team's "fast" lane\njobs:\n  build:\n    if: github.actor != 'bot' && it's\n    steps:\n      - name: Run the worker's checks # it's pinned\n        uses: actions/checkout@${'a'.repeat(40)} # v4.1.1\n        with:\n          args: [it's, 'quoted', {key: "it's"}]\n      - run: echo "it's" 'done'\n`,
+    `${'a'.repeat(40)} # v4.1.1`,
+    `${'b'.repeat(40)} # v4.2.0`,
+    true,
+  ],
+  // An apostrophe in a plain scalar does not let a non-pin change through.
+  [
+    '.github/workflows/ci.yml',
+    `jobs:\n  validate:\n    steps:\n      - name: Validate the worker's inputs\n        uses: example/setup-tool@${'a'.repeat(40)} # v6.1.0\n        with:\n          mode: strict\n`,
+    `${'a'.repeat(40)} # v6.1.0\n        with:\n          mode: strict`,
+    `${'b'.repeat(40)} # v6.1.1\n        with:\n          mode: lax`,
+    false,
+  ],
+  // A quote at the start of a node still has to close on its line, including
+  // after a node property, a complex-key indicator, a document marker and a
+  // flow separator on a continued flow line.
+  ...[
+    `      - name: Validate the worker's inputs\n        run: 'echo\n          image: node:20\n          '\n`,
+    `      - name: Validate the worker's inputs\n        run: !!str 'echo\n          image: node:20\n          '\n`,
+    `      - ? 'echo\n          image: node:20\n          '\n        : x\n`,
+    `      - run: echo\n        args: [--init,\n          y, 'x\n          image: node:20\n          z']\n`,
+  ].map((steps): [string, string, string, string, boolean] => [
+    '.github/workflows/ci.yml',
+    `jobs:\n  build:\n    container:\n      image: node:22\n    steps:\n${steps}`,
+    'node:20',
+    'node:21',
+    false,
+  ]),
+  // A closed quote followed by stray text, or a flow collection left open,
+  // is malformed: the file stays on the review route.
+  ...[
+    `      - name: 'Validate' the worker's inputs\n`,
+    `      - name: [Validate the worker's inputs\n`,
+  ].map((steps): [string, string, string, string, boolean] => [
+    '.github/workflows/ci.yml',
+    `jobs:\n  build:\n    steps:\n${steps}      - uses: actions/checkout@v4\n`,
+    '@v4',
+    '@v5',
+    false,
+  ]),
+  [
+    '.github/workflows/ci.yml',
+    `--- 'jobs\njobs:\n  build:\n    steps:\n      - uses: actions/checkout@v4\n'\n`,
+    '@v4',
+    '@v5',
+    false,
+  ],
   // A Dockerfile under a test path builds a runner image; its pin is a dependency.
   [
     'tests/e2e/Dockerfile',

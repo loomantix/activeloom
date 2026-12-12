@@ -558,24 +558,102 @@ function dockerfileSkeleton(content: string): string | null {
   return skeletons.includes(null) ? null : JSON.stringify(skeletons);
 }
 
-/** Drop a trailing YAML comment: a `#` after whitespace, outside quotes. */
-function stripYamlComment(raw: string): string {
-  let quote: '"' | "'" | undefined;
-  for (let i = 0; i < raw.length; i += 1) {
+const YAML_SPACE = /[ \t\r]/;
+const YAML_FLOW_INDICATOR = /[,[\]{}]/;
+
+/** The index of the quote closing the YAML quoted scalar opened at `start`. */
+function yamlQuoteEnd(raw: string, start: number): number {
+  const quote = raw[start]!;
+  for (let i = start + 1; i < raw.length; i += 1) {
     const char = raw[i]!;
-    if (quote === '"') {
-      if (char === '\\') i += 1;
-      else if (char === '"') quote = undefined;
-    } else if (quote === "'") {
-      if (char === "'" && raw[i + 1] === "'") i += 1;
-      else if (char === "'") quote = undefined;
-    } else if (char === '"' || char === "'") {
-      quote = char;
-    } else if (char === '#' && (i === 0 || /\s/.test(raw[i - 1]!))) {
-      return raw.slice(0, i);
-    }
+    if (quote === '"' && char === '\\') i += 1;
+    else if (quote === "'" && char === "'" && raw[i + 1] === "'") i += 1;
+    else if (char === quote) return i;
   }
-  return raw;
+  return -1;
+}
+
+/**
+ * Check the quoted scalars on one physical YAML line, given the flow
+ * collection depth it starts in. A quote opens a scalar only where a node
+ * begins: at the line start, after a `- `, `? ` or `: ` indicator, a node
+ * property, or a flow indicator. Elsewhere it is a character of a plain
+ * scalar (`name: Validate the worker's inputs`). A trailing comment is
+ * skipped. Returns the depth at the end of the line, or null when a quoted
+ * scalar does not close on the line or is followed by stray text.
+ */
+function yamlLineFlowDepth(raw: string, flowDepth: number): number | null {
+  let depth = flowDepth;
+  let nodeStart = true;
+  const indicatorAt = (i: number): boolean => {
+    const next = raw[i + 1];
+    return (
+      next === undefined ||
+      YAML_SPACE.test(next) ||
+      (depth > 0 && YAML_FLOW_INDICATOR.test(next))
+    );
+  };
+  for (let i = 0; i < raw.length; ) {
+    const char = raw[i]!;
+    if (YAML_SPACE.test(char)) {
+      i += 1;
+      continue;
+    }
+    if (char === '#' && (i === 0 || YAML_SPACE.test(raw[i - 1]!))) break;
+    if (nodeStart) {
+      if (char === '"' || char === "'") {
+        const end = yamlQuoteEnd(raw, i);
+        if (end === -1) return null;
+        i = end + 1;
+        while (i < raw.length && YAML_SPACE.test(raw[i]!)) i += 1;
+        const next = raw[i];
+        if (
+          next !== undefined &&
+          next !== ':' &&
+          !(next === '#' && YAML_SPACE.test(raw[i - 1]!)) &&
+          !(depth > 0 && /[,\]}]/.test(next))
+        )
+          return null;
+        // After a quoted key the value may follow the `:` directly.
+        nodeStart = next === ':';
+        if (nodeStart) i += 1;
+        continue;
+      }
+      if (i === 0 && raw.startsWith('---') && indicatorAt(2)) {
+        i += 3;
+        continue;
+      }
+      if ('-?:'.includes(char) && indicatorAt(i)) {
+        i += 1;
+        continue;
+      }
+      // An anchor, tag or alias: the node, if any, starts after it.
+      if ('&!*'.includes(char)) {
+        while (
+          i < raw.length &&
+          !YAML_SPACE.test(raw[i]!) &&
+          !(depth > 0 && YAML_FLOW_INDICATOR.test(raw[i]!))
+        )
+          i += 1;
+        continue;
+      }
+    }
+    if ((char === '[' || char === '{') && (nodeStart || depth > 0)) {
+      depth += 1;
+      nodeStart = true;
+    } else if ((char === ']' || char === '}') && depth > 0) {
+      depth -= 1;
+      nodeStart = false;
+    } else if (char === ',' && depth > 0) {
+      nodeStart = true;
+    } else if (char === ':' && indicatorAt(i)) {
+      nodeStart = true;
+    } else {
+      nodeStart = false;
+    }
+    i += 1;
+  }
+  return depth;
 }
 
 /** Preserve every byte except a recognized pin in a dependency context. */
@@ -605,6 +683,7 @@ function contentSkeleton(
   const yaml = /\.ya?ml$/.test(name);
   let scalarIndent: number | undefined;
   let unsupportedQuotes = false;
+  let flowDepth = 0;
   const yamlParents: { key: string; indent: number }[] = [];
   const skeleton = content
     .split('\n')
@@ -620,20 +699,16 @@ function contentSkeleton(
         // Blank and comment-only lines carry no structure; they must not pop
         // the parent path of the entries that follow them.
         if (!line || line.startsWith('#')) return raw;
-        // Reject quotes that do not close on this physical line. Balanced
-        // single-line strings remain supported; block scalar bodies stay literal.
-        // A trailing comment may hold an apostrophe; it is not a scalar.
-        if (
-          /["']/.test(
-            stripYamlComment(raw).replace(
-              /"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'/g,
-              '',
-            ),
-          )
-        ) {
+        // Reject quoted scalars that do not close on this physical line.
+        // Balanced single-line strings remain supported; block scalar bodies
+        // stay literal. An apostrophe in a plain scalar or a trailing comment
+        // opens nothing.
+        const depth = yamlLineFlowDepth(raw, flowDepth);
+        if (depth === null) {
           unsupportedQuotes = true;
           return raw;
         }
+        flowDepth = depth;
         if (
           /(?:^|:\s+|-\s+)(?:[&!]\S*\s+)*[|>](?:[1-9][+-]?|[+-][1-9]?)?\s*(?:#.*)?$/.test(
             raw,
@@ -747,7 +822,8 @@ function contentSkeleton(
       return raw;
     })
     .join('\n');
-  return unsupportedQuotes ? null : skeleton;
+  // A flow collection left open hides where the following nodes start.
+  return unsupportedQuotes || flowDepth > 0 ? null : skeleton;
 }
 
 /**

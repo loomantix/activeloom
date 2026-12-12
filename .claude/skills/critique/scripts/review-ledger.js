@@ -44,7 +44,7 @@ import { createHash } from "crypto";
 
 // src/constants.ts
 var PROTOCOL_VERSION = 3;
-var PACKAGE_VERSION = true ? "1.21.5" : "0.0.0-dev";
+var PACKAGE_VERSION = true ? "1.21.6" : "0.0.0-dev";
 var SUBPROCESS_MAX_BUFFER = 256 * 1024 * 1024;
 var EXPECTED_ACTOR_ENV = "AGENT_LOOP_REVIEW_ACTOR";
 var EXPECTED_THREADS_SHA256_ENV = "AGENT_LOOP_REVIEW_THREADS_SHA256";
@@ -19728,23 +19728,75 @@ function dockerfileSkeleton(content) {
   );
   return skeletons.includes(null) ? null : JSON.stringify(skeletons);
 }
-function stripYamlComment(raw) {
-  let quote;
-  for (let i = 0; i < raw.length; i += 1) {
+var YAML_SPACE = /[ \t\r]/;
+var YAML_FLOW_INDICATOR = /[,[\]{}]/;
+function yamlQuoteEnd(raw, start) {
+  const quote = raw[start];
+  for (let i = start + 1; i < raw.length; i += 1) {
     const char = raw[i];
-    if (quote === '"') {
-      if (char === "\\") i += 1;
-      else if (char === '"') quote = void 0;
-    } else if (quote === "'") {
-      if (char === "'" && raw[i + 1] === "'") i += 1;
-      else if (char === "'") quote = void 0;
-    } else if (char === '"' || char === "'") {
-      quote = char;
-    } else if (char === "#" && (i === 0 || /\s/.test(raw[i - 1]))) {
-      return raw.slice(0, i);
-    }
+    if (quote === '"' && char === "\\") i += 1;
+    else if (quote === "'" && char === "'" && raw[i + 1] === "'") i += 1;
+    else if (char === quote) return i;
   }
-  return raw;
+  return -1;
+}
+function yamlLineFlowDepth(raw, flowDepth) {
+  let depth = flowDepth;
+  let nodeStart = true;
+  const indicatorAt = (i) => {
+    const next = raw[i + 1];
+    return next === void 0 || YAML_SPACE.test(next) || depth > 0 && YAML_FLOW_INDICATOR.test(next);
+  };
+  for (let i = 0; i < raw.length; ) {
+    const char = raw[i];
+    if (YAML_SPACE.test(char)) {
+      i += 1;
+      continue;
+    }
+    if (char === "#" && (i === 0 || YAML_SPACE.test(raw[i - 1]))) break;
+    if (nodeStart) {
+      if (char === '"' || char === "'") {
+        const end = yamlQuoteEnd(raw, i);
+        if (end === -1) return null;
+        i = end + 1;
+        while (i < raw.length && YAML_SPACE.test(raw[i])) i += 1;
+        const next = raw[i];
+        if (next !== void 0 && next !== ":" && !(next === "#" && YAML_SPACE.test(raw[i - 1])) && !(depth > 0 && /[,\]}]/.test(next)))
+          return null;
+        nodeStart = next === ":";
+        if (nodeStart) i += 1;
+        continue;
+      }
+      if (i === 0 && raw.startsWith("---") && indicatorAt(2)) {
+        i += 3;
+        continue;
+      }
+      if ("-?:".includes(char) && indicatorAt(i)) {
+        i += 1;
+        continue;
+      }
+      if ("&!*".includes(char)) {
+        while (i < raw.length && !YAML_SPACE.test(raw[i]) && !(depth > 0 && YAML_FLOW_INDICATOR.test(raw[i])))
+          i += 1;
+        continue;
+      }
+    }
+    if ((char === "[" || char === "{") && (nodeStart || depth > 0)) {
+      depth += 1;
+      nodeStart = true;
+    } else if ((char === "]" || char === "}") && depth > 0) {
+      depth -= 1;
+      nodeStart = false;
+    } else if (char === "," && depth > 0) {
+      nodeStart = true;
+    } else if (char === ":" && indicatorAt(i)) {
+      nodeStart = true;
+    } else {
+      nodeStart = false;
+    }
+    i += 1;
+  }
+  return depth;
 }
 function contentSkeleton(path, name, content) {
   if (name.endsWith(".json")) return jsonSkeleton(name, content);
@@ -19760,6 +19812,7 @@ function contentSkeleton(path, name, content) {
   const yaml = /\.ya?ml$/.test(name);
   let scalarIndent;
   let unsupportedQuotes = false;
+  let flowDepth = 0;
   const yamlParents = [];
   const skeleton = content.split("\n").map((raw) => {
     const line = raw.trim();
@@ -19771,15 +19824,12 @@ function contentSkeleton(path, name, content) {
         scalarIndent = void 0;
       }
       if (!line || line.startsWith("#")) return raw;
-      if (/["']/.test(
-        stripYamlComment(raw).replace(
-          /"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'/g,
-          ""
-        )
-      )) {
+      const depth = yamlLineFlowDepth(raw, flowDepth);
+      if (depth === null) {
         unsupportedQuotes = true;
         return raw;
       }
+      flowDepth = depth;
       if (/(?:^|:\s+|-\s+)(?:[&!]\S*\s+)*[|>](?:[1-9][+-]?|[+-][1-9]?)?\s*(?:#.*)?$/.test(
         raw
       )) {
@@ -19859,7 +19909,7 @@ function contentSkeleton(path, name, content) {
       );
     return raw;
   }).join("\n");
-  return unsupportedQuotes ? null : skeleton;
+  return unsupportedQuotes || flowDepth > 0 ? null : skeleton;
 }
 function isDependencyPinChange(file) {
   if (file.metadataChanged) return false;
