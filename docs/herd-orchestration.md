@@ -599,6 +599,49 @@ The skills use one waiting rule everywhere: run the wait, and if the harness bac
 
 Each engine launches with its model and effort from your review profile and its arguments from your `herd.json`. The shared mechanics, including how each engine is launched and how a finished session looks, are in `references/herdr.md` in each harness root.
 
+## Multiple machines
+
+A herd runs on one machine, the execution host, inside that machine's herdr server. The host owns the checkout and worktrees, the helpers, the panes, the locks and state directories, `horch`'s completion-event inbox, restart approvals and silent-mode review stores. The herd skills drive only the server their own session runs in: they never pass `--machine`, list saved machines with `herdr machine`, or touch another machine's panes. A saved machine that is offline or unrelated therefore never affects local work.
+
+### Drive a herd on another machine
+
+To work on a repository whose herd runs elsewhere, attach to that host's herdr from your workstation and run the herd there:
+
+```bash
+herdr --remote dev@build-host.example
+herdr --remote dev@build-host.example --session <name>
+```
+
+The second form attaches to a named server; `<name>` must be the server the herd already runs in, because `--session` creates a new, empty server when no server has that name. Omit `--session` when the herd runs in the default server.
+
+Then start or resume the session in the attached workspace (`/horch`, `/hreview 42`, and so on). Everything runs on the execution host; your workstation only shows the panes. If you ask a herd session to act on another machine, it tells you to attach there instead.
+
+To run builds off the execution host, use [Claude Cloud builds](#hloop-next-k--batch-loop) (`claude.worker.execution=cloud`). Remote builds through `herdr --machine` are not supported.
+
+### One coordinating host per repository
+
+Run the herd for a repository on one host at a time. Locks, state, restart approvals, scope-split records, silent-review stores and `horch`'s completion-event inbox all live on the host, so two hosts coordinating the same repository do not see each other. Review-run ownership and `hloop`'s claims follow your GitHub login, not the host, so they do not keep two hosts apart either.
+
+### Move coordination to another host
+
+The move is yours; no lock or command performs it. Drain the old host completely before the new one starts:
+
+1. **Stop the old host.** Put `horch` on hold so it starts no new work. If anything is still running, hold shipping too, explicitly in the hold line: an ordinary hold lets running chains continue and a converged PR ship.
+2. **Wait for it to drain.** Every build (including Cloud builds), review chain, pending restart, scope split and silent review must finish and settle on the old host. Their records stay there and do not move. If the old host is unreachable and you cannot confirm its work has stopped, stay paused; a clear queue or a matching GitHub login does not show that it stopped.
+3. **Carry over the instructions.** Start the new host's herd with an instruction file that carries every active hold, the queue scope and any issues or PRs to exclude. The old host's `horch` handoff covers this.
+4. **Check the new host's settings before it starts work.** Run `review-profile.py show` and `review-profile.py silent --repo OWNER/REPO`, so a silent repository stays silent, and `herd-config.py policy`, so the autonomy mode and [full auto](#full-auto) are what you expect.
+
+### Set up each host
+
+Each execution host needs its own copy of the setup in [Before you start](#before-you-start). Nothing syncs it between machines:
+
+- **The repository checkout**, with ActiveLoom installed. The synced skills come with the checkout.
+- **Personal skills**: in a clone install, `scripts/install-skills.sh` to install them, then `scripts/install-skills.sh --check` to verify; or `npx activeloom add` for the herd skills you drive.
+- **The review profile**: run `review-setup` on the host. It manages the review profile only, not `herd.json`.
+- **`~/.config/activeloom/herd.json`**: optional; the defaults apply when it is absent. Create it only on a host that needs overrides, and write it for that host rather than copying it unchanged, since `worktree_root` and `launch_args` often differ between machines.
+- **An authenticated `gh`** for the repository, plus herdr 0.9.0 or later.
+- **Claude settings for auto mode**, if you use it: the [auto-mode check](#claude-settings-for-auto-mode) reads that host's settings.
+
 ## Troubleshooting
 
 **"This session is not inside herdr."** Start the session from a herdr pane. `HERDR_ENV` is set only there.
