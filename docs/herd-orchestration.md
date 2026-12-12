@@ -500,9 +500,14 @@ without asking you:
 - **Split.** No review run starts on the original PR. `horch` records the
   partition plan with `split-plan`, builds each partition on a new branch with
   its own draft PR (`split-record` notes each branch and PR), and gives each
-  replacement its first review run. The split is charged as one automatic
-  restart of the original, so it is refused once that budget is spent, and the
-  replacements' automatic restarts share what remains of it. Each
+  replacement its first review run. A split full auto chose is charged as one
+  automatic restart of the original, so it is refused once that budget is
+  spent, and `split-plan --chosen-by policy` refuses it under any failed
+  full-auto guard or a `restart` or `scope-decision` stop. The replacements'
+  automatic restarts share what remains of the budget. Each replacement PR's
+  body carries a split marker naming its original and partition; a PR with
+  that marker, or on a recorded partition branch, that no local split record
+  names is refused rather than given a fresh budget. Each
   replacement's reviewers also check the original's unresolved findings on its
   paths. The original stays draft and open until
   `split-status` shows every partition has a PR; then `split-supersede` marks
@@ -514,7 +519,8 @@ without asking you:
   partition is never split again. A standalone `hreview` records the plan and
   stops with a `SPLIT PLANNED` block pointing at `horch`. Typing
   `/hreview 42 --restart --scope-decision split` yourself takes the same route
-  without full auto: it records the plan and stops, and `horch` builds it.
+  without full auto: it records the plan with `--chosen-by user`, which draws
+  nothing from the automatic budget, and stops, and `horch` builds it.
   Every split command takes `--head` with the freshly observed original PR
   head. A new plan must list exactly the open PR's changed files at its live
   head. Before dispatch, adoption, recording or superseding, a mismatch with
