@@ -174,7 +174,8 @@ Pending records are preserved; resume the original transaction instead of
 minting another. A consumed record is archived before a later ended run at the
 same head receives its next budgeted record. Scope choices and their
 orchestration belong to the caller. A `split` never records a restart for the
-original PR. `split-plan --chosen-by policy|user` names who chose it. A split
+original PR. `split-plan --chosen-by policy|user` names who chose it (horch
+always passes `policy`; only the user's own `hreview` records `user`). A split
 full auto chose is charged as one automatic restart of the original and passes
 the same guards as `record-policy-restart` plus the `scope-decision` stop; any
 failed guard, an unreadable policy included, is refused (`policy-denied`), and

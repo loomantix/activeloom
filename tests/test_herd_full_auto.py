@@ -671,6 +671,29 @@ def test_a_new_replacement_must_carry_exactly_its_split_marker(monkeypatch: pyte
     REAL_VERIFY_REPLACEMENT(REPO, 50, "feat/alpha-42", BASE, marker=marker(PR, "alpha"))
 
 
+def test_only_a_marker_on_its_own_line_is_lineage(monkeypatch: pytest.MonkeyPatch) -> None:
+    quoted = f"Docs for splits: `{marker(12, 'api')}` goes on its own line.\n\nRefs #12"
+    _lineage_github(monkeypatch, {50: replacement(body=quoted, head={"ref": "feat/docs", "repo": {"full_name": REPO}})})
+    with pytest.raises(herd.SplitError) as ordinary:
+        herd.split_origin(REPO, 50)
+    assert ordinary.value.reason == "no-record"
+    _lineage_github(monkeypatch, {50: replacement(body=f"Refs #12\r\n  {marker(12, 'api')}\r\n")})
+    with pytest.raises(herd.SplitError, match="remove the marker line") as marked:
+        herd.split_origin(REPO, 50)
+    assert marked.value.reason == "lineage-unrecorded"
+
+
+def test_a_user_restart_lock_reads_no_github_lineage(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*args: Any) -> None:
+        raise herd.SplitError("GitHub unreachable")
+
+    monkeypatch.setattr(herd, "_refuse_unrecorded_lineage", refuse)
+    with herd._split_budget_lock(REPO, 50):
+        pass
+    with pytest.raises(herd.SplitError, match="GitHub unreachable"):
+        herd.split_origin(REPO, 50)
+
+
 def test_split_record_checks_the_marker_for_its_partition(monkeypatch: pytest.MonkeyPatch) -> None:
     herd.split_plan(REPO, PR, HEAD, plan(), "user")
     checked: list[Any] = []
@@ -1330,7 +1353,8 @@ def test_a_split_is_charged_and_replacements_carry_the_original_findings(root: s
     horch = skill(root, "horch").split("**Scope split**", 1)[1].split("**Build**", 1)[0]
     assert "charged as one automatic restart of the original" in horch
     assert "`[budget-spent]`" in horch and "alert as for a spent budget" in horch
-    assert "--chosen-by policy|user" in horch and "a split the user chose is charged nothing" in horch
+    assert "--chosen-by policy`" in horch and "a split the user recorded is charged nothing" in horch
+    assert "horch never passes `--chosen-by user`" in horch and "--chosen-by policy|user" not in horch
     assert "`[policy-denied]`" in horch and "the `scope-decision` stop included" in horch
     assert "<!-- activeloom-split: original=<n> partition=<id> -->" in horch
     assert "carrying that partition's split marker" in horch

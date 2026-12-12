@@ -2227,8 +2227,9 @@ SPLIT_VERSION = 1
 SPLIT_AUTHORITIES = ("user", "policy")
 PARTITION_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 # A replacement PR's body names its original and partition, so lineage survives a missing local record.
-SPLIT_MARKER_RE = re.compile(r"<!--\s*activeloom-split:\s*original=(?P<original>[1-9][0-9]*)\s+"
-                             r"partition=(?P<partition>[a-z0-9][a-z0-9-]{0,31})\s*-->")
+# Only a marker on a line of its own counts, so prose quoting an example is not read as lineage.
+SPLIT_MARKER_RE = re.compile(r"^[ \t]*<!--[ \t]*activeloom-split:[ \t]*original=(?P<original>[1-9][0-9]*)[ \t]+"
+                             r"partition=(?P<partition>[a-z0-9][a-z0-9-]{0,31})[ \t]*-->[ \t]*\r?$", re.MULTILINE)
 
 
 def split_marker(original: int, partition: str) -> str:
@@ -2435,7 +2436,8 @@ def _refuse_unrecorded_lineage(repo: str, pr: int, records: list[dict[str, Any]]
     if marker is not None:
         raise SplitError(f"{repo}#{pr} carries a split marker for partition {marker['partition']!r} of"
                          f" #{marker['original']}, but no local split record names it as a replacement;"
-                         " restore that record or record the PR with split-record before continuing",
+                         " restore that record or record the PR with split-record before continuing; if this PR"
+                         " is no replacement, remove the marker line from its body",
                          "lineage-unrecorded")
     for record in records:
         for part in record["partitions"]:
@@ -2519,7 +2521,7 @@ def _split_charge(repo: str, pr: int, head: str, inventory: dict[str, Any], chos
                          "policy-denied")
     for stop in ("restart", "scope-decision"):
         if stop in stops:
-            raise SplitError(f"full auto cannot split {repo}#{pr}: {stop} stop; the split is the user's",
+            raise SplitError(f"full auto cannot split {repo}#{pr}: {stop} stop; alert the user, who decides this PR's scope",
                              "policy-denied")
     latest, end = inventory.get("latest"), inventory.get("end")
     if latest is None or not isinstance(end, dict):
