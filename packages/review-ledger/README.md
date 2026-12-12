@@ -366,9 +366,14 @@ both escape characters. Any other `<<` on such a line, a quote, escape or `${`
 anywhere in that instruction, an `ONBUILD` or JSON-form heredoc, a heredoc with
 no closing line, or a U+0085 or non-leading U+FEFF character (whitespace that
 BuildKit and this scanner read differently) keeps the whole file on that route.
-In YAML, a
-trailing `#` comment is ignored when checking for an unclosed quote, so an
-apostrophe in a comment does not block a pin update.
+In YAML, a quote opens a scalar only where a node begins (the line start, after
+a `- `, `? ` or `: ` indicator, a node property, a `---` marker, or `[`, `{` or
+a `,` inside a flow collection), so an apostrophe in a plain scalar or a
+trailing `#` comment does not block a pin update. A quoted scalar that does not
+close on its line, stray text after a closed one, a flow collection left open
+or closed with the wrong bracket, or a lone CR, U+0085, U+2028 or U+2029 inside
+a line keeps the whole file on the review route. A `|` or `>` inside a trailing
+comment does not start a block scalar.
 
 YAML pins require a recognized schema location: workflow/composite-action
 steps, workflow containers and services, Docker actions, or Compose services.
