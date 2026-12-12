@@ -295,17 +295,16 @@ class Inbox:
             if not stat.S_ISREG(opened.st_mode):
                 raise EventError("pending entry is not a regular file")
             data = handle.read(MAX_EVENT_BYTES + 1)
-        try:
-            if len(data) > MAX_EVENT_BYTES or validate(json.loads(data.decode("utf-8")))["id"] != eid:
-                raise EventError("pending entry is not this event")
-        except (ValueError, TypeError, KeyError, RecursionError):
-            raise EventError("pending entry is not this event") from None
-        os.link(pending, acked, follow_symlinks=False)
-        linked = os.lstat(acked)
-        if (linked.st_dev, linked.st_ino) != (opened.st_dev, opened.st_ino):
-            # The pending entry was replaced between the check and the link.
-            acked.unlink()
-            raise EventError("pending entry changed during acknowledgement")
+            try:
+                if len(data) > MAX_EVENT_BYTES or validate(json.loads(data.decode("utf-8")))["id"] != eid:
+                    raise EventError("pending entry is not this event")
+            except (ValueError, TypeError, KeyError, RecursionError):
+                raise EventError("pending entry is not this event") from None
+            # Keep the verified inode alive through the link and identity check.
+            os.link(pending, acked, follow_symlinks=False)
+            if not os.path.samestat(opened, os.lstat(acked)):
+                acked.unlink()
+                raise EventError("pending entry changed during acknowledgement")
 
     def pending(self) -> dict[str, Any]:
         events: list[dict[str, Any]] = []

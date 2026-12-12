@@ -483,14 +483,23 @@ def test_ack_rolls_back_when_the_pending_entry_is_swapped_before_the_link(
     inbox.record(event)
     pending = inbox.pending_dir / f"{event['id']}.json"
     real_link = ce.os.link
+    real_fstat = os.fstat
+    verified_fds: list[int] = []
+
+    def remember_verified_fd(fd: int) -> os.stat_result:
+        verified_fds.append(fd)
+        return real_fstat(fd)
 
     def swap_then_link(src: Any, dst: Any, **kwargs: Any) -> None:
+        # The original inode must stay pinned even on filesystems that recycle inode numbers.
+        assert os.path.samestat(pending.stat(), real_fstat(verified_fds[-1]))
         # Replace the verified entry with a different file holding the same event between check and link.
         replacement = inbox.pending_dir / "replacement.tmp"
         replacement.write_bytes(pending.read_bytes())
         os.replace(replacement, pending)
         real_link(src, dst, **kwargs)
 
+    monkeypatch.setattr(ce.os, "fstat", remember_verified_fd)
     monkeypatch.setattr(ce.os, "link", swap_then_link)
     with pytest.raises(ce.EventError, match="changed during acknowledgement"):
         inbox.ack(event["id"])
