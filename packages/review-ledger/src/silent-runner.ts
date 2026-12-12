@@ -498,6 +498,8 @@ export class SilentRunner implements GitHubRunner {
     });
     const marker = /^<!-- (local-review[a-z-]*:v[0-9]+)/.exec(body)?.[1];
     if (marker) store.note(`- ${row.created_at} ${marker}`);
+    else if (body.startsWith('<!-- review-invariants:v1 '))
+      store.note(`- ${row.created_at} review-invariants:v1 ${headline(body)}`);
     return row;
   }
 

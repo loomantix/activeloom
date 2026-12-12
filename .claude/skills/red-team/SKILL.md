@@ -25,16 +25,16 @@ Done when you can state the head SHA, what the change is meant to do, and what t
 
 Read the whole diff, then work outward to what it touches but does not show: callers, consumers of a changed contract, configuration in other environments, migrations, and deploy order. Scrutinize each angle whose signal is present:
 
-| Angle            | Questions                                                                                                                         |
-| ---------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| Inputs           | What do malformed, empty, oversized, duplicated, out-of-order, or adversarial inputs do?                                          |
-| Trust boundaries | Who can reach this? Can a caller get access, data, or side effects it should not — injection, traversal, missing authorization?   |
-| State and timing | What happens on retry, partial failure, concurrent calls, re-entry, or a timeout mid-write? Is it idempotent where it must be?    |
-| Data             | Is any write irreversible? Do old and new versions read each other's data during a rolling deploy? Does a backfill finish safely? |
-| Operations       | Can it be rolled back? Do defaults hold in every environment? Would anyone notice it failing — logs, metrics, alerts?             |
-| Blast radius     | Which other callers, packages, or repositories depend on what changed, and do they still work?                                    |
-| Prior fixes      | Does each review-chain fix hold, or did it move the defect somewhere the review did not look?                                     |
-| Tests            | What would still pass if the behavior were wrong? Which test asserts the mock rather than the system?                             |
+| Angle            | Questions                                                                                                                                                                                                                                                                                                                    |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Inputs           | What do malformed, empty, oversized, duplicated, out-of-order, or adversarial inputs do?                                                                                                                                                                                                                                     |
+| Trust boundaries | Who can reach this? Can a caller get access, data, or side effects it should not — injection, traversal, missing authorization?                                                                                                                                                                                              |
+| State and timing | What happens on retry, partial failure, concurrent calls, re-entry, or a timeout mid-write? Is it idempotent where it must be? Where a breaker, bulkhead, or pool uses a fixed count, which workloads share a counter or capacity, and can one trip it or exhaust it for another? A fixed count alone establishes no defect. |
+| Data             | Is any write irreversible? Do old and new versions read each other's data during a rolling deploy? Does a backfill finish safely?                                                                                                                                                                                            |
+| Operations       | Can it be rolled back? Do defaults hold in every environment? Would anyone notice it failing — logs, metrics, alerts? Does a retry, fallback, or breaker keep the last diagnostic cause, or replace it with a generic wrapper error?                                                                                         |
+| Blast radius     | Which other callers, packages, or repositories depend on what changed, and do they still work?                                                                                                                                                                                                                               |
+| Prior fixes      | Does each review-chain fix hold, or did it move the defect somewhere the review did not look?                                                                                                                                                                                                                                |
+| Tests            | What would still pass if the behavior were wrong? Which test asserts the mock rather than the system?                                                                                                                                                                                                                        |
 
 Name the angles you skipped, and why, in one line.
 

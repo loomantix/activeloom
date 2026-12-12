@@ -12,6 +12,7 @@ findings.
 - Dependency boundaries, peer/runtime dependency choices, package exports, and build output.
 - Versioning, serialization, schema/data shape, and migration compatibility.
 - Whether abstractions are stable enough for the consumers implied by the change.
+- Inherited defaults: when the diff adds a type that implements a trait, interface, or base class with default methods, trace each inherited default the type leaves as an omitted override (a numeric coercion returning `0`, a predicate returning `false`) to the domain result it produces.
 
 ## Output
 

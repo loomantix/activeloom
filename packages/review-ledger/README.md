@@ -383,6 +383,83 @@ limit as well, so it appears in both figures. A file named as a test
 (`*.test.*`, `*_test.py`) never does. A path the classifier knows only through
 the test rule, such as a YAML contract under `spec/`, stays outside the limit.
 
+### Check Repository Invariants
+
+A repository opts in by committing `.review/invariants.json`. The contract,
+its rules and how a workflow uses it are described in
+[the review learning loop guide](../../docs/review-learning-loop.md#the-fourth-layer-executable-invariants).
+
+```bash
+# The shared receipt check: target tip and PR head, both full SHAs
+review-ledger invariants check --repo owner/repo --pr 123 \
+  --base <target-tip-sha> --head <head-sha> [--ship] [--rerun]
+
+# Strict schema check while writing a contract
+review-ledger invariants validate --file .review/invariants.json
+
+# Operator only, in an interactive terminal: approve a requested waiver
+review-ledger invariants approve --repo owner/repo \
+  --base <target-tip-sha> --head <head-sha> --rule <id>
+```
+
+`check` resolves the merge base of the two commits and runs only the merge
+base's rules; the head's contract is validated and its additions, edits and
+removals are reported as pending. Each matching `command` rule runs its argv
+without a shell in a disposable read-only snapshot of the head (the merge base
+is beside it), with a stripped allowlist environment and a private writable
+`TMPDIR`. An argv element that names a regular file tracked at the merge base
+(`scripts/check.mjs`) resolves to the merge base's copy, so the change under
+review cannot rewrite a rule's checker; a bare program name stays a `PATH`
+lookup. That applies to data arguments too (`package.json` in argv is the
+merge base's), so rules read head content through `INVARIANT_FILES` and
+`INVARIANT_HEAD_DIR`. Directories, paths absent at the merge base, paths inside
+options and anything resolved from the working directory (`python3 -m`,
+`npm run`, config discovery, test runners) are not pinned: the command starts
+in the head and runs that head code, which runs as the operator and can also
+write the local receipts and approvals.
+`check` resolves the contract and the changed files from the repository root,
+whichever directory it runs in. Exit 0 passes, exit 1 is a violation, and anything else (another exit
+code, a signal, a launch error or the timeout) is an incomplete check that
+blocks and cannot be waived. Rules run in parallel up to the CPU count.
+
+Each matching `classifier` rule sends its question, the file's path and one
+bounded diff per call to the checker set in the review profile (`checker`,
+Claude or Codex, configured with `review-setup`), once for the raw diff and once
+for a diff of the comment-stripped base and head files. JS/TS comments are
+stripped with the bundled `@babel/parser` and the result is token-checked;
+other files are raw-only unless `strip_required`. The CLI runs headless from an
+empty temporary directory, four calls at a time, 30 seconds each with one retry
+on a CLI error: Claude with no tools, Codex in its read-only sandbox (it has no
+switch for its shell tool). An exact `YES` on the first answer line is a
+violation; a missing checker, any other answer, a timeout, binary,
+undecodable or oversized input, and a path containing a control character or
+line separator are incomplete. Valid verdicts are cached under
+`invariants/<owner>__<repo>/verdicts/` (or in the PR's silent store) and reused.
+
+The result is a local receipt bound to the repository, merge base, head, head
+tree, effective contract, runner version and (with classifier rules) checker
+settings, kept under the review state root
+(`<git-common-dir>/activeloom-review/invariants/`) with each failing rule's last
+40 output lines. A later check of the same comparison reuses a completed
+receipt. With `--pr` it posts a `review-invariants:v1` report — rule IDs,
+statuses, exit codes, matched files, classifier verdicts per file and variant,
+contract changes and overrides, never command output or model prose — once per distinct report; on a silent PR it stays in the local
+store, where `read-ledger` and the end-of-loop `summary` show it. With `--ship`
+it also blocks when the target's contract differs from the merge base's.
+
+The command exits 0 when the gate passes or no contract exists (printing
+nothing in the second case), 3 when it blocks, and 1 when it cannot run.
+`approve` reads the receipt, shows the rule, the trailer's reason, the failed
+result, the target and the head, and records the approval under
+`$XDG_CONFIG_HOME/activeloom/invariant-approvals/<owner>__<repo>/`; it runs no
+rule and refuses to run without a terminal.
+
+This command is the package's one audited exception to "subprocesses are local
+`git` only": `src/invariants-exec.ts` starts `git`, the rule argv and the
+classifier checker CLI, and `network-boundary.test.ts` holds it to that shape. It does not contain the rule
+command: a rule keeps the operator's network and can read outside its
+snapshot until a shared OS-level containment runtime exists.
+
 ### Record What a Pass Cost
 
 ```bash

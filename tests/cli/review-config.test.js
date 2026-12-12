@@ -186,7 +186,7 @@ const BIN = path.join(REPO_ROOT, 'cli', 'bin', 'activeloom.js');
 const PLANS = ['consumer', 'api-key', 'adc', 'business-sign-in'];
 const FAKE_KEY = 'fake-gemini-key-for-tests';
 
-/** A temporary upstream whose helper copy has the agy policy on (schema 7). */
+/** A temporary upstream whose helper copy has the agy policy on. */
 function activeUpstream(dir) {
   const source = path.join(REPO_ROOT, path.dirname(HELPER));
   const target = path.join(dir, path.dirname(HELPER));
@@ -194,7 +194,6 @@ function activeUpstream(dir) {
   let text = fs.readFileSync(path.join(source, 'review-profile.py'), 'utf8');
   for (const [off, on] of [
     ['\nAGY_POLICY_ACTIVE = False\n', '\nAGY_POLICY_ACTIVE = True\n'],
-    ['\nSCHEMA_VERSION = 6\n', '\nSCHEMA_VERSION = 7\n'],
   ]) {
     assert.strictEqual(text.split(off).length, 2, off);
     text = text.replace(off, on);
@@ -203,7 +202,6 @@ function activeUpstream(dir) {
   const defaults = JSON.parse(
     fs.readFileSync(path.join(source, 'review-profile.defaults.json'), 'utf8'),
   );
-  defaults.schema_version = 7;
   fs.writeFileSync(
     path.join(target, 'review-profile.defaults.json'),
     JSON.stringify(defaults),

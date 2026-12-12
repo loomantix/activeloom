@@ -5011,3 +5011,55 @@ def test_v3_blocked_slip_does_not_hide_an_unrelated_blocker(
     assert "Codex review blocked in round 1: review lane did not finish" in result.stderr
     assert "recovered: blocked-round" not in result.stdout
     assert not (consumer[3] / "pr-ready").exists()
+
+
+@pytest.mark.parametrize(
+    ("exit_code", "blocked"), ((1, True), (0, False)), ids=("violation", "pass")
+)
+def test_invariant_gate_runs_after_the_draft_and_before_review(
+    consumer: tuple[Path, Path, Path, Path],
+    tmp_path: Path,
+    exit_code: int,
+    blocked: bool,
+) -> None:
+    repo = consumer[0]
+    node = shutil.which("node")
+    assert node is not None
+    contract = {
+        "version": 1,
+        "rules": [
+            {
+                "id": "worker-output",
+                "kind": "command",
+                "severity": "block",
+                "paths": ["result.py"],
+                "argv": [node, "-e", f"process.exit({exit_code})"],
+            }
+        ],
+    }
+    (repo / ".review").mkdir()
+    (repo / ".review/invariants.json").write_text(json.dumps(contract), encoding="utf-8")
+    _run_git("add", ".review", cwd=repo)
+    _run_git("commit", "-m", "adopt invariants", cwd=repo)
+    _run_git("push", "origin", "main", cwd=repo)
+    result = _run(
+        consumer,
+        ["--issues", "39"],
+        issues=[_issue(39)],
+        config=_config_v3(tmp_path),
+        timeout=180,
+        extra_env={"ACTIVELOOM_SILENT_ROOT": str(tmp_path / "review-state")},
+    )
+    comments = (consumer[3] / "pr-comments.log").read_text(encoding="utf-8")
+    outcome = "block" if blocked else "pass"
+    assert "review-invariants:v1 head=" in comments
+    assert f"outcome={outcome} -->" in comments
+    events = (consumer[3] / "events.log").read_text(encoding="utf-8")
+    if blocked:
+        assert result.returncode != 0
+        assert "Invariant gate blocked draft PR" in result.stderr
+        assert "Stop category: invariant-blocked" in result.stderr
+        assert "codex\n" not in events and "claude" not in events
+    else:
+        assert result.returncode == 0, result.stderr + result.stdout
+        assert "codex\n" in events

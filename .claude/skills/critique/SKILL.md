@@ -158,6 +158,17 @@ Preserve findings posted before an interruption; unknown counts are not zeros.
 If counts cannot be established, report `telemetry not emitted: findings measurement unavailable`
 and follow the existing nonfatal telemetry path.
 
+## Invariant report audit
+
+When the PR carries a `review-invariants:v1` report for the head under review
+(on a silent PR, read it with `read-ledger`), audit what it hands to reviewers
+rather than re-running passing rules. For each override request, check that the
+reason is true and that waiving the rule is right for this change. For each
+contract change, which stays pending until it merges, check that an added or
+edited rule enforces what it claims and that a removal or edit gives up no
+guarantee the repository still needs. A weak waiver or a weakening contract
+change is a finding like any other.
+
 Run a bounded local Claude review against an open draft PR. GitHub review
 threads are the durable context ledger: later reviewers must see what earlier
 reviewers found, how it was fixed, and why a thread was resolved.
@@ -349,6 +360,38 @@ a lens learned from a review cycle survives only if it lands there. If a lesson
 would be true of any codebase, it belongs in this skill or a role prompt
 upstream instead; if it names this repo's flags, paths, or past incidents, it
 belongs in the addendum.
+
+Fold each heuristic below into the brief of every selected lens it names,
+alongside the addendum. Each names the diff signal that triggers it; it adds a
+place to look and changes neither lens selection nor the report-everything
+contract.
+
+- `silent-failure-hunter` — when the diff adds or changes a retry, fallback, or
+  circuit-breaker wrapper, trace whether the error it raises or logs loses the
+  last diagnostic cause: a synthetic "circuit open" or generic wrapper error in
+  place of the timeout, network, or upstream failure that tripped it. A
+  sanitized public error that keeps a correlatable internal cause preserves
+  diagnostic value.
+- `code-reviewer` and `type-design-analyzer` — when the diff adds a type that
+  implements a trait, interface, or base class with default methods, trace each
+  inherited default the type leaves as an omitted override (a numeric coercion
+  returning `0`, a predicate returning `false`) to the domain result it
+  produces, and report one that yields a wrong result for the new type.
+- `pr-test-analyzer` — when the diff adds or changes tests, fixtures, or runner
+  configuration, check whether a required assertion disappears: a silent skip
+  or early return on missing setup, a fixture or config loader that ignores
+  unknown keys so a misspelled check never runs, or a path that evaluates no
+  assertion. Assertions in helpers count.
+- `pr-test-analyzer` — when the PR or its linked issue identifies a bug fix and
+  the diff adds or changes its regression test, check the PR body for
+  red-before-green evidence: the pre-fix failing command and the failure it
+  showed, a strict expected-failure marker removed in the fix commit with an
+  earlier run or record identifying the intended failure, or a recorded seam
+  limitation with the reproduction evidence available. Report a missing record; the
+  expectation is advisory, because some fixes have no suitable test seam.
+- `silent-failure-hunter` and `pr-test-analyzer` — judge what the code does
+  independently of comments that rationalize a swallowed error, a fallback, or
+  a skipped test.
 
 Brief each finder per the ledger's diff-delivery rules: resolve the changed-file
 list once, name the paths that lens owns, and prefer `git diff <base-sha>..HEAD

@@ -28,6 +28,8 @@ from where it paused. Report any other exit verbatim and stop.
 
 {{> review/findings-before-telemetry}}
 
+{{> review/invariant-audit}}
+
 Run a bounded local Claude review against an open draft PR. GitHub review
 threads are the durable context ledger: later reviewers must see what earlier
 reviewers found, how it was fixed, and why a thread was resolved.
@@ -219,6 +221,8 @@ a lens learned from a review cycle survives only if it lands there. If a lesson
 would be true of any codebase, it belongs in this skill or a role prompt
 upstream instead; if it names this repo's flags, paths, or past incidents, it
 belongs in the addendum.
+
+{{> review/lens-heuristics}}
 
 Brief each finder per the ledger's diff-delivery rules: resolve the changed-file
 list once, name the paths that lens owns, and prefer `git diff <base-sha>..HEAD

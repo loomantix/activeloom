@@ -1507,13 +1507,11 @@ class AgyHerd:
         self.profile_dir.mkdir(parents=True)
         (herd_dir / "herd-config.py").write_text((SOURCE / "herd-config.py").read_text())
         text = (PROFILE_HELPER / "review-profile.py").read_text()
-        for off, on in (("\nAGY_POLICY_ACTIVE = False\n", "\nAGY_POLICY_ACTIVE = True\n"),
-                        ("\nSCHEMA_VERSION = 6\n", "\nSCHEMA_VERSION = 7\n")):
+        for off, on in (("\nAGY_POLICY_ACTIVE = False\n", "\nAGY_POLICY_ACTIVE = True\n"),):
             assert text.count(off) == 1
             text = text.replace(off, on)
         (self.profile_dir / "review-profile.py").write_text(text)
         defaults = json.loads((PROFILE_HELPER / "review-profile.defaults.json").read_text())
-        defaults["schema_version"] = 7
         (self.profile_dir / "review-profile.defaults.json").write_text(json.dumps(defaults))
         spec = importlib.util.spec_from_file_location("herd_config_agy", herd_dir / "herd-config.py")
         assert spec and spec.loader

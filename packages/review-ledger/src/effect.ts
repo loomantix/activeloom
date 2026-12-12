@@ -88,7 +88,7 @@ const COMMENT_SYNTAX: ReadonlyMap<string, CommentSyntax> = new Map([
   ['.sql', { line: ['--'], block: [['/*', '*/'] as const] }],
 ]);
 
-const JAVASCRIPT_EXTENSIONS = new Set([
+export const JAVASCRIPT_EXTENSIONS = new Set([
   '.ts',
   '.tsx',
   '.mts',
@@ -100,13 +100,13 @@ const JAVASCRIPT_EXTENSIONS = new Set([
 ]);
 
 /** Checked lexical range from parser tokens. */
-interface SourceToken {
+export interface SourceToken {
   start: number;
   end: number;
   label: string;
 }
 
-function sourceToken(value: unknown, length: number): SourceToken {
+export function sourceToken(value: unknown, length: number): SourceToken {
   if (typeof value !== 'object' || value === null) {
     throw new Error('parser token is not an object');
   }
@@ -147,7 +147,7 @@ function isDirective(value: string): boolean {
 }
 
 /** Parse source with explicit module extensions or reject ambiguous lexical structure. */
-function parseSource(
+export function parseSource(
   source: string,
   extension: string,
 ): ReturnType<typeof parse> {

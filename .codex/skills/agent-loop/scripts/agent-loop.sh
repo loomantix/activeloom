@@ -1203,6 +1203,10 @@ resume_initial_publication() {
         recovery_message "Initial publication could not be completed or reconciled." uncertain-mutation
         return 1
     }
+    invariant_gate "$base" "$(git rev-parse HEAD)" || {
+        recovery_message "Invariant gate blocked the draft PR; no review chain was started." invariant-blocked
+        return 1
+    }
     if human_glance_gate "$base" "$(git rev-parse HEAD)"; then
         recovery_message "Draft PR requires $(human_glance_need); no review chain was started." human-glance
         return 1
@@ -2876,6 +2880,23 @@ human_glance_need() {
     fi
 }
 
+# The repository's command invariants (.review/invariants.json) gate the review
+# chain through the shared receipt check: the merge base's rules run against
+# the draft head, a valid local receipt is reused, and the versioned report is
+# posted on the PR. A repository without a contract passes silently. Anything
+# other than a pass stops before review, including a missing helper.
+invariant_gate() {
+    local base_sha="$1" head_sha="$2"
+    [ -n "$REVIEW_LEDGER" ] && [ -f "$REVIEW_LEDGER" ] || {
+        echo "invariant gate: review-ledger.js is unavailable" >&2
+        return 1
+    }
+    command -v node >/dev/null 2>&1 || { echo "invariant gate: node is unavailable" >&2; return 1; }
+    # On contract v4 this runs the base-pinned runtime, like every other ledger call.
+    run_review_ledger invariants check --repo "$GH_REPO" --pr "$AGENT_LOOP_PR_NUMBER" \
+        --base "$base_sha" --head "$head_sha" "${@:3}"
+}
+
 human_glance_gate() {
     local base_sha="$1" head_sha="$2" report
     HUMAN_GLANCE_FILES=0
@@ -3602,6 +3623,12 @@ finalize_pr() {
         recovery_message "Review converged at $final_sha, but the range changes dependency files or could not be classified. Run the dependency analysis (dep-analysis) at that head before marking PR $AGENT_LOOP_PR_URL ready; it stays in draft." human-glance
         return 1
     }
+    # Marking ready ships this head. Review rounds may have pushed fixes since
+    # the draft-open check, so gate the final head as a ship would.
+    invariant_gate "$REVIEWED_BASE_SHA" "$final_sha" --ship || {
+        recovery_message "Invariant gate blocked marking PR $AGENT_LOOP_PR_URL ready at $final_sha; fix what its report blocks on, or have the operator approve a requested waiver, then resume. It stays in draft." invariant-blocked
+        return 1
+    }
     update_run_state finalizing "$REVIEW_ROUNDS_USED" "$REVIEWED_BASE_SHA" \
         "$final_sha" || {
         recovery_message "Could not checkpoint the finalizing review state."
@@ -3731,7 +3758,6 @@ resume_review_run() {
     export AGENT_LOOP_WORKTREE="$ACTIVE_WORKTREE"
     export AGENT_LOOP_LOG_DIR
     export AGENT_LOOP_PROMPT="${PROMPT_TEMPLATE//\{ISSUE_ID\}/$SELECTED_ID}"
-    [ "$state_phase" != draft-open ] || stop_resumed_human_glance "$state_head" || return 1
     case "$state_phase" in
         worker-running|worker-complete|integrating|integrated|publishing|pushed)
             resume_initial_publication "$state_phase" "$state_head" || return 1
@@ -3744,6 +3770,15 @@ resume_review_run() {
     AGENT_LOOP_PR_NUMBER="$(jq -r '.prNumber' <<<"$RESUME_STATE_JSON")" || return 1
     AGENT_LOOP_PR_URL="$(jq -r '.prUrl' <<<"$RESUME_STATE_JSON")" || return 1
     export AGENT_LOOP_PR_NUMBER AGENT_LOOP_PR_URL
+    if [ "$state_phase" = draft-open ]; then
+        local resume_base_sha
+        resume_base_sha="$(jq -er '.baseSha' <<<"$RESUME_STATE_JSON")" || return 1
+        invariant_gate "$resume_base_sha" "$current_head" || {
+            recovery_message "Invariant gate blocked the draft PR; no review chain was started." invariant-blocked
+            return 1
+        }
+        stop_resumed_human_glance "$current_head" || return 1
+    fi
     export AGENT_LOOP_PR_HEAD_SHA="$current_head"
     export AGENT_LOOP_REVIEW_BASE="$BASE_REMOTE_REF"
     REVIEW_ROUNDS_USED=0
@@ -4347,6 +4382,11 @@ while [ "$ITERATION" -lt "$MAX_ITERATIONS" ]; do
     fi
     initial_pr_sha="$(git rev-parse HEAD)"
     open_draft_pr "$SELECTED_ID" "$branch" "$initial_pr_sha" "$initial_base_sha"
+
+    invariant_gate "$initial_base_sha" "$initial_pr_sha" || {
+        recovery_message "Invariant gate blocked draft PR $AGENT_LOOP_PR_URL; fix what its report blocks on, or have the operator approve a requested waiver, then resume. No review chain was started." invariant-blocked
+        exit 1
+    }
 
     if human_glance_gate "$initial_base_sha" "$initial_pr_sha"; then
         if [ "$HUMAN_GLANCE_KIND" = dependency-update ]; then

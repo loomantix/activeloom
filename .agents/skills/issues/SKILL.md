@@ -149,6 +149,8 @@ git show origin/<base>:<path> > <path>
 cp <scratch>/<file>.fixed <path>
 ```
 
+For a bug fix, confirm the failure matches the reported symptom. For Step 5, record the command and a short description of the failing assertion. Before saving or posting evidence, redact sensitive command arguments and omit user content and identifying values from failure and reproduction details, following [the diagnosis capture rules](../diagnosing-bugs/SKILL.md#handling-what-the-loop-captures).
+
 Use this copy-and-restore rather than `git stash`, whose stack is shared by every worktree of the repository and can hand another session's work back to you. Track multi-part issues with update_plan.
 
 Most lookups here are two greps and a read, and belong inline. Reach for delegation only where this session supports it and the lookup is both genuinely independent and too large for a handful of tool calls — a sweep across many files or repos. State a word ceiling on what it returns.
@@ -168,7 +170,7 @@ git push -u origin HEAD
 gh pr create --draft --base <base> --title "<type>(<scope>): <summary>" --body-file <body-file>
 ```
 
-Write the body to a file unique to this run — the session scratch directory, or a path from `mktemp` — since a fixed `/tmp` name is shared by concurrent sessions. It states what changed, any behavior change a reviewer should know about, the validation commands with their results and the commit SHA, and `Closes #<n>`. Keep it under ~250 words.
+Write the body to a file unique to this run — the session scratch directory, or a path from `mktemp` — since a fixed `/tmp` name is shared by concurrent sessions. It states what changed, any behavior change a reviewer should know about, the validation commands with their results and the commit SHA, and `Closes #<n>`. For a bug fix, it also carries Step 3's red-before-green evidence: the regression command and the failure it showed against the base, then the same test passing — or, where no regression test fits, why not and the reproduction evidence you have. Keep it under ~250 words.
 
 Done when `gh pr view --json url,isDraft,baseRefName` shows a draft against `<base>`. Report the PR URL, the worktree path, and anything left undone. Review runs afterwards in a fresh session, per .agents/REVIEW_WORKFLOW.md; do not start it from this one.
 

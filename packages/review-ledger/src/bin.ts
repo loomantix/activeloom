@@ -9,12 +9,7 @@
  */
 import { runCli } from './cli.js';
 
-try {
-  const exitCode = runCli();
-  if (exitCode !== 0) {
-    process.exitCode = exitCode;
-  }
-} catch (error: unknown) {
+function report(error: unknown): void {
   // console.error + exitCode rather than stderr.write + process.exit: when
   // stderr is a pipe, process.exit can terminate before the write drains and
   // the run fails with no diagnostic at all.
@@ -28,4 +23,19 @@ try {
     `review-ledger: ${kind}${err.message ?? String(error)}${cause}`,
   );
   process.exitCode = 1;
+}
+
+function settle(exitCode: number): void {
+  if (exitCode !== 0) {
+    process.exitCode = exitCode;
+  }
+}
+
+try {
+  const result = runCli();
+  // Only `invariants` runs asynchronously: it waits on rule commands.
+  if (typeof result === 'number') settle(result);
+  else result.then(settle, report);
+} catch (error: unknown) {
+  report(error);
 }
