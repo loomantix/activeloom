@@ -89,6 +89,37 @@ never created one loses nothing.
 Nothing else is per-repo. The same three steps work in any consumer of any of
 the three platform repos.
 
+## The guardrail ladder
+
+Prose is the weakest place a lesson can live. Addenda grow, overlap and are
+followed less the longer they get, so the strongest response to a recurring
+defect is often to make it impossible or to catch it mechanically.
+Shopify's public write-up
+[_90 days to Black Friday_](https://shopify.engineering/rust) makes the same
+case. The rungs, strongest first:
+
+- **Structural** — a type, schema, interface or module boundary makes the
+  defect unrepresentable: typestate, a declared input struct, a strict schema
+  loader, an exhaustive switch.
+- **Deterministic** — a lint rule, test invariant or CI check catches it, or a
+  `kind: command` rule in
+  [`.review/invariants.json`](#the-fourth-layer-executable-invariants) blocks
+  the change before any reviewer reads it. Fast feedback is the point: a check
+  that answers in about a second runs on every change.
+- **Classifier** — a `kind: classifier` rule asks a yes/no question about the
+  diff when the defect needs semantic judgement a script cannot make. It is
+  asked of both the raw and the comment-stripped diff (see
+  [Classifier rules](#classifier-rules)), and it costs a model call per
+  matched file.
+- **Prose** — an actionable addendum entry or upstream role-prompt rule, for
+  what still needs a reviewer's judgement.
+
+Pick the highest rung proportionate to the lesson's impact, how often it
+recurs, and what enforcing it costs. One serious finding can justify a
+structural fix; a focused test can be the better answer than a broad
+migration. The rungs are named, not numbered, so the ladder can gain a rung
+without renumbering anything that cites it.
+
 ## The harvest step
 
 At the end of a review cycle — when the ledger converges, or a round produces a
@@ -97,8 +128,7 @@ finding that surprised the author — ask one question:
 > **What did this round teach that a cold reviewer could not have known from
 > the diff and the generic prompts?**
 
-Then route each answer by the test above. Concretely, the lessons worth
-harvesting are:
+Concretely, the lessons worth harvesting are:
 
 - A defect an engine **missed** that a later engine caught. The lens that
   should have caught it is under-specified; that is an upstream fix if the
@@ -113,12 +143,25 @@ harvesting are:
 - A **false positive** an engine keeps re-raising. Recording the settled answer
   in the addendum stops the whole fleet's next round from relitigating it.
 
-When a script can decide the lesson — a forbidden import, a file that must
-change with another, a generated file that must match its source — prefer a
-deterministic check over prose: a `kind: command` rule in
-[`.review/invariants.json`](#the-fourth-layer-executable-invariants) blocks the
-change before any reviewer reads it, where an addendum entry only asks a
-reviewer to notice. Keep the addendum for what needs judgement.
+Then place each lesson:
+
+1. **Climb the [guardrail ladder](#the-guardrail-ladder) first.** Pick the
+   highest rung the lesson warrants.
+2. **A guardrail rung becomes a follow-up, not a fix in this PR.** For a
+   structural, deterministic or classifier lesson, name the guardrail and the
+   repository that can enforce it, then reuse an existing issue or, when you
+   are authorized to, file one. The guardrail is built in its own change, so
+   the reviewed PR stays the diff its reviewers converged on. A read-only
+   review puts the proposed follow-up, and any interim wording, in the
+   handback it is allowed to write.
+3. **Add an interim entry only when a reviewer can act on it.** Until the
+   guardrail is enforced, an addendum entry earns its place only when a cold
+   reviewer can perform a specific check that existing guidance does not
+   already cover. Link the tracking issue when there is one. A structural
+   refactor no reviewer can check stays in its issue.
+4. **Route the residual prose** — the prose-rung lessons and any interim
+   wording — by [the routing test](#the-routing-test): upstream role prompts
+   for the class, the addendum for the instance.
 
 Do not harvest routine findings. The addendum is a ledger of what the prompts
 cannot derive, not a log of every issue found.
@@ -333,6 +376,15 @@ override and contract change the report lists.
 - **Prune on absorption.** When an upstream prompt grows a rule that covers an
   addendum entry, delete the entry. Otherwise the addendum grows into a second
   copy of the role prompts and stops being read.
+- **Prune on promotion.** Once a structural, deterministic or classifier
+  guardrail is merged **and enforced** on the consumer's normal validation
+  path — blocking CI, a type error, a failing test, or a blocking
+  `.review/invariants.json` rule — delete the claim it covers, citing the
+  guardrail PR and the evidence that it enforces. Prune only that claim; keep
+  any part of the entry the guardrail does not cover. A warn-level lint, or an
+  upstream merge the consumer has not yet adopted, leaves the entry in place.
+  When an entry's tracking issue has aged, reassess that entry on its own:
+  escalate the issue, rewrite the entry, or retire it.
 - **No secrets and no sensitive data.** The addendum is a normal committed file
   with the same content rules as any other repo Markdown — in a
   PHI/PII-handling repo, that means redacted identifiers, not raw ones.

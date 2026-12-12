@@ -62,6 +62,10 @@ When the user states how something currently works, check whether the code agree
 
 Where a repo already carries a glossary or ADRs for the area, read them first and use their words.
 
+## Guardrail check
+
+Once the design adds or changes something later code will build on — a type, schema, interface, file format or module boundary — ask what mistake a future unattended agent extending it is most likely to make, and whether that boundary can make the mistake impossible before any review runs. Put the question in the round where it becomes ready, alongside the rest of the frontier, with your recommended answer. An answer already on record settles it.
+
 ## Done
 
 The session is done when **the frontier is empty** — every branch of the tree visited, nothing left silently assumed.
