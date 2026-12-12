@@ -2373,3 +2373,155 @@ def test_skill_text_names_the_bails_a_later_pass_preserves(skill: str) -> None:
     assert 'out of date' in text
     assert 'newer than' in text
     assert 'latest decision comment' not in text.split('Owed to #<child>: <change>')[1]
+
+
+PRIOR_BAIL = 'agent-bail: credential-gate'
+
+
+def _split_bail_carrying_parent(
+    apply_mod: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> tuple[SplitThenHandbackRemote, Path, int]:
+    """Split a parent that carries its own bail and interview; each child inherits the bail."""
+    split_decision = _decision('split')
+    assessment = {k: v for k, v in _entry(add_labels=[PRIOR_BAIL], comment='Backlog refinement: child excluded.').items()
+                  if k != 'number'}
+    split = {'issues': [_entry(number=101, add_labels=['agent-bail: epic'], decision_comment=split_decision,
+                               children=[{'key': 'part', 'title': 'Bounded part', 'body': 'Part spec.',
+                                          'assessment': assessment}])]}
+    original = tmp_path / 'split.json'
+    original.write_text(json.dumps(split))
+    remote = SplitThenHandbackRemote(
+        {101: {'state': 'OPEN', 'body': 'Coordination contract.\n', 'assignees': [],
+               'labels': [{'name': 'agent: refined'}, {'name': PRIOR_BAIL}, {'name': 'needs: grill'}],
+               'comments': [{'body': split_decision, 'createdAt': '2026-01-02T00:00:00Z'}]}},
+        Path(str(tmp_path / 'follow-up.json') + '.existing-handback.json'))
+    monkeypatch.setattr(apply_mod, 'gh', remote)
+    monkeypatch.setattr(apply_mod, 'repo_root', lambda: str(tmp_path))
+    monkeypatch.setattr(apply_mod, 'load_config', lambda root: _config(apply_mod))
+    monkeypatch.setattr('sys.argv', ['apply-plan.py', str(original), '--apply', '--confirm-summary', '--confirm-handback'])
+    assert apply_mod.main() == 0
+    child = next(n for n in remote.issues if n != 101)
+    return remote, original, child
+
+
+def _follow_up_plan(remote: SplitThenHandbackRemote, tmp_path: Path, child: int) -> Path:
+    settled = _decision() + '\n'
+    remote.issues[101]['comments'].append({'body': settled, 'createdAt': '2026-01-04T00:00:00Z'})
+    marker = re.search(r'<!-- refinement-child\b.*?-->', remote.issues[child]['body'])
+    assert marker
+    parent = _entry(number=101, add_labels=['agent-bail: epic'], decision_comment=settled, existing_children=[child],
+                    comment='Backlog refinement: settled coordination.',
+                    expected_body_sha256=hashlib.sha256(remote.issues[101]['body'].encode()).hexdigest())
+    revised = _entry(number=child, add_labels=[PRIOR_BAIL], handback_parent=101,
+                     comment='Backlog refinement: revised part, still excluded.',
+                     body='Revised part spec.\n\n' + marker.group(0) + '\n',
+                     expected_body_sha256=hashlib.sha256(remote.issues[child]['body'].encode()).hexdigest())
+    follow_up = tmp_path / 'follow-up.json'
+    follow_up.write_text(json.dumps({'issues': [parent, revised]}))
+    return follow_up
+
+
+def _names(remote: SplitThenHandbackRemote, number: int) -> set[str]:
+    return {x['name'] for x in remote.issues[number]['labels']}
+
+
+def test_split_moves_the_parent_exclusion_to_its_children_and_the_next_handback_validates(
+    apply_mod: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    remote, original, child = _split_bail_carrying_parent(apply_mod, monkeypatch, tmp_path)
+    assert _names(remote, 101) == {'agent: refined', 'agent-bail: epic'}
+    assert PRIOR_BAIL in _names(remote, child)
+    follow_up = _follow_up_plan(remote, tmp_path, child)
+    monkeypatch.setattr('sys.argv', ['apply-plan.py', '--preflight-parent', '101'])
+    assert apply_mod.main() == 0
+    monkeypatch.setattr('sys.argv', ['apply-plan.py', str(follow_up), '--apply', '--confirm-summary',
+                                     '--confirm-handback', '--existing-child-plan', str(original)])
+    assert apply_mod.main() == 0
+    assert _names(remote, 101) == {'agent: refined', 'agent-bail: epic'}
+    assert remote.issues[child]['body'].startswith('Revised part spec.')
+    assert remote.mutations[-1] == (101, 'comment')
+
+
+def test_split_parent_with_a_second_bail_is_refused_before_any_lock_or_write(
+    apply_mod: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    remote, original, child = _split_bail_carrying_parent(apply_mod, monkeypatch, tmp_path)
+    remote.issues[101]['labels'].append({'name': PRIOR_BAIL})
+    follow_up = _follow_up_plan(remote, tmp_path, child)
+    remediation = (f"#101: split parent carries 'agent-bail: epic' plus {PRIOR_BAIL!r}; remove {PRIOR_BAIL!r} "
+                   "from #101 after confirming each child carries it, then rerun")
+    mutations = remote.mutations[:]
+    capsys.readouterr()
+    for argv in (['--preflight-parent', '101'],
+                 [str(follow_up), '--existing-child-plan', str(original)],
+                 [str(follow_up), '--apply', '--confirm-summary', '--confirm-handback', '--existing-child-plan', str(original)]):
+        monkeypatch.setattr('sys.argv', ['apply-plan.py', *argv])
+        with pytest.raises(SystemExit) as exc:
+            apply_mod.main()
+        assert exc.value.code == 1
+        assert remediation in capsys.readouterr().err
+    assert remote.mutations == mutations
+    assert not Path(str(follow_up) + '.apply.lock').exists()
+    assert not Path(str(follow_up) + '.existing-handback.json').exists()
+    assert not Path(str(follow_up) + '.applied.json').exists()
+
+
+def test_split_parent_preflight_ignores_the_hold_label(
+    apply_mod: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    remote, _, _ = _split_bail_carrying_parent(apply_mod, monkeypatch, tmp_path)
+    remote.issues[101]['labels'].append({'name': 'agent-bail: grill-review'})
+    monkeypatch.setattr('sys.argv', ['apply-plan.py', '--preflight-parent', '101'])
+    assert apply_mod.main() == 0
+    assert apply_mod.split_parent_conflict(7, {'agent-bail: grill-review', PRIOR_BAIL}) is None
+
+
+def test_resumed_preview_checks_completed_parent_for_a_second_bail(
+    apply_mod: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, path, original, remote = _existing_child_setup(apply_mod, monkeypatch, tmp_path)
+    assert apply_mod.main() == 0
+    mutations = remote.mutations[:]
+    remote.issues[101]['labels'].append({'name': PRIOR_BAIL})
+    monkeypatch.setattr('sys.argv', ['apply-plan.py', str(path), '--existing-child-plan', str(original)])
+    with pytest.raises(SystemExit):
+        apply_mod.main()
+    assert 'after confirming each child carries it' in capsys.readouterr().err
+    assert remote.mutations == mutations
+
+
+def test_apply_guard_uses_the_configured_hold_for_parent_bails(
+    apply_mod: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    plan, path, original, remote = _existing_child_setup(apply_mod, monkeypatch, tmp_path)
+    config = _config(apply_mod, hold_label='agent-bail: custom-hold')
+    remote.issues[101]['labels'].append({'name': config.hold_label})
+    handback = apply_mod.ExistingHandback(plan, str(path), [str(original)], config, set())
+    remote.issues[101]['labels'].append({'name': apply_mod.DEFAULT_HOLD_LABEL})
+    with pytest.raises(SystemExit):
+        handback.guard()
+    assert f"remove {apply_mod.DEFAULT_HOLD_LABEL!r} from #101" in capsys.readouterr().err
+    assert remote.mutations == []
+
+
+@pytest.mark.parametrize('argv', [
+    [], ['plan.json', '--preflight-parent', '101'], ['--preflight-parent', '0'],
+    ['--preflight-parent', '101', '--apply'], ['--preflight-parent', '101', '--confirm-summary'],
+    ['--preflight-parent', '101', '--confirm-handback'], ['--preflight-parent', '101', '--confirm-close', '101'],
+    ['--preflight-parent', '101', '--confirm-split', '101'],
+])
+def test_preflight_parent_usage_is_exclusive(apply_mod: ModuleType, monkeypatch: pytest.MonkeyPatch, argv: list[str]) -> None:
+    monkeypatch.setattr('sys.argv', ['apply-plan.py', *argv])
+    with pytest.raises(SystemExit) as exc:
+        apply_mod.parse_args()
+    assert exc.value.code == 2
+
+
+@pytest.mark.parametrize('source', ['grill/SKILL.md', 'product-grill/SKILL.md', 'hgrill/SKILL.md',
+                                    'backlog-refinement/core-rubric.md'])
+def test_skill_text_moves_a_split_parents_exclusion_to_its_children(source: str) -> None:
+    text = ' '.join((REPO_ROOT / 'prompts/skills' / source).read_text().split())
+    assert "A split moves the parent's exclusion to its children" in text
+    assert 'pre-split bail' in text
+    if source in ('hgrill/SKILL.md', 'backlog-refinement/core-rubric.md'):
+        assert 'apply-plan.py --preflight-parent <n>' in text
