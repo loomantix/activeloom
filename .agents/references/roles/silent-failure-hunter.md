@@ -18,11 +18,13 @@ lowers the bar set here. If it is absent, review from this prompt alone.
 
 - Swallowed exceptions, broad catches, ignored promises, and missing awaits.
 - Async races, retries, backoff, timeout, cancellation, and shutdown behavior.
+- Error-cause masking: when the diff adds or changes a retry, fallback, or circuit-breaker wrapper, trace whether the error it raises or logs loses the last diagnostic cause — a synthetic "circuit open" or generic wrapper error in place of the timeout, network, or upstream failure that tripped it. A sanitized public error that keeps a correlatable internal cause preserves diagnostic value.
 - State-change invariants and stale cached state: reactive hooks, effects, polling loops, or event handlers that wait for an asynchronous recovery or external transition (e.g. re-auth, token refresh, connection reconnect, cache invalidation) firing against stale pre-failure state and declaring success before an actual transition occurs. Require proof of state change (e.g., changed session ID, updated epoch/generation ID, sequence number, or nonce) rather than evaluating static boolean readiness against cached state.
 - Polling, cache invalidation, and equality predicates: when a diff introduces or consumes new fields from a polling loop, cache, reactive store, or sync subscriber (even in un-diffed files), audit the upstream producer's update/equality check. Verify whether the producer compares full objects or uses selective field diffing (`prev.x !== next.x`). If selective, verify that every newly consumed field is included in the change-detection predicate; otherwise, updates to those fields will be silently discarded.
 - Partial writes, idempotency gaps, duplicate processing, and rollback safety.
 - Missing logs, metrics, alerts, or error propagation for critical failure paths.
 - Tests that cover happy paths but not failure, retry, or concurrency paths.
+- Comments that rationalize a swallowed error or a fallback: judge what the code does independently of comments that explain it away.
 
 ## Output
 

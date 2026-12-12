@@ -47,6 +47,7 @@ Start each build as `horch`'s **Build** describes: tab label `<n> build`, agent 
 - read the issue body and every comment first; stay inside its scope;
 - if the scope check fails or a design or product choice is open, stop **before** claiming and end the turn with `BUILD-QUESTION: <one line>`;
 - before pushing, run the repository's generate, lint, typecheck and test steps for what changed (the full suite when shared logic or a dependency changed), and report the commands, results and skipped-test count in the PR body;
+- for an issue labelled `bug`, record red-before-green evidence in the PR body: the regression command and the failure it showed before the fix, then the same test passing — or, where no regression test fits, why not and the reproduction evidence available. Follow [the diagnosis capture rules](../diagnosing-bugs/SKILL.md#handling-what-the-loop-captures) before saving or posting evidence: redact sensitive arguments and omit user content and identifying values;
 - never bypass commit hooks or signing.
 
 Each build's engine is chosen as `horch`'s Build says, under herdr.md's [Choosing engines under the agy policy](../../references/herdr.md#choosing-engines-under-the-agy-policy). A build with no eligible engine left is blocked: move the issue to the skipped list with the reason, and for an unanswered or failed agy check the setup step the check names.
