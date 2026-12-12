@@ -2259,10 +2259,12 @@ def _valid_split_record(record: Any) -> bool:
     # Every nullable key must be present: later reads index it directly.
     if "superseded" not in record or (record["superseded"] is not None and not _is_text(record["superseded"])):
         return False
-    if not _is_text(record.get("base")) or type(record.get("budget_used")) is not int or record["budget_used"] < 0:
-        return False
     # Records written before `chosen_by` existed were charged as policy splits.
-    if record.get("chosen_by", "policy") not in SPLIT_AUTHORITIES:
+    chosen_by = record.get("chosen_by", "policy")
+    if chosen_by not in SPLIT_AUTHORITIES or not _is_text(record.get("base")):
+        return False
+    minimum_charge = 0 if chosen_by == "user" else 1
+    if type(record.get("budget_used")) is not int or record["budget_used"] < minimum_charge:
         return False
     paths, parts = record.get("paths"), record.get("partitions")
     if not isinstance(paths, list) or not all(_is_text(path) for path in paths) or not isinstance(parts, list):
@@ -2424,11 +2426,12 @@ def _refuse_unrecorded_lineage(repo: str, pr: int, records: list[dict[str, Any]]
                         f"{repo}#{pr}")
     if not isinstance(info, dict) or info.get("number") != pr:
         raise SplitError(f"GitHub returned no PR {repo}#{pr}; cannot confirm its split lineage")
-    body = info.get("body") or ""
-    branch = (info.get("head") or {}).get("ref")
-    if not isinstance(body, str) or not _is_text(branch):
+    body, head = info.get("body"), info.get("head")
+    if ("body" not in info or (body is not None and not isinstance(body, str))
+            or not isinstance(head, dict) or not _is_text(head.get("ref"))):
         raise SplitError(f"GitHub returned an incomplete PR {repo}#{pr}; cannot confirm its split lineage")
-    marker = SPLIT_MARKER_RE.search(body)
+    branch = head["ref"]
+    marker = SPLIT_MARKER_RE.search(body or "")
     if marker is not None:
         raise SplitError(f"{repo}#{pr} carries a split marker for partition {marker['partition']!r} of"
                          f" #{marker['original']}, but no local split record names it as a replacement;"
@@ -2437,6 +2440,11 @@ def _refuse_unrecorded_lineage(repo: str, pr: int, records: list[dict[str, Any]]
     for record in records:
         for part in record["partitions"]:
             if part["branch"] == branch:
+                head_repo = head.get("repo")
+                if not isinstance(head_repo, dict) or not _is_text(head_repo.get("full_name")):
+                    raise SplitError(f"cannot confirm the repository for partition branch {branch!r} on {repo}#{pr}")
+                if head_repo["full_name"].lower() != repo.lower():
+                    return
                 raise SplitError(f"{repo}#{pr} is on branch {branch!r}, recorded for partition {part['id']!r} of"
                                  f" #{record['pr']}, but that record names no replacement PR for it;"
                                  " record the PR with split-record before continuing", "lineage-unrecorded")

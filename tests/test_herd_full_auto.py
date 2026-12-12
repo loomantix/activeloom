@@ -556,6 +556,11 @@ def test_a_record_written_before_chosen_by_still_reads(config_home: Path) -> Non
         herd.split_status(REPO, 9, "e" * 40)
 
 
+@pytest.mark.parametrize("authority_fields", [{}, {"chosen_by": "policy"}])
+def test_a_charged_split_cannot_record_zero_usage(authority_fields: dict[str, str]) -> None:
+    assert not herd._valid_split_record(_complete_record(budget_used=0, **authority_fields))
+
+
 def test_a_keep_restart_is_refused_under_the_scope_decision_stop(authority: Any) -> None:
     authority[1]["budget_used"] = 0
     authority[0]["stops"] = ["scope-decision"]
@@ -629,6 +634,29 @@ def test_an_ordinary_pr_is_no_record_and_an_unreadable_one_is_refused(monkeypatc
     with pytest.raises(herd.SplitError, match="cannot read") as unreadable:
         herd.split_origin(REPO, 51)
     assert unreadable.value.reason == "refused"
+
+
+@pytest.mark.parametrize("pull", [{}, {"body": []}, {"body": None, "head": ["invalid"]}])
+def test_incomplete_lineage_evidence_is_refused(monkeypatch: pytest.MonkeyPatch, pull: dict[str, Any]) -> None:
+    _lineage_github(monkeypatch, {50: replacement(**pull)})
+    with pytest.raises(herd.SplitError, match="incomplete PR") as incomplete:
+        herd.split_origin(REPO, 50)
+    assert incomplete.value.reason == "refused"
+
+
+def test_partition_branch_names_are_repository_scoped(monkeypatch: pytest.MonkeyPatch) -> None:
+    herd.split_plan(REPO, PR, HEAD, plan(), "user")
+    branch = "feat/alpha-42"
+    herd.split_record(REPO, PR, HEAD, "alpha", branch, None)
+    pull = replacement(body=None, head={"ref": branch, "repo": {"full_name": "fork/widgets"}})
+    _lineage_github(monkeypatch, {50: pull})
+    with pytest.raises(herd.SplitError) as fork:
+        herd.split_origin(REPO, 50)
+    assert fork.value.reason == "no-record"
+    pull["head"]["repo"] = None
+    with pytest.raises(herd.SplitError, match="cannot confirm the repository") as unknown:
+        herd.split_origin(REPO, 50)
+    assert unknown.value.reason == "refused"
 
 
 @pytest.mark.parametrize("body", [None, "Refs #42", marker(PR, "beta"), marker(43, "alpha"),
