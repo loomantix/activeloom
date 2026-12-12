@@ -2187,7 +2187,7 @@ Run \`review-ledger ${command} --help\` for details; use only the flags it lists
 Run \`review-ledger <subcommand> --help\` for its flags.`;
 }
 
-// ../../node_modules/.pnpm/@babel+parser@8.1.3/node_modules/@babel/parser/lib/index.js
+// ../../node_modules/.pnpm/@babel+parser@8.1.5/node_modules/@babel/parser/lib/index.js
 var Position = class {
   constructor(line, col, index) {
     this.line = void 0;
@@ -2656,17 +2656,6 @@ function getOptions(opts) {
   }
   return options;
 }
-function toESTreeLocation(node) {
-  if (node.loc) {
-    const {
-      start,
-      end
-    } = node.loc;
-    node.loc.start = new Position(start.line, start.column);
-    node.loc.end = new Position(end.line, end.column);
-  }
-  return node;
-}
 var estree = (superClass) => class ESTreeParserMixin extends superClass {
   createPosition(loc) {
     return new Position(loc.line, loc.column);
@@ -2674,9 +2663,17 @@ var estree = (superClass) => class ESTreeParserMixin extends superClass {
   parse() {
     const file = super.parse();
     if (this.optionFlags & 512) {
-      file.tokens = file.tokens.map(toESTreeLocation);
+      file.tokens = file.tokens.map(function(token) {
+        const {
+          start,
+          end
+        } = token.loc;
+        token.loc.start = new Position(start.line, start.column);
+        token.loc.end = new Position(end.line, end.column);
+        return token;
+      });
     }
-    return toESTreeLocation(file);
+    return file;
   }
   parseRegExpLiteral({
     pattern,
@@ -2775,11 +2772,12 @@ var estree = (superClass) => class ESTreeParserMixin extends superClass {
   isValidDirective(stmt) {
     return stmt.type === "ExpressionStatement" && stmt.expression.type === "Literal" && typeof stmt.expression.value === "string" && !stmt.expression.extra?.parenthesized;
   }
-  parseBlockBody(node, allowDirectives, topLevel, end, afterBlockParse) {
-    super.parseBlockBody(node, allowDirectives, topLevel, end, afterBlockParse);
+  parseBlockBody(node, allowDirectives, topLevel, end) {
+    const hasStrictModeDirective = super.parseBlockBody(node, allowDirectives, topLevel, end);
     const directiveStatements = node.directives.map((d) => this.directiveToStmt(d));
     node.body = directiveStatements.concat(node.body);
     delete node.directives;
+    return hasStrictModeDirective;
   }
   parsePrivateName() {
     const node = super.parsePrivateName();
@@ -3010,24 +3008,10 @@ var estree = (superClass) => class ESTreeParserMixin extends superClass {
     }
     return super.cloneStringLiteral(node);
   }
-  finishNodeAt(node, type, endLoc) {
-    return toESTreeLocation(super.finishNodeAt(node, type, endLoc));
-  }
-  finishNodeAtNode(node, type, endNode) {
-    return toESTreeLocation(super.finishNodeAtNode(node, type, endNode));
-  }
   finishNode(node, type) {
     const result = super.finishNode(node, type);
     this.fillOptionalPropertiesForTSESLint(result);
     return result;
-  }
-  resetStartLocation(node, startLoc) {
-    super.resetStartLocation(node, startLoc);
-    toESTreeLocation(node);
-  }
-  resetEndLocation(node, endLoc = this.state.lastTokEndLoc) {
-    super.resetEndLocation(node, endLoc);
-    toESTreeLocation(node);
   }
 };
 var beforeExpr = true;
@@ -6946,49 +6930,22 @@ var TypeScriptScopeHandler = class extends ScopeHandler {
     const scopeStack = this.scopeStack;
     return scopeStack.length >= 2 && scopeStack[scopeStack.length - 1].flags === 0 && (scopeStack[scopeStack.length - 2].flags & 2048) > 0;
   }
-  importsStack = [];
   createScope(flags) {
-    this.importsStack.push(/* @__PURE__ */ new Set());
     return new TypeScriptScope(flags);
-  }
-  enter(flags) {
-    if (flags & (1024 | 2048)) {
-      this.importsStack.push(/* @__PURE__ */ new Set());
-    }
-    super.enter(flags);
-  }
-  exit() {
-    const flags = super.exit();
-    if (flags & (1024 | 2048)) {
-      this.importsStack.pop();
-    }
-    return flags;
-  }
-  hasImport(name, allowShadow) {
-    const len = this.importsStack.length;
-    if (this.importsStack[len - 1].has(name)) {
-      return true;
-    }
-    if (!allowShadow && len > 1) {
-      for (let i = 0; i < len - 1; i++) {
-        if (this.importsStack[i].has(name)) return true;
-      }
-    }
-    return false;
   }
   declareName(name, bindingType, loc) {
     const scope = this.currentScope();
+    let type = scope.tsNames.get(name) || 0;
     if (bindingType & 4096) {
-      if (this.hasImport(name, true)) {
+      if (type & 32) {
         this.parser.raise(Errors.VarRedeclaration, loc, {
           identifierName: name
         });
       }
-      this.importsStack[this.importsStack.length - 1].add(name);
+      scope.tsNames.set(name, type | 32);
       this.maybeExportDefined(scope, name);
       return;
     }
-    let type = scope.tsNames.get(name) || 0;
     if (bindingType & 1024) {
       this.maybeExportDefined(scope, name);
       scope.tsNames.set(name, type | 16);
@@ -7039,12 +6996,11 @@ var TypeScriptScopeHandler = class extends ScopeHandler {
     const {
       name
     } = id;
-    if (this.hasImport(name)) return;
     const len = this.scopeStack.length;
     for (let i = len - 1; i >= 0; i--) {
       const scope = this.scopeStack[i];
       const type = scope.tsNames.get(name);
-      if ((type & 1) > 0 || (type & 16) > 0) {
+      if (type & (1 | 16 | 32)) {
         return;
       }
     }
@@ -9012,6 +8968,9 @@ var ProductionParameterHandler = class {
   get hasAwait() {
     return (this.currentFlags() & 2) > 0;
   }
+  get allowsTopLevelAwait() {
+    return (this.currentFlags() & 32) > 0;
+  }
   get hasYield() {
     return (this.currentFlags() & 1) > 0;
   }
@@ -9244,7 +9203,7 @@ var UtilParser = class extends Tokenizer {
   enterInitialScopes() {
     let paramFlags = 0;
     if (this.inModule || this.optionFlags & 1) {
-      paramFlags |= 2;
+      paramFlags |= 2 | 32;
     }
     if (this.optionFlags & 32) {
       paramFlags |= 1;
@@ -11206,7 +11165,11 @@ var ExpressionParser = class extends LValParser {
       const oldLabels = this.state.labels;
       this.state.labels = [];
       this.prodParam.enter(this.prodParam.currentFlags() | 4);
-      node.body = this.parseBlock(true, false, (hasStrictModeDirective) => {
+      if (this.match(2)) {
+        const body = this.startNode();
+        this.state.strictErrors.clear();
+        this.next();
+        const hasStrictModeDirective = this.parseBlockBody(body, true, false, 4);
         const nonSimple = !this.isSimpleParamList(node.params);
         if (hasStrictModeDirective && nonSimple) {
           this.raise(Errors.IllegalLanguageModeDirective, (node.kind === "method" || node.kind === "constructor") && !!node.key ? this.optionFlags & 256 ? node.key.loc.end : node.key : node);
@@ -11216,7 +11179,14 @@ var ExpressionParser = class extends LValParser {
         if (node.id) {
           this.checkStrictBindReservedWord(node.id, 65, strictModeChanged);
         }
-      });
+        if (!oldStrict) {
+          this.setStrict(false);
+        }
+        this.next();
+        node.body = this.finishNode(body, "BlockStatement");
+      } else {
+        node.body = this.parseBlock(false);
+      }
       this.prodParam.exit();
       this.state.labels = oldLabels;
     }
@@ -11369,10 +11339,13 @@ var ExpressionParser = class extends LValParser {
       }
     }
   }
-  recordAwaitIfAllowed() {
+  recordAwaitIfAllowed(unambiguous = false) {
     const isAwaitAllowed = this.prodParam.hasAwait;
-    if (isAwaitAllowed && !this.scope.inFunction) {
+    if (isAwaitAllowed && this.prodParam.allowsTopLevelAwait) {
       this.state.hasTopLevelAwait = true;
+      if (unambiguous && !(this.optionFlags & 1)) {
+        this.sawUnambiguousESM = true;
+      }
     }
     return isAwaitAllowed;
   }
@@ -11383,7 +11356,7 @@ var ExpressionParser = class extends LValParser {
     if (this.eat(51)) {
       this.raise(Errors.ObsoleteAwaitStar, startLoc);
     }
-    if (!this.scope.inFunction && !(this.optionFlags & 1)) {
+    if (this.prodParam.allowsTopLevelAwait && !(this.optionFlags & 1)) {
       if (this.isAmbiguousPrefixOrIdentifier()) {
         this.ambiguousScriptDifferentAst = true;
       } else {
@@ -11518,9 +11491,11 @@ var ExpressionParser = class extends LValParser {
     this.next();
     const revertScopes = this.initializeScopes(true);
     this.enterInitialScopes();
+    const outerSawUnambiguousESM = this.sawUnambiguousESM;
     try {
       node.body = this.parseProgram(program, 4, "module");
     } finally {
+      this.sawUnambiguousESM = outerSawUnambiguousESM;
       revertScopes();
     }
     return this.finishNode(node, "ModuleExpression");
@@ -11579,7 +11554,12 @@ var StatementParser = class extends ExpressionParser {
   parseProgram(program, end, sourceType) {
     program.sourceType = sourceType;
     program.interpreter = this.parseInterpreterDirective();
+    const oldStrict = this.state.strict;
     this.parseBlockBody(program, true, true, end);
+    if (!oldStrict) {
+      this.setStrict(false);
+    }
+    this.next();
     if (this.inModule) {
       if (!(this.optionFlags & 64) && this.scope.undefinedExports.size > 0) {
         for (const [localName, at] of Array.from(this.scope.undefinedExports)) {
@@ -11713,8 +11693,12 @@ var StatementParser = class extends ExpressionParser {
     const nextCh = this.codePointAtPos(next);
     return nextCh === 123 || this.chStartsBindingIdentifier(nextCh, next);
   }
-  allowsUsing() {
-    return (this.scope.inModule || !this.scope.inTopLevel) && !this.scope.inBareCaseStatement;
+  recordUsingIfAllowed() {
+    if (this.scope.inTopLevel) {
+      this.sawUnambiguousESM = true;
+      return this.scope.inModule;
+    }
+    return !this.scope.inBareCaseStatement;
   }
   parseModuleItem() {
     return this.parseStatementLike(1 | 2 | 4 | 8);
@@ -11787,11 +11771,11 @@ var StatementParser = class extends ExpressionParser {
         return this.parseTryStatement(node);
       case 93:
         if (this.isAwaitUsing()) {
-          if (!this.allowsUsing()) {
+          if (!this.recordUsingIfAllowed()) {
             this.raise(Errors.UnexpectedUsingDeclaration, node);
           } else if (!allowDeclaration) {
             this.raise(Errors.UnexpectedLexicalDeclaration, node);
-          } else if (!this.recordAwaitIfAllowed()) {
+          } else if (!this.recordAwaitIfAllowed(true)) {
             this.raise(Errors.AwaitUsingNotInAsyncContext, node);
           }
           this.next();
@@ -11802,7 +11786,7 @@ var StatementParser = class extends ExpressionParser {
         if (this.state.containsEsc || !this.hasInLineFollowingBindingIdentifierOrBrace()) {
           break;
         }
-        if (!this.allowsUsing()) {
+        if (!this.recordUsingIfAllowed()) {
           this.raise(Errors.UnexpectedUsingDeclaration, this.state.startLoc);
         } else if (!allowDeclaration) {
           this.raise(Errors.UnexpectedLexicalDeclaration, this.state.startLoc);
@@ -12021,7 +12005,7 @@ var StatementParser = class extends ExpressionParser {
     this.next();
     this.state.labels.push(loopLabel);
     let awaitAt = null;
-    if (this.isContextual(93) && this.recordAwaitIfAllowed()) {
+    if (this.isContextual(93) && this.recordAwaitIfAllowed(true)) {
       awaitAt = this.state.startLoc;
       this.next();
     }
@@ -12043,7 +12027,7 @@ var StatementParser = class extends ExpressionParser {
         let kind;
         if (startsWithAwaitUsing) {
           kind = "await using";
-          if (!this.recordAwaitIfAllowed()) {
+          if (!this.recordAwaitIfAllowed(true)) {
             this.raise(Errors.AwaitUsingNotInAsyncContext, this.state.startLoc);
           }
           this.next();
@@ -12196,7 +12180,7 @@ var StatementParser = class extends ExpressionParser {
         clause.param = null;
         this.scope.enter(0);
       }
-      clause.body = this.parseBlock(false, false);
+      clause.body = this.parseBlock(false);
       this.scope.exit();
       node.handler = this.finishNode(clause, "CatchClause");
     }
@@ -12267,16 +12251,14 @@ var StatementParser = class extends ExpressionParser {
     this.semicolon();
     return this.finishNode(node, "ExpressionStatement");
   }
-  parseBlock(allowDirectives = false, createNewLexicalScope = true, afterBlockParse) {
+  parseBlock(createNewLexicalScope = true) {
     const node = this.startNode();
-    if (allowDirectives) {
-      this.state.strictErrors.clear();
-    }
     this.expect(2);
     if (createNewLexicalScope) {
       this.scope.enter(0);
     }
-    this.parseBlockBody(node, allowDirectives, false, 4, afterBlockParse);
+    this.parseBlockBody(node, false, false, 4);
+    this.next();
     if (createNewLexicalScope) {
       this.scope.exit();
     }
@@ -12285,13 +12267,12 @@ var StatementParser = class extends ExpressionParser {
   isValidDirective(stmt) {
     return stmt.type === "ExpressionStatement" && stmt.expression.type === "StringLiteral" && !stmt.expression.extra.parenthesized;
   }
-  parseBlockBody(node, allowDirectives, topLevel, end, afterBlockParse) {
+  parseBlockBody(node, allowDirectives, topLevel, end) {
     const body = node.body = [];
     const directives = node.directives = [];
-    this.parseBlockOrModuleBlockBody(body, allowDirectives ? directives : void 0, topLevel, end, afterBlockParse);
+    return this.parseBlockOrModuleBlockBody(body, allowDirectives ? directives : void 0, topLevel, end);
   }
-  parseBlockOrModuleBlockBody(body, directives, topLevel, end, afterBlockParse) {
-    const oldStrict = this.state.strict;
+  parseBlockOrModuleBlockBody(body, directives, topLevel, end) {
     let hasStrictModeDirective = false;
     let parsedNonDirective = false;
     while (!this.match(end)) {
@@ -12311,11 +12292,7 @@ var StatementParser = class extends ExpressionParser {
       }
       body.push(stmt);
     }
-    afterBlockParse?.call(this, hasStrictModeDirective);
-    if (!oldStrict) {
-      this.setStrict(false);
-    }
-    this.next();
+    return hasStrictModeDirective;
   }
   parseFor(node, init) {
     node.init = init;
@@ -12669,6 +12646,7 @@ var StatementParser = class extends ExpressionParser {
     this.prodParam.enter(0);
     const body = member.body = [];
     this.parseBlockOrModuleBlockBody(body, void 0, false, 4);
+    this.next();
     this.prodParam.exit();
     this.scope.exit();
     this.state.labels = oldLabels;
@@ -14342,7 +14320,12 @@ var typescript = (superClass) => class TypeScriptParserMixin extends superClass 
           if (nextToken.type !== 134 && nextToken.type !== 135) {
             this.unexpected();
           }
-          node.literal = this.parseMaybeUnary();
+          const unary = this.startNode();
+          this.next();
+          unary.operator = "-";
+          unary.prefix = true;
+          unary.argument = nextToken.type === 134 ? this.parseNumericLiteral(this.state.value) : this.parseBigIntLiteral(this.state.value);
+          node.literal = this.finishNode(unary, "UnaryExpression");
           return this.finishNode(node, "TSLiteralType");
         }
         break;
@@ -14799,6 +14782,7 @@ var typescript = (superClass) => class TypeScriptParserMixin extends superClass 
     }
     this.expect(2);
     super.parseBlockOrModuleBlockBody(node.body = [], void 0, true, 4);
+    this.next();
     if (!isGlobal) {
       this.scope.exit();
     }
@@ -15928,7 +15912,7 @@ var typescript = (superClass) => class TypeScriptParserMixin extends superClass 
       expr.typeParameters = typeParameters;
       if (this.hasPlugin("jsx") && expr.typeParameters.params.length === 1 && !expr.typeParameters.extra?.trailingComma) {
         const parameter = expr.typeParameters.params[0];
-        if (!parameter.constraint) {
+        if (!parameter.constraint && !parameter.default) {
           this.raise(TSErrors.SingleTypeParameterWithoutTrailingComma, this.optionFlags & 256 ? createPositionWithColumnOffset(parameter.loc.end, 1) : parameter, {
             typeParameterName: parameter.name.name
           });
@@ -16703,8 +16687,8 @@ var placeholders = (superClass) => class PlaceholdersParserMixin extends superCl
     stmtPlaceholder.name = expr.name;
     return this.finishPlaceholder(stmtPlaceholder, "Statement");
   }
-  parseBlock(allowDirectives, createNewLexicalScope, afterBlockParse) {
-    return this.parsePlaceholder("BlockStatement") || super.parseBlock(allowDirectives, createNewLexicalScope, afterBlockParse);
+  parseBlock(createNewLexicalScope) {
+    return this.parsePlaceholder("BlockStatement") || super.parseBlock(createNewLexicalScope);
   }
   parseFunctionId(requireId) {
     return this.parsePlaceholder("Identifier") || super.parseFunctionId(requireId);
