@@ -15,6 +15,11 @@ from urllib.parse import quote
 ROOTS = {"codex": ".codex", "claude": ".claude", "gemini": ".agents"}
 SKILLS = ("critique", "deepcritique", "refactorpass")
 TRANSPORT_SECTIONS = ("Reviewer environment preflight", "Silent mode")
+# Oldest policy ledger verified against this transport. Every release from it through
+# the installed ledger passes the policy bundle checks: integrity, version pin,
+# protocol 3 and the classify-changeset decision. A target branch on any of them
+# keeps its own policy; the range grows with each installed release.
+POLICY_LEDGER_FLOOR = "1.9.0"
 
 
 def run(*argv: str | Path, cwd: Path | None = None) -> str:
@@ -66,6 +71,28 @@ def check_bundle(root: Path) -> tuple[Path, str, str]:
     if run("node", cli, "--protocol-version") != "3":
         raise ValueError(f"unsupported review protocol at {cli}")
     return cli, version, digest
+
+
+def release(version: str) -> tuple[int, int, int]:
+    match = re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", version, re.ASCII)
+    if not match:
+        raise ValueError(f"unrecognized ledger version {version!r}")
+    major, minor, patch = (int(part) for part in match.groups())
+    return major, minor, patch
+
+
+def check_policy_version(policy: str, installed: str) -> None:
+    """Accept a policy ledger in the verified range; name the reachable remedy otherwise."""
+    supported = f"{POLICY_LEDGER_FLOOR} through {installed}"
+    if release(policy) < release(POLICY_LEDGER_FLOOR):
+        raise ValueError(f"policy ledger {policy} on the target branch predates the supported range "
+                         f"{supported}; sync the target branch's review stack to a release in that range "
+                         "and review that sync outside hreview, because its base still holds this ledger")
+    if release(policy) > release(installed):
+        raise ValueError(f"policy ledger {policy} on the target branch is newer than this controller's "
+                         f"ledger {installed} (supported {supported}); update the controller installation "
+                         f"and its tooling checkout to ledger {policy} or later, then pass that checkout's "
+                         "commit as --tool-revision")
 
 
 def section(document: str, title: str) -> str:
@@ -166,8 +193,7 @@ def entry(args: argparse.Namespace) -> None:
     classifier, policy_version, _ = check_bundle(base)
     ledger, version, digest = check_bundle(root)
     controller = check_transport(root, ledger)
-    if policy_version not in ("1.9.0", version):
-        raise ValueError(f"unsupported policy ledger {policy_version}; use a verified compatible pairing")
+    check_policy_version(policy_version, version)
     merge_base = run("git", "merge-base", args.policy_revision, args.head)
     if args.base and args.base != merge_base:
         # A run keeps its original base after the branch merges its target mid-run.
