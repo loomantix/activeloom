@@ -41,6 +41,7 @@ def load() -> ModuleType:
 herd = load()
 REAL_LIVE_PR_SCOPE = herd._live_pr_scope
 REAL_VERIFY_REPLACEMENT = getattr(herd, "_verify_replacement_pr", None)
+REAL_UNRECORDED_LINEAGE = getattr(herd, "_refuse_unrecorded_lineage", None)
 
 
 def report_unsafe_mode(monkeypatch: pytest.MonkeyPatch, path: Path | str) -> None:
@@ -98,6 +99,7 @@ def github_split_checks(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int,
     VERIFIED.clear()
     monkeypatch.setattr(herd, "_restart_inventory", lambda *a: {"state": "ended", "budget_used": 0})
     monkeypatch.setattr(herd, "_verify_replacement_pr", lambda *a, **k: VERIFIED.append(a), raising=False)
+    monkeypatch.setattr(herd, "_refuse_unrecorded_lineage", lambda *a: None, raising=False)
     monkeypatch.setattr(herd, "_policy_report", lambda: {"protected": False, "mode": "manual", "restart_budget": 2})
     return VERIFIED
 
@@ -118,7 +120,7 @@ def plan(**overrides: Any) -> dict[str, Any]:
 
 
 def test_plan_is_private_and_accounts_for_every_original_path(config_home: Path) -> None:
-    result = herd.split_plan(REPO, PR, HEAD, plan())
+    result = herd.split_plan(REPO, PR, HEAD, plan(), "user")
     path = Path(result["path"])
     assert path == config_home / "activeloom/herd-splits/acme__widgets/pr-42.json"
     assert path.stat().st_mode & 0o777 == 0o600
@@ -170,17 +172,17 @@ def test_plan_is_private_and_accounts_for_every_original_path(config_home: Path)
 )
 def test_plan_that_loses_or_invents_scope_writes_nothing(partitions: list[Any], message: str) -> None:
     with pytest.raises(herd.SplitError, match=message):
-        herd.split_plan(REPO, PR, HEAD, plan(partitions=partitions))
+        herd.split_plan(REPO, PR, HEAD, plan(partitions=partitions), "user")
     assert not herd._split_target(REPO, PR).exists()
 
 
 def test_interrupted_split_resumes_without_duplicate_prs() -> None:
-    herd.split_plan(REPO, PR, HEAD, plan())
+    herd.split_plan(REPO, PR, HEAD, plan(), "user")
     herd.split_record(REPO, PR, HEAD, "alpha", "feat/alpha-42", None)
     herd.split_record(REPO, PR, HEAD, "alpha", None, 50)
     herd.split_record(REPO, PR, HEAD, "beta", "feat/beta-42", None)
     # The orchestrator restarts here: an identical replan resumes the same record.
-    resumed = herd.split_plan(REPO, PR, HEAD, plan())
+    resumed = herd.split_plan(REPO, PR, HEAD, plan(), "user")
     assert resumed["resumed"] is True
     assert resumed["needs_branch"] == [] and resumed["needs_pr"] == ["beta"]
     # Repeating a step already recorded is idempotent; a different value is refused.
@@ -195,17 +197,17 @@ def test_interrupted_split_resumes_without_duplicate_prs() -> None:
 
 
 def test_a_different_plan_for_the_same_pr_is_refused() -> None:
-    path = Path(herd.split_plan(REPO, PR, HEAD, plan())["path"])
+    path = Path(herd.split_plan(REPO, PR, HEAD, plan(), "user")["path"])
     before = path.read_bytes()
     with pytest.raises(herd.SplitError, match="original head changed") as moved:
-        herd.split_plan(REPO, PR, "b" * 40, plan())
+        herd.split_plan(REPO, PR, "b" * 40, plan(), "user")
     assert moved.value.reason == "head-changed"
     other = plan(partitions=[
         {"id": "alpha", "paths": ["src/a.py"]},
         {"id": "beta", "paths": ["src/b.py", "tests/test_a.py", "tests/test_b.py"]},
     ])
     with pytest.raises(herd.SplitError, match="resume the recorded plan") as different:
-        herd.split_plan(REPO, PR, HEAD, other)
+        herd.split_plan(REPO, PR, HEAD, other, "user")
     assert different.value.reason == "refused"
     assert path.read_bytes() == before
 
@@ -213,21 +215,21 @@ def test_a_different_plan_for_the_same_pr_is_refused() -> None:
 def test_a_new_plan_must_match_the_live_pr(live_pr: dict[int, tuple[str, list[str]]]) -> None:
     live_pr[PR] = (HEAD, sorted([*plan()["paths"], "src/c.py"]))
     with pytest.raises(herd.SplitError, match=r"missing \['src/c.py'\]") as dropped:
-        herd.split_plan(REPO, PR, HEAD, plan())
+        herd.split_plan(REPO, PR, HEAD, plan(), "user")
     assert dropped.value.reason == "scope-mismatch"
     live_pr[PR] = ("b" * 40, sorted(plan()["paths"]))
     with pytest.raises(herd.SplitError, match="on GitHub") as moved:
-        herd.split_plan(REPO, PR, HEAD, plan())
+        herd.split_plan(REPO, PR, HEAD, plan(), "user")
     assert moved.value.reason == "scope-mismatch"
     del live_pr[PR]
     with pytest.raises(herd.SplitError, match="from GitHub"):
-        herd.split_plan(REPO, PR, HEAD, plan())
+        herd.split_plan(REPO, PR, HEAD, plan(), "user")
     assert not herd._split_target(REPO, PR).exists()
 
 
 def test_split_head_must_be_an_exact_sha() -> None:
     with pytest.raises(herd.UsageError):
-        herd.split_plan(REPO, PR, HEAD + "\n", plan())
+        herd.split_plan(REPO, PR, HEAD + "\n", plan(), "user")
     assert not herd._split_target(REPO, PR).exists()
 
 
@@ -235,13 +237,13 @@ def test_refusals_carry_the_reason_the_skills_route_on() -> None:
     with pytest.raises(herd.SplitError) as missing:
         herd.split_status(REPO, PR, HEAD)
     assert missing.value.reason == "no-record"
-    herd.split_plan(REPO, PR, HEAD, plan())
+    herd.split_plan(REPO, PR, HEAD, plan(), "user")
     herd.split_record(REPO, PR, HEAD, "alpha", "feat/alpha-42", 50)
     with pytest.raises(herd.SplitError) as recorded:
         herd.split_record(REPO, PR, HEAD, "alpha", "feat/other", None)
     assert recorded.value.reason == "recorded"
     with pytest.raises(herd.SplitError) as replacement:
-        herd.split_plan(REPO, 50, "b" * 40, plan())
+        herd.split_plan(REPO, 50, "b" * 40, plan(), "user")
     assert replacement.value.reason == "replacement"
 
 
@@ -252,7 +254,7 @@ def test_malformed_sibling_record_is_a_refusal_not_a_traceback(config_home: Path
     sibling.write_text(json.dumps({"version": 1}))
     sibling.chmod(0o600)
     with pytest.raises(herd.SplitError, match="malformed split record"):
-        herd.split_plan(REPO, PR, HEAD, plan())
+        herd.split_plan(REPO, PR, HEAD, plan(), "user")
     assert not herd._split_target(REPO, PR).exists()
 
 
@@ -285,16 +287,16 @@ def test_a_sibling_record_missing_a_key_is_a_refusal_not_a_traceback(
     plan_file = tmp_path / "plan.json"
     plan_file.write_text(json.dumps(plan()))
     base = ["--repo", REPO, "--pr", str(PR), "--head", HEAD]
-    assert herd.main(["split-plan", *base, "--plan-file", str(plan_file)]) == 5
+    assert herd.main(["split-plan", *base, "--plan-file", str(plan_file), "--chosen-by", "user"]) == 5
     assert "split refused [refused]:" in capsys.readouterr().err
     assert not herd._split_target(REPO, PR).exists()
     sibling.write_text(json.dumps(_complete_record()))
-    assert herd.split_plan(REPO, PR, HEAD, plan())["resumed"] is False, "the complete record is valid"
+    assert herd.split_plan(REPO, PR, HEAD, plan(), "user")["resumed"] is False, "the complete record is valid"
 
 
 def test_unsafe_split_lock_is_a_split_refusal(config_home: Path, capsys: pytest.CaptureFixture[str],
                                               tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    herd.split_plan(REPO, PR, HEAD, plan())
+    herd.split_plan(REPO, PR, HEAD, plan(), "user")
     lock = herd._split_target(REPO, PR).with_suffix(".lock")
     report_unsafe_mode(monkeypatch, lock)
     base = ["--repo", REPO, "--pr", str(PR), "--head", HEAD]
@@ -304,7 +306,7 @@ def test_unsafe_split_lock_is_a_split_refusal(config_home: Path, capsys: pytest.
 
 def test_a_split_pr_never_gets_a_policy_restart(authority: Any) -> None:
     authority[1]["budget_used"] = 0
-    herd.split_plan(REPO, PR, HEAD, plan())
+    herd.split_plan(REPO, PR, HEAD, plan(), "user")
     with pytest.raises(herd.ApprovalError, match="scope split record"):
         herd.record_policy_restart(REPO, PR, HEAD, "keep")
     assert not herd._approval_target(REPO, PR, HEAD).exists()
@@ -315,8 +317,8 @@ def test_a_split_after_minting_still_blocks_the_policy_restart(authority: Any,
     authority[1]["budget_used"] = 0
     record = herd.record_policy_restart(REPO, PR, HEAD, "keep")
     # split-plan now refuses here itself; the gate stays the second line for a record written regardless.
-    monkeypatch.setattr(herd, "_require_no_restart", lambda *a: 0)
-    herd.split_plan(REPO, PR, HEAD, plan())
+    monkeypatch.setattr(herd, "_require_no_restart", lambda *a: {"state": "ended", "budget_used": 0})
+    herd.split_plan(REPO, PR, HEAD, plan(), "user")
     with pytest.raises(herd.ApprovalError, match="scope split record"):
         herd.restart_transaction(REPO, PR, HEAD, record["id"], "f" * 64, lambda r, reserve: reserve("e" * 64))
     assert json.loads(herd._approval_target(REPO, PR, HEAD).read_text()).get("intent") is None
@@ -332,7 +334,7 @@ def test_a_dangling_split_link_blocks_the_policy_restart(authority: Any) -> None
 
 
 def test_a_record_naming_another_pr_is_never_no_record(config_home: Path) -> None:
-    herd.split_plan(REPO, PR, HEAD, plan())
+    herd.split_plan(REPO, PR, HEAD, plan(), "user")
     target = herd._split_target(REPO, PR)
     record = json.loads(target.read_text())
     copy = target.with_name("pr-43.json")
@@ -344,7 +346,7 @@ def test_a_record_naming_another_pr_is_never_no_record(config_home: Path) -> Non
 
 
 def test_replacement_pr_needs_its_branch_first() -> None:
-    herd.split_plan(REPO, PR, HEAD, plan())
+    herd.split_plan(REPO, PR, HEAD, plan(), "user")
     with pytest.raises(herd.SplitError, match="branch before"):
         herd.split_record(REPO, PR, HEAD, "alpha", None, 50)
     with pytest.raises(herd.UsageError):
@@ -352,15 +354,15 @@ def test_replacement_pr_needs_its_branch_first() -> None:
 
 
 def test_a_replacement_partition_is_never_split_again() -> None:
-    herd.split_plan(REPO, PR, HEAD, plan())
+    herd.split_plan(REPO, PR, HEAD, plan(), "user")
     herd.split_record(REPO, PR, HEAD, "alpha", "feat/alpha-42", 50)
     with pytest.raises(herd.SplitError, match="never split it again"):
-        herd.split_plan(REPO, 50, "b" * 40, plan())
+        herd.split_plan(REPO, 50, "b" * 40, plan(), "user")
     assert not herd._split_target(REPO, 50).exists()
 
 
 def test_original_is_superseded_only_after_all_scope_is_accounted() -> None:
-    herd.split_plan(REPO, PR, HEAD, plan())
+    herd.split_plan(REPO, PR, HEAD, plan(), "user")
     herd.split_record(REPO, PR, HEAD, "alpha", "feat/alpha-42", 50)
     with pytest.raises(herd.SplitError, match="partitions beta have no replacement PR"):
         herd.split_supersede(REPO, PR, HEAD)
@@ -374,7 +376,7 @@ def test_original_is_superseded_only_after_all_scope_is_accounted() -> None:
 
 
 def test_supersede_refuses_when_the_live_original_head_moved(live_pr: dict[int, tuple[str, list[str]]]) -> None:
-    result = herd.split_plan(REPO, PR, HEAD, plan())
+    result = herd.split_plan(REPO, PR, HEAD, plan(), "user")
     herd.split_record(REPO, PR, HEAD, "alpha", "feat/alpha-42", 50)
     herd.split_record(REPO, PR, HEAD, "beta", "feat/beta-42", 51)
     before = Path(result["path"]).read_bytes()
@@ -390,7 +392,7 @@ def test_supersede_refuses_when_the_live_original_head_moved(live_pr: dict[int, 
 
 
 def test_unsafe_split_record_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    result = herd.split_plan(REPO, PR, HEAD, plan())
+    result = herd.split_plan(REPO, PR, HEAD, plan(), "user")
     report_unsafe_mode(monkeypatch, result["path"])
     with pytest.raises(herd.SplitError, match="owned and writable only"):
         herd.split_status(REPO, PR, HEAD)
@@ -398,7 +400,7 @@ def test_unsafe_split_record_is_refused(monkeypatch: pytest.MonkeyPatch) -> None
 
 @pytest.mark.parametrize("operation", ["status", "record", "supersede"])
 def test_original_head_drift_refuses_recovery_without_changing_the_plan(operation: str) -> None:
-    result = herd.split_plan(REPO, PR, HEAD, plan())
+    result = herd.split_plan(REPO, PR, HEAD, plan(), "user")
     herd.split_record(REPO, PR, HEAD, "alpha", "feat/alpha-42", 50)
     herd.split_record(REPO, PR, HEAD, "beta", "feat/beta-42", 51)
     path = Path(result["path"])
@@ -421,7 +423,7 @@ def test_cli_reports_refusals_with_exit_5(tmp_path: Path, capsys: pytest.Capture
     base = ["--repo", REPO, "--pr", str(PR), "--head", HEAD]
     assert herd.main(["split-status", *base]) == 5
     assert "split refused [no-record]: no split record" in capsys.readouterr().err
-    assert herd.main(["split-plan", *base, "--plan-file", str(plan_file)]) == 0
+    assert herd.main(["split-plan", *base, "--plan-file", str(plan_file), "--chosen-by", "user"]) == 0
     assert json.loads(capsys.readouterr().out)["needs_pr"] == ["alpha", "beta"]
     assert herd.main(["split-record", *base, "--partition", "alpha", "--branch", "feat/a", "--replacement-pr", "50"]) == 0
     capsys.readouterr()
@@ -463,6 +465,190 @@ def test_split_never_records_a_restart_for_the_original(authority: Any) -> None:
     with pytest.raises(herd.UsageError, match="split must finish"):
         herd.record_policy_restart(REPO, PR, HEAD, "split")
     assert not herd._approval_target(REPO, PR, HEAD).exists()
+
+
+# --- policy stops are enforced in code, not only in prompts (#637) -------------------
+
+
+@pytest.mark.parametrize("change, message", [
+    ({"protected": False, "reason": "policy unreadable"}, "policy unreadable"),
+    ({"mode": "manual", "reason": "mode is manual"}, "mode is manual"),
+    ({"launch_blocked": True, "reason": "containment preflight failed"}, "containment preflight failed"),
+    ({"stops": ["restart"]}, "restart stop"),
+    ({"stops": ["scope-decision"]}, "scope-decision stop"),
+    ({"stops": None}, "fixture"),
+    ({"restart_budget": None}, "restart budget unreadable"),
+])
+def test_a_policy_split_applies_every_automatic_restart_guard(authority: Any, change: dict[str, Any],
+                                                              message: str) -> None:
+    authority[1]["budget_used"] = 0
+    authority[0].update(change)
+    with pytest.raises(herd.SplitError, match=message) as refused:
+        herd.split_plan(REPO, PR, HEAD, plan(), "policy")
+    assert refused.value.reason == "policy-denied"
+    assert not herd._split_target(REPO, PR).exists()
+
+
+def test_a_policy_split_fails_closed_when_the_policy_report_is_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(herd, "_policy_report", lambda: {})
+    with pytest.raises(herd.SplitError, match="policy unavailable") as refused:
+        herd.split_plan(REPO, PR, HEAD, plan(), "policy")
+    assert refused.value.reason == "policy-denied"
+    assert not herd._split_target(REPO, PR).exists()
+
+
+@pytest.mark.parametrize("end, stops, message", [
+    ({"outcome": "exhausted", "head": HEAD}, [], "exhausted head is unchanged"),
+    ({"outcome": "exhausted", "head": "b" * 40}, ["restart-after-exhausted"], "restart-after-exhausted stop"),
+    (None, [], "authenticated ended run"),
+])
+def test_a_policy_split_after_an_exhausted_run_follows_the_restart_rules(
+        authority: Any, end: dict[str, Any] | None, stops: list[str], message: str) -> None:
+    authority[1].update(budget_used=0, end=end)
+    authority[0]["stops"] = stops
+    with pytest.raises(herd.SplitError, match=message) as refused:
+        herd.split_plan(REPO, PR, HEAD, plan(), "policy")
+    assert refused.value.reason == "policy-denied"
+    assert not herd._split_target(REPO, PR).exists()
+
+
+def test_a_policy_split_after_an_exhausted_run_at_a_new_head_is_charged(authority: Any) -> None:
+    authority[1].update(budget_used=0, end={"outcome": "exhausted", "head": "b" * 40})
+    record = herd.split_plan(REPO, PR, HEAD, plan(), "policy")
+    assert record["budget_used"] == 1 and record["chosen_by"] == "policy"
+
+
+@pytest.mark.parametrize("change", [{"budget_used": 2}, {"stops": ["restart", "scope-decision"]},
+                                    {"launch_blocked": True}])
+def test_a_split_the_user_chose_needs_no_guard_and_draws_no_budget(authority: Any, change: dict[str, Any]) -> None:
+    authority[1]["budget_used"] = change.get("budget_used", 0)
+    authority[0].update({key: value for key, value in change.items() if key != "budget_used"})
+    record = herd.split_plan(REPO, PR, HEAD, plan(), "user")
+    assert record["chosen_by"] == "user"
+    assert record["budget_used"] == authority[1]["budget_used"], "a user split charges no automatic restart"
+    assert herd.split_status(REPO, PR, HEAD)["budget_used"] == authority[1]["budget_used"]
+
+
+def test_split_plan_needs_a_declared_authority(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    plan_file = tmp_path / "plan.json"
+    plan_file.write_text(json.dumps(plan()))
+    base = ["--repo", REPO, "--pr", str(PR), "--head", HEAD, "--plan-file", str(plan_file)]
+    with pytest.raises(SystemExit) as usage:
+        herd.main(["split-plan", *base])
+    assert usage.value.code == 2
+    assert "--chosen-by" in capsys.readouterr().err
+    with pytest.raises(herd.UsageError):
+        herd.split_plan(REPO, PR, HEAD, plan(), "orchestrator")
+    assert herd.main(["split-plan", *base, "--chosen-by", "policy"]) == 5
+    assert "split refused [policy-denied]:" in capsys.readouterr().err
+    assert not herd._split_target(REPO, PR).exists()
+
+
+def test_a_record_written_before_chosen_by_still_reads(config_home: Path) -> None:
+    directory = config_home / "activeloom/herd-splits/acme__widgets"
+    directory.mkdir(parents=True, mode=0o700)
+    legacy = directory / "pr-9.json"
+    legacy.write_text(json.dumps(_complete_record()))
+    legacy.chmod(0o600)
+    assert herd.split_status(REPO, 9, "e" * 40)["budget_used"] == 1
+    legacy.write_text(json.dumps(_complete_record(chosen_by="someone")))
+    with pytest.raises(herd.SplitError, match="malformed"):
+        herd.split_status(REPO, 9, "e" * 40)
+
+
+def test_a_keep_restart_is_refused_under_the_scope_decision_stop(authority: Any) -> None:
+    authority[1]["budget_used"] = 0
+    authority[0]["stops"] = ["scope-decision"]
+    with pytest.raises(herd.ApprovalError, match="scope-decision stop"):
+        herd.record_policy_restart(REPO, PR, HEAD, "keep")
+    assert not herd._approval_target(REPO, PR, HEAD).exists()
+    # No scope decision to make: the stop does not apply.
+    assert herd.record_policy_restart(REPO, PR, HEAD)["scope_decision"] is None
+
+
+def test_a_keep_record_is_refused_at_claim_under_the_scope_decision_stop(authority: Any) -> None:
+    authority[1]["budget_used"] = 0
+    record = herd.record_policy_restart(REPO, PR, HEAD, "keep")
+    authority[0]["stops"] = ["scope-decision"]
+    with pytest.raises(herd.ApprovalError, match="scope-decision stop"):
+        herd.restart_transaction(REPO, PR, HEAD, record["id"], "f" * 64, lambda r, reserve: reserve("e" * 64))
+    assert json.loads(herd._approval_target(REPO, PR, HEAD).read_text()).get("intent") is None
+
+
+def marker(original: int, partition: str) -> str:
+    """The split marker a replacement PR's body carries, spelled independently of the helper."""
+    return f"<!-- activeloom-split: original={original} partition={partition} -->"
+
+
+def _lineage_github(monkeypatch: pytest.MonkeyPatch, pulls: dict[int, Any]) -> list[list[str]]:
+    assert REAL_UNRECORDED_LINEAGE is not None
+    monkeypatch.setattr(herd, "_refuse_unrecorded_lineage", REAL_UNRECORDED_LINEAGE)
+
+    def answer(args: list[str]) -> Any:
+        number = int(args[1].rsplit("/", 1)[1])
+        if number not in pulls:
+            raise herd._review_controller().HandoffError("not found")
+        return pulls[number]
+
+    return fake_github(monkeypatch, answer)
+
+
+def test_a_replacement_marker_without_a_local_record_fails_closed(authority: Any,
+                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    marked = replacement(body=f"Refs #{PR}\n\n{marker(PR, 'alpha')}\n")
+    _lineage_github(monkeypatch, {50: marked})
+    with pytest.raises(herd.SplitError, match="split marker for partition 'alpha' of #42") as origin:
+        herd.split_origin(REPO, 50)
+    assert origin.value.reason == "lineage-unrecorded"
+    authority[1]["budget_used"] = 0
+    with pytest.raises(herd.ApprovalError, match="cannot read split lineage"):
+        herd.record_policy_restart(REPO, 50, HEAD)
+    assert not herd._approval_target(REPO, 50, HEAD).exists()
+    assert herd.policy_report(REPO, [50])["budgets"][f"{REPO}#50"]["status"] == "unavailable"
+    LIVE[50] = (HEAD, sorted(plan()["paths"]))
+    with pytest.raises(herd.SplitError) as again:
+        herd.split_plan(REPO, 50, HEAD, plan(), "user")
+    assert again.value.reason == "lineage-unrecorded"
+    assert not herd._split_target(REPO, 50).exists()
+
+
+def test_a_recorded_branch_without_its_replacement_pr_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    herd.split_plan(REPO, PR, HEAD, plan(), "user")
+    herd.split_record(REPO, PR, HEAD, "alpha", "feat/alpha-42", None)
+    _lineage_github(monkeypatch, {50: replacement(body="no marker")})
+    with pytest.raises(herd.SplitError, match="branch 'feat/alpha-42', recorded for partition 'alpha'") as origin:
+        herd.split_origin(REPO, 50)
+    assert origin.value.reason == "lineage-unrecorded"
+
+
+def test_an_ordinary_pr_is_no_record_and_an_unreadable_one_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    _lineage_github(monkeypatch, {50: replacement(body=None, head={"ref": "feat/unrelated", "repo": None})})
+    with pytest.raises(herd.SplitError) as ordinary:
+        herd.split_origin(REPO, 50)
+    assert ordinary.value.reason == "no-record"
+    with pytest.raises(herd.SplitError, match="cannot read") as unreadable:
+        herd.split_origin(REPO, 51)
+    assert unreadable.value.reason == "refused"
+
+
+@pytest.mark.parametrize("body", [None, "Refs #42", marker(PR, "beta"), marker(43, "alpha"),
+                                  marker(PR, "alpha") + "\n" + marker(PR, "beta")])
+def test_a_new_replacement_must_carry_exactly_its_split_marker(monkeypatch: pytest.MonkeyPatch,
+                                                               body: str | None) -> None:
+    assert REAL_VERIFY_REPLACEMENT is not None
+    fake_github(monkeypatch, lambda args: replacement(body=body))
+    with pytest.raises(herd.SplitError, match="exactly this split marker"):
+        REAL_VERIFY_REPLACEMENT(REPO, 50, "feat/alpha-42", BASE, marker=marker(PR, "alpha"))
+    fake_github(monkeypatch, lambda args: replacement(body=f"Refs #42\n{marker(PR, 'alpha')}"))
+    REAL_VERIFY_REPLACEMENT(REPO, 50, "feat/alpha-42", BASE, marker=marker(PR, "alpha"))
+
+
+def test_split_record_checks_the_marker_for_its_partition(monkeypatch: pytest.MonkeyPatch) -> None:
+    herd.split_plan(REPO, PR, HEAD, plan(), "user")
+    checked: list[Any] = []
+    monkeypatch.setattr(herd, "_verify_replacement_pr", lambda *a, **k: checked.append((a, k)))
+    herd.split_record(REPO, PR, HEAD, "beta", "feat/beta-42", 51)
+    assert checked == [((REPO, 51, "feat/beta-42", BASE), {"marker": marker(PR, "beta")})]
 
 
 # --- rendered skill contracts ---------------------------------------------------------
@@ -657,7 +843,7 @@ def test_a_pending_policy_restart_blocks_a_new_split(authority: Any) -> None:
     authority[1]["budget_used"] = 0
     herd.record_policy_restart(REPO, PR, HEAD, "keep")
     with pytest.raises(herd.SplitError, match="pending restart") as pending:
-        herd.split_plan(REPO, PR, HEAD, plan())
+        herd.split_plan(REPO, PR, HEAD, plan(), "user")
     assert pending.value.reason == "restart-pending"
     assert not herd._split_target(REPO, PR).exists()
 
@@ -672,7 +858,7 @@ def test_a_reserved_restart_blocks_a_new_split_even_after_expiry(authority: Any)
     record["expires"] = herd._iso(herd._now() - herd.timedelta(minutes=1))
     herd._write_approval(target, record)
     with pytest.raises(herd.SplitError) as pending:
-        herd.split_plan(REPO, PR, HEAD, plan())
+        herd.split_plan(REPO, PR, HEAD, plan(), "user")
     assert pending.value.reason == "restart-pending"
 
 
@@ -684,7 +870,7 @@ def test_an_inert_restart_record_does_not_block_a_split(authority: Any) -> None:
     record["created"] = herd._iso(herd._now() - herd.timedelta(hours=5))
     record["expires"] = herd._iso(herd._now() - herd.timedelta(hours=1))
     herd._write_approval(target, record)
-    assert herd.split_plan(REPO, PR, HEAD, plan())["resumed"] is False
+    assert herd.split_plan(REPO, PR, HEAD, plan(), "user")["resumed"] is False
 
 
 @pytest.mark.parametrize("damage", ["unsafe", "garbage", "dangling-link"])
@@ -707,7 +893,7 @@ def test_an_unreadable_restart_record_blocks_a_split(damage: str, tmp_path: Path
         target.write_text("not json")
         target.chmod(0o600)
     with pytest.raises(herd.SplitError, match="unreadable restart record") as refused:
-        herd.split_plan(REPO, PR, HEAD, plan())
+        herd.split_plan(REPO, PR, HEAD, plan(), "user")
     assert refused.value.reason == "refused"
     assert not herd._split_target(REPO, PR).exists()
 
@@ -718,7 +904,7 @@ def test_an_unreadable_run_inventory_blocks_a_split(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr(herd, "_restart_inventory", unreadable)
     with pytest.raises(herd.SplitError, match="cannot confirm .* run ended") as refused:
-        herd.split_plan(REPO, PR, HEAD, plan())
+        herd.split_plan(REPO, PR, HEAD, plan(), "user")
     assert refused.value.reason == "refused"
     assert not herd._split_target(REPO, PR).exists()
 
@@ -727,7 +913,7 @@ def test_an_unreadable_run_inventory_blocks_a_split(monkeypatch: pytest.MonkeyPa
 def test_a_split_needs_the_original_run_to_have_ended(state: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(herd, "_restart_inventory", lambda *a: {"state": state, "budget_used": 0})
     with pytest.raises(herd.SplitError, match="not ended") as live:
-        herd.split_plan(REPO, PR, HEAD, plan())
+        herd.split_plan(REPO, PR, HEAD, plan(), "user")
     assert live.value.reason == "restart-pending"
     assert not herd._split_target(REPO, PR).exists()
 
@@ -738,7 +924,7 @@ def test_split_plan_waits_for_the_restart_lock(config_home: Path) -> None:
     done: list[Any] = []
     with open(os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600), "a") as held:
         fcntl.flock(held, fcntl.LOCK_EX)
-        worker = threading.Thread(target=lambda: done.append(herd.split_plan(REPO, PR, HEAD, plan())))
+        worker = threading.Thread(target=lambda: done.append(herd.split_plan(REPO, PR, HEAD, plan(), "user")))
         worker.start()
         worker.join(0.5)
         assert worker.is_alive() and not herd._split_target(REPO, PR).exists()
@@ -748,7 +934,7 @@ def test_split_plan_waits_for_the_restart_lock(config_home: Path) -> None:
 
 
 def test_split_record_verifies_a_new_replacement_pr_on_its_branch(github_split_checks: Any) -> None:
-    herd.split_plan(REPO, PR, HEAD, plan())
+    herd.split_plan(REPO, PR, HEAD, plan(), "user")
     herd.split_record(REPO, PR, HEAD, "alpha", "feat/alpha-42", None)
     herd.split_record(REPO, PR, HEAD, "alpha", None, 50)
     herd.split_record(REPO, PR, HEAD, "alpha", "feat/alpha-42", 50)
@@ -757,8 +943,8 @@ def test_split_record_verifies_a_new_replacement_pr_on_its_branch(github_split_c
 
 def test_a_replacement_pr_named_by_another_split_is_refused(live_pr: Any) -> None:
     live_pr[43] = live_pr[PR]
-    herd.split_plan(REPO, PR, HEAD, plan())
-    herd.split_plan(REPO, 43, HEAD, plan())
+    herd.split_plan(REPO, PR, HEAD, plan(), "user")
+    herd.split_plan(REPO, 43, HEAD, plan(), "user")
     herd.split_record(REPO, PR, HEAD, "alpha", "feat/alpha-42", 50)
     for number in (50, PR):
         with pytest.raises(herd.SplitError, match="already recorded in the split of #42") as taken:
@@ -828,7 +1014,7 @@ def test_a_transient_github_failure_is_retried_before_refusing(monkeypatch: pyte
 
 
 def test_a_refused_replacement_pr_leaves_the_record_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
-    herd.split_plan(REPO, PR, HEAD, plan())
+    herd.split_plan(REPO, PR, HEAD, plan(), "user")
     herd.split_record(REPO, PR, HEAD, "alpha", "feat/alpha-42", None)
     target = herd._split_target(REPO, PR)
     before = target.read_bytes()
@@ -859,7 +1045,7 @@ def test_a_refused_replacement_pr_leaves_the_record_unchanged(monkeypatch: pytes
 ])
 def test_supersede_rechecks_every_replacement_on_github(monkeypatch: pytest.MonkeyPatch, pull: dict[str, Any],
                                                         accepted: bool) -> None:
-    herd.split_plan(REPO, PR, HEAD, plan())
+    herd.split_plan(REPO, PR, HEAD, plan(), "user")
     herd.split_record(REPO, PR, HEAD, "alpha", "feat/alpha-42", 50)
     herd.split_record(REPO, PR, HEAD, "beta", "feat/beta-42", 51)
     assert REAL_VERIFY_REPLACEMENT is not None
@@ -929,21 +1115,21 @@ def test_the_skills_plan_paths_match_what_split_plan_checks(root: str, name: str
 
 def test_split_records_the_original_base_and_charges_its_budget(authority: Any) -> None:
     authority[1]["budget_used"] = 1
-    record = herd.split_plan(REPO, PR, HEAD, plan())
+    record = herd.split_plan(REPO, PR, HEAD, plan(), "policy")
     assert record["base"] == BASE and record["budget_used"] == 2
 
 
 def test_a_spent_budget_refuses_a_split_under_full_auto(authority: Any) -> None:
     authority[1]["budget_used"] = 2
     with pytest.raises(herd.SplitError, match="2/2 used") as spent:
-        herd.split_plan(REPO, PR, HEAD, plan())
+        herd.split_plan(REPO, PR, HEAD, plan(), "policy")
     assert spent.value.reason == "budget-spent"
     assert not herd._split_target(REPO, PR).exists()
 
 
 def _split_with_replacements(authority: Any, monkeypatch: pytest.MonkeyPatch, used: dict[int, int]) -> None:
     authority[1]["budget_used"] = 0
-    herd.split_plan(REPO, PR, HEAD, plan())
+    herd.split_plan(REPO, PR, HEAD, plan(), "policy")
     herd.split_record(REPO, PR, HEAD, "alpha", "feat/alpha-42", 50)
     herd.split_record(REPO, PR, HEAD, "beta", "feat/beta-42", 51)
     inventory = authority[1]
@@ -1055,11 +1241,11 @@ def test_uncertain_sibling_publication_keeps_its_budget_reserved(
 
 
 def test_a_replacement_names_its_original_and_partition() -> None:
-    herd.split_plan(REPO, PR, HEAD, plan())
+    herd.split_plan(REPO, PR, HEAD, plan(), "user")
     herd.split_record(REPO, PR, HEAD, "beta", "feat/beta-42", 51)
     origin = herd.split_origin(REPO, 51)
     assert origin == {"original_pr": PR, "original_head": HEAD, "base": BASE, "partition": "beta",
-                      "paths": ["src/b.py", "tests/test_b.py"], "budget_used": 1}
+                      "paths": ["src/b.py", "tests/test_b.py"], "budget_used": 0}
     with pytest.raises(herd.SplitError) as none:
         herd.split_origin(REPO, 50)
     assert none.value.reason == "no-record"
@@ -1074,7 +1260,7 @@ def test_a_replacement_names_its_original_and_partition() -> None:
 ])
 def test_supersede_needs_each_replacement_to_carry_its_partition_alone(
         monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]], missing: str) -> None:
-    herd.split_plan(REPO, PR, HEAD, plan())
+    herd.split_plan(REPO, PR, HEAD, plan(), "user")
     herd.split_record(REPO, PR, HEAD, "alpha", "feat/alpha-42", 50)
     herd.split_record(REPO, PR, HEAD, "beta", "feat/beta-42", 51)
     assert REAL_VERIFY_REPLACEMENT is not None
@@ -1088,7 +1274,7 @@ def test_supersede_needs_each_replacement_to_carry_its_partition_alone(
 
 
 def test_supersede_allows_a_replacement_review_fix_outside_its_partition(monkeypatch: pytest.MonkeyPatch) -> None:
-    herd.split_plan(REPO, PR, HEAD, plan())
+    herd.split_plan(REPO, PR, HEAD, plan(), "user")
     herd.split_record(REPO, PR, HEAD, "alpha", "feat/alpha-42", 50)
     herd.split_record(REPO, PR, HEAD, "beta", "feat/beta-42", 51)
     assert REAL_VERIFY_REPLACEMENT is not None
@@ -1115,11 +1301,19 @@ def test_supersede_allows_a_replacement_review_fix_outside_its_partition(monkeyp
 def test_a_split_is_charged_and_replacements_carry_the_original_findings(root: str) -> None:
     horch = skill(root, "horch").split("**Scope split**", 1)[1].split("**Build**", 1)[0]
     assert "charged as one automatic restart of the original" in horch
-    assert "`[budget-spent]`" in horch and "alert as for a spent budget, whoever chose the split" in horch
+    assert "`[budget-spent]`" in horch and "alert as for a spent budget" in horch
+    assert "--chosen-by policy|user" in horch and "a split the user chose is charged nothing" in horch
+    assert "`[policy-denied]`" in horch and "the `scope-decision` stop included" in horch
+    assert "<!-- activeloom-split: original=<n> partition=<id> -->" in horch
+    assert "carrying that partition's split marker" in horch
     assert "shared with its sibling replacements" in horch and "`shared_with_split_of`" in horch
     assert "carries the original's unresolved findings" in horch
     hreview = skill(root, "hreview")
-    assert "`[budget-spent]`" in hreview.split("2. **`split`:**", 1)[1].split("3. **`keep`", 1)[0]
+    policy_split = hreview.split("2. **`split`:**", 1)[1].split("3. **`keep`", 1)[0]
+    assert "`[budget-spent]`" in policy_split and "--chosen-by policy" in policy_split
+    assert "`[policy-denied]` is a failed guard" in policy_split
+    keep = hreview.split("3. **`keep`", 1)[1].split("Log the record", 1)[0]
+    assert "with `--scope-decision keep`, the `scope-decision` stop" in keep
     carried = hreview.split("10. Carried findings", 1)[1].split("11. Roster", 1)[0]
     for item in ("split-origin --repo $repo --pr <n>", "`[no-record]`", "`original_pr`", "reviewThreads",
                  "unresolved thread whose path is in the reported `paths`", "is a block"):

@@ -166,16 +166,27 @@ python3 <harness>/skills/hreview/scripts/herd-config.py record-policy-restart --
 This command checks current protected policy, the exact live head, authenticated
 ended run, complete GitHub run history, and remaining per-PR automatic budget.
 Exhausted runs also require a changed head and no `restart-after-exhausted` stop.
+With `--scope-decision keep` it also refuses under a `scope-decision` stop, at
+record and again at claim: that decision is the user's.
 The record contains policy digest, ended run/outcome, and `budget_used` as the
 ordinal the new automatic restart will consume. It does not imply Deep review.
 Pending records are preserved; resume the original transaction instead of
 minting another. A consumed record is archived before a later ended run at the
 same head receives its next budgeted record. Scope choices and their
 orchestration belong to the caller. A `split` never records a restart for the
-original PR, but it is charged as one automatic restart of it: under protected
-`full` a split of a PR whose budget is spent is refused (`budget-spent`), and
-each replacement PR's automatic restarts draw on the original's remaining budget,
-shared with its sibling replacements. The caller persists the partition plan with `split-plan` and
+original PR. `split-plan --chosen-by policy|user` names who chose it. A split
+full auto chose is charged as one automatic restart of the original and passes
+the same guards as `record-policy-restart` plus the `scope-decision` stop; any
+failed guard, an unreadable policy included, is refused (`policy-denied`), and
+a spent budget is refused (`budget-spent`). A split the user typed passes no
+full-auto guard and is charged nothing. Each replacement PR's automatic
+restarts draw on the original's remaining budget, shared with its sibling
+replacements. Each replacement PR's body carries
+`<!-- activeloom-split: original=<n> partition=<id> -->`, which `split-record`
+requires. A PR GitHub shows with that marker, or on a recorded partition branch,
+that no local split record names as a replacement is refused
+(`lineage-unrecorded`) rather than read as an ordinary PR with a fresh budget.
+The caller persists the partition plan with `split-plan` and
 tracks each replacement with `split-record`, `split-status` and
 `split-supersede` (records under `$XDG_CONFIG_HOME/activeloom/herd-splits/`).
 Every split command requires `--head` with the freshly observed original PR
