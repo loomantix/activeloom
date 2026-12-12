@@ -5396,11 +5396,199 @@ def test_recovery_process_probe_names_unreadable_processes(
     monkeypatch.setattr(Path, 'read_bytes', read_bytes)
     try:
         name = (entry / 'comm').read_text().strip()
-        with pytest.raises(h.module.Blocked, match=rf'unreadable for PID {child.pid} \({re.escape(name)}\); stop'):
+        with pytest.raises(h.module.Blocked, match=rf'unreadable for PID {child.pid} \({re.escape(name)}\); a hidden process is excluded only when it or its session leader predates the run; stop'):
             h.module.Runner.recovery_workers(h.recovery_runner)
     finally:
         child.terminate()
         child.wait(timeout=5)
+
+
+def hidden_linux_child(h: Any, monkeypatch: pytest.MonkeyPatch, env: dict[str, str] | None = None) -> subprocess.Popen[str]:
+    """A live child whose environment and working directory read as non-dumpable."""
+    child = subprocess.Popen(
+        [sys.executable, '-c', 'import time; print("ready", flush=True); time.sleep(60)'],
+        cwd=h.directory, env=env, stdout=subprocess.PIPE, text=True, start_new_session=True,
+    )
+    assert child.stdout is not None
+    assert select.select([child.stdout], [], [], 5)[0], "child did not become ready"
+    assert child.stdout.readline() == 'ready\n'
+    entry = Path('/proc') / str(child.pid)
+    original_iterdir, original_read = Path.iterdir, Path.read_bytes
+    monkeypatch.setattr(Path, 'iterdir', lambda p: iter([entry]) if p == Path('/proc') else original_iterdir(p))
+    def read_bytes(path: Path) -> bytes:
+        if env is None and path == entry / 'environ':
+            raise PermissionError(13, 'Permission denied')
+        return original_read(path)
+    monkeypatch.setattr(Path, 'read_bytes', read_bytes)
+    return child
+
+
+def stop_child(child: subprocess.Popen[str]) -> None:
+    child.terminate()
+    child.wait(timeout=5)
+    if child.stdout is not None:
+        child.stdout.close()
+
+
+@pytest.mark.parametrize('run_offset', [3600, -3600, 61, None])
+@pytest.mark.skipif(sys.platform != 'linux', reason='Linux /proc probe')
+def test_linux_hidden_process_that_predates_the_run_is_not_a_worker(
+    abort_harness: Any, monkeypatch: pytest.MonkeyPatch, run_offset: int | None,
+) -> None:
+    # The real /proc creation time decides; a run that starts 61 seconds after
+    # the process clears the one-minute clock-skew margin.
+    h = abort_harness
+    child = hidden_linux_child(h, monkeypatch)
+    try:
+        if run_offset is not None:
+            h.recovery_runner.recovery_run_started_at = time.time() + run_offset
+        if run_offset is not None and run_offset > 60:
+            assert h.module.Runner.recovery_workers(h.recovery_runner) == []
+        else:
+            with pytest.raises(h.module.Blocked, match=rf'unreadable for PID {child.pid} \('):
+                h.module.Runner.recovery_workers(h.recovery_runner)
+    finally:
+        stop_child(child)
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='Linux /proc probe')
+def test_linux_pre_run_age_does_not_override_readable_review_identity(
+    abort_harness: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    h = abort_harness
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('AGENT_LOOP_', 'ACTIVELOOM_'))}
+    env['ACTIVELOOM_RUN_ID'] = h.recovery_runner.state['run_id']
+    child = hidden_linux_child(h, monkeypatch, env)
+    try:
+        h.recovery_runner.recovery_run_started_at = time.time() + 3600
+        assert h.module.Runner.recovery_workers(h.recovery_runner) == [child.pid]
+    finally:
+        stop_child(child)
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize('lineage', ['old_process', 'old_leader', 'new_leader', 'own_session', 'leader_gone', 'stat_hidden', 'no_run_time'])
+@pytest.mark.skipif(sys.platform != 'linux', reason='Linux /proc probe')
+def test_linux_hidden_process_lineage_decides_exclusion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lineage: str,
+) -> None:
+    module = load('review-chain-runner')
+    runner = module.Runner.__new__(module.Runner)
+    runner.directory = tmp_path / 'checkpoint'
+    runner.state = {'run_id': 'r' * 64, 'config': {'worktree': str(tmp_path / 'worktree')}}
+    if lineage != 'no_run_time':
+        runner.recovery_run_started_at = 200.0
+    entry = Path('/proc/20')
+    original_iterdir, original_read, original_stat = Path.iterdir, Path.read_bytes, Path.stat
+    monkeypatch.setattr(Path, 'iterdir', lambda p: iter([entry]) if p == Path('/proc') else original_iterdir(p))
+    monkeypatch.setattr(Path, 'stat', lambda p, **k: SimpleNamespace(st_uid=os.getuid()) if p == entry else original_stat(p, **k))
+    original_is_dir = Path.is_dir
+    monkeypatch.setattr(Path, 'is_dir', lambda p, **k: True if p == entry else original_is_dir(p, **k))
+    def read_bytes(path: Path) -> bytes:
+        if path == entry / 'environ':
+            raise PermissionError(13, 'Permission denied')
+        return original_read(path)
+    monkeypatch.setattr(Path, 'read_bytes', read_bytes)
+    monkeypatch.setattr(module, 'linux_process_exited', lambda _: False)
+    session = 20 if lineage == 'own_session' else 30
+    def stat(path: Path) -> tuple[str, int, float]:
+        if lineage == 'stat_hidden':
+            raise PermissionError(13, 'Permission denied')
+        if path == Path('/proc/30') and lineage == 'leader_gone':
+            raise FileNotFoundError(path)
+        old = {'old_process': entry, 'old_leader': Path('/proc/30')}.get(lineage)
+        return 'S', session, 10.0 if path == old else 140.0  # At the margin is not old.
+    monkeypatch.setattr(module, 'linux_process_stat', stat)
+    if lineage in ('old_process', 'old_leader'):
+        assert runner.recovery_workers() == []
+    else:
+        with pytest.raises(module.Blocked, match=r'unreadable for PID 20 \('):
+            runner.recovery_workers()
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize('states', [['Z'], ['Z', 'X'], ['Z', 'S'], ['S'], [], ['gone', 'Z']])
+def test_linux_process_exits_only_when_every_thread_has(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, states: list[str],
+) -> None:
+    module = load('review-chain-runner')
+    for index, state in enumerate(states):
+        (tmp_path / 'task' / str(index)).mkdir(parents=True)
+    (tmp_path / 'task').mkdir(exist_ok=True)
+    def stat(task: Path) -> tuple[str, int, float]:
+        state = states[int(task.name)]
+        if state == 'gone':
+            raise FileNotFoundError(task)
+        return state, 1, 0.0
+    monkeypatch.setattr(module, 'linux_process_stat', stat)
+    # A zombie leader whose other threads still run is alive.
+    assert module.linux_process_exited(tmp_path) == (
+        bool([s for s in states if s != 'gone']) and all(s in ('Z', 'X') for s in states if s != 'gone')
+    )
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='Linux /proc probe')
+def test_linux_process_stat_reads_the_kernel_record() -> None:
+    module = load('review-chain-runner')
+    before = time.time()
+    child = subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()'],
+                             stdin=subprocess.PIPE, start_new_session=True)
+    try:
+        entry = Path('/proc') / str(child.pid)
+        state, session, created = module.linux_process_stat(entry)
+        assert state in 'RSD' and session == child.pid
+        # /proc/stat's boot time has one-second resolution.
+        assert before - 2 <= created <= time.time() + 2
+        assert module.linux_process_exited(entry) is False
+        assert module.linux_process_stat(Path('/proc/self'))[1] == os.getsid(0)
+    finally:
+        assert child.stdin is not None
+        child.stdin.close()
+    deadline = time.time() + 5
+    while not module.linux_process_exited(entry) and time.time() < deadline:
+        time.sleep(0.05)
+    # Not yet reaped: a zombie keeps its /proc entry but cannot act.
+    assert module.linux_process_exited(entry) is True
+    child.wait(timeout=5)
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='Linux /proc probe')
+def test_linux_recovery_probe_skips_a_hidden_zombie(
+    abort_harness: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    h = abort_harness
+    child = subprocess.Popen([sys.executable, '-c', 'pass'], cwd=h.directory)
+    entry = Path('/proc') / str(child.pid)
+    deadline = time.time() + 5
+    while not h.module.linux_process_exited(entry) and time.time() < deadline:
+        time.sleep(0.05)
+    original_iterdir, original_read = Path.iterdir, Path.read_bytes
+    monkeypatch.setattr(Path, 'iterdir', lambda p: iter([entry]) if p == Path('/proc') else original_iterdir(p))
+    def read_bytes(path: Path) -> bytes:
+        if path == entry / 'environ':
+            raise PermissionError(13, 'Permission denied')
+        return original_read(path)
+    monkeypatch.setattr(Path, 'read_bytes', read_bytes)
+    try:
+        assert h.module.Runner.recovery_workers(h.recovery_runner) == []
+    finally:
+        child.wait(timeout=5)
+
+
+@pytest.mark.parametrize('platform', ['linux', 'darwin'])
+@pytest.mark.parametrize('started_at', ['2026-01-01T00:00:00Z', '2026-01-01T00:00:00', None])
+def test_recovery_diagnosis_requires_an_authenticated_run_time(
+    abort_harness: Any, monkeypatch: pytest.MonkeyPatch, platform: str, started_at: str | None,
+) -> None:
+    h = abort_harness
+    monkeypatch.setattr(h.module.sys, 'platform', platform)
+    h.recovery_ledger['started_at'] = started_at
+    if started_at and started_at.endswith('Z'):
+        h.recovery_runner.diagnose_recovery()
+        assert h.recovery_runner.recovery_run_started_at == 1767225600.0
+    else:
+        with pytest.raises(h.module.Blocked, match='authenticated run creation time is unavailable'):
+            h.recovery_runner.diagnose_recovery()
 
 
 @pytest.mark.fast

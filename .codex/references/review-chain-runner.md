@@ -602,7 +602,15 @@ files at the printed checkpoint path. Exit 2 with a report means the listed
 blockers need reconciliation. Exit 2 with only a `review-chain blocked:` line
 means a mandatory condition failed and no digest was produced. A clean dedicated worktree, matching local/remote/PR heads,
 unchanged authenticated actor, original controller hashes, and the same run
-identity are mandatory. Linux uses readable `/proc` process evidence. macOS
+identity are mandatory. Linux uses readable `/proc` process evidence. A
+non-dumpable process, such as a key agent or a user service manager, hides its
+environment and working directory but not its `/proc/<pid>/stat` record. Linux
+excludes such a process when it, or its session leader, predates the
+authenticated run by more than one minute, under the same new-session launch
+contract and clock-skew margin as macOS below. Linux does not accept an older
+ancestor: an orphaned worker can be adopted by a long-lived subreaper such as a
+user service manager, so ancestry does not prove another session's lineage. A
+process is a zombie only when every one of its threads has exited. macOS
 uses the system `ps` and `lsof` tools plus `KERN_PROCARGS2` for process
 environments. It checks working directories before environments: a process in
 the worktree is always a potential worker. For a hidden environment outside the
