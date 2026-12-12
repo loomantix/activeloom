@@ -464,6 +464,41 @@ def test_ack_refuses_a_pending_entry_that_is_not_the_event(tmp_path: Path) -> No
     assert list(inbox.acked_dir.iterdir()) == []
 
 
+def test_ack_refuses_a_valid_event_filed_under_another_id(tmp_path: Path) -> None:
+    inbox = ce.Inbox(tmp_path / "events")
+    other = ce.build_event(kind="build", repo=REPO, outcome="failed", issue=4)
+    eid = "7" * 32
+    (inbox.pending_dir / f"{eid}.json").write_text(json.dumps(other))
+    with pytest.raises(ce.EventError, match="not this event"):
+        inbox.ack(eid)
+    assert list(inbox.acked_dir.iterdir()) == []
+    assert json.loads((inbox.pending_dir / f"{eid}.json").read_text()) == other
+
+
+def test_ack_rolls_back_when_the_pending_entry_is_swapped_before_the_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inbox = ce.Inbox(tmp_path / "events")
+    event = ce.build_event(kind="build", repo=REPO, outcome="question", issue=3)
+    inbox.record(event)
+    pending = inbox.pending_dir / f"{event['id']}.json"
+    real_link = ce.os.link
+
+    def swap_then_link(src: Any, dst: Any, **kwargs: Any) -> None:
+        # Replace the verified entry with a different file holding the same event between check and link.
+        replacement = inbox.pending_dir / "replacement.tmp"
+        replacement.write_bytes(pending.read_bytes())
+        os.replace(replacement, pending)
+        real_link(src, dst, **kwargs)
+
+    monkeypatch.setattr(ce.os, "link", swap_then_link)
+    with pytest.raises(ce.EventError, match="changed during acknowledgement"):
+        inbox.ack(event["id"])
+    monkeypatch.undo()
+    assert list(inbox.acked_dir.iterdir()) == []
+    assert inbox.pending()["events"] == [event]
+
+
 def test_sync_targets_ship_the_rendered_helper_to_every_harness() -> None:
     manifest = yaml.safe_load((ROOT / "scripts/sync-targets.yml").read_text())
     rendered = set((ROOT / "prompts/rendered-files.txt").read_text().split())
