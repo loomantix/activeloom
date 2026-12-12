@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HARNESS = Path(".agents")
 ENTRY = HARNESS / "skills/hreview/scripts/reviewer-entry.py"
 LEDGER = HARNESS / "skills/critique/scripts/review-ledger.js"
+LEGACY = "1.9.0"
 pytestmark = pytest.mark.regression
 
 
@@ -29,19 +30,19 @@ def commit(tree: Path, message: str) -> str:
     return git(tree, "rev-parse", "HEAD")
 
 
-def legacy_ledger(tree: Path) -> None:
+def legacy_ledger(tree: Path, version: str = LEGACY) -> None:
     path = tree / LEDGER
     path.write_text("""
 const command = process.argv[2];
-if (command === '--version') console.log('1.9.0');
+if (command === '--version') console.log('VERSION');
 else if (command === '--protocol-version') console.log('3');
 else if (command === 'classify-changeset')
   console.log(JSON.stringify({skip: false, smallChange: false, legacyPolicy: true}));
 else { console.error('unknown command: ' + command); process.exit(2); }
-""")
+""".replace("VERSION", version))
     digest = base64.b64encode(hashlib.sha512(path.read_bytes()).digest()).decode()
     path.with_suffix(".integrity").write_text("sha512-" + digest)
-    path.with_suffix(".version").write_text("1.9.0")
+    path.with_suffix(".version").write_text(version)
 
 
 def fake_github(tmp: Path, head: str, base: str) -> dict[str, str]:
@@ -131,7 +132,7 @@ def test_bound_pass(tmp_path: Path, legacy: bool, silent: bool) -> None:
 
     if legacy:
         for tree in (policy, candidate):
-            assert subprocess.check_output(["node", tree / LEDGER, "--version"], text=True).strip() == "1.9.0"
+            assert subprocess.check_output(["node", tree / LEDGER, "--version"], text=True).strip() == LEGACY
             rejected = subprocess.run(["node", tree / LEDGER, "silent-status"], capture_output=True, text=True)
             assert rejected.returncode and "unknown command: silent-status" in rejected.stderr
     env["TEST_BASE"] = head
@@ -290,3 +291,59 @@ def test_herder_checks_before_restart_and_dispatches_bound_entry(harness: str) -
     assert "dep-analysis <n>` at `$head`" in step3 and "verdict=clear" in step3
     assert "leaves the PR draft, notifies with the reason or verdict, and stops before `gh pr ready`" in step3
     assert "when step 3 ran `" in converged.split("\n4. ", 1)[1].split("\n5. ", 1)[0]
+
+
+def installed_version() -> str:
+    return (ROOT / LEDGER.with_suffix(".version")).read_text().strip()
+
+
+def bump(version: str, *, below: bool = False) -> str:
+    major, minor, patch = (int(part) for part in version.split("."))
+    if below:
+        return f"{major}.{minor - 1}.0" if minor else f"{major - 1}.99.0"
+    return f"{major}.{minor}.{patch + 1}"
+
+
+def test_policy_floor_is_the_exercised_legacy_fixture() -> None:
+    """Moving the floor must move the legacy fixture the bound-pass test runs."""
+    floor = re.search(r'^POLICY_LEDGER_FLOOR = "([\d.]+)"$', (ROOT / ENTRY).read_text(), re.M)
+    assert floor and floor[1] == LEGACY
+    assert tuple(map(int, floor[1].split("."))) <= tuple(map(int, installed_version().split(".")))
+
+
+@pytest.mark.parametrize("case", ["floor", "intermediate", "installed", "below", "newer", "malformed"])
+def test_policy_ledger_range(tmp_path: Path, case: str) -> None:
+    installed = installed_version()
+    version = {"floor": LEGACY, "intermediate": bump(installed, below=True), "installed": installed,
+               "below": bump(LEGACY, below=True), "newer": bump(installed), "malformed": "1.9"}[case]
+    tools, policy, candidate = (tmp_path / name for name in ("tools", "base", "candidate"))
+    tools.mkdir()
+    git(tools, "init", "-q")
+    shutil.copytree(ROOT / HARNESS, tools / HARNESS)
+    revision = commit(tools, "installed reviewer")
+    git(tools, "worktree", "add", "--detach", str(policy), revision)
+    if case != "installed":
+        legacy_ledger(policy, version)
+    base = commit(policy, "target policy") if case != "installed" else revision
+    git(tools, "worktree", "add", "--detach", str(candidate), base)
+    (candidate / "subject.py").write_text("x = 1\n")
+    head = commit(candidate, "candidate change")
+    result = subprocess.run(
+        ["python3", "-IB", str(tools / ENTRY), "check", "--tool-revision", revision,
+         "--policy-tree", str(policy), "--policy-revision", base, "--head", head,
+         "--repo", "sample/project", "--pr", "3", "--engine", "gemini"],
+        cwd=candidate, env=fake_github(tmp_path, head, base), text=True, capture_output=True)
+    if case in ("floor", "intermediate", "installed"):
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout)["classifier"] == str(policy / LEDGER)
+        return
+    assert result.returncode and not result.stdout
+    assert "stop before review writes" in result.stderr
+    if case == "below":
+        assert f"predates the supported range {LEGACY} through {installed}" in result.stderr
+        assert "sync the target branch's review stack" in result.stderr
+    elif case == "newer":
+        assert f"newer than this controller's ledger {installed}" in result.stderr
+        assert f"to ledger {version} or later" in result.stderr and "--tool-revision" in result.stderr
+    else:
+        assert "unrecognized ledger version '1.9'" in result.stderr
