@@ -729,6 +729,8 @@ const cases: [string, string, string, string, boolean][] = [
   ...[
     `      - name: 'Validate' the worker's inputs\n`,
     `      - name: [Validate the worker's inputs\n`,
+    `      - name: "checked":trailing\n`,
+    `      - name: [\n          "checked"}\n`,
   ].map((steps): [string, string, string, string, boolean] => [
     '.github/workflows/ci.yml',
     `jobs:\n  build:\n    steps:\n${steps}      - uses: actions/checkout@v4\n`,
@@ -736,6 +738,20 @@ const cases: [string, string, string, string, boolean][] = [
     '@v5',
     false,
   ]),
+  [
+    '.github/workflows/ci.yml',
+    `\uFEFF"unterminated\njobs:\n  build:\n    steps:\n      - uses: actions/checkout@v4\n`,
+    '@v4',
+    '@v5',
+    false,
+  ],
+  [
+    '.github/workflows/ci.yml',
+    `\uFEFF"name": Check the worker's inputs\nenv: {"MODE":"quick"}\njobs:\n  build:\n    steps:\n      - uses: actions/checkout@v4\n`,
+    '@v4',
+    '@v5',
+    true,
+  ],
   [
     '.github/workflows/ci.yml',
     `--- 'jobs\njobs:\n  build:\n    steps:\n      - uses: actions/checkout@v4\n'\n`,

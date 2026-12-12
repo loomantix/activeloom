@@ -19740,12 +19740,11 @@ function yamlQuoteEnd(raw, start) {
   }
   return -1;
 }
-function yamlLineFlowDepth(raw, flowDepth) {
-  let depth = flowDepth;
+function validYamlLine(raw, flowClosers) {
   let nodeStart = true;
   const indicatorAt = (i) => {
     const next = raw[i + 1];
-    return next === void 0 || YAML_SPACE.test(next) || depth > 0 && YAML_FLOW_INDICATOR.test(next);
+    return next === void 0 || YAML_SPACE.test(next) || flowClosers.length > 0 && YAML_FLOW_INDICATOR.test(next);
   };
   for (let i = 0; i < raw.length; ) {
     const char = raw[i];
@@ -19757,12 +19756,12 @@ function yamlLineFlowDepth(raw, flowDepth) {
     if (nodeStart) {
       if (char === '"' || char === "'") {
         const end = yamlQuoteEnd(raw, i);
-        if (end === -1) return null;
+        if (end === -1) return false;
         i = end + 1;
         while (i < raw.length && YAML_SPACE.test(raw[i])) i += 1;
         const next = raw[i];
-        if (next !== void 0 && next !== ":" && !(next === "#" && YAML_SPACE.test(raw[i - 1])) && !(depth > 0 && /[,\]}]/.test(next)))
-          return null;
+        if (next !== void 0 && !(next === ":" && (flowClosers.length > 0 || indicatorAt(i))) && !(next === "#" && YAML_SPACE.test(raw[i - 1])) && !(flowClosers.length > 0 && /[,\]}]/.test(next)))
+          return false;
         nodeStart = next === ":";
         if (nodeStart) i += 1;
         continue;
@@ -19776,18 +19775,18 @@ function yamlLineFlowDepth(raw, flowDepth) {
         continue;
       }
       if ("&!*".includes(char)) {
-        while (i < raw.length && !YAML_SPACE.test(raw[i]) && !(depth > 0 && YAML_FLOW_INDICATOR.test(raw[i])))
+        while (i < raw.length && !YAML_SPACE.test(raw[i]) && !(flowClosers.length > 0 && YAML_FLOW_INDICATOR.test(raw[i])))
           i += 1;
         continue;
       }
     }
-    if ((char === "[" || char === "{") && (nodeStart || depth > 0)) {
-      depth += 1;
+    if ((char === "[" || char === "{") && (nodeStart || flowClosers.length)) {
+      flowClosers.push(char === "[" ? "]" : "}");
       nodeStart = true;
-    } else if ((char === "]" || char === "}") && depth > 0) {
-      depth -= 1;
+    } else if ((char === "]" || char === "}") && flowClosers.length) {
+      if (flowClosers.pop() !== char) return false;
       nodeStart = false;
-    } else if (char === "," && depth > 0) {
+    } else if (char === "," && flowClosers.length) {
       nodeStart = true;
     } else if (char === ":" && indicatorAt(i)) {
       nodeStart = true;
@@ -19796,7 +19795,7 @@ function yamlLineFlowDepth(raw, flowDepth) {
     }
     i += 1;
   }
-  return depth;
+  return true;
 }
 function contentSkeleton(path, name, content) {
   if (name.endsWith(".json")) return jsonSkeleton(name, content);
@@ -19812,9 +19811,9 @@ function contentSkeleton(path, name, content) {
   const yaml = /\.ya?ml$/.test(name);
   let scalarIndent;
   let unsupportedQuotes = false;
-  let flowDepth = 0;
+  const flowClosers = [];
   const yamlParents = [];
-  const skeleton = content.split("\n").map((raw) => {
+  const skeleton = content.split("\n").map((raw, lineIndex) => {
     const line = raw.trim();
     let yamlPath = [];
     if (yaml) {
@@ -19824,12 +19823,11 @@ function contentSkeleton(path, name, content) {
         scalarIndent = void 0;
       }
       if (!line || line.startsWith("#")) return raw;
-      const depth = yamlLineFlowDepth(raw, flowDepth);
-      if (depth === null) {
+      const yamlLine = lineIndex === 0 ? raw.replace(/^\uFEFF/, "") : raw;
+      if (!validYamlLine(yamlLine, flowClosers)) {
         unsupportedQuotes = true;
         return raw;
       }
-      flowDepth = depth;
       if (/(?:^|:\s+|-\s+)(?:[&!]\S*\s+)*[|>](?:[1-9][+-]?|[+-][1-9]?)?\s*(?:#.*)?$/.test(
         raw
       )) {
@@ -19909,7 +19907,7 @@ function contentSkeleton(path, name, content) {
       );
     return raw;
   }).join("\n");
-  return unsupportedQuotes || flowDepth > 0 ? null : skeleton;
+  return unsupportedQuotes || flowClosers.length > 0 ? null : skeleton;
 }
 function isDependencyPinChange(file) {
   if (file.metadataChanged) return false;

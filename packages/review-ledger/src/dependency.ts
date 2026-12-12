@@ -574,23 +574,21 @@ function yamlQuoteEnd(raw: string, start: number): number {
 }
 
 /**
- * Check the quoted scalars on one physical YAML line, given the flow
- * collection depth it starts in. A quote opens a scalar only where a node
+ * Check the quoted scalars on one physical YAML line, carrying the expected
+ * flow collection closers across lines. A quote opens a scalar only where a node
  * begins: at the line start, after a `- `, `? ` or `: ` indicator, a node
  * property, or a flow indicator. Elsewhere it is a character of a plain
  * scalar (`name: Validate the worker's inputs`). A trailing comment is
- * skipped. Returns the depth at the end of the line, or null when a quoted
- * scalar does not close on the line or is followed by stray text.
+ * skipped.
  */
-function yamlLineFlowDepth(raw: string, flowDepth: number): number | null {
-  let depth = flowDepth;
+function validYamlLine(raw: string, flowClosers: string[]): boolean {
   let nodeStart = true;
   const indicatorAt = (i: number): boolean => {
     const next = raw[i + 1];
     return (
       next === undefined ||
       YAML_SPACE.test(next) ||
-      (depth > 0 && YAML_FLOW_INDICATOR.test(next))
+      (flowClosers.length > 0 && YAML_FLOW_INDICATOR.test(next))
     );
   };
   for (let i = 0; i < raw.length; ) {
@@ -603,18 +601,18 @@ function yamlLineFlowDepth(raw: string, flowDepth: number): number | null {
     if (nodeStart) {
       if (char === '"' || char === "'") {
         const end = yamlQuoteEnd(raw, i);
-        if (end === -1) return null;
+        if (end === -1) return false;
         i = end + 1;
         while (i < raw.length && YAML_SPACE.test(raw[i]!)) i += 1;
         const next = raw[i];
         if (
           next !== undefined &&
-          next !== ':' &&
+          !(next === ':' && (flowClosers.length > 0 || indicatorAt(i))) &&
           !(next === '#' && YAML_SPACE.test(raw[i - 1]!)) &&
-          !(depth > 0 && /[,\]}]/.test(next))
+          !(flowClosers.length > 0 && /[,\]}]/.test(next))
         )
-          return null;
-        // After a quoted key the value may follow the `:` directly.
+          return false;
+        // In flow style the value may follow a quoted key's colon directly.
         nodeStart = next === ':';
         if (nodeStart) i += 1;
         continue;
@@ -632,19 +630,19 @@ function yamlLineFlowDepth(raw: string, flowDepth: number): number | null {
         while (
           i < raw.length &&
           !YAML_SPACE.test(raw[i]!) &&
-          !(depth > 0 && YAML_FLOW_INDICATOR.test(raw[i]!))
+          !(flowClosers.length > 0 && YAML_FLOW_INDICATOR.test(raw[i]!))
         )
           i += 1;
         continue;
       }
     }
-    if ((char === '[' || char === '{') && (nodeStart || depth > 0)) {
-      depth += 1;
+    if ((char === '[' || char === '{') && (nodeStart || flowClosers.length)) {
+      flowClosers.push(char === '[' ? ']' : '}');
       nodeStart = true;
-    } else if ((char === ']' || char === '}') && depth > 0) {
-      depth -= 1;
+    } else if ((char === ']' || char === '}') && flowClosers.length) {
+      if (flowClosers.pop() !== char) return false;
       nodeStart = false;
-    } else if (char === ',' && depth > 0) {
+    } else if (char === ',' && flowClosers.length) {
       nodeStart = true;
     } else if (char === ':' && indicatorAt(i)) {
       nodeStart = true;
@@ -653,7 +651,7 @@ function yamlLineFlowDepth(raw: string, flowDepth: number): number | null {
     }
     i += 1;
   }
-  return depth;
+  return true;
 }
 
 /** Preserve every byte except a recognized pin in a dependency context. */
@@ -683,11 +681,11 @@ function contentSkeleton(
   const yaml = /\.ya?ml$/.test(name);
   let scalarIndent: number | undefined;
   let unsupportedQuotes = false;
-  let flowDepth = 0;
+  const flowClosers: string[] = [];
   const yamlParents: { key: string; indent: number }[] = [];
   const skeleton = content
     .split('\n')
-    .map((raw) => {
+    .map((raw, lineIndex) => {
       const line = raw.trim();
       let yamlPath: string[] = [];
       if (yaml) {
@@ -703,12 +701,11 @@ function contentSkeleton(
         // Balanced single-line strings remain supported; block scalar bodies
         // stay literal. An apostrophe in a plain scalar or a trailing comment
         // opens nothing.
-        const depth = yamlLineFlowDepth(raw, flowDepth);
-        if (depth === null) {
+        const yamlLine = lineIndex === 0 ? raw.replace(/^\uFEFF/, '') : raw;
+        if (!validYamlLine(yamlLine, flowClosers)) {
           unsupportedQuotes = true;
           return raw;
         }
-        flowDepth = depth;
         if (
           /(?:^|:\s+|-\s+)(?:[&!]\S*\s+)*[|>](?:[1-9][+-]?|[+-][1-9]?)?\s*(?:#.*)?$/.test(
             raw,
@@ -823,7 +820,7 @@ function contentSkeleton(
     })
     .join('\n');
   // A flow collection left open hides where the following nodes start.
-  return unsupportedQuotes || flowDepth > 0 ? null : skeleton;
+  return unsupportedQuotes || flowClosers.length > 0 ? null : skeleton;
 }
 
 /**
