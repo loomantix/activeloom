@@ -710,20 +710,37 @@ const cases: [string, string, string, string, boolean][] = [
     false,
   ],
   // A quote at the start of a node still has to close on its line, including
-  // after a node property, a complex-key indicator, a document marker and a
-  // flow separator on a continued flow line.
+  // after a node property, a complex-key indicator and a flow separator on a
+  // continued flow line. Each hides a real `steps/uses` pin inside a string and
+  // closes it mid-line, so a missed opener would read as pin-only.
   ...[
-    `      - name: Validate the worker's inputs\n        run: 'echo\n          image: node:20\n          '\n`,
-    `      - name: Validate the worker's inputs\n        run: !!str 'echo\n          image: node:20\n          '\n`,
-    `      - ? 'echo\n          image: node:20\n          '\n        : x\n`,
-    `      - run: echo\n        args: [--init,\n          y, 'x\n          image: node:20\n          z']\n`,
+    `      - name: Validate the worker's inputs\n        run: 'echo\n        uses: actions/checkout@v4\n          x'\n`,
+    `      - name: Validate the worker's inputs\n        run: !!str 'echo\n        uses: actions/checkout@v4\n          x'\n`,
+    `      - name: Validate the worker's inputs\n        run: &cmd 'echo\n        uses: actions/checkout@v4\n          x'\n`,
+    `      - ? 'echo\n        uses: actions/checkout@v4\n          x'\n        : y\n`,
+    `      - run: echo\n        args: [--init,\n          y, 'x\n        uses: actions/checkout@v4\n          z']\n`,
+    // A verbatim tag's URI may hold a flow indicator.
+    `      - [!<tag:x,y> "a\n        uses: actions/checkout@v4\n          z"]\n`,
+    // A lone CR, NEL or LS breaks the line for a YAML parser.
+    `      - #\r        run: "echo\n        uses: actions/checkout@v4\n          x"\n`,
+    `      - #\u2028        run: "echo\n        uses: actions/checkout@v4\n          x"\n`,
+    // `: |` inside a comment is not a block scalar header.
+    `      - name: x # see: |\n        with: {k: "\n      - uses: actions/checkout@v4\n        x"}\n`,
   ].map((steps): [string, string, string, string, boolean] => [
     '.github/workflows/ci.yml',
-    `jobs:\n  build:\n    container:\n      image: node:22\n    steps:\n${steps}`,
-    'node:20',
-    'node:21',
+    `jobs:\n  build:\n    steps:\n${steps}`,
+    '@v4',
+    '@v5',
     false,
   ]),
+  // CRLF line endings are not lone CRs.
+  [
+    '.github/workflows/ci.yml',
+    `jobs:\r\n  build:\r\n    steps:\r\n      - name: Run the worker's checks # it's pinned\r\n        uses: actions/checkout@v4 # v4\r\n      - run: echo "it's"\r\n`,
+    '@v4',
+    '@v5',
+    true,
+  ],
   // A closed quote followed by stray text, or a flow collection left open,
   // is malformed: the file stays on the review route.
   ...[
@@ -754,7 +771,7 @@ const cases: [string, string, string, string, boolean][] = [
   ],
   [
     '.github/workflows/ci.yml',
-    `--- 'jobs\njobs:\n  build:\n    steps:\n      - uses: actions/checkout@v4\n'\n`,
+    `--- 'jobs\njobs:\n  build:\n    steps:\n      - uses: actions/checkout@v4\nx'\n`,
     '@v4',
     '@v5',
     false,

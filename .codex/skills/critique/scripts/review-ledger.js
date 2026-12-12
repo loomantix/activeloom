@@ -19741,6 +19741,7 @@ function yamlQuoteEnd(raw, start) {
   return -1;
 }
 function validYamlLine(raw, flowClosers) {
+  if (/\r(?!$)|[\u0085\u2028\u2029]/.test(raw)) return null;
   let nodeStart = true;
   const indicatorAt = (i) => {
     const next = raw[i + 1];
@@ -19752,16 +19753,16 @@ function validYamlLine(raw, flowClosers) {
       i += 1;
       continue;
     }
-    if (char === "#" && (i === 0 || YAML_SPACE.test(raw[i - 1]))) break;
+    if (char === "#" && (i === 0 || YAML_SPACE.test(raw[i - 1]))) return i;
     if (nodeStart) {
       if (char === '"' || char === "'") {
         const end = yamlQuoteEnd(raw, i);
-        if (end === -1) return false;
+        if (end === -1) return null;
         i = end + 1;
         while (i < raw.length && YAML_SPACE.test(raw[i])) i += 1;
         const next = raw[i];
         if (next !== void 0 && !(next === ":" && (flowClosers.length > 0 || indicatorAt(i))) && !(next === "#" && YAML_SPACE.test(raw[i - 1])) && !(flowClosers.length > 0 && /[,\]}]/.test(next)))
-          return false;
+          return null;
         nodeStart = next === ":";
         if (nodeStart) i += 1;
         continue;
@@ -19775,6 +19776,12 @@ function validYamlLine(raw, flowClosers) {
         continue;
       }
       if ("&!*".includes(char)) {
+        if (raw.startsWith("!<", i)) {
+          const end = raw.indexOf(">", i + 2);
+          if (end === -1) return null;
+          i = end + 1;
+          continue;
+        }
         while (i < raw.length && !YAML_SPACE.test(raw[i]) && !(flowClosers.length > 0 && YAML_FLOW_INDICATOR.test(raw[i])))
           i += 1;
         continue;
@@ -19784,7 +19791,7 @@ function validYamlLine(raw, flowClosers) {
       flowClosers.push(char === "[" ? "]" : "}");
       nodeStart = true;
     } else if ((char === "]" || char === "}") && flowClosers.length) {
-      if (flowClosers.pop() !== char) return false;
+      if (flowClosers.pop() !== char) return null;
       nodeStart = false;
     } else if (char === "," && flowClosers.length) {
       nodeStart = true;
@@ -19795,7 +19802,7 @@ function validYamlLine(raw, flowClosers) {
     }
     i += 1;
   }
-  return true;
+  return raw.length;
 }
 function contentSkeleton(path, name, content) {
   if (name.endsWith(".json")) return jsonSkeleton(name, content);
@@ -19824,12 +19831,13 @@ function contentSkeleton(path, name, content) {
       }
       if (!line || line.startsWith("#")) return raw;
       const yamlLine = lineIndex === 0 ? raw.replace(/^\uFEFF/, "") : raw;
-      if (!validYamlLine(yamlLine, flowClosers)) {
+      const codeEnd = validYamlLine(yamlLine, flowClosers);
+      if (codeEnd === null) {
         unsupportedQuotes = true;
         return raw;
       }
-      if (/(?:^|:\s+|-\s+)(?:[&!]\S*\s+)*[|>](?:[1-9][+-]?|[+-][1-9]?)?\s*(?:#.*)?$/.test(
-        raw
+      if (/(?:^|:\s+|-\s+)(?:[&!]\S*\s+)*[|>](?:[1-9][+-]?|[+-][1-9]?)?\s*$/.test(
+        yamlLine.slice(0, codeEnd)
       )) {
         scalarIndent = indent;
         return raw;

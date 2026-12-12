@@ -577,11 +577,18 @@ function yamlQuoteEnd(raw: string, start: number): number {
  * Check the quoted scalars on one physical YAML line, carrying the expected
  * flow collection closers across lines. A quote opens a scalar only where a node
  * begins: at the line start, after a `- `, `? ` or `: ` indicator, a node
- * property, or a flow indicator. Elsewhere it is a character of a plain
- * scalar (`name: Validate the worker's inputs`). A trailing comment is
- * skipped.
+ * property, a `---` document marker, `[`, `{` or a `,` inside a flow
+ * collection. Elsewhere it is a character of a plain scalar
+ * (`name: Validate the worker's inputs`). Returns where a trailing comment
+ * starts (the line length without one), or `null` when the line must keep the
+ * file on the review route: a quoted scalar left open, text after a closed one,
+ * a mismatched flow closer, or a line break this line-based scan cannot see.
+ * Updates `flowClosers` in place.
  */
-function validYamlLine(raw: string, flowClosers: string[]): boolean {
+function validYamlLine(raw: string, flowClosers: string[]): number | null {
+  // YAML breaks lines on a lone CR, and YAML 1.1 parsers also on NEL, LS and
+  // PS; text after one would escape the node-start checks below.
+  if (/\r(?!$)|[\u0085\u2028\u2029]/.test(raw)) return null;
   let nodeStart = true;
   const indicatorAt = (i: number): boolean => {
     const next = raw[i + 1];
@@ -597,11 +604,11 @@ function validYamlLine(raw: string, flowClosers: string[]): boolean {
       i += 1;
       continue;
     }
-    if (char === '#' && (i === 0 || YAML_SPACE.test(raw[i - 1]!))) break;
+    if (char === '#' && (i === 0 || YAML_SPACE.test(raw[i - 1]!))) return i;
     if (nodeStart) {
       if (char === '"' || char === "'") {
         const end = yamlQuoteEnd(raw, i);
-        if (end === -1) return false;
+        if (end === -1) return null;
         i = end + 1;
         while (i < raw.length && YAML_SPACE.test(raw[i]!)) i += 1;
         const next = raw[i];
@@ -611,7 +618,7 @@ function validYamlLine(raw: string, flowClosers: string[]): boolean {
           !(next === '#' && YAML_SPACE.test(raw[i - 1]!)) &&
           !(flowClosers.length > 0 && /[,\]}]/.test(next))
         )
-          return false;
+          return null;
         // In flow style the value may follow a quoted key's colon directly.
         nodeStart = next === ':';
         if (nodeStart) i += 1;
@@ -627,6 +634,13 @@ function validYamlLine(raw: string, flowClosers: string[]): boolean {
       }
       // An anchor, tag or alias: the node, if any, starts after it.
       if ('&!*'.includes(char)) {
+        // A verbatim tag's URI may hold flow indicators.
+        if (raw.startsWith('!<', i)) {
+          const end = raw.indexOf('>', i + 2);
+          if (end === -1) return null;
+          i = end + 1;
+          continue;
+        }
         while (
           i < raw.length &&
           !YAML_SPACE.test(raw[i]!) &&
@@ -640,7 +654,7 @@ function validYamlLine(raw: string, flowClosers: string[]): boolean {
       flowClosers.push(char === '[' ? ']' : '}');
       nodeStart = true;
     } else if ((char === ']' || char === '}') && flowClosers.length) {
-      if (flowClosers.pop() !== char) return false;
+      if (flowClosers.pop() !== char) return null;
       nodeStart = false;
     } else if (char === ',' && flowClosers.length) {
       nodeStart = true;
@@ -651,7 +665,7 @@ function validYamlLine(raw: string, flowClosers: string[]): boolean {
     }
     i += 1;
   }
-  return true;
+  return raw.length;
 }
 
 /** Preserve every byte except a recognized pin in a dependency context. */
@@ -697,18 +711,21 @@ function contentSkeleton(
         // Blank and comment-only lines carry no structure; they must not pop
         // the parent path of the entries that follow them.
         if (!line || line.startsWith('#')) return raw;
-        // Reject quoted scalars that do not close on this physical line.
-        // Balanced single-line strings remain supported; block scalar bodies
-        // stay literal. An apostrophe in a plain scalar or a trailing comment
-        // opens nothing.
+        // Reject a line whose quoted scalar does not close, that has text
+        // after a closed one, or whose flow closer does not match. Balanced
+        // single-line strings remain supported; block scalar bodies stay
+        // literal. An apostrophe in a plain scalar or a trailing comment opens
+        // nothing. Only a leading BOM is skipped.
         const yamlLine = lineIndex === 0 ? raw.replace(/^\uFEFF/, '') : raw;
-        if (!validYamlLine(yamlLine, flowClosers)) {
+        const codeEnd = validYamlLine(yamlLine, flowClosers);
+        if (codeEnd === null) {
           unsupportedQuotes = true;
           return raw;
         }
+        // A block scalar header outside the comment (`# see: |` is not one).
         if (
-          /(?:^|:\s+|-\s+)(?:[&!]\S*\s+)*[|>](?:[1-9][+-]?|[+-][1-9]?)?\s*(?:#.*)?$/.test(
-            raw,
+          /(?:^|:\s+|-\s+)(?:[&!]\S*\s+)*[|>](?:[1-9][+-]?|[+-][1-9]?)?\s*$/.test(
+            yamlLine.slice(0, codeEnd),
           )
         ) {
           scalarIndent = indent;
