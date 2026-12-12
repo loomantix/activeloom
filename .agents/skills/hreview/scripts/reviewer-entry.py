@@ -74,7 +74,7 @@ def check_bundle(root: Path) -> tuple[Path, str, str]:
 
 
 def release(version: str) -> tuple[int, int, int]:
-    match = re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", version)
+    match = re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", version, re.ASCII)
     if not match:
         raise ValueError(f"unrecognized ledger version {version!r}")
     major, minor, patch = (int(part) for part in match.groups())

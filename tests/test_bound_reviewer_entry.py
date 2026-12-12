@@ -311,11 +311,12 @@ def test_policy_floor_is_the_exercised_legacy_fixture() -> None:
     assert tuple(map(int, floor[1].split("."))) <= tuple(map(int, installed_version().split(".")))
 
 
-@pytest.mark.parametrize("case", ["floor", "intermediate", "installed", "below", "newer", "malformed"])
+@pytest.mark.parametrize("case", ["floor", "intermediate", "installed", "below", "newer", "malformed", "unicode"])
 def test_policy_ledger_range(tmp_path: Path, case: str) -> None:
     installed = installed_version()
     version = {"floor": LEGACY, "intermediate": bump(installed, below=True), "installed": installed,
-               "below": bump(LEGACY, below=True), "newer": bump(installed), "malformed": "1.9"}[case]
+               "below": bump(LEGACY, below=True), "newer": bump(installed), "malformed": "1.9",
+               "unicode": "1.2\uff10.0"}[case]
     tools, policy, candidate = (tmp_path / name for name in ("tools", "base", "candidate"))
     tools.mkdir()
     git(tools, "init", "-q")
@@ -346,4 +347,4 @@ def test_policy_ledger_range(tmp_path: Path, case: str) -> None:
         assert f"newer than this controller's ledger {installed}" in result.stderr
         assert f"to ledger {version} or later" in result.stderr and "--tool-revision" in result.stderr
     else:
-        assert "unrecognized ledger version '1.9'" in result.stderr
+        assert f"unrecognized ledger version {version!r}" in result.stderr
