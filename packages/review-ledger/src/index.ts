@@ -65,6 +65,7 @@ export {
   readLegacyBody,
   readContent,
   validateContentString,
+  validateStorableContent,
   buildFindingBody,
   buildDispositionBody,
   isUpwardSeverity,
@@ -309,3 +310,10 @@ export {
 } from './telemetry-store.js';
 export { storeIssueSource } from './export.js';
 export { metricsReport } from './metrics-report.js';
+
+export {
+  failedHashMarker,
+  retractRecord,
+  type RetractRecordParams,
+  type RetractRecordResult,
+} from './retract.js';
