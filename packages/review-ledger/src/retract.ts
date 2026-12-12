@@ -11,6 +11,7 @@ import {
   deleteReviewComment,
   getAllIssueComments,
   getAllReviewComments,
+  verifyComment,
 } from './github.js';
 import { sha256Text } from './hash.js';
 import { matchMarkerLine } from './protocol.js';
@@ -73,8 +74,13 @@ export function failedHashMarker(body: string): string | null {
 function isLedgerRecord(body: unknown): boolean {
   return (
     typeof body === 'string' &&
-    body.startsWith('<!-- local-review') &&
-    !body.startsWith(TELEMETRY_MARKER_PREFIX)
+    body
+      .split('\n')
+      .some(
+        (line) =>
+          line.startsWith('<!-- local-review') &&
+          !line.startsWith(TELEMETRY_MARKER_PREFIX),
+      )
   );
 }
 
@@ -121,7 +127,8 @@ export function retractRecord(
       `review comment ${params.commentId} is not owned by the authenticated actor`,
     );
   }
-  const marker = failedHashMarker(String(target['body'] ?? ''));
+  const body = String(target['body'] ?? '');
+  const marker = failedHashMarker(body);
   if (marker === null) {
     fail(
       `review comment ${params.commentId} is not a ledger record with a failed content hash; only such a record can be retracted`,
@@ -154,6 +161,7 @@ export function retractRecord(
     );
   }
 
+  verifyComment(params.repo, params.commentId, body, actor);
   deleteReviewComment(params.repo, params.pr, params.commentId);
   assertLiveActor(actor);
   return { comment_id: params.commentId, marker, retracted: true };

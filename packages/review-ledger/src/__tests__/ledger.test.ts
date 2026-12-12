@@ -1981,6 +1981,21 @@ describe('ledger operations and workflow verification', () => {
       expect(mock.reviewComments.some((r) => r['id'] === poisoned)).toBe(true);
     });
 
+    it('preserves the target when a later legacy record puts its marker after prose', () => {
+      const root = finding();
+      const poisoned = poisonedDisposition(root);
+      mock.reviewComments.push({
+        id: poisoned + 1,
+        user: { login: 'another-engine' },
+        created_at: '2026-06-02T00:00:00Z',
+        body: `Later finding.\n<!-- local-review:v1 engine=claude round=1 head=${headSha} fingerprint=later -->`,
+      });
+      expect(() => retractRecord({ repo, pr, commentId: poisoned })).toThrow(
+        /not the most recent ledger record/,
+      );
+      expect(mock.calls.some((call) => call.startsWith('delete '))).toBe(false);
+    });
+
     it('refuses a record whose hash verifies, one it does not own, and an unknown id', () => {
       const root = finding();
       expect(() => retractRecord({ repo, pr, commentId: root })).toThrow(
@@ -1997,6 +2012,23 @@ describe('ledger operations and workflow verification', () => {
         /is not on owner\/repo#10/,
       );
       expect(mock.calls.some((c) => c.startsWith('delete '))).toBe(false);
+    });
+
+    it('preserves a target corrected during inventory', () => {
+      const root = finding();
+      const poisoned = poisonedDisposition(root);
+      const row = mock.reviewComments.find(
+        (comment) => comment['id'] === poisoned,
+      )!;
+      const runGh = mock.runGh.bind(mock);
+      mock.runGh = (args, payload) => {
+        if (args.some((arg) => arg.includes('/issues/10/comments?'))) {
+          row['body'] = String(row['body']).replace('\\^E', '\\u0085');
+        }
+        return runGh(args, payload);
+      };
+      expect(() => retractRecord({ repo, pr, commentId: poisoned })).toThrow();
+      expect(mock.calls.some((call) => call.startsWith('delete '))).toBe(false);
     });
   });
 });

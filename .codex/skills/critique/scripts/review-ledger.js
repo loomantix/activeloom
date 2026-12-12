@@ -44,7 +44,7 @@ import { createHash } from "crypto";
 
 // src/constants.ts
 var PROTOCOL_VERSION = 3;
-var PACKAGE_VERSION = true ? "1.22.0" : "0.0.0-dev";
+var PACKAGE_VERSION = true ? "1.22.1" : "0.0.0-dev";
 var SUBPROCESS_MAX_BUFFER = 256 * 1024 * 1024;
 var EXPECTED_ACTOR_ENV = "AGENT_LOOP_REVIEW_ACTOR";
 var EXPECTED_THREADS_SHA256_ENV = "AGENT_LOOP_REVIEW_THREADS_SHA256";
@@ -19448,7 +19448,9 @@ function failedHashMarker(body) {
   return null;
 }
 function isLedgerRecord(body) {
-  return typeof body === "string" && body.startsWith("<!-- local-review") && !body.startsWith(TELEMETRY_MARKER_PREFIX);
+  return typeof body === "string" && body.split("\n").some(
+    (line) => line.startsWith("<!-- local-review") && !line.startsWith(TELEMETRY_MARKER_PREFIX)
+  );
 }
 function createdAt(row, label) {
   const value = Date.parse(String(row["created_at"] ?? ""));
@@ -19475,7 +19477,8 @@ function retractRecord(params) {
       `review comment ${params.commentId} is not owned by the authenticated actor`
     );
   }
-  const marker = failedHashMarker(String(target["body"] ?? ""));
+  const body = String(target["body"] ?? "");
+  const marker = failedHashMarker(body);
   if (marker === null) {
     fail(
       `review comment ${params.commentId} is not a ledger record with a failed content hash; only such a record can be retracted`
@@ -19498,6 +19501,7 @@ function retractRecord(params) {
       `review comment ${params.commentId} is not the most recent ledger record; ${later.length} later record(s) exist, so it cannot be retracted safely`
     );
   }
+  verifyComment(params.repo, params.commentId, body, actor);
   deleteReviewComment(params.repo, params.pr, params.commentId);
   assertLiveActor(actor);
   return { comment_id: params.commentId, marker, retracted: true };
