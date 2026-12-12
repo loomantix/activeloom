@@ -451,6 +451,36 @@ def darwin_process_started_at(pid: int) -> float:
     return created.replace(tzinfo=timezone.utc).timestamp()
 
 
+def linux_stat_fields(entry: Path) -> list[bytes]:
+    record = (entry / "stat").read_bytes()
+    # The parenthesized command name may contain arbitrary bytes, including ") ".
+    fields = record[record.rindex(b")") + 2:].split()
+    if len(fields) < 20:
+        raise OSError("incomplete process stat")
+    return fields
+
+
+def linux_process_stat(entry: Path) -> tuple[str, int, float]:
+    """Return state, session and creation time from /proc, which a
+    non-dumpable process still exposes. Creation time survives exec."""
+    fields = linux_stat_fields(entry)
+    boot = re.search(r"^btime\s+(\d+)$", Path("/proc/stat").read_text(), re.M)
+    if boot is None:
+        raise OSError("process creation time unavailable")
+    ticks = os.sysconf("SC_CLK_TCK")
+    return fields[0].decode("ascii"), int(fields[3]), int(boot.group(1)) + int(fields[19]) / ticks
+
+
+def linux_process_exited(entry: Path) -> bool | None:
+    """None means the leader exited but may still have surviving threads."""
+    fields = linux_stat_fields(entry)
+    if fields[0] not in (b"Z", b"X"):
+        return False
+    # num_threads and state belong to the same process record. A dead leader's
+    # environment and cwd cannot establish the identity of surviving threads.
+    return True if int(fields[17]) == 1 else None
+
+
 def unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     """Build a JSON object while rejecting ambiguous duplicate keys."""
     value: dict[str, Any] = {}
@@ -920,12 +950,22 @@ class Runner:
                 raise Blocked("cannot identify recovery process ancestors") from error
         found = []
         unreadable = []
+        started_at = getattr(self, "recovery_run_started_at", None)
         for entry in proc.iterdir():
             if not entry.name.isdigit() or int(entry.name) in ancestors:
                 continue
             try:
                 if entry.stat().st_uid != os.getuid():
                     continue
+                try:
+                    exited = linux_process_exited(entry)
+                except (OSError, ValueError):
+                    pass  # Unknown state is not exit; the checks below decide.
+                else:
+                    if exited is True:
+                        continue
+                    if exited is None:
+                        raise PermissionError("exited leader cannot identify its threads")
                 fields = (entry / "environ").read_bytes().split(b"\0")
                 env = dict(field.split(b"=", 1) for field in fields if b"=" in field)
                 result = os.fsdecode(env.get(b"AGENT_LOOP_REVIEW_RESULT_FILE", b""))
@@ -940,8 +980,27 @@ class Runner:
                 continue  # Process exited during the probe.
             except PermissionError:
                 # A non-dumpable process, such as a key agent, hides both fields.
+                # Workers start after the run, each in a new session, and a
+                # process cannot join an older session, so a hidden process
+                # that predates the run, or whose session leader does, is not
+                # a worker. An older ancestor proves nothing here: an orphaned
+                # worker can be adopted by a long-lived subreaper.
+                if started_at is not None:
+                    try:
+                        _, session, created = linux_process_stat(entry)
+                        if created + 60 < started_at:
+                            continue
+                        if session != int(entry.name) and (
+                            linux_process_stat(proc / str(session))[2] + 60 < started_at
+                        ):
+                            continue
+                    except FileNotFoundError:
+                        if not entry.is_dir():
+                            continue  # Process exited during the probe.
+                    except (OSError, ValueError):
+                        pass
                 try:
-                    name = (entry / "comm").read_text().strip()
+                    name = (entry / "comm").read_text(errors="replace").strip()
                 except OSError:
                     name = "unknown"
                 unreadable.append(f"{entry.name} ({name})")
@@ -949,7 +1008,9 @@ class Runner:
             raise Blocked(
                 "process evidence is unreadable for PID "
                 + ", ".join(sorted(unreadable))
-                + "; stop each process, then rerun --diagnose"
+                + "; a hidden process is excluded only when it or its session"
+                " leader predates the run; stop each listed process, or the"
+                " session that started it, then rerun --diagnose"
             )
         return sorted(found)
 
@@ -1076,7 +1137,7 @@ class Runner:
         self.verify_control()
         head = self.boundary()
         ledger = self.recovery_ledger(head)
-        if sys.platform == "darwin":
+        if sys.platform == "darwin" or sys.platform.startswith("linux"):
             try:
                 started = datetime.fromisoformat(ledger["started_at"].replace("Z", "+00:00"))
                 if started.tzinfo is None:
