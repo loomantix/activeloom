@@ -46,6 +46,12 @@ suggest`, a rewritten body is posted as a comment instead of replacing the body.
 
     apply-plan.py plan.json            # validate and preview
     apply-plan.py plan.json --apply    # apply, resuming past finished issues
+    apply-plan.py --preflight-parent N # read-only: refuse a split parent with a second bail
+
+A split moves the parent's exclusion to its children: the parent keeps exactly
+`agent-bail: epic`. A coordination parent that also carries another bail can
+never take an existing-child handback, so the preview, the apply guard and
+``--preflight-parent`` refuse it with one remediation line before any write.
 """
 from __future__ import annotations
 
@@ -89,6 +95,7 @@ GRILL_CLASS_BAILS = frozenset({
     "agent-bail: spec-gap",
     "agent-bail: epic",
 })
+EPIC = "agent-bail: epic"
 VERDICTS = ("ready", "exclude", "refined-only", "stale", "dont-build")
 CLOSE_REASONS = ("completed", "not planned")
 TIMEOUT = 60
@@ -232,8 +239,22 @@ def validate(
             errors.append(f"{where}: refined-only carries no agent-bail: or needs: label")
         if needs and not bails:
             errors.append(f"{where}: a needs: label only accompanies an agent-bail: label")
+        conflict = split_parent_conflict(number, labels_now, hold_label) if entry.get("existing_children") else None
+        if conflict:
+            errors.append(conflict)
         errors.extend(validate_handback(entry, repo_labels, priority_labels, hold_label, omitted=omitted))
     return errors if errors else validate_existing_children(plan)
+
+
+def split_parent_conflict(number: int, labels: set[str], hold_label: str = DEFAULT_HOLD_LABEL) -> str | None:
+    """The remediation line for an epic parent that carries a second bail, else None."""
+    bails = {x for x in labels if x.startswith(BAIL_PREFIX)} - {hold_label}
+    extra = sorted(bails - {EPIC})
+    if EPIC not in bails or not extra:
+        return None
+    names = ', '.join(map(repr, extra))
+    return (f"#{number}: split parent carries {EPIC!r} plus {names}; remove {names} from #{number} "
+            "after confirming each child carries it, then rerun")
 
 
 def validate_existing_children(plan: dict[str, Any]) -> list[str]:
@@ -708,6 +729,9 @@ class ExistingHandback:
         for number, entry in self.entries.items():
             issue = json.loads(gh(['issue', 'view', str(number), '--json', 'state,labels,comments,assignees,body']))
             labels = {x['name'] for x in issue.get('labels', [])} - {self.config.hold_label}
+            conflict = split_parent_conflict(number, labels, self.config.hold_label) if entry.get('existing_children') else None
+            if conflict:
+                fail(conflict)
             bails = {x for x in labels if x.startswith(BAIL_PREFIX)}
             expected = {x for x in entry['add_labels'] if x.startswith(BAIL_PREFIX)}
             needs = {x for x in labels if x.startswith(NEEDS_PREFIX)}
@@ -976,13 +1000,15 @@ def load_hold_label(root: str) -> str:
 
 
 def read_current_labels(plan: Any, done: set[int]) -> tuple[dict[int, set[str]], set[int]]:
-    """Read-only: each not-yet-applied issue's labels now, and which are closed."""
+    """Read pending issues and coordination parents whose live bails guard retries."""
     current: dict[int, set[str]] = {}
     closed: set[int] = set()
     entries = plan.get("issues") if isinstance(plan, dict) else None
     for entry in entries if isinstance(entries, list) else []:
         number = entry.get("number") if isinstance(entry, dict) else None
-        if type(number) is not int or number <= 0 or number in done or number in current:
+        if type(number) is not int or number <= 0 or number in current:
+            continue
+        if number in done and not entry.get("existing_children"):
             continue
         issue = json.loads(gh(["issue", "view", str(number), "--json", "state,labels"]))
         current[number] = {x["name"] for x in issue.get("labels") or []}
@@ -993,7 +1019,9 @@ def read_current_labels(plan: Any, done: set[int]) -> tuple[dict[int, set[str]],
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("plan", help="path to the plan JSON")
+    parser.add_argument("plan", nargs="?", help="path to the plan JSON")
+    parser.add_argument('--preflight-parent', type=int, metavar='ISSUE',
+                        help='read-only: refuse a split parent carrying agent-bail: epic plus another bail')
     parser.add_argument("--apply", action="store_true", help="mutate GitHub (default: preview only)")
     parser.add_argument('--confirm-summary', action='store_true', help='the interview summary was confirmed')
     parser.add_argument('--confirm-handback', action='store_true', help='the displayed handback was confirmed')
@@ -1001,11 +1029,31 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument('--confirm-split', action='append', type=int, default=[], metavar='ISSUE', help='human-approved split outside an interview')
     parser.add_argument('--existing-child-plan', action='append', default=[], metavar='PLAN',
                         help='original split plan whose private child recovery proves ownership (read-only)')
-    return parser.parse_args()
+    args = parser.parse_args()
+    if (args.plan is None) == (args.preflight_parent is None):
+        parser.error('give a plan path or --preflight-parent ISSUE, not both')
+    plan_options = (args.apply, args.existing_child_plan, args.confirm_summary, args.confirm_handback,
+                    args.confirm_close, args.confirm_split)
+    if args.preflight_parent is not None and (args.preflight_parent <= 0 or any(plan_options)):
+        parser.error('--preflight-parent takes one positive issue number and no other options')
+    return args
+
+
+def preflight_parent(number: int) -> int:
+    """Read-only chain preflight: no plan, lock, journal or write."""
+    hold = load_hold_label(repo_root())
+    issue = json.loads(gh(["issue", "view", str(number), "--json", "labels"]))
+    conflict = split_parent_conflict(number, {x["name"] for x in issue.get("labels") or []}, hold)
+    if conflict:
+        fail(conflict)
+    print(f"#{number}: no split-parent bail conflict")
+    return 0
 
 
 def main() -> int:
     args = parse_args()
+    if args.preflight_parent is not None:
+        return preflight_parent(args.preflight_parent)
     try:
         with open(args.plan, encoding="utf-8") as fh:
             plan = json.load(fh)
