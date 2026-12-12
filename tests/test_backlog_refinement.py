@@ -2476,8 +2476,40 @@ def test_split_parent_preflight_ignores_the_hold_label(
     assert apply_mod.split_parent_conflict(7, {'agent-bail: grill-review', PRIOR_BAIL}) is None
 
 
-@pytest.mark.parametrize('argv', [[], ['plan.json', '--preflight-parent', '101'], ['--preflight-parent', '0'],
-                                  ['--preflight-parent', '101', '--apply']])
+def test_resumed_preview_checks_completed_parent_for_a_second_bail(
+    apply_mod: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, path, original, remote = _existing_child_setup(apply_mod, monkeypatch, tmp_path)
+    assert apply_mod.main() == 0
+    mutations = remote.mutations[:]
+    remote.issues[101]['labels'].append({'name': PRIOR_BAIL})
+    monkeypatch.setattr('sys.argv', ['apply-plan.py', str(path), '--existing-child-plan', str(original)])
+    with pytest.raises(SystemExit):
+        apply_mod.main()
+    assert 'after confirming each child carries it' in capsys.readouterr().err
+    assert remote.mutations == mutations
+
+
+def test_apply_guard_uses_the_configured_hold_for_parent_bails(
+    apply_mod: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    plan, path, original, remote = _existing_child_setup(apply_mod, monkeypatch, tmp_path)
+    config = _config(apply_mod, hold_label='agent-bail: custom-hold')
+    remote.issues[101]['labels'].append({'name': config.hold_label})
+    handback = apply_mod.ExistingHandback(plan, str(path), [str(original)], config, set())
+    remote.issues[101]['labels'].append({'name': apply_mod.DEFAULT_HOLD_LABEL})
+    with pytest.raises(SystemExit):
+        handback.guard()
+    assert f"remove {apply_mod.DEFAULT_HOLD_LABEL!r} from #101" in capsys.readouterr().err
+    assert remote.mutations == []
+
+
+@pytest.mark.parametrize('argv', [
+    [], ['plan.json', '--preflight-parent', '101'], ['--preflight-parent', '0'],
+    ['--preflight-parent', '101', '--apply'], ['--preflight-parent', '101', '--confirm-summary'],
+    ['--preflight-parent', '101', '--confirm-handback'], ['--preflight-parent', '101', '--confirm-close', '101'],
+    ['--preflight-parent', '101', '--confirm-split', '101'],
+])
 def test_preflight_parent_usage_is_exclusive(apply_mod: ModuleType, monkeypatch: pytest.MonkeyPatch, argv: list[str]) -> None:
     monkeypatch.setattr('sys.argv', ['apply-plan.py', *argv])
     with pytest.raises(SystemExit) as exc:

@@ -729,7 +729,7 @@ class ExistingHandback:
         for number, entry in self.entries.items():
             issue = json.loads(gh(['issue', 'view', str(number), '--json', 'state,labels,comments,assignees,body']))
             labels = {x['name'] for x in issue.get('labels', [])} - {self.config.hold_label}
-            conflict = split_parent_conflict(number, labels) if entry.get('existing_children') else None
+            conflict = split_parent_conflict(number, labels, self.config.hold_label) if entry.get('existing_children') else None
             if conflict:
                 fail(conflict)
             bails = {x for x in labels if x.startswith(BAIL_PREFIX)}
@@ -1000,13 +1000,15 @@ def load_hold_label(root: str) -> str:
 
 
 def read_current_labels(plan: Any, done: set[int]) -> tuple[dict[int, set[str]], set[int]]:
-    """Read-only: each not-yet-applied issue's labels now, and which are closed."""
+    """Read pending issues and coordination parents whose live bails guard retries."""
     current: dict[int, set[str]] = {}
     closed: set[int] = set()
     entries = plan.get("issues") if isinstance(plan, dict) else None
     for entry in entries if isinstance(entries, list) else []:
         number = entry.get("number") if isinstance(entry, dict) else None
-        if type(number) is not int or number <= 0 or number in done or number in current:
+        if type(number) is not int or number <= 0 or number in current:
+            continue
+        if number in done and not entry.get("existing_children"):
             continue
         issue = json.loads(gh(["issue", "view", str(number), "--json", "state,labels"]))
         current[number] = {x["name"] for x in issue.get("labels") or []}
@@ -1030,7 +1032,9 @@ def parse_args() -> argparse.Namespace:
     args = parser.parse_args()
     if (args.plan is None) == (args.preflight_parent is None):
         parser.error('give a plan path or --preflight-parent ISSUE, not both')
-    if args.preflight_parent is not None and (args.preflight_parent <= 0 or args.apply or args.existing_child_plan):
+    plan_options = (args.apply, args.existing_child_plan, args.confirm_summary, args.confirm_handback,
+                    args.confirm_close, args.confirm_split)
+    if args.preflight_parent is not None and (args.preflight_parent <= 0 or any(plan_options)):
         parser.error('--preflight-parent takes one positive issue number and no other options')
     return args
 
