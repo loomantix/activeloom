@@ -599,6 +599,38 @@ The skills use one waiting rule everywhere: run the wait, and if the harness bac
 
 Each engine launches with its model and effort from your review profile and its arguments from your `herd.json`. The shared mechanics, including how each engine is launched and how a finished session looks, are in `references/herdr.md` in each harness root.
 
+## Optional: keep horch at the top of the Agents list
+
+With several workspaces open, Herdr's Agents list sorts by attention, and the orchestrator in each workspace ends up somewhere in the middle. The optional `activeloom.pin-horch` Herdr plugin pins each workspace's `horch` session at the top, in workspace order. Every other agent sorts below it by attention, then by most recent state change. The plugin is not a skill: it is not synced to consumer repositories, and `npx activeloom add` does not install it.
+
+**Requirements:** Linux or macOS, Herdr 0.9.5 or later, and `python3` (standard library only). The plugin talks only to the local Herdr socket.
+
+**Install** from GitHub at a release tag, or link it from a clone of this repository:
+
+```bash
+herdr plugin install loomantix/activeloom/herdr/plugins/pin-horch --ref <release tag>
+# or, from a clone (link takes an absolute path):
+herdr plugin link "$PWD/herdr/plugins/pin-horch"
+```
+
+It syncs when the Herdr server starts and whenever panes, tabs or workspaces are created, moved, renamed, reordered or closed. Enabling the plugin in a running server does not sync by itself. Run the **Sync pinned horch sessions** action once (`herdr plugin action invoke sync --plugin activeloom.pin-horch`), or wait for the next event.
+
+**Which panes it pins.** Label the orchestrator's tab `horch`; tab labels such as `horch`, `horch-2` or `horch main` count. It also recognises a session name with a `horch` or `orchestrator` segment, such as `horch`, `myspace-horch`, `horch-1` or `myspace-orchestrator-2`. Worker sessions never pin automatically, even inside a `horch` tab or with `horch` in their names. That covers names containing `pr<n>`, `i<n>`, `g<n>`, `up<n>` or `mt<n>` (such as `myspace-pr12-herder` or `mt3`) and other names ending in `-<number>`.
+
+**Pin or unpin by hand.** The **Toggle pin** action flips the pane it was invoked on. It pins a pane the plugin missed, or unpins one it pinned by mistake. Toggling that pane again returns it to automatic recognition. The choice is saved in the plugin's state directory. If the toggle is saved but applying it fails, the action says so: run **Sync pinned horch sessions** to apply it.
+
+**It replaces the whole Agents sort.** The plugin writes its own `horch_pin` pane token (`0001`, `0002`, … by workspace order) and sets the Agents sort to `horch_pin` ascending, then attention, then most recent state change. It leaves other tokens, including another tool's `pin`, alone. While it is enabled, it replaces any other Agents sort.
+
+**Turning it off.** `herdr plugin disable activeloom.pin-horch` removes the plugin's sort at once. Checked on Herdr 0.9.5:
+
+- An `agent_panel_sort` set in Herdr's `config.toml` (`spaces` or `priority`) comes back by itself.
+- A sort that another tool set through Herdr's API (`agent.view.set`) does not come back: the list falls back to the configured order. Have that tool set its sort again.
+- `horch_pin` tokens left on panes do nothing once the sort is gone.
+
+**Saved SSH machines.** The plugin pins only the panes of the machine it runs on. Install it on each saved SSH machine whose `horch` you want pinned; each machine needs `python3` and Herdr 0.9.5 or later.
+
+**Moving from a local prototype.** If you used a locally linked `local.pin-horch` prototype, remove it before installing: `herdr plugin unlink local.pin-horch`. Its manual pins are not carried over; toggle those panes again.
+
 ## Troubleshooting
 
 **"This session is not inside herdr."** Start the session from a herdr pane. `HERDR_ENV` is set only there.
