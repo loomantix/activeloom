@@ -5507,24 +5507,41 @@ def test_linux_hidden_process_lineage_decides_exclusion(
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize('states', [['Z'], ['Z', 'X'], ['Z', 'S'], ['S'], [], ['gone', 'Z']])
-def test_linux_process_exits_only_when_every_thread_has(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, states: list[str],
+@pytest.mark.parametrize(('state', 'threads', 'expected'), [
+    ('Z', 1, True), ('X', 1, True), ('Z', 2, None), ('S', 200, False),
+])
+def test_linux_process_exit_reads_only_the_leader_stat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str, threads: int, expected: bool | None,
 ) -> None:
     module = load('review-chain-runner')
-    for index, state in enumerate(states):
-        (tmp_path / 'task' / str(index)).mkdir(parents=True)
-    (tmp_path / 'task').mkdir(exist_ok=True)
-    def stat(task: Path) -> tuple[str, int, float]:
-        state = states[int(task.name)]
-        if state == 'gone':
-            raise FileNotFoundError(task)
-        return state, 1, 0.0
-    monkeypatch.setattr(module, 'linux_process_stat', stat)
-    # A zombie leader whose other threads still run is alive.
-    assert module.linux_process_exited(tmp_path) == (
-        bool([s for s in states if s != 'gone']) and all(s in ('Z', 'X') for s in states if s != 'gone')
-    )
+    fields = [state, *(['0'] * 16), str(threads), '0', '123']
+    (tmp_path / 'stat').write_bytes(b'20 (name) \xff) ' + ' '.join(fields).encode())
+    def unexpected_boot_read(*args: Any, **kwargs: Any) -> str:
+        pytest.fail("state-only checks must not read system-wide CPU statistics")
+    monkeypatch.setattr(Path, 'read_text', unexpected_boot_read)
+    assert module.linux_process_exited(tmp_path) is expected
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='Linux /proc probe')
+def test_linux_dead_leader_cannot_clear_surviving_threads(
+    abort_harness: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    h = abort_harness
+    child = hidden_linux_child(h, monkeypatch, {})
+    entry = Path('/proc') / str(child.pid)
+    read_bytes = Path.read_bytes
+    def read_record(path: Path) -> bytes:
+        if path == entry / 'stat':
+            fields = read_bytes(path).rsplit(b') ', 1)[1].split()
+            fields[0], fields[17] = b'Z', b'2'
+            return b'20 (name) ' + b' '.join(fields)
+        return read_bytes(path)
+    monkeypatch.setattr(Path, 'read_bytes', read_record)
+    try:
+        with pytest.raises(h.module.Blocked, match=f'unreadable for PID {child.pid}'):
+            h.module.Runner.recovery_workers(h.recovery_runner)
+    finally:
+        stop_child(child)
 
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='Linux /proc probe')

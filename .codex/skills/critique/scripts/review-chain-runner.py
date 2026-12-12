@@ -451,28 +451,34 @@ def darwin_process_started_at(pid: int) -> float:
     return created.replace(tzinfo=timezone.utc).timestamp()
 
 
+def linux_stat_fields(entry: Path) -> list[bytes]:
+    record = (entry / "stat").read_bytes()
+    # The parenthesized command name may contain arbitrary bytes, including ") ".
+    fields = record[record.rindex(b")") + 2:].split()
+    if len(fields) < 20:
+        raise OSError("incomplete process stat")
+    return fields
+
+
 def linux_process_stat(entry: Path) -> tuple[str, int, float]:
     """Return state, session and creation time from /proc, which a
     non-dumpable process still exposes. Creation time survives exec."""
-    text = (entry / "stat").read_text()
-    # The command name is parenthesized and may itself contain ") ".
-    fields = text[text.rindex(")") + 2:].split()
+    fields = linux_stat_fields(entry)
     boot = re.search(r"^btime\s+(\d+)$", Path("/proc/stat").read_text(), re.M)
-    if boot is None or len(fields) < 20:
+    if boot is None:
         raise OSError("process creation time unavailable")
     ticks = os.sysconf("SC_CLK_TCK")
-    return fields[0], int(fields[3]), int(boot.group(1)) + int(fields[19]) / ticks
+    return fields[0].decode("ascii"), int(fields[3]), int(boot.group(1)) + int(fields[19]) / ticks
 
 
-def linux_process_exited(entry: Path) -> bool:
-    """A zombie leader can keep live threads, so every thread must have exited."""
-    states = []
-    for task in (entry / "task").iterdir():
-        try:
-            states.append(linux_process_stat(task)[0])
-        except FileNotFoundError:
-            continue  # A thread exited; the rest decide.
-    return bool(states) and all(state in ("Z", "X") for state in states)
+def linux_process_exited(entry: Path) -> bool | None:
+    """None means the leader exited but may still have surviving threads."""
+    fields = linux_stat_fields(entry)
+    if fields[0] not in (b"Z", b"X"):
+        return False
+    # num_threads and state belong to the same process record. A dead leader's
+    # environment and cwd cannot establish the identity of surviving threads.
+    return True if int(fields[17]) == 1 else None
 
 
 def unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -952,10 +958,14 @@ class Runner:
                 if entry.stat().st_uid != os.getuid():
                     continue
                 try:
-                    if linux_process_exited(entry):
-                        continue  # Zombies have exited and cannot mutate the review.
+                    exited = linux_process_exited(entry)
                 except (OSError, ValueError):
                     pass  # Unknown state is not exit; the checks below decide.
+                else:
+                    if exited is True:
+                        continue
+                    if exited is None:
+                        raise PermissionError("exited leader cannot identify its threads")
                 fields = (entry / "environ").read_bytes().split(b"\0")
                 env = dict(field.split(b"=", 1) for field in fields if b"=" in field)
                 result = os.fsdecode(env.get(b"AGENT_LOOP_REVIEW_RESULT_FILE", b""))
@@ -990,7 +1000,7 @@ class Runner:
                     except (OSError, ValueError):
                         pass
                 try:
-                    name = (entry / "comm").read_text().strip()
+                    name = (entry / "comm").read_text(errors="replace").strip()
                 except OSError:
                     name = "unknown"
                 unreadable.append(f"{entry.name} ({name})")

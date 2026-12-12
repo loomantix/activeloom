@@ -610,7 +610,9 @@ authenticated run by more than one minute, under the same new-session launch
 contract and clock-skew margin as macOS below. Linux does not accept an older
 ancestor: an orphaned worker can be adopted by a long-lived subreaper such as a
 user service manager, so ancestry does not prove another session's lineage. A
-process is a zombie only when every one of its threads has exited. macOS
+zombie leader is skipped when its kernel record shows it is the last thread.
+If other threads remain, recovery treats their identity as hidden and applies
+the same lineage check. macOS
 uses the system `ps` and `lsof` tools plus `KERN_PROCARGS2` for process
 environments. It checks working directories before environments: a process in
 the worktree is always a potential worker. For a hidden environment outside the
