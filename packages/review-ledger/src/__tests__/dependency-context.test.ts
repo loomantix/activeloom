@@ -734,6 +734,18 @@ const cases: [string, string, string, string, boolean][] = [
     `      - {[1]:"echo\n        uses: actions/checkout@v4\n          x"}\n`,
     // `: |` inside a comment is not a block scalar header.
     `      - name: x # see: |\n        with: {k: "\n      - uses: actions/checkout@v4\n        x"}\n`,
+    // An escaped double quote does not close the scalar.
+    `      - run: "echo \\"\n        uses: actions/checkout@v4\n          x"\n`,
+    // A flow indicator ends an anchor name.
+    `      - [&a,'x ]\n      - uses: actions/checkout@v4\n        y']\n`,
+    // Inside a flow collection a line can continue the plain scalar above, so
+    // its leading quote opens nothing; the quote after the comma does.
+    `      - run: echo\n        with: {k: a\n          "b,"\n        uses: actions/checkout@v4\n          x" }\n`,
+    `      - run: echo\n        with: {k: a\n          "b," }\n      - uses: actions/checkout@v4\n        y" }\n`,
+    // `|` inside a flow collection is plain, not a block scalar header.
+    `      - run: echo\n        with: {a: x - |\n            , c: "\n        uses: actions/checkout@v4\n          x" }\n`,
+    // Flow content at its parent's column is not a block key.
+    `      - uses: example/action@v1\n        with: {\n        uses: actions/checkout@v4\n        }\n`,
   ].map((steps): [string, string, string, string, boolean] => [
     '.github/workflows/ci.yml',
     `jobs:\n  build:\n    steps:\n${steps}`,

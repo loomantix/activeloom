@@ -583,13 +583,19 @@ function yamlQuoteEnd(raw: string, start: number): number {
  * starts (the line length without one), or `null` when the line must keep the
  * file on the review route: a quoted scalar left open, text after a closed one,
  * a mismatched flow closer, or a line break this line-based scan cannot see.
- * Updates `flowClosers` in place.
+ * Updates `flowClosers` in place. Inside a flow collection a line may continue
+ * the node of the line before, so `flow.nodeStart` carries the node-start
+ * state across lines while a collection is open.
  */
-function validYamlLine(raw: string, flowClosers: string[]): number | null {
+function validYamlLine(
+  raw: string,
+  flowClosers: string[],
+  flow: { nodeStart: boolean },
+): number | null {
   // YAML breaks lines on a lone CR, and YAML 1.1 parsers also on NEL, LS and
   // PS; text after one would escape the node-start checks below.
   if (/\r(?!$)|[\u0085\u2028\u2029]/.test(raw)) return null;
-  let nodeStart = true;
+  let nodeStart = flowClosers.length > 0 ? flow.nodeStart : true;
   const indicatorAt = (i: number): boolean => {
     const next = raw[i + 1];
     return (
@@ -619,7 +625,10 @@ function validYamlLine(raw: string, flowClosers: string[]): number | null {
       i += 1;
       continue;
     }
-    if (char === '#' && (i === 0 || YAML_SPACE.test(raw[i - 1]!))) return i;
+    if (char === '#' && (i === 0 || YAML_SPACE.test(raw[i - 1]!))) {
+      flow.nodeStart = nodeStart;
+      return i;
+    }
     if (nodeStart) {
       if (char === '"' || char === "'") {
         const end = yamlQuoteEnd(raw, i);
@@ -673,6 +682,7 @@ function validYamlLine(raw: string, flowClosers: string[]): number | null {
     }
     i += 1;
   }
+  flow.nodeStart = nodeStart;
   return raw.length;
 }
 
@@ -708,6 +718,7 @@ function contentSkeleton(
   let scalarIndent: number | undefined;
   let unsupportedQuotes = false;
   const flowClosers: string[] = [];
+  const flowState = { nodeStart: true };
   const yamlParents: { key: string; indent: number }[] = [];
   const skeleton = content
     .split('\n')
@@ -729,13 +740,20 @@ function contentSkeleton(
         // literal. An apostrophe in a plain scalar or a trailing comment opens
         // nothing. Only a leading BOM is skipped.
         const yamlLine = lineIndex === 0 ? raw.replace(/^\uFEFF/, '') : raw;
-        const codeEnd = validYamlLine(yamlLine, flowClosers);
+        const inFlow = flowClosers.length > 0;
+        const codeEnd = validYamlLine(yamlLine, flowClosers, flowState);
         if (codeEnd === null) {
           unsupportedQuotes = true;
           return raw;
         }
-        // A block scalar header outside the comment (`# see: |` is not one).
+        // Flow content is not block structure: its indentation names no
+        // parent, so nothing on a line that starts inside a flow collection is
+        // masked.
+        if (inFlow) return raw;
+        // A block scalar header outside the comment (`# see: |` is not one),
+        // and never inside a flow collection, where `|` and `>` are plain.
         if (
+          flowClosers.length === 0 &&
           /(?:^|:\s+|-\s+)(?:[&!]\S*\s+)*[|>](?:[1-9][+-]?|[+-][1-9]?)?\s*$/.test(
             yamlLine.slice(0, codeEnd),
           )

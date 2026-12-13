@@ -373,7 +373,9 @@ trailing `#` comment does not block a pin update. A quoted scalar that does not
 close on its line, stray text after a closed one, a flow collection left open
 or closed with the wrong bracket, or a lone CR, U+0085, U+2028 or U+2029 inside
 a line keeps the whole file on the review route. A `|` or `>` inside a trailing
-comment does not start a block scalar.
+comment or a flow collection does not start a block scalar. A line that
+continues a multi-line flow collection carries the node state of the line
+before it and is never masked as a pin.
 
 YAML pins require a recognized schema location: workflow/composite-action
 steps, workflow containers and services, Docker actions, or Compose services.

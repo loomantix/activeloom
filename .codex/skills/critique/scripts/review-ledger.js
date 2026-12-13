@@ -19894,9 +19894,9 @@ function yamlQuoteEnd(raw, start) {
   }
   return -1;
 }
-function validYamlLine(raw, flowClosers) {
+function validYamlLine(raw, flowClosers, flow2) {
   if (/\r(?!$)|[\u0085\u2028\u2029]/.test(raw)) return null;
-  let nodeStart = true;
+  let nodeStart = flowClosers.length > 0 ? flow2.nodeStart : true;
   const indicatorAt = (i) => {
     const next = raw[i + 1];
     return next === void 0 || YAML_SPACE.test(next) || flowClosers.length > 0 && YAML_FLOW_INDICATOR.test(next);
@@ -19916,7 +19916,10 @@ function validYamlLine(raw, flowClosers) {
       i += 1;
       continue;
     }
-    if (char === "#" && (i === 0 || YAML_SPACE.test(raw[i - 1]))) return i;
+    if (char === "#" && (i === 0 || YAML_SPACE.test(raw[i - 1]))) {
+      flow2.nodeStart = nodeStart;
+      return i;
+    }
     if (nodeStart) {
       if (char === '"' || char === "'") {
         const end = yamlQuoteEnd(raw, i);
@@ -19964,6 +19967,7 @@ function validYamlLine(raw, flowClosers) {
     }
     i += 1;
   }
+  flow2.nodeStart = nodeStart;
   return raw.length;
 }
 function contentSkeleton(path, name, content) {
@@ -19982,6 +19986,7 @@ function contentSkeleton(path, name, content) {
   let scalarIndent;
   let unsupportedQuotes = false;
   const flowClosers = [];
+  const flowState = { nodeStart: true };
   const yamlParents = [];
   const skeleton = content.split("\n").map((raw, lineIndex) => {
     const line = raw.trim();
@@ -19994,12 +19999,14 @@ function contentSkeleton(path, name, content) {
       }
       if (!line || line.startsWith("#")) return raw;
       const yamlLine = lineIndex === 0 ? raw.replace(/^\uFEFF/, "") : raw;
-      const codeEnd = validYamlLine(yamlLine, flowClosers);
+      const inFlow = flowClosers.length > 0;
+      const codeEnd = validYamlLine(yamlLine, flowClosers, flowState);
       if (codeEnd === null) {
         unsupportedQuotes = true;
         return raw;
       }
-      if (/(?:^|:\s+|-\s+)(?:[&!]\S*\s+)*[|>](?:[1-9][+-]?|[+-][1-9]?)?\s*$/.test(
+      if (inFlow) return raw;
+      if (flowClosers.length === 0 && /(?:^|:\s+|-\s+)(?:[&!]\S*\s+)*[|>](?:[1-9][+-]?|[+-][1-9]?)?\s*$/.test(
         yamlLine.slice(0, codeEnd)
       )) {
         scalarIndent = indent;
