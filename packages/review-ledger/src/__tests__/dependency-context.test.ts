@@ -728,6 +728,7 @@ const cases: [string, string, string, string, boolean][] = [
     `      # note\r      - run: "echo\n        uses: actions/checkout@v4\n          x"\n`,
     `      # note\u2028      - run: "echo\n        uses: actions/checkout@v4\n          x"\n`,
     `      # note\u0085      - run: "echo\n        uses: actions/checkout@v4\n          x"\n`,
+    `      # release\u2029      # notes\n      - uses: actions/checkout@v4\n`,
     `      - run: |\n          echo hi\r      - run: "echo\n      - uses: actions/checkout@v4\n        x"\n`,
     // A flow collection is a JSON-like key whose colon may be adjacent in flow.
     `      - {[1]:"echo\n        uses: actions/checkout@v4\n          x"}\n`,
