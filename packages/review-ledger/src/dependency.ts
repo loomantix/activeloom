@@ -598,6 +598,21 @@ function validYamlLine(raw: string, flowClosers: string[]): number | null {
       (flowClosers.length > 0 && YAML_FLOW_INDICATOR.test(next))
     );
   };
+  const finishNode = (afterIndex: number): number | null => {
+    let j = afterIndex;
+    while (j < raw.length && YAML_SPACE.test(raw[j]!)) j += 1;
+    const next = raw[j];
+    if (
+      next !== undefined &&
+      !(next === ':' && (flowClosers.length > 0 || indicatorAt(j))) &&
+      !(next === '#' && YAML_SPACE.test(raw[j - 1]!)) &&
+      !(flowClosers.length > 0 && /[,\]}]/.test(next))
+    )
+      return null;
+    // In flow style the value may follow a JSON-like key's colon directly.
+    nodeStart = next === ':';
+    return nodeStart ? j + 1 : j;
+  };
   for (let i = 0; i < raw.length; ) {
     const char = raw[i]!;
     if (YAML_SPACE.test(char)) {
@@ -609,19 +624,9 @@ function validYamlLine(raw: string, flowClosers: string[]): number | null {
       if (char === '"' || char === "'") {
         const end = yamlQuoteEnd(raw, i);
         if (end === -1) return null;
-        i = end + 1;
-        while (i < raw.length && YAML_SPACE.test(raw[i]!)) i += 1;
-        const next = raw[i];
-        if (
-          next !== undefined &&
-          !(next === ':' && (flowClosers.length > 0 || indicatorAt(i))) &&
-          !(next === '#' && YAML_SPACE.test(raw[i - 1]!)) &&
-          !(flowClosers.length > 0 && /[,\]}]/.test(next))
-        )
-          return null;
-        // In flow style the value may follow a quoted key's colon directly.
-        nodeStart = next === ':';
-        if (nodeStart) i += 1;
+        const nextIndex = finishNode(end + 1);
+        if (nextIndex === null) return null;
+        i = nextIndex;
         continue;
       }
       if (i === 0 && raw.startsWith('---') && indicatorAt(2)) {
@@ -655,7 +660,10 @@ function validYamlLine(raw: string, flowClosers: string[]): number | null {
       nodeStart = true;
     } else if ((char === ']' || char === '}') && flowClosers.length) {
       if (flowClosers.pop() !== char) return null;
-      nodeStart = false;
+      const nextIndex = finishNode(i + 1);
+      if (nextIndex === null) return null;
+      i = nextIndex;
+      continue;
     } else if (char === ',' && flowClosers.length) {
       nodeStart = true;
     } else if (char === ':' && indicatorAt(i)) {
@@ -693,6 +701,10 @@ function contentSkeleton(
   // project's own and its parent's `<version>` are not.
   let mavenArtifact = false;
   const yaml = /\.ya?ml$/.test(name);
+  // YAML breaks lines on a lone CR, and YAML 1.1 parsers also on NEL, LS and
+  // PS; reject them up front so comment-only and block-scalar lines cannot
+  // hide a line break before `validYamlLine` runs.
+  if (yaml && /\r(?!\n)|[\u0085\u2028\u2029]/.test(content)) return null;
   let scalarIndent: number | undefined;
   let unsupportedQuotes = false;
   const flowClosers: string[] = [];

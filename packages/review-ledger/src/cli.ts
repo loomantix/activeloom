@@ -55,6 +55,7 @@ import {
   recoverResult,
 } from './ledger.js';
 import { readResult, validateResult, writeBlockedResult } from './result.js';
+import { retractRecord } from './retract.js';
 import {
   SMALL_CHANGE_LINE_LIMIT,
   classifyFiles,
@@ -1020,6 +1021,19 @@ function runCliCommand(argv: string[]): number | Promise<number> {
         round: args.round,
         fingerprint: args.fingerprint,
         outcome: args.outcome,
+      });
+      process.stdout.write(JSON.stringify(out) + '\n');
+      break;
+    }
+    case 'retract-record': {
+      if (!args.repo || args.pr === undefined || args.commentId === undefined) {
+        failUsage('retract-record requires --repo, --pr, and --comment-id');
+      }
+      const out = retractRecord({
+        repo: args.repo,
+        pr: args.pr,
+        commentId: args.commentId,
+        actor: args.actor,
       });
       process.stdout.write(JSON.stringify(out) + '\n');
       break;

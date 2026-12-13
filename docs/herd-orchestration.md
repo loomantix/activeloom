@@ -500,9 +500,14 @@ without asking you:
 - **Split.** No review run starts on the original PR. `horch` records the
   partition plan with `split-plan`, builds each partition on a new branch with
   its own draft PR (`split-record` notes each branch and PR), and gives each
-  replacement its first review run. The split is charged as one automatic
-  restart of the original, so it is refused once that budget is spent, and the
-  replacements' automatic restarts share what remains of it. Each
+  replacement its first review run. A split full auto chose is charged as one
+  automatic restart of the original, so it is refused once that budget is
+  spent, and `split-plan --chosen-by policy` refuses it under any failed
+  full-auto guard or a `restart` or `scope-decision` stop. The replacements'
+  automatic restarts share what remains of the budget. Each replacement PR's
+  body carries a split marker naming its original and partition; a PR with
+  that marker, or on a recorded partition branch, that no local split record
+  names is refused rather than given a fresh budget. Each
   replacement's reviewers also check the original's unresolved findings on its
   paths. The original stays draft and open until
   `split-status` shows every partition has a PR; then `split-supersede` marks
@@ -514,7 +519,8 @@ without asking you:
   partition is never split again. A standalone `hreview` records the plan and
   stops with a `SPLIT PLANNED` block pointing at `horch`. Typing
   `/hreview 42 --restart --scope-decision split` yourself takes the same route
-  without full auto: it records the plan and stops, and `horch` builds it.
+  without full auto: it records the plan with `--chosen-by user`, which draws
+  nothing from the automatic budget, and stops, and `horch` builds it.
   Every split command takes `--head` with the freshly observed original PR
   head. A new plan must list exactly the open PR's changed files at its live
   head. Before dispatch, adoption, recording or superseding, a mismatch with
@@ -624,6 +630,8 @@ Each engine launches with its model and effort from your review profile and its 
 **A ghost suggestion in an input box.** Greyed text in an agent's input box is the client's autosuggestion. The driver never sends `tab` or `right` to a session, so it is never accepted.
 
 **A chain or build stops on a missing skill, helper or reference.** The block names the piece, the skill that needs it, and a class. _Local install gap:_ run the command it gives (`scripts/install-skills.sh --check` in your clone, `npx activeloom add <skill> --force`, or merge the repository's sync PR), then tell the driver to continue. _Not yet distributed:_ the fix is on upstream `main` but not at the sync ref; an upstream maintainer moves the ref. _Upstream defect:_ `horch` opens or finds the upstream issue and starts a fix build; anything else reports it.
+
+**A chain blocks on an unsupported policy ledger.** Each reviewer pass keeps the review policy of the PR's target branch and uses the controller's own ledger for evidence. `reviewer-entry.py` accepts a target branch whose review ledger lies between 1.9.0 and the controller's installed ledger, inclusive; every release in that range answers the classifier contract the entry checks. A target ledger newer than the controller's needs the controller installation and its tooling checkout updated to that release or later. One older than 1.9.0 predates bound review: sync the target branch's review stack into the range and review that sync outside hreview, because its own base still holds the old ledger. Any other version, malformed ones included, blocks.
 
 **`herd-config.py` exits 1 or 2.** 1 is an invalid config (the message names every problem); 2 is a git problem, often a missing `origin/HEAD`. Pass `--default-branch <name>` or run `git remote set-head origin --auto`.
 

@@ -721,9 +721,16 @@ const cases: [string, string, string, string, boolean][] = [
     `      - run: echo\n        args: [--init,\n          y, 'x\n        uses: actions/checkout@v4\n          z']\n`,
     // A verbatim tag's URI may hold a flow indicator.
     `      - [!<tag:x,y> "a\n        uses: actions/checkout@v4\n          z"]\n`,
-    // A lone CR, NEL or LS breaks the line for a YAML parser.
+    // A lone CR, NEL or LS breaks the line for a YAML parser, including on
+    // comment-only lines and inside block-scalar bodies.
     `      - #\r        run: "echo\n        uses: actions/checkout@v4\n          x"\n`,
     `      - #\u2028        run: "echo\n        uses: actions/checkout@v4\n          x"\n`,
+    `      # note\r      - run: "echo\n        uses: actions/checkout@v4\n          x"\n`,
+    `      # note\u2028      - run: "echo\n        uses: actions/checkout@v4\n          x"\n`,
+    `      # note\u0085      - run: "echo\n        uses: actions/checkout@v4\n          x"\n`,
+    `      - run: |\n          echo hi\r      - run: "echo\n      - uses: actions/checkout@v4\n        x"\n`,
+    // A flow collection is a JSON-like key whose colon may be adjacent in flow.
+    `      - {[1]:"echo\n        uses: actions/checkout@v4\n          x"}\n`,
     // `: |` inside a comment is not a block scalar header.
     `      - name: x # see: |\n        with: {k: "\n      - uses: actions/checkout@v4\n        x"}\n`,
   ].map((steps): [string, string, string, string, boolean] => [
@@ -748,6 +755,7 @@ const cases: [string, string, string, string, boolean][] = [
     `      - name: [Validate the worker's inputs\n`,
     `      - name: "checked":trailing\n`,
     `      - name: [\n          "checked"}\n`,
+    `      - name: [Validate] trailing\n`,
   ].map((steps): [string, string, string, string, boolean] => [
     '.github/workflows/ci.yml',
     `jobs:\n  build:\n    steps:\n${steps}      - uses: actions/checkout@v4\n`,

@@ -8,8 +8,13 @@ import {
   matchFinding,
   matchPseudoV3,
   matchSeverityCorrection,
+  readContent,
   validateContentString,
+  validateStorableContent,
 } from '../protocol.js';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { sha256Text } from '../hash.js';
 
 describe('protocol serialization and parsing', () => {
@@ -31,6 +36,42 @@ describe('protocol serialization and parsing', () => {
     expect(validateContentString('Valid review prose')).toBe(
       'Valid review prose',
     );
+  });
+
+  it('refuses content GitHub may not store verbatim and keeps ordinary text', () => {
+    for (const unsafe of [
+      'escape `\\u0085` text',
+      'braced \\u{85} escape',
+      'lower-range \\u001b escape',
+      'delete \\u007F escape',
+      'raw escape \x1b[2K',
+      'raw NEL \u0085',
+    ]) {
+      expect(() => validateStorableContent(unsafe), unsafe).toThrow(
+        /GitHub may not store verbatim/,
+      );
+    }
+    for (const safe of [
+      'accented \\u00e9 escape text',
+      'line separator \\u2028 escape text',
+      'literal separators   and  ',
+      'tab\tand\nnewline',
+      'CRLF\r\nline endings',
+      'emoji \\u{1F600} escape text',
+    ]) {
+      expect(validateStorableContent(safe)).toBe(safe);
+    }
+    // Read paths keep the plain checks, so records stored earlier still parse.
+    expect(validateContentString('escape `\\u0085` text')).toBe(
+      'escape `\\u0085` text',
+    );
+  });
+
+  it('applies the storability guard to posted content files only', () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'ledger-content-')), 'c.md');
+    writeFileSync(file, 'tool output \x1b[31mred\x1b[0m\n');
+    expect(() => readContent(file)).toThrow(/GitHub may not store verbatim/);
+    expect(readContent(file, { posted: false })).toContain('red');
   });
 
   it('builds and parses v3 finding body with matching content sha', () => {
