@@ -558,24 +558,138 @@ function dockerfileSkeleton(content: string): string | null {
   return skeletons.includes(null) ? null : JSON.stringify(skeletons);
 }
 
-/** Drop a trailing YAML comment: a `#` after whitespace, outside quotes. */
-function stripYamlComment(raw: string): string {
-  let quote: '"' | "'" | undefined;
-  for (let i = 0; i < raw.length; i += 1) {
+const YAML_SPACE = /[ \t\r]/;
+const YAML_FLOW_INDICATOR = /[,[\]{}]/;
+
+/** The index of the quote closing the YAML quoted scalar opened at `start`. */
+function yamlQuoteEnd(raw: string, start: number): number {
+  const quote = raw[start]!;
+  for (let i = start + 1; i < raw.length; i += 1) {
     const char = raw[i]!;
-    if (quote === '"') {
-      if (char === '\\') i += 1;
-      else if (char === '"') quote = undefined;
-    } else if (quote === "'") {
-      if (char === "'" && raw[i + 1] === "'") i += 1;
-      else if (char === "'") quote = undefined;
-    } else if (char === '"' || char === "'") {
-      quote = char;
-    } else if (char === '#' && (i === 0 || /\s/.test(raw[i - 1]!))) {
-      return raw.slice(0, i);
-    }
+    if (quote === '"' && char === '\\') i += 1;
+    else if (quote === "'" && char === "'" && raw[i + 1] === "'") i += 1;
+    else if (char === quote) return i;
   }
-  return raw;
+  return -1;
+}
+
+/**
+ * Check the quoted scalars on one physical YAML line, carrying the expected
+ * flow collection closers across lines. A quote opens a scalar only where a node
+ * begins: at the line start, after a `- `, `? ` or `: ` indicator, a node
+ * property, a `---` document marker, `[`, `{` or a `,` inside a flow
+ * collection. Elsewhere it is a character of a plain scalar
+ * (`name: Validate the worker's inputs`). Returns where a trailing comment
+ * starts (the line length without one), or `null` when the line must keep the
+ * file on the review route: a quoted scalar left open, text after a closed one,
+ * a mismatched flow closer, or a line break this line-based scan cannot see.
+ * Updates `flowClosers` in place. Inside a flow collection a line may continue
+ * the node of the line before, so `flow.nodeStart` carries the node-start
+ * state across lines while a collection is open.
+ */
+function validYamlLine(
+  raw: string,
+  flowClosers: string[],
+  flow: { nodeStart: boolean },
+): number | null {
+  // YAML breaks lines on a lone CR, and YAML 1.1 parsers also on NEL, LS and
+  // PS; text after one would escape the node-start checks below.
+  if (/\r(?!$)|[\u0085\u2028\u2029]/.test(raw)) return null;
+  let nodeStart = flowClosers.length > 0 ? flow.nodeStart : true;
+  const indicatorAt = (i: number): boolean => {
+    const next = raw[i + 1];
+    return (
+      next === undefined ||
+      YAML_SPACE.test(next) ||
+      (flowClosers.length > 0 && YAML_FLOW_INDICATOR.test(next))
+    );
+  };
+  const finishNode = (afterIndex: number): number | null => {
+    let j = afterIndex;
+    while (j < raw.length && YAML_SPACE.test(raw[j]!)) j += 1;
+    const next = raw[j];
+    if (
+      next !== undefined &&
+      !(next === ':' && (flowClosers.length > 0 || indicatorAt(j))) &&
+      !(next === '#' && YAML_SPACE.test(raw[j - 1]!)) &&
+      !(flowClosers.length > 0 && /[,\]}]/.test(next))
+    )
+      return null;
+    // In flow style the value may follow a JSON-like key's colon directly.
+    nodeStart = next === ':';
+    return nodeStart ? j + 1 : j;
+  };
+  for (let i = 0; i < raw.length; ) {
+    const char = raw[i]!;
+    if (YAML_SPACE.test(char)) {
+      i += 1;
+      continue;
+    }
+    if (char === '#' && (i === 0 || YAML_SPACE.test(raw[i - 1]!))) {
+      flow.nodeStart = nodeStart;
+      return i;
+    }
+    if (nodeStart) {
+      if (char === '"' || char === "'") {
+        const end = yamlQuoteEnd(raw, i);
+        if (end === -1) return null;
+        const nextIndex = finishNode(end + 1);
+        if (nextIndex === null) return null;
+        i = nextIndex;
+        continue;
+      }
+      if (i === 0 && raw.startsWith('---') && indicatorAt(2)) {
+        i += 3;
+        continue;
+      }
+      if (
+        ('-?'.includes(char) && indicatorAt(i)) ||
+        (char === ':' && (indicatorAt(i) || flowClosers.length > 0))
+      ) {
+        i += 1;
+        continue;
+      }
+      // An anchor, tag or alias: the node, if any, starts after it.
+      if ('&!*'.includes(char)) {
+        // A verbatim tag's URI may hold flow indicators.
+        if (raw.startsWith('!<', i)) {
+          const end = raw.indexOf('>', i + 2);
+          if (end === -1) return null;
+          i = end + 1;
+          continue;
+        }
+        while (
+          i < raw.length &&
+          !YAML_SPACE.test(raw[i]!) &&
+          !(
+            flowClosers.length > 0 &&
+            (YAML_FLOW_INDICATOR.test(raw[i]!) || raw[i] === ':')
+          )
+        )
+          i += 1;
+        continue;
+      }
+    }
+    if ((char === '[' || char === '{') && (nodeStart || flowClosers.length)) {
+      flowClosers.push(char === '[' ? ']' : '}');
+      nodeStart = true;
+    } else if ((char === ']' || char === '}') && flowClosers.length) {
+      if (flowClosers.pop() !== char) return null;
+      const nextIndex = finishNode(i + 1);
+      if (nextIndex === null) return null;
+      i = nextIndex;
+      continue;
+    } else if (char === ',' && flowClosers.length) {
+      nodeStart = true;
+    } else if (char === ':' && indicatorAt(i)) {
+      nodeStart = true;
+    } else {
+      nodeStart = false;
+    }
+    i += 1;
+  }
+  flow.nodeStart = nodeStart;
+  return raw.length;
 }
 
 /** Preserve every byte except a recognized pin in a dependency context. */
@@ -603,12 +717,18 @@ function contentSkeleton(
   // project's own and its parent's `<version>` are not.
   let mavenArtifact = false;
   const yaml = /\.ya?ml$/.test(name);
+  // YAML breaks lines on a lone CR, and YAML 1.1 parsers also on NEL, LS and
+  // PS; reject them up front so comment-only and block-scalar lines cannot
+  // hide a line break before `validYamlLine` runs.
+  if (yaml && /\r(?!\n)|[\u0085\u2028\u2029]/.test(content)) return null;
   let scalarIndent: number | undefined;
   let unsupportedQuotes = false;
+  const flowClosers: string[] = [];
+  const flowState = { nodeStart: true };
   const yamlParents: { key: string; indent: number }[] = [];
   const skeleton = content
     .split('\n')
-    .map((raw) => {
+    .map((raw, lineIndex) => {
       const line = raw.trim();
       let yamlPath: string[] = [];
       if (yaml) {
@@ -620,23 +740,28 @@ function contentSkeleton(
         // Blank and comment-only lines carry no structure; they must not pop
         // the parent path of the entries that follow them.
         if (!line || line.startsWith('#')) return raw;
-        // Reject quotes that do not close on this physical line. Balanced
-        // single-line strings remain supported; block scalar bodies stay literal.
-        // A trailing comment may hold an apostrophe; it is not a scalar.
-        if (
-          /["']/.test(
-            stripYamlComment(raw).replace(
-              /"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'/g,
-              '',
-            ),
-          )
-        ) {
+        // Reject a line whose quoted scalar does not close, that has text
+        // after a closed one, or whose flow closer does not match. Balanced
+        // single-line strings remain supported; block scalar bodies stay
+        // literal. An apostrophe in a plain scalar or a trailing comment opens
+        // nothing. Only a leading BOM is skipped.
+        const yamlLine = lineIndex === 0 ? raw.replace(/^\uFEFF/, '') : raw;
+        const inFlow = flowClosers.length > 0;
+        const codeEnd = validYamlLine(yamlLine, flowClosers, flowState);
+        if (codeEnd === null) {
           unsupportedQuotes = true;
           return raw;
         }
+        // Flow content is not block structure: its indentation names no
+        // parent, so nothing on a line that starts inside a flow collection is
+        // masked.
+        if (inFlow) return raw;
+        // A block scalar header outside the comment (`# see: |` is not one),
+        // and never inside a flow collection, where `|` and `>` are plain.
         if (
-          /(?:^|:\s+|-\s+)(?:[&!]\S*\s+)*[|>](?:[1-9][+-]?|[+-][1-9]?)?\s*(?:#.*)?$/.test(
-            raw,
+          flowClosers.length === 0 &&
+          /(?:^|[:?-]\s+)(?:[&!]\S*\s+)*[|>](?:[1-9][+-]?|[+-][1-9]?)?\s*$/.test(
+            yamlLine.slice(0, codeEnd),
           )
         ) {
           scalarIndent = indent;
@@ -747,7 +872,8 @@ function contentSkeleton(
       return raw;
     })
     .join('\n');
-  return unsupportedQuotes ? null : skeleton;
+  // A flow collection left open hides where the following nodes start.
+  return unsupportedQuotes || flowClosers.length > 0 ? null : skeleton;
 }
 
 /**
