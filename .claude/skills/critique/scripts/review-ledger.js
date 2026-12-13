@@ -19933,7 +19933,7 @@ function validYamlLine(raw, flowClosers, flow2) {
         i += 3;
         continue;
       }
-      if ("-?:".includes(char) && indicatorAt(i)) {
+      if ("-?".includes(char) && indicatorAt(i) || char === ":" && (indicatorAt(i) || flowClosers.length > 0)) {
         i += 1;
         continue;
       }
@@ -19944,7 +19944,7 @@ function validYamlLine(raw, flowClosers, flow2) {
           i = end + 1;
           continue;
         }
-        while (i < raw.length && !YAML_SPACE.test(raw[i]) && !(flowClosers.length > 0 && YAML_FLOW_INDICATOR.test(raw[i])))
+        while (i < raw.length && !YAML_SPACE.test(raw[i]) && !(flowClosers.length > 0 && (YAML_FLOW_INDICATOR.test(raw[i]) || raw[i] === ":")))
           i += 1;
         continue;
       }
@@ -20006,7 +20006,7 @@ function contentSkeleton(path, name, content) {
         return raw;
       }
       if (inFlow) return raw;
-      if (flowClosers.length === 0 && /(?:^|:\s+|-\s+)(?:[&!]\S*\s+)*[|>](?:[1-9][+-]?|[+-][1-9]?)?\s*$/.test(
+      if (flowClosers.length === 0 && /(?:^|[:?-]\s+)(?:[&!]\S*\s+)*[|>](?:[1-9][+-]?|[+-][1-9]?)?\s*$/.test(
         yamlLine.slice(0, codeEnd)
       )) {
         scalarIndent = indent;

@@ -746,6 +746,14 @@ const cases: [string, string, string, string, boolean][] = [
     `      - run: echo\n        with: {a: x - |\n            , c: "\n        uses: actions/checkout@v4\n          x" }\n`,
     // Flow content at its parent's column is not a block key.
     `      - uses: example/action@v1\n        with: {\n        uses: actions/checkout@v4\n        }\n`,
+    // In flow mappings, an alias, anchor, or tag key may precede a colon
+    // directly before a quoted value.
+    `      - &a x\n      - {*a:"echo }\n      - uses: actions/checkout@v4\n        y"}\n`,
+    `      - {&a:"echo }\n      - uses: actions/checkout@v4\n        y"}\n`,
+    `      - {!!null :"echo }\n      - uses: actions/checkout@v4\n        y"}\n`,
+    `      - {!<tag:yaml.org,2002:null> :"echo }\n      - uses: actions/checkout@v4\n        y"}\n`,
+    // Explicit mapping key block scalar hides a pin-shaped line inside its key.
+    `      - ? |\n          uses: actions/checkout@v4\n        : value\n`,
   ].map((steps): [string, string, string, string, boolean] => [
     '.github/workflows/ci.yml',
     `jobs:\n  build:\n    steps:\n${steps}`,

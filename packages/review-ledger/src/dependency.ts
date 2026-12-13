@@ -642,7 +642,10 @@ function validYamlLine(
         i += 3;
         continue;
       }
-      if ('-?:'.includes(char) && indicatorAt(i)) {
+      if (
+        ('-?'.includes(char) && indicatorAt(i)) ||
+        (char === ':' && (indicatorAt(i) || flowClosers.length > 0))
+      ) {
         i += 1;
         continue;
       }
@@ -658,7 +661,10 @@ function validYamlLine(
         while (
           i < raw.length &&
           !YAML_SPACE.test(raw[i]!) &&
-          !(flowClosers.length > 0 && YAML_FLOW_INDICATOR.test(raw[i]!))
+          !(
+            flowClosers.length > 0 &&
+            (YAML_FLOW_INDICATOR.test(raw[i]!) || raw[i] === ':')
+          )
         )
           i += 1;
         continue;
@@ -754,7 +760,7 @@ function contentSkeleton(
         // and never inside a flow collection, where `|` and `>` are plain.
         if (
           flowClosers.length === 0 &&
-          /(?:^|:\s+|-\s+)(?:[&!]\S*\s+)*[|>](?:[1-9][+-]?|[+-][1-9]?)?\s*$/.test(
+          /(?:^|[:?-]\s+)(?:[&!]\S*\s+)*[|>](?:[1-9][+-]?|[+-][1-9]?)?\s*$/.test(
             yamlLine.slice(0, codeEnd),
           )
         ) {
