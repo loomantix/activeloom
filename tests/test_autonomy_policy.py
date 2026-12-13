@@ -436,6 +436,12 @@ def test_atomic_failure_preserves_previous_policy(installation: Path, monkeypatc
     assert not list(policy.POLICY.parent.glob(".policy-*"))
 
 
+@pytest.fixture(autouse=True)
+def no_unrecorded_split_lineage(monkeypatch: pytest.MonkeyPatch) -> None:
+    """GitHub shows no split marker on these PRs; test_herd_full_auto covers that read."""
+    monkeypatch.setattr(herd, "_refuse_unrecorded_lineage", lambda *a: None)
+
+
 @pytest.fixture
 def authority(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[dict[str, Any], dict[str, Any]]:
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))

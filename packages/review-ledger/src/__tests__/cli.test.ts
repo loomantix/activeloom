@@ -237,6 +237,10 @@ describe('CLI command parser and execution', () => {
     ['dispose', /dispose missing required parameters/],
     ['reply', /reply requires/],
     ['post-pr-comment', /post-pr-comment requires/],
+    [
+      'retract-record',
+      /retract-record requires --repo, --pr, and --comment-id/,
+    ],
     ['validate-result', /validate-result missing required arguments/],
     ['finalize', /finalize requires/],
     ['write-result', /write-result missing required arguments/],

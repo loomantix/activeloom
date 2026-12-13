@@ -366,9 +366,16 @@ both escape characters. Any other `<<` on such a line, a quote, escape or `${`
 anywhere in that instruction, an `ONBUILD` or JSON-form heredoc, a heredoc with
 no closing line, or a U+0085 or non-leading U+FEFF character (whitespace that
 BuildKit and this scanner read differently) keeps the whole file on that route.
-In YAML, a
-trailing `#` comment is ignored when checking for an unclosed quote, so an
-apostrophe in a comment does not block a pin update.
+In YAML, a quote opens a scalar only where a node begins (the line start, after
+a `- `, `? ` or `: ` indicator, a node property, a `---` marker, or `[`, `{` or
+a `,` inside a flow collection), so an apostrophe in a plain scalar or a
+trailing `#` comment does not block a pin update. A quoted scalar that does not
+close on its line, stray text after a closed one, a flow collection left open
+or closed with the wrong bracket, or a lone CR, U+0085, U+2028 or U+2029 inside
+a line keeps the whole file on the review route. A `|` or `>` inside a trailing
+comment or a flow collection does not start a block scalar. A line that
+continues a multi-line flow collection carries the node state of the line
+before it and is never masked as a pin.
 
 YAML pins require a recognized schema location: workflow/composite-action
 steps, workflow containers and services, Docker actions, or Compose services.
@@ -587,6 +594,20 @@ The schema version covers the envelope; `record` keeps its own `version`.
 - **Records are ordered** by the comment's creation time. `updatedAt` moves when
   a duration is enriched in place, so a downstream table can upsert on
   `record.idempotencyKey`.
+
+### Retract an Unverifiable Record
+
+```bash
+review-ledger retract-record --repo owner/repo --pr 123 --comment-id 456
+```
+
+Deletes your own most recent finding, disposition, severity-correction or
+revalidation comment whose content hash fails, so the remaining ledger can be
+read again. It refuses a record that verifies, one another login owns, and one
+followed by any later local-review record. Posting commands already delete a
+comment GitHub stored differently from the posted body, and refuse content
+GitHub may not store verbatim before posting; see
+[Use the deterministic ledger helper](./protocol/local-review-ledger.md#use-the-deterministic-ledger-helper).
 
 ### Reconcile & Verify Ledger
 

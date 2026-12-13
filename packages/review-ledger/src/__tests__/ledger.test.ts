@@ -15,6 +15,7 @@ import {
   reconcile,
   reopenOccurrence,
   resolve,
+  retractRecord,
   verifyLedger,
   writeResult,
 } from '../index.js';
@@ -36,9 +37,23 @@ class MockGitHubRunner implements GitHubRunner {
   public driftAfterInventory = false;
   public moveAfterResolution = false;
   public calls: string[] = [];
+  /** Simulates GitHub storing a review comment body other than the one posted. */
+  public storeReviewBody: (body: string) => string = (body) => body;
+  public clock = Date.parse('2026-01-01T00:00:00Z');
 
   runGh(args: string[], payload?: unknown): string {
     const cmd = args.join(' ');
+    if (args[0] === 'api' && args[1] === '-X' && args[2] === 'DELETE') {
+      this.calls.push(`delete ${args[3]}`);
+      const id = parseInt(args[3]!.split('/').pop()!, 10);
+      const rows = args[3]!.includes('/pulls/comments/')
+        ? this.reviewComments
+        : this.issueComments;
+      const index = rows.findIndex((c) => c['id'] === id);
+      if (index < 0) throw new Error('gh: Not Found (HTTP 404)');
+      rows.splice(index, 1);
+      return '';
+    }
     if (args[0] === 'api' && args[1] === 'user') {
       this.calls.push('user');
       return JSON.stringify({ login: this.actor });
@@ -100,12 +115,17 @@ class MockGitHubRunner implements GitHubRunner {
         side?: string;
         in_reply_to_id?: number;
       };
+      this.calls.push(`post ${args[3]}`);
+      this.clock += 1000;
       const row = {
         id,
         databaseId: id,
         user: { login: this.actor },
         author: { login: this.actor },
-        body: data?.body ?? '',
+        created_at: new Date(this.clock).toISOString().replace('.000Z', 'Z'),
+        body: cmd.includes('/pulls/')
+          ? this.storeReviewBody(data?.body ?? '')
+          : (data?.body ?? ''),
         commit_id: data?.commit_id,
         path: data?.path,
         line: data?.line,
@@ -1776,5 +1796,239 @@ describe('ledger operations and workflow verification', () => {
     });
     expect(badReconcile.ledgerValid).toBe(false);
     expect(badReconcile.nextAction).toBe('repair-sequence');
+  });
+
+  describe('a body GitHub does not store verbatim', () => {
+    const repo = 'owner/repo';
+    const pr = 10;
+    const readable = () =>
+      reconcile({ repo, pr, head: headSha, fingerprint: 'fp-store' });
+
+    function finding(content = 'A finding that GitHub stores verbatim.') {
+      const posted = postFinding({
+        repo,
+        pr,
+        head: headSha,
+        path: 'src/index.ts',
+        line: 2,
+        engine: 'codex',
+        round: 1,
+        fingerprint: 'fp-store',
+        occurrence: 1,
+        severity: 'major',
+        lens: 'correctness',
+        content,
+      });
+      mock.threads.push({
+        id: 'PRRT_store',
+        isResolved: false,
+        repository: { nameWithOwner: repo },
+        pullRequest: { number: pr },
+        comments: {
+          nodes: [{ databaseId: posted.comment_id }],
+          pageInfo: { hasNextPage: false },
+        },
+      } as unknown as GitHubReviewThreadNode);
+      return posted.comment_id;
+    }
+
+    function disposeParams(commentId: number, content: string) {
+      return {
+        repo,
+        pr,
+        head: headSha,
+        engine: 'codex' as const,
+        round: 1,
+        fingerprint: 'fp-store',
+        occurrence: 1,
+        outcome: 'fixed' as const,
+        commentId,
+        threadId: 'PRRT_store',
+        content,
+      };
+    }
+
+    it('deletes a disposition GitHub rewrote, leaving no record and a readable ledger', () => {
+      const root = finding();
+      mock.storeReviewBody = (body) => body.replace('Alpha', 'Alpha^E');
+
+      expect(() =>
+        dispose(disposeParams(root, 'Fixed. Alpha and Beta now collapse.')),
+      ).toThrow(/did not store review comment \d+ verbatim.*was deleted/);
+
+      expect(mock.reviewComments.map((row) => row['id'])).toEqual([root]);
+      expect(mock.calls.filter((c) => c.startsWith('delete '))).toHaveLength(1);
+      expect(mock.threads[0]!.isResolved).toBe(false);
+      expect(readable().nextAction).toBe('dispose');
+
+      mock.storeReviewBody = (body) => body;
+      expect(
+        dispose(disposeParams(root, 'Fixed. Alpha and Beta now collapse.'))
+          .resolved,
+      ).toBe(true);
+    });
+
+    it('deletes a finding GitHub rewrote', () => {
+      mock.storeReviewBody = (body) => body.replace('verbatim', 'verb^Etim');
+      expect(() => finding()).toThrow(/verbatim.*was deleted/);
+      expect(mock.reviewComments).toHaveLength(0);
+    });
+
+    it('leaves a comment someone else owns and reports the read-back failure', () => {
+      const root = finding();
+      mock.storeReviewBody = (body) => body + ' (edited)';
+      const original = mock.runGh.bind(mock);
+      mock.runGh = (args, payload) => {
+        const out = original(args, payload);
+        if (
+          args[0] === 'api' &&
+          args.length === 2 &&
+          /pulls\/comments\/\d+$/.test(args[1]!)
+        ) {
+          return JSON.stringify({
+            ...JSON.parse(out),
+            user: { login: 'someone-else' },
+          });
+        }
+        return out;
+      };
+      expect(() =>
+        dispose(disposeParams(root, 'Fixed with a stored suffix.')),
+      ).toThrow(/could not verify review comment/);
+      expect(mock.calls.some((c) => c.startsWith('delete '))).toBe(false);
+    });
+
+    it('refuses content GitHub may rewrite before posting anything', () => {
+      const root = finding();
+      const posts = mock.calls.filter((c) => c.startsWith('post ')).length;
+      for (const content of [
+        'Fixed. The test asserts that `Alpha\\u0085Beta` collapses.',
+        'Fixed. Terminal output \x1b[2K was trimmed.',
+        'Fixed. A raw NEL \u0085 slipped in.',
+      ]) {
+        expect(() => dispose(disposeParams(root, content))).toThrow(
+          /GitHub may not store verbatim/,
+        );
+      }
+      expect(mock.calls.filter((c) => c.startsWith('post ')).length).toBe(
+        posts,
+      );
+    });
+
+    function poisonedDisposition(root: number): number {
+      const { body } = buildDispositionBody({
+        engine: 'codex',
+        round: 1,
+        head: headSha,
+        fingerprint: 'fp-store',
+        occurrence: 1,
+        outcome: 'fixed',
+        content: 'Fixed. `Alpha\\u0085Beta` collapses.',
+      });
+      const id = 9001;
+      mock.reviewComments.push({
+        id,
+        databaseId: id,
+        user: { login: mock.actor },
+        author: { login: mock.actor },
+        created_at: '2026-06-01T00:00:00Z',
+        in_reply_to_id: root,
+        body: body.replace('\\u0085', '\\^E'),
+      });
+      return id;
+    }
+
+    it('retracts the most recent own record whose hash fails and unblocks the ledger', () => {
+      const root = finding();
+      const poisoned = poisonedDisposition(root);
+      expect(readable).toThrow(/invalid content hash/);
+
+      expect(retractRecord({ repo, pr, commentId: poisoned })).toEqual({
+        comment_id: poisoned,
+        marker: '<!-- local-review-disposition:v3',
+        retracted: true,
+      });
+      expect(mock.reviewComments.map((row) => row['id'])).toEqual([root]);
+      expect(readable().nextAction).toBe('dispose');
+    });
+
+    it('ignores later telemetry when deciding the record is the most recent', () => {
+      const root = finding();
+      const poisoned = poisonedDisposition(root);
+      mock.issueComments.push({
+        id: 77,
+        user: { login: mock.actor },
+        created_at: '2026-06-02T00:00:00Z',
+        body: '<!-- local-review-telemetry:v1 -->\n{}',
+      });
+      expect(retractRecord({ repo, pr, commentId: poisoned }).retracted).toBe(
+        true,
+      );
+    });
+
+    it('refuses to retract a record that is not the most recent', () => {
+      const root = finding();
+      const poisoned = poisonedDisposition(root);
+      mock.issueComments.push({
+        id: 78,
+        user: { login: 'another-engine' },
+        created_at: '2026-06-02T00:00:00Z',
+        body: '<!-- local-review-pass:v3 engine=claude round=2 -->\nlater',
+      });
+      expect(() => retractRecord({ repo, pr, commentId: poisoned })).toThrow(
+        /not the most recent ledger record/,
+      );
+      expect(mock.reviewComments.some((r) => r['id'] === poisoned)).toBe(true);
+    });
+
+    it('preserves the target when a later legacy record puts its marker after prose', () => {
+      const root = finding();
+      const poisoned = poisonedDisposition(root);
+      mock.reviewComments.push({
+        id: poisoned + 1,
+        user: { login: 'another-engine' },
+        created_at: '2026-06-02T00:00:00Z',
+        body: `Later finding.\n<!-- local-review:v1 engine=claude round=1 head=${headSha} fingerprint=later -->`,
+      });
+      expect(() => retractRecord({ repo, pr, commentId: poisoned })).toThrow(
+        /not the most recent ledger record/,
+      );
+      expect(mock.calls.some((call) => call.startsWith('delete '))).toBe(false);
+    });
+
+    it('refuses a record whose hash verifies, one it does not own, and an unknown id', () => {
+      const root = finding();
+      expect(() => retractRecord({ repo, pr, commentId: root })).toThrow(
+        /not a ledger record with a failed content hash/,
+      );
+      const poisoned = poisonedDisposition(root);
+      mock.reviewComments.find((r) => r['id'] === poisoned)!['user'] = {
+        login: 'someone-else',
+      };
+      expect(() => retractRecord({ repo, pr, commentId: poisoned })).toThrow(
+        /not owned by the authenticated actor/,
+      );
+      expect(() => retractRecord({ repo, pr, commentId: 4242 })).toThrow(
+        /is not on owner\/repo#10/,
+      );
+      expect(mock.calls.some((c) => c.startsWith('delete '))).toBe(false);
+    });
+
+    it('preserves a target corrected during inventory', () => {
+      const root = finding();
+      const poisoned = poisonedDisposition(root);
+      const row = mock.reviewComments.find(
+        (comment) => comment['id'] === poisoned,
+      )!;
+      const runGh = mock.runGh.bind(mock);
+      mock.runGh = (args, payload) => {
+        if (args.some((arg) => arg.includes('/issues/10/comments?'))) {
+          row['body'] = String(row['body']).replace('\\^E', '\\u0085');
+        }
+        return runGh(args, payload);
+      };
+      expect(() => retractRecord({ repo, pr, commentId: poisoned })).toThrow();
+      expect(mock.calls.some((call) => call.startsWith('delete '))).toBe(false);
+    });
   });
 });

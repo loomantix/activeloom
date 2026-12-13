@@ -257,6 +257,8 @@ def test_controller_recovers_uncertain_publication(
         Path(approval["path"]).write_text(json.dumps(saved))
         monkeypatch.setattr(controller, "_restart_helper", lambda: herd)
         monkeypatch.setattr(herd, "_policy_report", lambda: policy)
+        # GitHub shows no split marker on this PR; test_herd_full_auto covers that read.
+        monkeypatch.setattr(herd, "_refuse_unrecorded_lineage", lambda *args: None)
         monkeypatch.setattr(herd, "_restart_inventory", lambda *args: {
             "state": "ended", "latest": {"run_id": parent},
             "end": {"outcome": "converged", "head": HEAD}, "budget_used": 0,

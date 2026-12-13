@@ -676,7 +676,10 @@ Create the human prose with the active file-editing tool under
 owner-only temporary directory outside the Git worktree. Do not use stdin,
 heredocs, command substitution, or model-authored marker text. The helper
 preserves literal backticks, dollar expressions, quotes, Unicode, CRLF, and a
-missing final newline:
+missing final newline. It refuses, before posting, content GitHub may not store
+verbatim: control characters other than tab, line feed and carriage return, and
+backslash-u escape text that names a control character, such as `\u0085`.
+Describe such a character instead, for example as U+0085:
 
 ```bash
 node <ledger-helper> preflight-anchor \
@@ -919,6 +922,30 @@ finishing a saved result, and, where the installed controller supports it,
 resuming an aborted run within its original budget. These operations do not
 consume another model pass. Never silently reset the
 budget, discard a finding, fabricate evidence, or invoke an unapproved reviewer.
+
+### Retract a record GitHub did not store verbatim
+
+The helper reads every review comment back after posting it. When GitHub stores
+a body other than the one posted, the record's content hash could never verify,
+so the helper deletes the comment it just created and fails with a message that
+says so; nothing persists, and the mutation can be retried with rewritten
+content.
+
+A record that was stored before this check, or whose rollback failed, makes
+every ledger command fail with `record has an invalid content hash`. Remove it
+with the helper, never by hand:
+
+```bash
+node <ledger-helper> retract-record --repo <owner/repo> --pr <number> \
+  --comment-id <review-comment-id>
+```
+
+It deletes the comment only when the authenticated actor owns it, its
+finding, disposition, severity-correction or revalidation marker is well formed
+and its content hash fails, and no later local-review record exists on the pull
+request from any author (telemetry records do not count). Otherwise it refuses
+and changes nothing. After a retraction, post the record again with content the
+helper accepts.
 
 ### Helper version prerequisite
 

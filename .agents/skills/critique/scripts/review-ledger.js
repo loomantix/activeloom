@@ -44,7 +44,7 @@ import { createHash } from "crypto";
 
 // src/constants.ts
 var PROTOCOL_VERSION = 3;
-var PACKAGE_VERSION = true ? "1.21.5" : "0.0.0-dev";
+var PACKAGE_VERSION = true ? "1.22.2" : "0.0.0-dev";
 var SUBPROCESS_MAX_BUFFER = 256 * 1024 * 1024;
 var EXPECTED_ACTOR_ENV = "AGENT_LOOP_REVIEW_ACTOR";
 var EXPECTED_THREADS_SHA256_ENV = "AGENT_LOOP_REVIEW_THREADS_SHA256";
@@ -227,7 +227,26 @@ function validateContentString(content) {
   }
   return content;
 }
-function readContent(path) {
+var UNSTORABLE_CONTROL_RE = /[\x01-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/;
+var UNSTORABLE_ESCAPE_RE = /\\u(?:00(?:[01][0-9a-f]|7f|[89][0-9a-f])|\{0*(?:[01]?[0-9a-f]|7f|[89][0-9a-f])\})/i;
+function validateStorableContent(content) {
+  validateContentString(content);
+  const control = UNSTORABLE_CONTROL_RE.exec(content);
+  if (control) {
+    const code2 = control[0].charCodeAt(0).toString(16).padStart(4, "0");
+    fail(
+      `comment content contains control character U+${code2.toUpperCase()}, which GitHub may not store verbatim; remove it before posting`
+    );
+  }
+  const escape = UNSTORABLE_ESCAPE_RE.exec(content);
+  if (escape) {
+    fail(
+      `comment content contains the escape text ${escape[0]}, which GitHub may not store verbatim; describe the character instead (for example "U+0085")`
+    );
+  }
+  return content;
+}
+function readContent(path, options = {}) {
   if (path === "-") {
     fail(
       "v3 content must be a regular file; stdin and heredocs are not accepted"
@@ -242,14 +261,14 @@ function readContent(path) {
   } catch (error) {
     throw new LedgerError("content file must be valid UTF-8", { cause: error });
   }
-  return validateContentString(content);
+  return options.posted === false ? validateContentString(content) : validateStorableContent(content);
 }
 function resolveContent(params) {
   if (params.content === void 0 && params.contentFile) {
     return readContent(params.contentFile);
   }
   if (params.content !== void 0) {
-    return validateContentString(params.content);
+    return validateStorableContent(params.content);
   }
   return void 0;
 }
@@ -494,14 +513,14 @@ function reviewRuns(rows) {
       fail("local-review run supersession chain is incomplete or forked");
     }
     seen.set(id, { body, commentId });
-    const createdAt = row["created_at"];
+    const createdAt2 = row["created_at"];
     runs.push({
       id,
       commentId,
       base,
       tier,
       maxRounds,
-      ...typeof createdAt === "string" ? { startedAt: createdAt } : {}
+      ...typeof createdAt2 === "string" ? { startedAt: createdAt2 } : {}
     });
   }
   return runs;
@@ -1008,14 +1027,16 @@ function getPrFiles(repo, pr) {
   return files;
 }
 function getReviewComments(repo, pr) {
+  return authenticatedRows(getAllReviewComments(repo, pr));
+}
+function getAllReviewComments(repo, pr) {
   const pages = jsonOutput([
     "api",
     "--paginate",
     "--slurp",
     `repos/${repo}/pulls/${pr}/comments?per_page=100`
   ]);
-  const rows = flattenPages(pages, "review-comments");
-  return authenticatedRows(rows);
+  return flattenPages(pages, "review-comments");
 }
 function getIssueComments(repo, pr, expectedActor) {
   const actor = expectedActor === void 0 ? void 0 : assertLiveActor(expectedActor);
@@ -1204,6 +1225,44 @@ function deleteIssueComment(repo, pr, commentId) {
     fail(`could not verify rollback of PR comment ${commentId}`);
   }
 }
+function reviewCommentExists(repo, pr, commentId) {
+  return getReviewComments(repo, pr).some((row) => row["id"] === commentId);
+}
+function deleteReviewComment(repo, pr, commentId) {
+  try {
+    runGh(["api", "-X", "DELETE", `repos/${repo}/pulls/comments/${commentId}`]);
+  } catch (error) {
+    if (reviewCommentExists(repo, pr, commentId)) {
+      throw error;
+    }
+    return;
+  }
+  if (reviewCommentExists(repo, pr, commentId)) {
+    fail(`could not verify deletion of review comment ${commentId}`);
+  }
+}
+function rollBackUnstoredBody(repo, pr, commentId, expectedBody) {
+  const actor = assertActor();
+  const response = jsonOutput([
+    "api",
+    `repos/${repo}/pulls/comments/${commentId}`
+  ]);
+  const user = response["user"] ?? response["author"];
+  if (typeof response["body"] !== "string" || response["body"] === expectedBody || user?.login !== actor) {
+    return;
+  }
+  try {
+    deleteReviewComment(repo, pr, commentId);
+  } catch (error) {
+    throw new LedgerError(
+      `GitHub stored review comment ${commentId} differently from the posted body and deleting it failed (${errorMessage(error)}); remove it with retract-record --comment-id ${commentId}`,
+      { cause: error }
+    );
+  }
+  fail(
+    `GitHub did not store review comment ${commentId} verbatim, so its content hash could not verify; the comment was deleted and no record persists. Rewrite the content without escape sequences or control characters and retry`
+  );
+}
 function getPostedCommentId(response) {
   if (typeof response !== "object" || response === null || typeof response.id !== "number") {
     fail("GitHub accepted the mutation but returned no comment ID");
@@ -1272,6 +1331,9 @@ function postReviewComment(repo, pr, head, marker, body, options) {
     } else {
       throw error;
     }
+  }
+  if (!replayed) {
+    rollBackUnstoredBody(repo, pr, commentId, body);
   }
   verifyComment(repo, commentId, body);
   verifyHead(repo, pr, head);
@@ -1664,6 +1726,7 @@ var PREFIX = "<!-- local-review-revalidation:v1 ";
 function canonical(record) {
   return JSON.stringify(record, Object.keys(record).sort());
 }
+var REVALIDATION_HASH_ERROR = "invalid revalidation content hash";
 function matchRevalidation(body) {
   if (!body.includes("<!-- local-review-revalidation:")) return null;
   const line = body.split("\n")[0];
@@ -1711,8 +1774,7 @@ function matchRevalidation(body) {
   if (!/^[0-9a-f]{64}$/.test(record.runId)) fail("invalid revalidation run");
   const content = body.slice(line.length + 1);
   validateContentString(content);
-  if (sha256Text(content) !== record.contentSha)
-    fail("invalid revalidation content hash");
+  if (sha256Text(content) !== record.contentSha) fail(REVALIDATION_HASH_ERROR);
   return record;
 }
 function postedBefore(row, startedAt) {
@@ -2006,6 +2068,10 @@ var COMMANDS = {
   reconcile: {
     summary: "Show the occurrences, dispositions and next action for one fingerprint.",
     synopsis: `${SCOPE} --head ${SHA} --fingerprint <stable-id>`
+  },
+  "retract-record": {
+    summary: "Delete your own most recent ledger record whose content hash fails, so the ledger can be read again.",
+    synopsis: `${SCOPE} --comment-id <review-comment-id> [--actor <login>]`
   },
   "post-pr-comment": {
     summary: "Post a PR conversation comment.",
@@ -17640,7 +17706,7 @@ function writeBlockedResult(params) {
   if (params.blocker !== void 0) {
     blocker = validateContentString(params.blocker).trim();
   } else if (params.blockerFile) {
-    blocker = readContent(params.blockerFile).trim();
+    blocker = readContent(params.blockerFile, { posted: false }).trim();
   } else {
     fail("blocked review result requires a blocker file or content");
   }
@@ -19337,6 +19403,94 @@ function verifyLedger(params) {
   return { actor, dispositions: matched.length, verified: true };
 }
 
+// src/retract.ts
+var HASHED_RECORDS = [
+  ["<!-- local-review:v3", FINDING_V3_RE],
+  ["<!-- local-review-disposition:v3", DISPOSITION_V3_RE],
+  ["<!-- local-review-severity:v3", SEVERITY_V3_RE]
+];
+function failedHashMarker(body) {
+  for (const [marker, pattern] of HASHED_RECORDS) {
+    if (!body.startsWith(`${marker} `)) continue;
+    let matched;
+    try {
+      matched = matchMarkerLine(body, pattern, marker);
+    } catch {
+      return null;
+    }
+    if (matched === null) return null;
+    return sha256Text(matched.content) === matched.match.groups["content_sha"] ? null : marker;
+  }
+  if (body.startsWith("<!-- local-review-revalidation:")) {
+    try {
+      matchRevalidation(body);
+    } catch (error) {
+      if (error instanceof LedgerError && error.message === REVALIDATION_HASH_ERROR)
+        return "<!-- local-review-revalidation:v1";
+    }
+  }
+  return null;
+}
+function isLedgerRecord(body) {
+  return typeof body === "string" && body.split("\n").some(
+    (line) => line.startsWith("<!-- local-review") && !line.startsWith(TELEMETRY_MARKER_PREFIX)
+  );
+}
+function createdAt(row, label) {
+  const value = Date.parse(String(row["created_at"] ?? ""));
+  if (!Number.isFinite(value)) fail(`${label} has no creation time`);
+  return value;
+}
+function retractRecord(params) {
+  if (!Number.isSafeInteger(params.commentId) || params.commentId < 1) {
+    fail("comment-id must be a positive integer");
+  }
+  const actor = assertLiveActor(assertActor(params.actor));
+  const reviewRows = getAllReviewComments(params.repo, params.pr);
+  const issueRows = getAllIssueComments(params.repo, params.pr);
+  assertLiveActor(actor);
+  const target = reviewRows.find((row) => row["id"] === params.commentId);
+  if (target === void 0) {
+    fail(
+      `review comment ${params.commentId} is not on ${params.repo}#${params.pr}`
+    );
+  }
+  const author = target["user"] ?? target["author"];
+  if (author?.login !== actor) {
+    fail(
+      `review comment ${params.commentId} is not owned by the authenticated actor`
+    );
+  }
+  const body = String(target["body"] ?? "");
+  const marker = failedHashMarker(body);
+  if (marker === null) {
+    fail(
+      `review comment ${params.commentId} is not a ledger record with a failed content hash; only such a record can be retracted`
+    );
+  }
+  const targetTime = createdAt(target, `review comment ${params.commentId}`);
+  const later = [
+    ...reviewRows.filter((row) => row !== target && isLedgerRecord(row["body"])).filter((row) => {
+      const time = createdAt(row, `review comment ${String(row["id"])}`);
+      return time > targetTime || time === targetTime && Number(row["id"]) > params.commentId;
+    }),
+    // Issue and review comment ids are separate sequences, so a tie on time
+    // cannot be ordered and fails closed.
+    ...issueRows.filter((row) => isLedgerRecord(row["body"])).filter(
+      (row) => createdAt(row, `PR comment ${String(row["id"])}`) >= targetTime
+    )
+  ];
+  if (later.length > 0) {
+    fail(
+      `review comment ${params.commentId} is not the most recent ledger record; ${later.length} later record(s) exist, so it cannot be retracted safely`
+    );
+  }
+  verifyComment(params.repo, params.commentId, body, actor);
+  deleteReviewComment(params.repo, params.pr, params.commentId);
+  assertLiveActor(actor);
+  return { comment_id: params.commentId, marker, retracted: true };
+}
+
 // src/dependency.ts
 var LOCKFILE_BASENAMES = /* @__PURE__ */ new Set([
   "pnpm-lock.yaml",
@@ -19712,23 +19866,93 @@ function dockerfileSkeleton(content) {
   );
   return skeletons.includes(null) ? null : JSON.stringify(skeletons);
 }
-function stripYamlComment(raw) {
-  let quote;
-  for (let i = 0; i < raw.length; i += 1) {
+var YAML_SPACE = /[ \t\r]/;
+var YAML_FLOW_INDICATOR = /[,[\]{}]/;
+function yamlQuoteEnd(raw, start) {
+  const quote = raw[start];
+  for (let i = start + 1; i < raw.length; i += 1) {
     const char = raw[i];
-    if (quote === '"') {
-      if (char === "\\") i += 1;
-      else if (char === '"') quote = void 0;
-    } else if (quote === "'") {
-      if (char === "'" && raw[i + 1] === "'") i += 1;
-      else if (char === "'") quote = void 0;
-    } else if (char === '"' || char === "'") {
-      quote = char;
-    } else if (char === "#" && (i === 0 || /\s/.test(raw[i - 1]))) {
-      return raw.slice(0, i);
-    }
+    if (quote === '"' && char === "\\") i += 1;
+    else if (quote === "'" && char === "'" && raw[i + 1] === "'") i += 1;
+    else if (char === quote) return i;
   }
-  return raw;
+  return -1;
+}
+function validYamlLine(raw, flowClosers, flow2) {
+  if (/\r(?!$)|[\u0085\u2028\u2029]/.test(raw)) return null;
+  let nodeStart = flowClosers.length > 0 ? flow2.nodeStart : true;
+  const indicatorAt = (i) => {
+    const next = raw[i + 1];
+    return next === void 0 || YAML_SPACE.test(next) || flowClosers.length > 0 && YAML_FLOW_INDICATOR.test(next);
+  };
+  const finishNode = (afterIndex) => {
+    let j = afterIndex;
+    while (j < raw.length && YAML_SPACE.test(raw[j])) j += 1;
+    const next = raw[j];
+    if (next !== void 0 && !(next === ":" && (flowClosers.length > 0 || indicatorAt(j))) && !(next === "#" && YAML_SPACE.test(raw[j - 1])) && !(flowClosers.length > 0 && /[,\]}]/.test(next)))
+      return null;
+    nodeStart = next === ":";
+    return nodeStart ? j + 1 : j;
+  };
+  for (let i = 0; i < raw.length; ) {
+    const char = raw[i];
+    if (YAML_SPACE.test(char)) {
+      i += 1;
+      continue;
+    }
+    if (char === "#" && (i === 0 || YAML_SPACE.test(raw[i - 1]))) {
+      flow2.nodeStart = nodeStart;
+      return i;
+    }
+    if (nodeStart) {
+      if (char === '"' || char === "'") {
+        const end = yamlQuoteEnd(raw, i);
+        if (end === -1) return null;
+        const nextIndex = finishNode(end + 1);
+        if (nextIndex === null) return null;
+        i = nextIndex;
+        continue;
+      }
+      if (i === 0 && raw.startsWith("---") && indicatorAt(2)) {
+        i += 3;
+        continue;
+      }
+      if ("-?".includes(char) && indicatorAt(i) || char === ":" && (indicatorAt(i) || flowClosers.length > 0)) {
+        i += 1;
+        continue;
+      }
+      if ("&!*".includes(char)) {
+        if (raw.startsWith("!<", i)) {
+          const end = raw.indexOf(">", i + 2);
+          if (end === -1) return null;
+          i = end + 1;
+          continue;
+        }
+        while (i < raw.length && !YAML_SPACE.test(raw[i]) && !(flowClosers.length > 0 && (YAML_FLOW_INDICATOR.test(raw[i]) || raw[i] === ":")))
+          i += 1;
+        continue;
+      }
+    }
+    if ((char === "[" || char === "{") && (nodeStart || flowClosers.length)) {
+      flowClosers.push(char === "[" ? "]" : "}");
+      nodeStart = true;
+    } else if ((char === "]" || char === "}") && flowClosers.length) {
+      if (flowClosers.pop() !== char) return null;
+      const nextIndex = finishNode(i + 1);
+      if (nextIndex === null) return null;
+      i = nextIndex;
+      continue;
+    } else if (char === "," && flowClosers.length) {
+      nodeStart = true;
+    } else if (char === ":" && indicatorAt(i)) {
+      nodeStart = true;
+    } else {
+      nodeStart = false;
+    }
+    i += 1;
+  }
+  flow2.nodeStart = nodeStart;
+  return raw.length;
 }
 function contentSkeleton(path, name, content) {
   if (name.endsWith(".json")) return jsonSkeleton(name, content);
@@ -19742,10 +19966,13 @@ function contentSkeleton(path, name, content) {
   let yamlSection = "";
   let mavenArtifact = false;
   const yaml = /\.ya?ml$/.test(name);
+  if (yaml && /\r(?!\n)|[\u0085\u2028\u2029]/.test(content)) return null;
   let scalarIndent;
   let unsupportedQuotes = false;
+  const flowClosers = [];
+  const flowState = { nodeStart: true };
   const yamlParents = [];
-  const skeleton = content.split("\n").map((raw) => {
+  const skeleton = content.split("\n").map((raw, lineIndex) => {
     const line = raw.trim();
     let yamlPath = [];
     if (yaml) {
@@ -19755,17 +19982,16 @@ function contentSkeleton(path, name, content) {
         scalarIndent = void 0;
       }
       if (!line || line.startsWith("#")) return raw;
-      if (/["']/.test(
-        stripYamlComment(raw).replace(
-          /"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'/g,
-          ""
-        )
-      )) {
+      const yamlLine = lineIndex === 0 ? raw.replace(/^\uFEFF/, "") : raw;
+      const inFlow = flowClosers.length > 0;
+      const codeEnd = validYamlLine(yamlLine, flowClosers, flowState);
+      if (codeEnd === null) {
         unsupportedQuotes = true;
         return raw;
       }
-      if (/(?:^|:\s+|-\s+)(?:[&!]\S*\s+)*[|>](?:[1-9][+-]?|[+-][1-9]?)?\s*(?:#.*)?$/.test(
-        raw
+      if (inFlow) return raw;
+      if (flowClosers.length === 0 && /(?:^|[:?-]\s+)(?:[&!]\S*\s+)*[|>](?:[1-9][+-]?|[+-][1-9]?)?\s*$/.test(
+        yamlLine.slice(0, codeEnd)
       )) {
         scalarIndent = indent;
         return raw;
@@ -19843,7 +20069,7 @@ function contentSkeleton(path, name, content) {
       );
     return raw;
   }).join("\n");
-  return unsupportedQuotes ? null : skeleton;
+  return unsupportedQuotes || flowClosers.length > 0 ? null : skeleton;
 }
 function isDependencyPinChange(file) {
   if (file.metadataChanged) return false;
@@ -22410,6 +22636,7 @@ function reconcileConcurrentRoster(repo, pr, body, postedCommentId) {
   };
 }
 function postRoster(params) {
+  validateStorableContent(params.content);
   assertActor(params.actor);
   requireSha(params.head, "head");
   verifyHead(params.repo, params.pr, params.head);
@@ -22746,11 +22973,11 @@ function prCommentSource(target) {
     );
     for (const issue of issues) {
       const number = issue["number"];
-      const createdAt = issue["created_at"];
-      if (typeof number !== "number" || !Number.isSafeInteger(number) || typeof createdAt !== "string") {
+      const createdAt2 = issue["created_at"];
+      if (typeof number !== "number" || !Number.isSafeInteger(number) || typeof createdAt2 !== "string") {
         fail("GitHub issues item has an unexpected shape");
       }
-      if (issue["pull_request"] == null || selection.until !== void 0 && createdAt > selection.until) {
+      if (issue["pull_request"] == null || selection.until !== void 0 && createdAt2 > selection.until) {
         continue;
       }
       read(number, reportedComments(issue));
@@ -22776,9 +23003,9 @@ function storeIssueSource(repo) {
 }
 function exportLineFrom(repo, read, row, record) {
   const commentId = row["id"];
-  const createdAt = row["created_at"];
+  const createdAt2 = row["created_at"];
   const updatedAt = row["updated_at"];
-  if (typeof commentId !== "number" || !Number.isSafeInteger(commentId) || typeof createdAt !== "string" || typeof updatedAt !== "string") {
+  if (typeof commentId !== "number" || !Number.isSafeInteger(commentId) || typeof createdAt2 !== "string" || typeof updatedAt !== "string") {
     fail("GitHub comment has an unexpected shape");
   }
   return {
@@ -22789,7 +23016,7 @@ function exportLineFrom(repo, read, row, record) {
       issue: read.issue,
       commentId,
       authorAssociation: String(row["author_association"]),
-      createdAt,
+      createdAt: createdAt2,
       updatedAt
     },
     record
@@ -25989,6 +26216,19 @@ function runCliCommand(argv) {
         round: args.round,
         fingerprint: args.fingerprint,
         outcome: args.outcome
+      });
+      process.stdout.write(JSON.stringify(out) + "\n");
+      break;
+    }
+    case "retract-record": {
+      if (!args.repo || args.pr === void 0 || args.commentId === void 0) {
+        failUsage("retract-record requires --repo, --pr, and --comment-id");
+      }
+      const out = retractRecord({
+        repo: args.repo,
+        pr: args.pr,
+        commentId: args.commentId,
+        actor: args.actor
       });
       process.stdout.write(JSON.stringify(out) + "\n");
       break;

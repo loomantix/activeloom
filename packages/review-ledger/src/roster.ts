@@ -26,6 +26,7 @@ import {
   matchMarkerLine,
   matchProtocol,
   validateContentString,
+  validateStorableContent,
 } from './protocol.js';
 import type {
   AttestationAtHead,
@@ -384,6 +385,7 @@ function reconcileConcurrentRoster(
 
 /** Declare, or re-declare, the engines participating in this review relay. */
 export function postRoster(params: PostRosterParams): PostRosterResult {
+  validateStorableContent(params.content);
   assertActor(params.actor);
   requireSha(params.head, 'head');
   verifyHead(params.repo, params.pr, params.head);

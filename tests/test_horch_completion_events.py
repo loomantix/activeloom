@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import importlib.util
 import json
 import os
@@ -14,6 +16,7 @@ from types import ModuleType
 from typing import Any
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "prompts/skills/horch/scripts/completion-events.py"
@@ -186,13 +189,93 @@ def test_duplicate_and_replayed_events_change_nothing(tmp_path: Path) -> None:
     assert inbox.record(moved) == "recorded"
 
 
-def test_concurrent_recorders_persist_one_event(tmp_path: Path) -> None:
-    inbox_path = tmp_path / "events"
-    procs = [subprocess.Popen([sys.executable, "-I", str(SOURCE), "--inbox", str(inbox_path), *build_args()],
-                              stdout=subprocess.PIPE, text=True) for _ in range(6)]
-    statuses = sorted(json.loads(proc.communicate(timeout=30)[0])["status"] for proc in procs)
-    assert statuses == ["duplicate"] * 5 + ["recorded"]
-    assert len(ce.Inbox(inbox_path).pending()["events"]) == 1
+def _race_recorders(inbox: Any, monkeypatch: pytest.MonkeyPatch, count: int = 6) -> list[str]:
+    """Start `count` recorders of one event together, each pausing between its duplicate check and its link."""
+    real_mkstemp = ce.tempfile.mkstemp
+
+    def slow_mkstemp(*args: Any, **kwargs: Any) -> tuple[int, str]:
+        time.sleep(0.2)  # Every unlocked recorder passes the duplicate check inside this window.
+        fd, path = real_mkstemp(*args, **kwargs)
+        return fd, str(path)
+
+    monkeypatch.setattr(ce.tempfile, "mkstemp", slow_mkstemp)
+    event = ce.build_event(kind="build", repo=REPO, outcome="pr-opened", issue=3, pr=7, head=HEAD)
+    barrier = threading.Barrier(count)
+    outcomes: list[str] = []
+
+    def recorder() -> None:
+        barrier.wait()
+        try:
+            outcomes.append(inbox.record(event))
+        except OSError as error:
+            outcomes.append(f"error {error.errno}")
+
+    threads = [threading.Thread(target=recorder) for _ in range(count)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+    return sorted(outcomes)
+
+
+def test_concurrent_recorders_persist_one_event(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    inbox = ce.Inbox(tmp_path / "events")
+    assert _race_recorders(inbox, monkeypatch) == ["duplicate"] * 5 + ["recorded"]
+    assert len(inbox.pending()["events"]) == 1
+
+
+def test_the_concurrency_race_needs_the_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The same race with the lock disabled must break, or the test above proves nothing about the lock.
+    inbox = ce.Inbox(tmp_path / "events")
+    monkeypatch.setattr(inbox, "_lock", contextlib.nullcontext)
+    assert _race_recorders(inbox, monkeypatch) != ["duplicate"] * 5 + ["recorded"]
+
+
+def test_a_stuck_lock_holder_times_out_without_changing_the_inbox(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    inbox = ce.Inbox(tmp_path / "events")
+    event = ce.build_event(kind="build", repo=REPO, outcome="question", issue=3)
+    inbox.record(event)
+    planted = inbox.pending_dir / ("1" * 32 + ".json")
+    planted.write_text("{}")
+    monkeypatch.setattr(ce, "LOCK_TIMEOUT_SECONDS", 0.3)
+    holder = os.open(inbox.root / ".lock", os.O_RDWR)
+    try:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        commands = [build_args(pr=8), ["ack", "--id", event["id"]], ["wait", "--timeout", "5", "--interval", "0.1"]]
+        for command in commands:
+            started = time.monotonic()
+            assert ce.main(["--inbox", str(inbox.root), *command]) == 2
+            assert time.monotonic() - started < 3
+            assert json.loads(capsys.readouterr().out) == {"status": "invalid", "reason": "inbox lock timeout"}
+    finally:
+        os.close(holder)
+    assert sorted(p.name for p in inbox.pending_dir.iterdir()) == sorted([f"{event['id']}.json", planted.name])
+    assert list(inbox.acked_dir.iterdir()) == [] and list(inbox.quarantine_dir.iterdir()) == []
+    assert inbox.ack(event["id"]) == "acknowledged"
+
+
+def test_the_default_lock_timeout_is_bounded() -> None:
+    assert 0 < ce.LOCK_TIMEOUT_SECONDS <= 30
+
+
+def test_a_same_head_event_without_a_new_run_id_is_left_to_the_watchdog(tmp_path: Path) -> None:
+    inbox = ce.Inbox(tmp_path / "events")
+    first = ce.build_event(kind="build", repo=REPO, outcome="question", issue=3, at="2026-01-01T00:00:00Z")
+    assert inbox.record(first) == "recorded"
+    assert inbox.ack(first["id"]) == "acknowledged"
+    # A second question from the same build carries the same identity: it is a duplicate and wakes nothing.
+    second = ce.build_event(kind="build", repo=REPO, outcome="question", issue=3, source="i3-build",
+                            at="2026-01-01T01:00:00Z")
+    assert inbox.record(second) == "duplicate"
+    assert inbox.wait(timeout=0.2, interval=0.05) is None
+    # A new run ID is what makes a same-kind, same-head event distinct.
+    rerun = ce.build_event(kind="review-run", repo=REPO, outcome="ended", pr=7, head=HEAD, run_id="run-1")
+    assert inbox.record(rerun) == "recorded" and inbox.ack(rerun["id"]) == "acknowledged"
+    again = ce.build_event(kind="review-run", repo=REPO, outcome="ended", pr=7, head=HEAD, run_id="run-2")
+    assert inbox.record(again) == "recorded"
+    assert inbox.wait(timeout=1, interval=0.05) == {"events": [again], "invalid": 0}
 
 
 def test_wait_times_out_to_the_watchdog(tmp_path: Path) -> None:
@@ -327,6 +410,117 @@ def test_wait_reports_a_transient_read_error_and_delivers_after_recovery(
     assert json.loads(capsys.readouterr().out) == {"status": "invalid", "reason": "inbox error 5"}
     monkeypatch.undo()
     assert inbox.pending() == {"events": [event], "invalid": 0}
+
+
+def test_ack_refuses_a_symlinked_pending_entry(tmp_path: Path) -> None:
+    inbox = ce.Inbox(tmp_path / "events")
+    event = ce.build_event(kind="build", repo=REPO, outcome="question", issue=3)
+    outside = tmp_path / "outside.json"
+    outside.write_text(json.dumps(event))
+    (inbox.pending_dir / f"{event['id']}.json").symlink_to(outside)
+    result = run(SOURCE, inbox.root, "ack", "--id", event["id"])
+    assert result.returncode == 2
+    assert json.loads(result.stdout) == {"status": "invalid", "reason": "pending entry is not a regular file"}
+    assert list(inbox.acked_dir.iterdir()) == []
+    assert outside.read_text() == json.dumps(event)
+
+
+def test_ack_refuses_to_write_through_a_symlinked_acknowledgement(tmp_path: Path) -> None:
+    inbox = ce.Inbox(tmp_path / "events")
+    event = ce.build_event(kind="build", repo=REPO, outcome="question", issue=3)
+    inbox.record(event)
+    outside = tmp_path / "outside.json"
+    (inbox.acked_dir / f"{event['id']}.json").symlink_to(outside)
+    result = run(SOURCE, inbox.root, "ack", "--id", event["id"])
+    assert result.returncode == 2
+    assert json.loads(result.stdout) == {"status": "invalid", "reason": "acknowledged entry is not a regular file"}
+    assert not outside.exists()
+    assert inbox.pending()["events"] == [event]
+
+
+@pytest.mark.parametrize("symlink", [False, True])
+def test_replayed_ack_preserves_a_mismatched_pending_entry(tmp_path: Path, symlink: bool) -> None:
+    inbox = ce.Inbox(tmp_path / "events")
+    event = ce.build_event(kind="build", repo=REPO, outcome="question", issue=3)
+    inbox.record(event)
+    pending = inbox.pending_dir / f"{event['id']}.json"
+    acked = inbox.acked_dir / pending.name
+    acked.write_bytes(pending.read_bytes())
+    if symlink:
+        pending.unlink()
+        pending.symlink_to(acked)
+    with pytest.raises(ce.EventError, match="does not match acknowledgement"):
+        inbox.ack(event["id"])
+    assert pending.exists() and pending.is_symlink() == symlink
+    assert json.loads(pending.read_bytes()) == event
+
+
+def test_ack_refuses_a_pending_entry_that_is_not_the_event(tmp_path: Path) -> None:
+    inbox = ce.Inbox(tmp_path / "events")
+    eid = "7" * 32
+    (inbox.pending_dir / f"{eid}.json").write_text("{}")
+    with pytest.raises(ce.EventError, match="not this event"):
+        inbox.ack(eid)
+    assert list(inbox.acked_dir.iterdir()) == []
+
+
+def test_ack_refuses_a_valid_event_filed_under_another_id(tmp_path: Path) -> None:
+    inbox = ce.Inbox(tmp_path / "events")
+    other = ce.build_event(kind="build", repo=REPO, outcome="failed", issue=4)
+    eid = "7" * 32
+    (inbox.pending_dir / f"{eid}.json").write_text(json.dumps(other))
+    with pytest.raises(ce.EventError, match="not this event"):
+        inbox.ack(eid)
+    assert list(inbox.acked_dir.iterdir()) == []
+    assert json.loads((inbox.pending_dir / f"{eid}.json").read_text()) == other
+
+
+def test_ack_rolls_back_when_the_pending_entry_is_swapped_before_the_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inbox = ce.Inbox(tmp_path / "events")
+    event = ce.build_event(kind="build", repo=REPO, outcome="question", issue=3)
+    inbox.record(event)
+    pending = inbox.pending_dir / f"{event['id']}.json"
+    real_link = ce.os.link
+    real_fstat = os.fstat
+    verified_fds: list[int] = []
+
+    def remember_verified_fd(fd: int) -> os.stat_result:
+        verified_fds.append(fd)
+        return real_fstat(fd)
+
+    def swap_then_link(src: Any, dst: Any, **kwargs: Any) -> None:
+        # The original inode must stay pinned even on filesystems that recycle inode numbers.
+        assert os.path.samestat(pending.stat(), real_fstat(verified_fds[-1]))
+        # Replace the verified entry with a different file holding the same event between check and link.
+        replacement = inbox.pending_dir / "replacement.tmp"
+        replacement.write_bytes(pending.read_bytes())
+        os.replace(replacement, pending)
+        real_link(src, dst, **kwargs)
+
+    monkeypatch.setattr(ce.os, "fstat", remember_verified_fd)
+    monkeypatch.setattr(ce.os, "link", swap_then_link)
+    with pytest.raises(ce.EventError, match="changed during acknowledgement"):
+        inbox.ack(event["id"])
+    monkeypatch.undo()
+    assert list(inbox.acked_dir.iterdir()) == []
+    assert inbox.pending()["events"] == [event]
+
+
+def test_sync_targets_ship_the_rendered_helper_to_every_harness() -> None:
+    manifest = yaml.safe_load((ROOT / "scripts/sync-targets.yml").read_text())
+    rendered = set((ROOT / "prompts/rendered-files.txt").read_text().split())
+    for harness in manifest["harnesses"].values():
+        path = f"{harness['root']}/skills/horch/scripts/completion-events.py"
+        rows = [row for row in harness["targets"] if row.get("source") == path]
+        assert rows == [{"source": path, "destination": path, "substitutions": [], "mode": "0755"}], path
+        assert path in rendered
+        assert (ROOT / path).read_bytes() == SOURCE.read_bytes()
+    roots = sorted(harness["root"] for harness in manifest["harnesses"].values())
+    assert roots == sorted(script.parts[-5] for script in ROOTS)
+    shared = (manifest.get("shared") or {}).get("targets") or []
+    assert not [row for row in shared if "completion-events.py" in str(row.get("source"))]
 
 
 def test_inbox_must_be_private_and_absolute(tmp_path: Path) -> None:

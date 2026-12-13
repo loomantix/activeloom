@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { fail, LedgerError } from './errors.js';
+import { errorMessage, fail, LedgerError } from './errors.js';
 import { assertRegularFile, parseJsonOrFail } from './io.js';
 import { matchProtocol, matchPseudoV3 } from './protocol.js';
 import {
@@ -464,9 +464,17 @@ export function getPrFiles(
 }
 
 /**
- * Fetch every review (inline) comment on the PR.
+ * Fetch every actor-owned review (inline) comment on the PR.
  */
 export function getReviewComments(
+  repo: string,
+  pr: number,
+): GitHubReviewCommentNode[] {
+  return authenticatedRows(getAllReviewComments(repo, pr));
+}
+
+/** Fetch every inline review comment on the PR, whoever wrote it. */
+export function getAllReviewComments(
   repo: string,
   pr: number,
 ): GitHubReviewCommentNode[] {
@@ -476,8 +484,7 @@ export function getReviewComments(
     '--slurp',
     `repos/${repo}/pulls/${pr}/comments?per_page=100`,
   ]);
-  const rows = flattenPages<GitHubReviewCommentNode>(pages, 'review-comments');
-  return authenticatedRows(rows);
+  return flattenPages<GitHubReviewCommentNode>(pages, 'review-comments');
 }
 
 /**
@@ -780,6 +787,81 @@ export function deleteIssueComment(
 }
 
 /**
+ * Report whether an actor-owned review comment is still present on the pull request.
+ */
+export function reviewCommentExists(
+  repo: string,
+  pr: number,
+  commentId: number,
+): boolean {
+  return getReviewComments(repo, pr).some((row) => row['id'] === commentId);
+}
+
+/**
+ * Delete an actor-owned review comment and confirm it is gone.
+ */
+export function deleteReviewComment(
+  repo: string,
+  pr: number,
+  commentId: number,
+): void {
+  try {
+    runGh(['api', '-X', 'DELETE', `repos/${repo}/pulls/comments/${commentId}`]);
+  } catch (error) {
+    if (reviewCommentExists(repo, pr, commentId)) {
+      throw error;
+    }
+    return;
+  }
+  if (reviewCommentExists(repo, pr, commentId)) {
+    fail(`could not verify deletion of review comment ${commentId}`);
+  }
+}
+
+/**
+ * Delete a review comment this call just created when GitHub stored a body
+ * other than the one posted.
+ *
+ * The marker's content hash covers the posted bytes, so a rewritten body would
+ * fail hash verification on every later read and block the whole ledger. Only
+ * an actor-owned comment is removed; any other read-back failure is left to
+ * `verifyComment`.
+ */
+function rollBackUnstoredBody(
+  repo: string,
+  pr: number,
+  commentId: number,
+  expectedBody: string,
+): void {
+  const actor = assertActor();
+  const response = jsonOutput<Record<string, unknown>>([
+    'api',
+    `repos/${repo}/pulls/comments/${commentId}`,
+  ]);
+  const user = (response['user'] ?? response['author']) as
+    | { login?: string }
+    | undefined;
+  if (
+    typeof response['body'] !== 'string' ||
+    response['body'] === expectedBody ||
+    user?.login !== actor
+  ) {
+    return;
+  }
+  try {
+    deleteReviewComment(repo, pr, commentId);
+  } catch (error) {
+    throw new LedgerError(
+      `GitHub stored review comment ${commentId} differently from the posted body and deleting it failed (${errorMessage(error)}); remove it with retract-record --comment-id ${commentId}`,
+      { cause: error },
+    );
+  }
+  fail(
+    `GitHub did not store review comment ${commentId} verbatim, so its content hash could not verify; the comment was deleted and no record persists. Rewrite the content without escape sequences or control characters and retry`,
+  );
+}
+
+/**
  * Extract the comment id from a create-comment response.
  */
 export function getPostedCommentId(response: unknown): number {
@@ -885,6 +967,9 @@ export function postReviewComment(
     }
   }
 
+  if (!replayed) {
+    rollBackUnstoredBody(repo, pr, commentId, body);
+  }
   verifyComment(repo, commentId, body);
   verifyHead(repo, pr, head);
   return { commentId, replayed };
