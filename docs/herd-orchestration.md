@@ -628,8 +628,11 @@ The move is yours; no lock or command performs it. Drain the old host completely
 
 1. **Stop the old host.** Put `horch` on hold so it starts no new work. If anything is still running, hold shipping too, explicitly in the hold line: an ordinary hold lets running chains continue and a converged PR ship.
 2. **Wait for it to drain.** Every build (including Cloud builds), review chain, pending restart, scope split and silent review must finish and settle on the old host. Their records stay there and do not move. If the old host is unreachable and you cannot confirm its work has stopped, stay paused; a clear queue or a matching GitHub login does not show that it stopped.
-3. **Carry over the instructions.** Start the new host's herd with an instruction file that carries every active hold, the queue scope and any issues or PRs to exclude. The old host's `horch` handoff covers this.
-4. **Check the new host's settings before it starts work.** Run `review-profile.py show` and `review-profile.py silent --repo OWNER/REPO`, so a silent repository stays silent, and `herd-config.py policy`, so the autonomy mode and [full auto](#full-auto) are what you expect.
+3. **Prepare the new host's instruction file.** Use the old host's `horch` handoff and local records to carry over every active hold, the queue scope and all issue and PR exclusions. Check for open PRs that still depend on the old host:
+   - Exclude superseded originals and replacements that share a [scope split](#full-auto) budget. Without the split record, the new host could restart the original or give a replacement a fresh budget.
+   - Exclude every open PR with silent review history, including individual `--silent` pins. The repository default cannot reveal those pins or recover the local ledger. A later review could post publicly.
+4. **Check the new host before launching the herd.** Complete [host setup](#set-up-each-host). Run `review-profile.py show` and `review-profile.py silent --repo OWNER/REPO` to check the profile and repository default. Run `herd-config.py policy` to check the autonomy mode and [full auto](#full-auto). Resolve discrepancies and any uncertainty about the exclusions before continuing.
+5. **Start the herd with the prepared instructions.** Confirm the old host has stopped dispatching and all its work has settled. Give `horch` the instruction file at launch because it can dispatch immediately. Keep excluded PRs out of other herd sessions on the new host too.
 
 ### Set up each host
 

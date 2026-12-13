@@ -9,7 +9,8 @@ Shared mechanics for `hreview`, `auto-glance`, `hgrill`, `horch`, `hloop`, `hpro
 - The review surface the skill names (ledger helper, run controller, review profile) installed in the checkout. `<skills root>` below is the checkout's skills directory for the driving harness: `.claude/skills`, `.codex/skills` or `.agents/skills`, the same root the skill's own paths use. A missing one is a [missing skill](#missing-or-stale-skills).
 - The [permissions preflight](#permissions-preflight), including its [Claude auto-mode check](#claude-auto-mode), before the first engine launch.
 - One server: drive only the herdr server this session runs in. Never pass `--machine`, run `herdr machine` commands or act on another machine's panes. Work that belongs to another host is run from a session inside that host's herdr, which the user can reach with `herdr --remote <ssh-target>`; tell the user so and do not reach it yourself.
-- One coordinating host per repository. When asked to take over a repository's coordination from another host, dispatch nothing until the user confirms that host's herd has stopped dispatching and its outstanding builds and review runs are accounted for. A matching GitHub login or an empty queue does not show that.
+- One coordinating host per repository. Before takeover, require the user to confirm the old host has stopped dispatching and all work there has settled, including Cloud builds, reviews, restarts and scope splits. A matching GitHub login or an empty queue does not show that.
+- Before dispatch on the new host, verify its silent mode and autonomy settings with the user and apply the handoff's holds, queue scope and exclusions. Exclude open PRs with silent history on the old host, superseded originals and replacements that share a split budget. If any of this is uncertain, stay paused.
 
 ## Live workspace discovery
 
