@@ -626,11 +626,12 @@ Run the herd for a repository on one host at a time. Locks, state, restart appro
 
 The move is yours; no lock or command performs it. Drain the old host completely before the new one starts:
 
-1. **Stop the old host.** Put `horch` on hold so it starts no new work. If anything is still running, hold shipping too, explicitly in the hold line: an ordinary hold lets running chains continue and a converged PR ship.
-2. **Wait for it to drain.** Every build (including Cloud builds), review chain, pending restart, scope split and silent review must finish and settle on the old host. Their records stay there and do not move. If the old host is unreachable and you cannot confirm its work has stopped, stay paused; a clear queue or a matching GitHub login does not show that it stopped.
-3. **Prepare the new host's instruction file.** Use the old host's `horch` handoff and local records to carry over every active hold, the queue scope and all issue and PR exclusions. Check for open PRs that still depend on the old host:
+1. **Stop the old host.** Put `horch` on hold so it starts no new work, and start no other herd session for the repository there: `horch`'s hold does not stop a standalone `hreview` or `hloop`. If anything is still running, hold shipping too, explicitly in the hold line: an ordinary hold lets running chains continue and a converged PR ship.
+2. **Wait for it to drain.** Every session the herd or you started for the repository on the old host must finish and settle there: builds (including Cloud builds), review chains, grills, promotions, production lanes, pending restarts, scope splits and silent reviews. Their records stay there and do not move. If the old host is unreachable and you cannot confirm its work has stopped, stay paused; a clear queue or a matching GitHub login does not show that it stopped. Once it has drained, end the push so `horch` writes its handoff, then close the old herd sessions.
+3. **Prepare the new host's instruction file.** Use the old host's final `horch` handoff, its `state.md` and its local records to carry over the queue scope, all issue and PR exclusions, and every hold that was active before step 1. Do not carry over the move's own hold. Check for open PRs that still depend on the old host:
    - Exclude superseded originals and replacements that share a [scope split](#full-auto) budget. Without the split record, the new host could restart the original or give a replacement a fresh budget.
    - Exclude every open PR with silent review history, including individual `--silent` pins. The repository default cannot reveal those pins or recover the local ledger. A later review could post publicly.
+   - An excluded PR stays with the old host. Finish or close it there before you end the push, or ship or close it yourself.
 4. **Check the new host before launching the herd.** Complete [host setup](#set-up-each-host). Run `review-profile.py show` and `review-profile.py silent --repo OWNER/REPO` to check the profile and repository default. Run `herd-config.py policy` to check the autonomy mode and [full auto](#full-auto). Resolve discrepancies and any uncertainty about the exclusions before continuing.
 5. **Start the herd with the prepared instructions.** Confirm the old host has stopped dispatching and all its work has settled. Give `horch` the instruction file at launch because it can dispatch immediately. Keep excluded PRs out of other herd sessions on the new host too.
 
@@ -643,6 +644,7 @@ Each execution host needs its own copy of the setup in [Before you start](#befor
 - **The review profile**: run `review-setup` on the host. It manages the review profile only, not `herd.json`.
 - **`~/.config/activeloom/herd.json`**: optional; the defaults apply when it is absent. Create it only on a host that needs overrides, and write it for that host rather than copying it unchanged, since `worktree_root` and `launch_args` often differ between machines.
 - **An authenticated `gh`** for the repository, plus herdr 0.9.0 or later.
+- **The protected autonomy policy**, if you use [full auto](#full-auto): it is a machine-level install under `/etc/activeloom/` that only you run, with `sudo` (see [Protected autonomy policy](autonomy-policy.md)). Install a policy matching the old host's; without one the host falls back to manual approvals.
 - **Claude settings for auto mode**, if you use it: the [auto-mode check](#claude-settings-for-auto-mode) reads that host's settings.
 
 ## Troubleshooting
