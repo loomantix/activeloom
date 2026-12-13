@@ -64,10 +64,51 @@ export function validateContentString(content: string): string {
   return content;
 }
 
+// GitHub has been seen to store a comment body that differs from the bytes
+// posted: backslash-u escape text naming a C1 control came back in caret
+// notation. The marker hashes the posted bytes, so such a record could never
+// verify. Raw C0/C1 controls other than tab, line feed and carriage return
+// (CRLF content is preserved), and backslash-u escape text that names one, are
+// refused before anything is posted.
+const UNSTORABLE_CONTROL_RE = /[\x01-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/;
+const UNSTORABLE_ESCAPE_RE =
+  /\\u(?:00(?:[01][0-9a-f]|7f|[89][0-9a-f])|\{0*(?:[01]?[0-9a-f]|7f|[89][0-9a-f])\})/i;
+
+/**
+ * Validate content that is about to be posted inside a hashed record.
+ *
+ * Adds the storability guard to `validateContentString`. Read paths keep using
+ * `validateContentString` alone, so records stored before the guard still parse.
+ */
+export function validateStorableContent(content: string): string {
+  validateContentString(content);
+  const control = UNSTORABLE_CONTROL_RE.exec(content);
+  if (control) {
+    const code = control[0].charCodeAt(0).toString(16).padStart(4, '0');
+    fail(
+      `comment content contains control character U+${code.toUpperCase()}, which GitHub may not store verbatim; remove it before posting`,
+    );
+  }
+  const escape = UNSTORABLE_ESCAPE_RE.exec(content);
+  if (escape) {
+    fail(
+      `comment content contains the escape text ${escape[0]}, which GitHub may not store verbatim; describe the character instead (for example "U+0085")`,
+    );
+  }
+  return content;
+}
+
 /**
  * Read v3 comment content from a regular file.
+ *
+ * Content is checked for storability unless `posted` is false: text that only
+ * stays in a local file, such as a blocked result's reason, is not sent to
+ * GitHub and keeps the plain protocol checks.
  */
-export function readContent(path: string): string {
+export function readContent(
+  path: string,
+  options: { posted?: boolean } = {},
+): string {
   if (path === '-') {
     fail(
       'v3 content must be a regular file; stdin and heredocs are not accepted',
@@ -86,7 +127,9 @@ export function readContent(path: string): string {
     throw new LedgerError('content file must be valid UTF-8', { cause: error });
   }
 
-  return validateContentString(content);
+  return options.posted === false
+    ? validateContentString(content)
+    : validateStorableContent(content);
 }
 
 /**
@@ -103,7 +146,7 @@ export function resolveContent(params: {
     return readContent(params.contentFile);
   }
   if (params.content !== undefined) {
-    return validateContentString(params.content);
+    return validateStorableContent(params.content);
   }
   return undefined;
 }

@@ -308,7 +308,7 @@ export function writeBlockedResult(params: WriteBlockedParams): LedgerResult {
   if (params.blocker !== undefined) {
     blocker = validateContentString(params.blocker).trim();
   } else if (params.blockerFile) {
-    blocker = readContent(params.blockerFile).trim();
+    blocker = readContent(params.blockerFile, { posted: false }).trim();
   } else {
     fail('blocked review result requires a blocker file or content');
   }

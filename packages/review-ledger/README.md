@@ -588,6 +588,20 @@ The schema version covers the envelope; `record` keeps its own `version`.
   a duration is enriched in place, so a downstream table can upsert on
   `record.idempotencyKey`.
 
+### Retract an Unverifiable Record
+
+```bash
+review-ledger retract-record --repo owner/repo --pr 123 --comment-id 456
+```
+
+Deletes your own most recent finding, disposition, severity-correction or
+revalidation comment whose content hash fails, so the remaining ledger can be
+read again. It refuses a record that verifies, one another login owns, and one
+followed by any later local-review record. Posting commands already delete a
+comment GitHub stored differently from the posted body, and refuse content
+GitHub may not store verbatim before posting; see
+[Use the deterministic ledger helper](./protocol/local-review-ledger.md#use-the-deterministic-ledger-helper).
+
 ### Reconcile & Verify Ledger
 
 ```bash
