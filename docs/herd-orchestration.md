@@ -37,6 +37,24 @@ python3 -I .codex/skills/hreview/scripts/herd-config.py repo
 
 Herd sessions also invoke skills from your personal skills directories, so those must be complete too. With a clone install, run `scripts/install-skills.sh --check` in the clone after every pull; with `activeloom add`, install the herd skill you drive and its required skills come with it (`npx activeloom add hreview horch --harness claude`).
 
+### Recommended herdr agents sidebar
+
+When several workspaces and herd tabs are running at once, herdr's default two-line agent row (`machine · workspace · tab` over `agent`) can crowd the sidebar and truncate tab names. To keep each active agent on a single compact line showing its status icon, workspace, and tab name, add this to `~/.config/herdr/config.toml`:
+
+```toml
+[ui.sidebar.agents]
+rows = [["state_icon", "workspace", { token = "tab", fg = "#A6D8FF", dim = false }]]
+```
+
+Adjust `fg` to fit your theme (or replace the inline table with `"tab"` to use your theme's default foreground), then validate and reload:
+
+```bash
+herdr config check
+herdr server reload-config
+```
+
+If an attached client does not refresh immediately, reload the client config (`Ctrl+B`, then `Shift+R`).
+
 ## Three layers of configuration
 
 | Layer          | Where                                                            | Holds                                                                                          |
