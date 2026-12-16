@@ -164,6 +164,9 @@ def test_manifest_declares_id_version_platforms_and_events() -> None:
         ("horch-pr12-herder", "work", False),
         ("orchestrator-i9-build", "horch", False),
         ("space-horch-mt2", "work", False),
+        ("space_horch_pr12", "horch", False),
+        ("horch pr12", "", False),
+        ("space_i9_build", "horch", False),
         ("space-horch-42x", "", True),
     ],
 )

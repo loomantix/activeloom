@@ -48,7 +48,7 @@ RPC_TIMEOUT_SECS = 5.0
 
 HORCH_TAB_RE = re.compile(r"^horch(?:$|[\s_-])", re.IGNORECASE)
 HORCH_SESSION_RE = re.compile(r"(?:^|[\s_-])(?:horch|orchestrator)(?:$|[\s_-])", re.IGNORECASE)
-WORKER_SESSION_RE = re.compile(r"(?:^|-)(?:pr|i|g|up|mt)\d+(?:-|$)", re.IGNORECASE)
+WORKER_SESSION_RE = re.compile(r"(?:^|[\s_-])(?:pr|i|g|up|mt)\d+(?:[\s_-]|$)", re.IGNORECASE)
 TRAILING_NUMBER_RE = re.compile(r"-\d+$")
 NUMBERED_HORCH_RE = re.compile(r"(?:^|-)(?:horch|orchestrator)-\d+$", re.IGNORECASE)
 
