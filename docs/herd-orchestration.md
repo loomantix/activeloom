@@ -37,6 +37,24 @@ python3 -I .codex/skills/hreview/scripts/herd-config.py repo
 
 Herd sessions also invoke skills from your personal skills directories, so those must be complete too. With a clone install, run `scripts/install-skills.sh --check` in the clone after every pull; with `activeloom add`, install the herd skill you drive and its required skills come with it (`npx activeloom add hreview horch --harness claude`).
 
+### Recommended herdr agents sidebar
+
+When several workspaces and herd tabs are running at once, herdr's default two-line agent row (`machine · workspace · tab` over `agent`) can crowd the sidebar and truncate tab names. To keep each active agent on a single compact line showing its status icon, workspace, and tab name, add this to `~/.config/herdr/config.toml`:
+
+```toml
+[ui.sidebar.agents]
+rows = [["state_icon", "workspace", { token = "tab", fg = "#A6D8FF", dim = false }]]
+```
+
+Adjust `fg` to fit your theme (or replace the inline table with `"tab"` to use your theme's default foreground), then validate and reload:
+
+```bash
+herdr config check
+herdr server reload-config
+```
+
+If an attached client does not refresh immediately, reload the client config (`Ctrl+B`, then `Shift+R`).
+
 ## Three layers of configuration
 
 | Layer          | Where                                                            | Holds                                                                                          |
@@ -500,9 +518,14 @@ without asking you:
 - **Split.** No review run starts on the original PR. `horch` records the
   partition plan with `split-plan`, builds each partition on a new branch with
   its own draft PR (`split-record` notes each branch and PR), and gives each
-  replacement its first review run. The split is charged as one automatic
-  restart of the original, so it is refused once that budget is spent, and the
-  replacements' automatic restarts share what remains of it. Each
+  replacement its first review run. A split full auto chose is charged as one
+  automatic restart of the original, so it is refused once that budget is
+  spent, and `split-plan --chosen-by policy` refuses it under any failed
+  full-auto guard or a `restart` or `scope-decision` stop. The replacements'
+  automatic restarts share what remains of the budget. Each replacement PR's
+  body carries a split marker naming its original and partition; a PR with
+  that marker, or on a recorded partition branch, that no local split record
+  names is refused rather than given a fresh budget. Each
   replacement's reviewers also check the original's unresolved findings on its
   paths. The original stays draft and open until
   `split-status` shows every partition has a PR; then `split-supersede` marks
@@ -514,7 +537,8 @@ without asking you:
   partition is never split again. A standalone `hreview` records the plan and
   stops with a `SPLIT PLANNED` block pointing at `horch`. Typing
   `/hreview 42 --restart --scope-decision split` yourself takes the same route
-  without full auto: it records the plan and stops, and `horch` builds it.
+  without full auto: it records the plan with `--chosen-by user`, which draws
+  nothing from the automatic budget, and stops, and `horch` builds it.
   Every split command takes `--head` with the freshly observed original PR
   head. A new plan must list exactly the open PR's changed files at its live
   head. Before dispatch, adoption, recording or superseding, a mismatch with
@@ -599,6 +623,54 @@ The skills use one waiting rule everywhere: run the wait, and if the harness bac
 
 Each engine launches with its model and effort from your review profile and its arguments from your `herd.json`. The shared mechanics, including how each engine is launched and how a finished session looks, are in `references/herdr.md` in each harness root.
 
+## Multiple machines
+
+A herd runs on one machine, the execution host, inside that machine's herdr server. The host owns the checkout and worktrees, the helpers, the panes, the locks and state directories, `horch`'s completion-event inbox, restart approvals and silent-mode review stores. The herd skills drive only the server their own session runs in: they never pass `--machine`, list saved machines with `herdr machine`, or touch another machine's panes. A saved machine that is offline or unrelated therefore never affects local work.
+
+### Drive a herd on another machine
+
+To work on a repository whose herd runs elsewhere, attach to that host's herdr from your workstation and run the herd there:
+
+```bash
+herdr --remote dev@build-host.example
+herdr --remote dev@build-host.example --session <name>
+```
+
+The second form attaches to a named server; `<name>` must be the server the herd already runs in, because `--session` creates a new, empty server when no server has that name. Omit `--session` when the herd runs in the default server.
+
+Then start or resume the session in the attached workspace (`/horch`, `/hreview 42`, and so on). Everything runs on the execution host; your workstation only shows the panes. If you ask a herd session to act on another machine, it tells you to attach there instead.
+
+To run builds off the execution host, use [Claude Cloud builds](#hloop-next-k--batch-loop) (`claude.worker.execution=cloud`). Remote builds through `herdr --machine` are not supported.
+
+### One coordinating host per repository
+
+Run the herd for a repository on one host at a time. Locks, state, restart approvals, scope-split records, silent-review stores and `horch`'s completion-event inbox all live on the host, so two hosts coordinating the same repository do not see each other. Review-run ownership and `hloop`'s claims follow your GitHub login, not the host, so they do not keep two hosts apart either.
+
+### Move coordination to another host
+
+The move is yours; no lock or command performs it. Drain the old host completely before the new one starts:
+
+1. **Stop the old host.** Put `horch` on hold so it starts no new work, and start no other herd session for the repository there: `horch`'s hold does not stop a standalone `hreview` or `hloop`. If anything is still running, hold shipping too, explicitly in the hold line: an ordinary hold lets running chains continue and a converged PR ship.
+2. **Wait for it to drain.** Every session the herd or you started for the repository on the old host must finish and settle there: builds (including Cloud builds), review chains, grills, promotions, production lanes, pending restarts, scope splits and silent reviews. Their records stay there and do not move. If the old host is unreachable and you cannot confirm its work has stopped, stay paused; a clear queue or a matching GitHub login does not show that it stopped. Once it has drained, end the push so `horch` writes its handoff, then close the old herd sessions.
+3. **Prepare the new host's instruction file.** Use the old host's final `horch` handoff, its `state.md` and its local records to carry over the queue scope, all issue and PR exclusions, and every hold that was active before step 1. Do not carry over the move's own hold. Check for open PRs that still depend on the old host:
+   - Exclude superseded originals and replacements that share a [scope split](#full-auto) budget. Without the split record, the new host could restart the original or give a replacement a fresh budget.
+   - Exclude every open PR with silent review history, including individual `--silent` pins. The repository default cannot reveal those pins or recover the local ledger. A later review could post publicly.
+   - An excluded PR stays with the old host. Finish or close it there before you end the push, or ship or close it yourself.
+4. **Check the new host before launching the herd.** Complete [host setup](#set-up-each-host). Run `review-profile.py show` and `review-profile.py silent --repo OWNER/REPO` to check the profile and repository default. Run `herd-config.py policy` to check the autonomy mode and [full auto](#full-auto). Resolve discrepancies and any uncertainty about the exclusions before continuing.
+5. **Start the herd with the prepared instructions.** Confirm the old host has stopped dispatching and all its work has settled. Give `horch` the instruction file at launch because it can dispatch immediately. Keep excluded PRs out of other herd sessions on the new host too.
+
+### Set up each host
+
+Each execution host needs its own copy of the setup in [Before you start](#before-you-start). Nothing syncs it between machines:
+
+- **The repository checkout**, with ActiveLoom installed. The synced skills come with the checkout.
+- **Personal skills**: in a clone install, `scripts/install-skills.sh` to install them, then `scripts/install-skills.sh --check` to verify; or `npx activeloom add` for the herd skills you drive.
+- **The review profile**: run `review-setup` on the host. It manages the review profile only, not `herd.json`.
+- **`~/.config/activeloom/herd.json`**: optional; the defaults apply when it is absent. Create it only on a host that needs overrides, and write it for that host rather than copying it unchanged, since `worktree_root` and `launch_args` often differ between machines.
+- **An authenticated `gh`** for the repository, plus herdr 0.9.0 or later.
+- **The protected autonomy policy**, if you use [full auto](#full-auto): it is a machine-level install under `/etc/activeloom/` that only you run, with `sudo` (see [Protected autonomy policy](autonomy-policy.md)). Install a policy matching the old host's; without one the host falls back to manual approvals.
+- **Claude settings for auto mode**, if you use it: the [auto-mode check](#claude-settings-for-auto-mode) reads that host's settings.
+
 ## Optional: keep horch at the top of the Agents list
 
 With several workspaces open, Herdr's Agents list sorts by attention, and the orchestrator in each workspace ends up somewhere in the middle. The optional `activeloom.pin-horch` Herdr plugin pins each workspace's `horch` session at the top, in workspace order. Every other agent sorts below it by attention, then by most recent state change. The plugin is not a skill: it is not synced to consumer repositories, and `npx activeloom add` does not install it.
@@ -656,6 +728,8 @@ It syncs when the Herdr server starts and whenever panes, tabs or workspaces are
 **A ghost suggestion in an input box.** Greyed text in an agent's input box is the client's autosuggestion. The driver never sends `tab` or `right` to a session, so it is never accepted.
 
 **A chain or build stops on a missing skill, helper or reference.** The block names the piece, the skill that needs it, and a class. _Local install gap:_ run the command it gives (`scripts/install-skills.sh --check` in your clone, `npx activeloom add <skill> --force`, or merge the repository's sync PR), then tell the driver to continue. _Not yet distributed:_ the fix is on upstream `main` but not at the sync ref; an upstream maintainer moves the ref. _Upstream defect:_ `horch` opens or finds the upstream issue and starts a fix build; anything else reports it.
+
+**A chain blocks on an unsupported policy ledger.** Each reviewer pass keeps the review policy of the PR's target branch and uses the controller's own ledger for evidence. `reviewer-entry.py` accepts a target branch whose review ledger lies between 1.9.0 and the controller's installed ledger, inclusive; every release in that range answers the classifier contract the entry checks. A target ledger newer than the controller's needs the controller installation and its tooling checkout updated to that release or later. One older than 1.9.0 predates bound review: sync the target branch's review stack into the range and review that sync outside hreview, because its own base still holds the old ledger. Any other version, malformed ones included, blocks.
 
 **`herd-config.py` exits 1 or 2.** 1 is an invalid config (the message names every problem); 2 is a git problem, often a missing `origin/HEAD`. Pass `--default-branch <name>` or run `git remote set-head origin --auto`.
 

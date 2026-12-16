@@ -134,6 +134,8 @@ Use `.codex` or `.agents` for those repository harnesses, or locate the helper b
 
 Submit the configuration through the repository's normal PR process. Validation checks the working file; activation waits for merge. `herd-config.py repo` reads the remote default branch first and then the named integration branch. If they differ, both must carry configuration naming the same integration branch. See [Herd configuration](herd-orchestration.md) for the full policy.
 
+If you use herdr on more than one machine, run each repository's herd on one host at a time and set each host up separately; see [Multiple machines](herd-orchestration.md#multiple-machines).
+
 On herdr, an optional plugin keeps each workspace's `horch` session at the top of the Agents list: see [Keep horch at the top of the Agents list](herd-orchestration.md#optional-keep-horch-at-the-top-of-the-agents-list).
 
 **When to move up:** when re-running `init` by hand starts getting forgotten.

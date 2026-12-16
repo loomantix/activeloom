@@ -59,6 +59,9 @@ function canonical(record: Revalidation): string {
   return JSON.stringify(record, Object.keys(record).sort());
 }
 
+/** The failure `matchRevalidation` reports when the content hash does not verify. */
+export const REVALIDATION_HASH_ERROR = 'invalid revalidation content hash';
+
 export function matchRevalidation(body: string): Revalidation | null {
   if (!body.includes('<!-- local-review-revalidation:')) return null;
   const line = body.split('\n')[0]!;
@@ -109,8 +112,7 @@ export function matchRevalidation(body: string): Revalidation | null {
   if (!/^[0-9a-f]{64}$/.test(record.runId)) fail('invalid revalidation run');
   const content = body.slice(line.length + 1);
   validateContentString(content);
-  if (sha256Text(content) !== record.contentSha)
-    fail('invalid revalidation content hash');
+  if (sha256Text(content) !== record.contentSha) fail(REVALIDATION_HASH_ERROR);
   return record;
 }
 

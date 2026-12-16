@@ -8,6 +8,9 @@ Shared mechanics for `hreview`, `auto-glance`, `hgrill`, `horch`, `hloop`, `hpro
 - `gh` authenticated for the repository, `git`, `jq`, Python 3.
 - The review surface the skill names (ledger helper, run controller, review profile) installed in the checkout. `<skills root>` below is the checkout's skills directory for the driving harness: `.claude/skills`, `.codex/skills` or `.agents/skills`, the same root the skill's own paths use. A missing one is a [missing skill](#missing-or-stale-skills).
 - The [permissions preflight](#permissions-preflight), including its [Claude auto-mode check](#claude-auto-mode), before the first engine launch.
+- One server: drive only the herdr server this session runs in. Never pass `--machine`, run `herdr machine` commands or act on another machine's panes. Work that belongs to another host is run from a session inside that host's herdr, which the user can reach with `herdr --remote <ssh-target>`; tell the user so and do not reach it yourself.
+- One coordinating host per repository. A takeover applies only when the user or the instruction file says coordination is moving to this host from another; never infer one. On a takeover, dispatch nothing until the user confirms that every herd session for the repository on the old host has stopped and all work there has settled, including Cloud builds, reviews, promotions, restarts and scope splits. A matching GitHub login or an empty queue does not show that.
+- On a takeover, `horch` and `hloop` also verify this host's silent mode and autonomy settings with the user before dispatch. They apply the holds that were active before the move, the queue scope and the exclusions from the old host's final handoff and `state.md`. Exclude open PRs with silent history on the old host, superseded originals and replacements that share a split budget; those stay with the old host. If any of this is uncertain, stay paused.
 
 ## Live workspace discovery
 

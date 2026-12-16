@@ -114,6 +114,11 @@ const COMMANDS: Record<string, CommandUsage> = {
       'Show the occurrences, dispositions and next action for one fingerprint.',
     synopsis: `${SCOPE} --head ${SHA} --fingerprint <stable-id>`,
   },
+  'retract-record': {
+    summary:
+      'Delete your own most recent ledger record whose content hash fails, so the ledger can be read again.',
+    synopsis: `${SCOPE} --comment-id <review-comment-id> [--actor <login>]`,
+  },
   'post-pr-comment': {
     summary: 'Post a PR conversation comment.',
     synopsis: `${SCOPE} --head ${SHA} --body-file <file>`,
