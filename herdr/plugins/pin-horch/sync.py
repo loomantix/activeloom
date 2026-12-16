@@ -172,6 +172,8 @@ def load_overrides(path: Path) -> dict[str, str]:
         raw = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return {}
+    except UnicodeDecodeError as exc:
+        raise StateError(f"{path} is not valid UTF-8; it was left unchanged") from exc
     except OSError as exc:
         raise StateError(f"cannot read {path}: {exc.strerror or exc}") from exc
     try:
@@ -228,6 +230,8 @@ def socket_rpc(sock_path: str) -> Rpc:
                 sock.sendall(request.encode("utf-8"))
                 with sock.makefile("r", encoding="utf-8") as reader:
                     line = reader.readline()
+        except UnicodeDecodeError as exc:
+            raise RpcError(f"{method}: invalid UTF-8 from the Herdr socket") from exc
         except OSError as exc:
             raise RpcError(f"{method}: cannot reach the Herdr socket ({exc.strerror or exc})") from exc
         if not line:

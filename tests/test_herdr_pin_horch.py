@@ -306,15 +306,15 @@ def test_missing_state_file_is_a_fresh_install(state_dir: Path) -> None:
     assert not (state_dir / pin.STATE_FILE).exists()
 
 
-@pytest.mark.parametrize("content", ["{not json", '["w1:p1"]', '{"version": 1, "overrides": {"w1:p1": "maybe"}}'])
-def test_unreadable_state_is_preserved_and_reported(state_dir: Path, content: str) -> None:
+@pytest.mark.parametrize("content", [b"\xff", b"{not json", b'["w1:p1"]', b'{"version": 1, "overrides": {"w1:p1": "maybe"}}'])
+def test_unreadable_state_is_preserved_and_reported(state_dir: Path, content: bytes) -> None:
     state_dir.mkdir()
-    (state_dir / pin.STATE_FILE).write_text(content)
+    (state_dir / pin.STATE_FILE).write_bytes(content)
     herdr = FakeHerdr(two_space_snapshot())
     for argv in ([], ["--toggle"]):
         with pytest.raises(pin.StateError, match="left unchanged"):
             pin.run(argv, env_for(state_dir, "w1:p1"), herdr)
-    assert (state_dir / pin.STATE_FILE).read_text() == content
+    assert (state_dir / pin.STATE_FILE).read_bytes() == content
     assert herdr.writes() == []
 
 
@@ -345,7 +345,11 @@ def test_main_reports_failures_with_a_nonzero_exit(state_dir: Path, monkeypatch:
     assert "cannot reach the Herdr socket" in capsys.readouterr().err
 
 
-def test_socket_error_response_is_an_rpc_error(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("response", "message"), [
+    (b'{"id":"x","error":{"code":"not_found","message":"pane not found"}}\n', "pane not found"),
+    (b"\xff\n", "invalid UTF-8"),
+])
+def test_socket_error_response_is_an_rpc_error(tmp_path: Path, response: bytes, message: str) -> None:
     import socket as socketlib
 
     path = tmp_path / "s.sock"
@@ -357,12 +361,12 @@ def test_socket_error_response_is_an_rpc_error(tmp_path: Path) -> None:
         conn, _ = server.accept()
         with conn:
             conn.makefile("r").readline()
-            conn.sendall(b'{"id":"x","error":{"code":"not_found","message":"pane not found"}}\n')
+            conn.sendall(response)
 
     thread = threading.Thread(target=answer)
     thread.start()
     try:
-        with pytest.raises(pin.RpcError, match="pane not found"):
+        with pytest.raises(pin.RpcError, match=message):
             pin.socket_rpc(str(path))("pane.report_metadata", {})
     finally:
         thread.join()
