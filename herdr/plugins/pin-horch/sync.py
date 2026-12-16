@@ -130,11 +130,19 @@ def pane_ids(snapshot: Mapping[str, Any]) -> set[str]:
     return {str(p["pane_id"]) for p in snapshot.get("panes") or [] if p.get("pane_id")}
 
 
+def _pane_auto_pinned(pane: Mapping[str, Any], tab_labels: Mapping[str, str], session_names: Mapping[str, str]) -> bool:
+    """Automatic recognition for one snapshot pane; toggle and sync share it."""
+    return auto_pinned(
+        session_names.get(str(pane.get("pane_id") or ""), ""),
+        tab_labels.get(str(pane.get("tab_id") or ""), ""),
+    )
+
+
 def auto_pinned_pane(snapshot: Mapping[str, Any], pane_id: str) -> bool:
     _, tab_labels, session_names = _pane_context(snapshot)
     for pane in snapshot.get("panes") or []:
         if pane.get("pane_id") == pane_id:
-            return auto_pinned(session_names.get(pane_id, ""), tab_labels.get(str(pane.get("tab_id") or ""), ""))
+            return _pane_auto_pinned(pane, tab_labels, session_names)
     raise PinError(f"pane {pane_id} is missing or closed")
 
 
@@ -145,8 +153,7 @@ def desired_tokens(snapshot: Mapping[str, Any], overrides: Mapping[str, str]) ->
         pane_id = str(pane.get("pane_id") or "")
         if not pane_id:
             continue
-        auto = auto_pinned(session_names.get(pane_id, ""), tab_labels.get(str(pane.get("tab_id") or ""), ""))
-        if effective_pinned(overrides.get(pane_id), auto):
+        if effective_pinned(overrides.get(pane_id), _pane_auto_pinned(pane, tab_labels, session_names)):
             desired[pane_id] = f"{workspace_order.get(str(pane.get('workspace_id') or ''), 9999):04d}"
         else:
             desired[pane_id] = None
