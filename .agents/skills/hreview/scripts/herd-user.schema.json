@@ -60,7 +60,7 @@
     "storage": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Where herd runs keep per-run scratch and the shared read-only review-input snapshots. Durable state, locks and approvals stay under the user cache whatever this says.",
+      "description": "Where herd runs keep per-run scratch and the shared read-only review-input snapshots. Durable state and locks stay under the user cache and restart approvals stay under user config whatever this says.",
       "properties": {
         "root": {
           "type": "string",

@@ -537,3 +537,109 @@ def test_gc_skips_scratch_with_busy_store(
 
 def test_migrate_legacy_with_no_legacy_root_is_a_no_op(env: Path) -> None:
     assert herd.migrate_legacy(env / "missing")["entries"] == []
+
+
+def test_lock_and_unlock_succeed_when_user_config_is_invalid(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    bad = env / "config/activeloom/herd.json"
+    bad.parent.mkdir(parents=True, exist_ok=True)
+    bad.write_text("{not json\n", encoding="utf-8")
+    monkeypatch.setenv("ACTIVELOOM_HERD_USER_CONFIG", str(bad))
+    assert herd.main(["lock", "--repo", REPO, "--skill", "hreview", "--key", "pr-1"]) == 0
+    assert herd.main(["unlock", "--repo", REPO, "--skill", "hreview", "--key", "pr-1"]) == 0
+
+
+def test_github_state_handles_missing_gh_and_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    def missing(*_args: object, **_kwargs: object) -> object:
+        raise FileNotFoundError("gh")
+
+    monkeypatch.setattr(herd.subprocess, "run", missing)
+    assert herd._github_state(REPO, 1) is None
+
+    def timed_out(*_args: object, **_kwargs: object) -> object:
+        raise subprocess.TimeoutExpired(["gh"], 30)
+
+    monkeypatch.setattr(herd.subprocess, "run", timed_out)
+    assert herd._github_state(REPO, 1) is None
+
+
+def test_remove_snapshot_cleans_broken_symlink_and_unlocks_missing_locked_worktree(
+    source: tuple[Path, str], env: Path
+) -> None:
+    repo, sha = source
+    result = snap(source)
+    target = Path(result["path"])
+    store = target.parent
+    # Simulate deleted snapshot directory while locked registration stays; GC should unlock + prune it.
+    herd._remove_tree(target)
+    Path(result["lease"]).unlink()
+    age(store / f"{sha}.refs", 10 * DAY)
+    report = herd.collect_garbage(storage(env), 7, scratch=False)
+    assert report["snapshots"] == [{"path": str(target), "action": "removed", "reason": "expired"}]
+    assert str(target) not in worktrees(repo)
+
+    # A broken symlink at target must not wedge materialize_snapshot.
+    target.symlink_to(env / "does-not-exist")
+    rebuilt = snap(source, key="pr-2")
+    assert rebuilt["reused"] is False
+    assert target.is_dir() and not target.is_symlink()
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_private_findings_written_during_state_lookup_are_preserved(
+    env: Path, monkeypatch: pytest.MonkeyPatch, legacy: bool
+) -> None:
+    paths = herd.state_paths(REPO, "hred-team", "pr-9")
+    run = env / "tmp/activeloom-herd/acme__widgets/hred-team/pr-9" if legacy else Path(paths["scratch"])
+    run.mkdir(parents=True)
+
+    def write_finding(_repo: str, _pr: int) -> str:
+        (run / "private-sec1.md").write_text("secret\n", encoding="utf-8")
+        return "MERGED"
+
+    monkeypatch.setattr(herd, "_github_state", write_finding)
+    if legacy:
+        assert herd.migrate_legacy(herd.legacy_scratch_root())["entries"][0]["reason"] == "private-findings"
+    else:
+        with pytest.raises(herd.ActiveError) as exc:
+            herd.release_scratch(REPO, "hred-team", "pr-9", storage(env))
+        assert exc.value.reason == "private-findings"
+    assert (run / "private-sec1.md").is_file()
+
+
+def test_snapshot_requires_key(source: tuple[Path, str], env: Path) -> None:
+    repo, sha = source
+    with pytest.raises(SystemExit) as exc:
+        herd.main(["snapshot", "--repo", REPO, "--skill", "hreview", "--role", "policy",
+                   "--sha", sha, "--source", str(repo)])
+    assert exc.value.code == 2
+    with pytest.raises(herd.UsageError, match="--key"):
+        herd.materialize_snapshot(REPO, "hreview", None, sha, "policy", repo, storage(env))
+
+
+def test_migrate_legacy_rejects_symlink_and_nested_or_custom_storage_overlap(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    custom = env / "custom-storage"
+    custom.mkdir()
+    cfg = env / "config/activeloom/herd.json"
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text(json.dumps({"schema_version": 1, "storage": {"root": str(custom)}}) + "\n", encoding="utf-8")
+    monkeypatch.setenv("ACTIVELOOM_HERD_USER_CONFIG", str(cfg))
+
+    nested = storage(env) / "scratch"
+    nested.mkdir(parents=True)
+    assert herd.main(["migrate-legacy", "--legacy-root", str(nested)]) == 2
+    assert herd.main(["migrate-legacy", "--legacy-root", str(custom / "scratch")]) == 2
+
+    real_legacy = env / "real-legacy"
+    real_legacy.mkdir()
+    link = env / "legacy-link"
+    link.symlink_to(real_legacy)
+    assert herd.main(["migrate-legacy", "--legacy-root", str(link)]) == 2
+
+
+@pytest.mark.parametrize("bad", ["nan", "-1", "inf"])
+def test_idle_hours_rejects_nan_and_negative(env: Path, bad: str) -> None:
+    assert herd.main(["gc", "--idle-hours", bad]) == 2
+    assert herd.main(["release", "--repo", REPO, "--key", "build-1", "--idle-hours", bad]) == 2
+    assert herd.main(["migrate-legacy", "--idle-hours", bad]) == 2

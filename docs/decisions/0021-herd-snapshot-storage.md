@@ -39,9 +39,9 @@ and nothing removed them. One review held about 1,950 files; on a host whose
   and never while the run lock is held; the directory goes before its leases.
   `gc` applies the same rule to every scratch directory, then removes snapshots
   with no live lease and unused for `storage.snapshot_ttl_days` (default 7),
-  measured from a stamp refreshed on each lease and release. Run state, locks
-  and restart approvals live under the cache, apart from scratch, and are never
-  collected: they are the durable audit state.
+  measured from a stamp refreshed on each lease and release. Run state and locks
+  stay under the user cache and restart approvals stay under user config, apart
+  from scratch, and are never collected: they are the durable audit state.
 - **Default root off tmpfs.** `storage.root` in `herd.json`, default
   `$XDG_CACHE_HOME/activeloom-herd` (else `~/.cache/activeloom-herd`), limited
   to the shell-safe characters `reviewer-entry.py` accepts.
