@@ -136,6 +136,8 @@ Submit the configuration through the repository's normal PR process. Validation 
 
 If you use herdr on more than one machine, run each repository's herd on one host at a time and set each host up separately; see [Multiple machines](herd-orchestration.md#multiple-machines).
 
+On herdr, an optional plugin keeps each workspace's `horch` session at the top of the Agents list: see [Keep horch at the top of the Agents list](herd-orchestration.md#optional-keep-horch-at-the-top-of-the-agents-list).
+
 **When to move up:** when re-running `init` by hand starts getting forgotten.
 
 Once the repository is installed, [Everyday workflows](workflows.md) shows how to use `issues`, `diagnosing-bugs`, `backlog-refinement`, `grill`, `product-grill`, `agent-loop`, `critique`, `deepcritique`, and the automatic review chain in it. [Set up for autonomous development](autonomous-development.md) carries it on to a refined backlog and a first `agent-loop` run.

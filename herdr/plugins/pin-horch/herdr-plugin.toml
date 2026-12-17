@@ -1,0 +1,61 @@
+id = "activeloom.pin-horch"
+name = "Pin horch sessions"
+version = "0.1.0"
+min_herdr_version = "0.9.5"
+description = "Keeps each workspace's horch orchestrator at the top of the Agents list; other agents sort by attention below it."
+platforms = ["linux", "macos"]
+
+[[startup]]
+command = ["python3", "-I", "sync.py"]
+
+[[actions]]
+id = "sync"
+title = "Sync pinned horch sessions"
+contexts = ["global", "workspace", "tab"]
+command = ["python3", "-I", "sync.py"]
+
+[[actions]]
+id = "toggle-pane"
+title = "Toggle pin"
+contexts = ["workspace", "tab"]
+command = ["python3", "-I", "sync.py", "--toggle"]
+
+[[events]]
+on = "pane.agent_detected"
+command = ["python3", "-I", "sync.py"]
+
+[[events]]
+on = "pane.created"
+command = ["python3", "-I", "sync.py"]
+
+[[events]]
+on = "pane.moved"
+command = ["python3", "-I", "sync.py"]
+
+[[events]]
+on = "tab.created"
+command = ["python3", "-I", "sync.py"]
+
+[[events]]
+on = "tab.renamed"
+command = ["python3", "-I", "sync.py"]
+
+[[events]]
+on = "tab.moved"
+command = ["python3", "-I", "sync.py"]
+
+[[events]]
+on = "workspace.created"
+command = ["python3", "-I", "sync.py"]
+
+[[events]]
+on = "workspace.moved"
+command = ["python3", "-I", "sync.py"]
+
+[[events]]
+on = "workspace.reordered"
+command = ["python3", "-I", "sync.py"]
+
+[[events]]
+on = "workspace.closed"
+command = ["python3", "-I", "sync.py"]
