@@ -249,6 +249,16 @@ def test_damaged_snapshot_is_rebuilt_only_without_live_leases(source: tuple[Path
     assert worktrees(source[0]).count(str(snapshot)) == 1
 
 
+def test_snapshot_is_rebuilt_after_its_directory_is_deleted(source: tuple[Path, str], env: Path) -> None:
+    # Clearing the cache leaves the snapshot's locked registration behind.
+    first = snap(source, "pr-1")
+    herd._remove_tree(Path(first["path"]))
+    rebuilt = snap(source, "pr-2")
+    assert rebuilt["reused"] is False and rebuilt["path"] == first["path"]
+    assert worktrees(source[0]).count(first["path"]) == 1
+    assert entry.verify_checkout(Path(rebuilt["path"]), source[1], input_tree=True) is None
+
+
 # --- concurrency -----------------------------------------------------------------------
 
 
@@ -323,6 +333,25 @@ def test_release_of_a_merged_pr_keeps_durable_state(source: tuple[Path, str], en
     assert stamp.stat().st_mtime > time.time() - 60
     # Releasing an absent directory is a no-op.
     assert herd.release_scratch(REPO, "hreview", "pr-5", storage(env))["reason"] == "absent"
+
+
+def test_release_keeps_private_red_team_findings(source: tuple[Path, str], env: Path,
+                                                 monkeypatch: pytest.MonkeyPatch,
+                                                 capsys: pytest.CaptureFixture[str]) -> None:
+    states(monkeypatch, {5: "MERGED"})
+    hreview = snap(source, "pr-5", skill="hreview")
+    red = snap(source, "pr-5", skill="hred-team")
+    finding = Path(red["scratch"]) / "private-1.md"
+    finding.write_text("details\n")
+    assert herd.main(["release", "--repo", REPO, "--key", "pr-5"]) == herd.ACTIVE_EXIT
+    released = {item.get("skill", "hreview"): item for item in json.loads(capsys.readouterr().out)["released"]}
+    assert released["hred-team"]["reason"] == "private-findings" and released["hred-team"]["removed"] is False
+    assert released["hreview"]["removed"] is True and not Path(hreview["scratch"]).exists()
+    assert finding.read_text() == "details\n" and Path(red["lease"]).exists()
+    report = herd.collect_garbage(storage(env), 7)
+    assert [item["reason"] for item in report["scratch"]] == ["private-findings"] and finding.exists()
+    finding.unlink()
+    assert herd.release_scratch(REPO, "hred-team", "pr-5", storage(env))["removed"] is True
 
 
 def test_release_of_other_keys_waits_for_idle(env: Path) -> None:

@@ -58,7 +58,7 @@ Commands print JSON on stdout. Exit codes: 0 ok, 1 invalid configuration,
 5 split record refused, 6 agy launch or input blocked (stderr
 `agy launch|input blocked [<reason>]: ...`), 7 storage still belongs to an active
 run or a held lock (`release`; stderr or JSON reason `lock-held`, `pr-open`,
-`state-unknown` or `recent`). A split refusal's stderr line is
+`state-unknown`, `recent`, `store-busy` or `private-findings`). A split refusal's stderr line is
 `split refused [<reason>]: ...`, the reason being one of `no-record`,
 `head-changed`, `replacement`, `recorded`, `scope-mismatch`, `restart-pending`,
 `budget-spent` or `refused`.
@@ -1590,7 +1590,8 @@ def materialize_snapshot(
             reused = False
         if not reused:
             try:
-                _store_git("worktree", "add", "--detach", "-f", "--quiet", target, sha, cwd=source)
+                # A second -f also replaces a registration whose directory is gone but still locked.
+                _store_git("worktree", "add", "--detach", "-f", "-f", "--quiet", target, sha, cwd=source)
                 _store_git("worktree", "lock", "--reason", SNAPSHOT_LOCK_REASON, target, cwd=source)
                 _set_writable(target, False)
                 if not _snapshot_ok(target, sha):
@@ -1645,13 +1646,17 @@ def _newest_mtime(tree: Path) -> float:
 def check_inactive(repo: str, skill: str, key: str | None, tree: Path, idle_hours: float, now: float) -> str:
     """Why `tree` may be removed, or ActiveError. Never removes anything.
 
-    A held run lock always protects. A `pr-<n>` key needs GitHub to report the
-    PR merged or closed; any other key needs nothing in its tree changed for
-    `idle_hours`.
+    A held run lock always protects, and so do hred-team's `private-*.md`
+    security findings, which the user removes after disclosure. A `pr-<n>` key
+    needs GitHub to report the PR merged or closed; any other key needs nothing in
+    its tree changed for `idle_hours`.
     """
     lock = Path(state_paths(repo, skill, key)["lock"])
     if lock.exists():
         raise ActiveError("lock-held", f"{skill} holds its run lock at {lock}")
+    if any(tree.glob("private-*.md")):
+        raise ActiveError("private-findings", f"{tree} holds private security findings; "
+                          "remove its private-*.md files once they are disclosed")
     match = PR_KEY_RE.match(key or "")
     if match:
         state = _github_state(repo, int(match.group(1)))
