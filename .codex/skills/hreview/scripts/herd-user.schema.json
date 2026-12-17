@@ -56,6 +56,25 @@
           "description": "hpromote asks, once the integration branch is healthy, whether to go through the manual test plan before opening the promotion PR. Needs the manual-tests skill and Claude."
         }
       }
+    },
+    "storage": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Where herd runs keep per-run scratch and the shared read-only review-input snapshots. Durable state, locks and approvals stay under the user cache whatever this says.",
+      "properties": {
+        "root": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^(~|/)[A-Za-z0-9_./-]*$",
+          "description": "Absolute, or starting with ~. Default: $XDG_CACHE_HOME/activeloom-herd, else ~/.cache/activeloom-herd. Keep it off an inode-bounded tmpfs such as /tmp."
+        },
+        "snapshot_ttl_days": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 7,
+          "description": "gc removes a snapshot no run has leased for this many days."
+        }
+      }
     }
   }
 }

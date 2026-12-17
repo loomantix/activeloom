@@ -8,7 +8,8 @@ hgrill, horch, hpromote):
   integration branch at the remote, never from a pull request head, so a pull
   request cannot loosen its own gate-fix, glance or ship rules.
 - `~/.config/activeloom/herd.json`, owned by the user: per-engine launch
-  arguments, the worktree root, and the push-notification preference.
+  arguments, the worktree root, the push-notification preference, and where
+  scratch and review-input snapshots are stored (`storage`, off tmpfs by default).
 
 The preflight also reads two things outside both files: the user's shell
 aliases for each engine CLI, and, when Claude Code runs in auto mode, the Claude
@@ -55,7 +56,9 @@ still reports the same session. Each refusal sends and starts nothing.
 Commands print JSON on stdout. Exit codes: 0 ok, 1 invalid configuration,
 2 usage or git error, 3 lock already held, 4 no valid restart approval,
 5 split record refused, 6 agy launch or input blocked (stderr
-`agy launch|input blocked [<reason>]: ...`). A split refusal's stderr line is
+`agy launch|input blocked [<reason>]: ...`), 7 storage still belongs to an active
+run or a held lock (`release`; stderr or JSON reason `lock-held`, `pr-open`,
+`state-unknown` or `recent`). A split refusal's stderr line is
 `split refused [<reason>]: ...`, the reason being one of `no-record`,
 `head-changed`, `replacement`, `recorded`, `scope-mismatch`, `restart-pending`,
 `budget-spent` or `refused`.
@@ -73,6 +76,7 @@ import os
 import re
 import secrets
 import shlex
+import shutil
 import stat
 import subprocess
 import time
@@ -111,13 +115,20 @@ REPO_SECTIONS = (
     "telemetry",
     "manual_tests",
 )
-USER_SECTIONS = ("schema_version", "worktree_root", "push_notifications", "engines", "promotion")
+USER_SECTIONS = ("schema_version", "worktree_root", "push_notifications", "engines", "promotion", "storage")
 
 BRANCH_RE = re.compile(r"^(?!/)(?!.*//)(?!.*\.\.)(?!.*\.lock$)[A-Za-z0-9._/-]{1,200}(?<!/)$")
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 SKILL_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
 KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+# reviewer-entry.py accepts policy and tooling inputs only at paths of these characters.
+SAFE_PATH_RE = re.compile(r"^[\w./-]+$", re.ASCII)
+SNAPSHOT_ROLES = ("policy", "tooling")
+DEFAULT_SNAPSHOT_TTL_DAYS = 7
+DEFAULT_IDLE_HOURS = 24
+ACTIVE_EXIT = 7
 
 
 class ConfigError(Exception):
@@ -130,6 +141,14 @@ class ConfigError(Exception):
 
 class ApprovalError(Exception):
     """No restart approval that matches and is still valid."""
+
+
+class ActiveError(Exception):
+    """Storage that belongs to an active run or a held lock; nothing was removed."""
+
+    def __init__(self, reason: str, detail: str) -> None:
+        super().__init__(detail)
+        self.reason = reason
 
 
 class UsageError(Exception):
@@ -646,6 +665,23 @@ def validate_user(config: Any) -> dict[str, Any]:
     if not isinstance(offer, bool):
         errors.append("promotion.offer_manual_tests: must be true or false")
         offer = False
+    storage = config.get("storage", {})
+    if not isinstance(storage, dict):
+        errors.append("storage: must be an object")
+        storage = {}
+    _check_keys(storage, ("root", "snapshot_ttl_days"), "storage", errors)
+    storage_root = default_storage_root()
+    if "root" in storage:
+        value = storage["root"]
+        candidate = Path(value).expanduser() if _is_text(value) else None
+        if candidate is None or not candidate.is_absolute() or not SAFE_PATH_RE.match(str(candidate)):
+            errors.append("storage.root: must be an absolute path (or start with ~) of letters, digits, '_', '.', '-' and '/'")
+        else:
+            storage_root = candidate
+    ttl = storage.get("snapshot_ttl_days", DEFAULT_SNAPSHOT_TTL_DAYS)
+    if isinstance(ttl, bool) or not isinstance(ttl, int) or ttl < 1:
+        errors.append("storage.snapshot_ttl_days: must be a whole number of days, at least 1")
+        ttl = DEFAULT_SNAPSHOT_TTL_DAYS
     if errors:
         raise ConfigError(errors)
     return {
@@ -654,6 +690,7 @@ def validate_user(config: Any) -> dict[str, Any]:
         "push_notifications": push,
         "engines": engines,
         "promotion": {"offer_manual_tests": offer},
+        "storage": {"root": str(storage_root), "snapshot_ttl_days": ttl},
     }
 
 
@@ -1357,20 +1394,420 @@ def flat_repo(repo: str) -> str:
     return f"{owner}__{name}"
 
 
-def state_paths(repo: str, skill: str, key: str | None) -> dict[str, str]:
+def default_storage_root() -> Path:
+    """Scratch and snapshot storage when `storage.root` is unset: the user cache, never tmpfs."""
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "activeloom-herd"
+
+
+def legacy_scratch_root() -> Path:
+    """Where releases before snapshot storage put per-run scratch (see `migrate-legacy`)."""
+    return Path(os.environ.get("TMPDIR") or "/tmp") / "activeloom-herd"
+
+
+def state_paths(repo: str, skill: str, key: str | None, storage_root: Path | None = None) -> dict[str, str]:
+    """Durable state, the lock and approvals stay in the cache; scratch and snapshots follow `storage.root`."""
     if not SKILL_RE.match(skill):
         raise UsageError(f"invalid skill name {skill!r}")
     if key is not None and not KEY_RE.match(key):
         raise UsageError(f"invalid key {key!r}")
     cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-    tmp = Path(os.environ.get("TMPDIR") or "/tmp")
+    storage = _resolved(storage_root or default_storage_root())
     parts = [flat_repo(repo), skill] + ([key] if key else [])
     return {
         "state": str(cache.joinpath("activeloom-herd", *parts)),
-        "scratch": str(tmp.joinpath("activeloom-herd", *parts)),
+        "scratch": str(storage.joinpath("scratch", *parts)),
+        "snapshots": str(storage / "snapshots"),
         "lock": str(cache.joinpath("activeloom-herd", flat_repo(repo), "locks", f"{skill}-{key or 'all'}")),
         "approvals": str(approvals_dir(repo)),
     }
+
+
+def _resolved(path: Path) -> Path:
+    # reviewer-entry compares input trees with `git rev-parse --show-toplevel`, which
+    # prints the real path, so a storage root behind a symlink is resolved here.
+    return path.expanduser().resolve()
+
+
+# --- snapshot and scratch storage ------------------------------------------------
+#
+# Review inputs (the policy tree at the target tip and the tooling tree at the
+# trusted controller commit) are content-addressed snapshots: one detached,
+# locked, read-only worktree per (object store, commit), shared by every run,
+# round and repository that needs that commit. A run's scratch directory holds
+# only its own small files and a lease per snapshot it uses. The store lock
+# serializes materialization, lease changes and collection in one object store;
+# a snapshot with a live lease (its scratch directory exists) is never touched.
+# See docs/decisions/0021-herd-snapshot-storage.md.
+
+SNAPSHOT_LOCK_REASON = "activeloom-herd snapshot"
+
+
+def _store_git(*args: str | Path, cwd: Path | None = None) -> str:
+    result = subprocess.run(["git", *map(str, args)], cwd=cwd, capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip().splitlines()
+        raise UsageError(f"git {args[0]} failed: {detail[-1] if detail else result.returncode}")
+    return result.stdout.strip()
+
+
+def _store_git_ok(*args: str | Path, cwd: Path | None = None) -> bool:
+    try:
+        _store_git(*args, cwd=cwd)
+    except UsageError:
+        return False
+    return True
+
+
+def _store_id(common: Path) -> str:
+    return hashlib.sha256(str(common).encode()).hexdigest()[:16]
+
+
+@contextmanager
+def _store_lock(store: Path, blocking: bool = True) -> Iterator[bool]:
+    """Exclusive lock on one object store's snapshots; yields False when non-blocking and busy."""
+    _private_dir(store)
+    with open(store / ".lock", "a", encoding="utf-8") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def _set_writable(tree: Path, writable: bool) -> None:
+    """Add or drop every write bit below `tree`; symlinks are left alone."""
+    for directory, dirs, files in os.walk(tree):
+        for name in [*files, *dirs, None]:
+            path = Path(directory) if name is None else Path(directory) / name
+            if path.is_symlink():
+                continue
+            mode = path.stat().st_mode & 0o7777
+            path.chmod(mode | stat.S_IWUSR if writable else mode & ~0o222)
+
+
+def _remove_tree(tree: Path) -> None:
+    if tree.is_symlink() or tree.is_file():
+        tree.unlink()
+    elif tree.exists():
+        _set_writable(tree, True)
+        shutil.rmtree(tree)
+
+
+def _snapshot_ok(tree: Path, sha: str) -> bool:
+    """The checks reviewer-entry applies to an input tree: its own top level, at `sha`, clean."""
+    try:
+        return (
+            _store_git("rev-parse", "--show-toplevel", cwd=tree) == str(tree)
+            and _store_git("rev-parse", "HEAD", cwd=tree) == sha
+            and _store_git("status", "--porcelain", "--ignored", cwd=tree) == ""
+        )
+    except (UsageError, OSError):
+        return False
+
+
+def _read_json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _leases(store: Path, sha: str) -> list[tuple[Path, bool]]:
+    """Each lease on a snapshot and whether it is live. An unreadable lease counts as live."""
+    refs = store / f"{sha}.refs"
+    found: list[tuple[Path, bool]] = []
+    if refs.is_dir():
+        for lease in sorted(refs.glob("*.json")):
+            data = _read_json(lease)
+            scratch = data.get("scratch") if isinstance(data, dict) else None
+            found.append((lease, not isinstance(scratch, str) or Path(scratch).is_dir()))
+    return found
+
+
+def _stamp(store: Path, sha: str) -> None:
+    """Mark a snapshot used now; collection measures the TTL from the latest stamp."""
+    refs = store / f"{sha}.refs"
+    _private_dir(refs)
+    (refs / ".last-used").touch()
+
+
+def _last_used(store: Path, sha: str) -> float:
+    for path in (store / f"{sha}.refs" / ".last-used", store / sha):
+        try:
+            return path.stat().st_mtime
+        except FileNotFoundError:
+            continue
+    return 0.0
+
+
+def _remove_snapshot(store: Path, sha: str) -> None:
+    """Remove one snapshot and its registration. The caller holds the store lock."""
+    target = store / sha
+    meta = _read_json(store / "store.json")
+    common = Path(meta["git_common_dir"]) if isinstance(meta, dict) and meta.get("git_common_dir") else None
+    if target.exists():
+        _set_writable(target, True)
+        if common is not None and common.is_dir():
+            _store_git_ok("--git-dir", common, "worktree", "unlock", target)
+            _store_git_ok("--git-dir", common, "worktree", "remove", "--force", target)
+        _remove_tree(target)
+    if common is not None and common.is_dir():
+        _store_git_ok("--git-dir", common, "worktree", "prune")
+    _remove_tree(store / f"{sha}.refs")
+
+
+def materialize_snapshot(
+    repo: str, skill: str, key: str | None, sha: str, role: str, source: Path, storage_root: Path | None = None
+) -> dict[str, Any]:
+    """Return the shared read-only snapshot of `sha` from `source`'s object store, leased to this run."""
+    if not SHA_RE.match(sha):
+        raise UsageError("--sha must be a full 40-character lower-case commit SHA")
+    if role not in SNAPSHOT_ROLES:
+        raise UsageError(f"--role must be one of {', '.join(SNAPSHOT_ROLES)}")
+    paths = state_paths(repo, skill, key, storage_root)
+    scratch = Path(paths["scratch"])
+    _private_dir(scratch)
+    common = Path(_store_git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=source)).resolve()
+    if not _store_git_ok("cat-file", "-e", f"{sha}^{{commit}}", cwd=source):
+        _store_git("fetch", "--quiet", "--no-tags", "origin", sha, cwd=source)
+        if not _store_git_ok("cat-file", "-e", f"{sha}^{{commit}}", cwd=source):
+            raise UsageError(f"commit {sha} is not in {source} after fetching it from origin")
+    store = Path(paths["snapshots"]) / _store_id(common)
+    target = store / sha
+    with _store_lock(store):
+        if _read_json(store / "store.json") is None:
+            _write_atomic(store / "store.json", {"git_common_dir": str(common)})
+        reused = target.exists() or target.is_symlink()
+        if reused and not _snapshot_ok(target, sha):
+            if any(live for _, live in _leases(store, sha)):
+                raise UsageError(f"snapshot {target} fails its checks and another run holds a lease on it; "
+                                 "leave it for that run and report the block")
+            _remove_snapshot(store, sha)
+            reused = False
+        if not reused:
+            try:
+                _store_git("worktree", "add", "--detach", "-f", "--quiet", target, sha, cwd=source)
+                _store_git("worktree", "lock", "--reason", SNAPSHOT_LOCK_REASON, target, cwd=source)
+                _set_writable(target, False)
+                if not _snapshot_ok(target, sha):
+                    raise UsageError(f"new snapshot {target} is not a clean checkout of {sha}")
+            except (UsageError, OSError):
+                _remove_snapshot(store, sha)
+                raise
+        lease_name = "__".join((flat_repo(repo), skill, key or "all", role)) + ".json"
+        lease = store / f"{sha}.refs" / lease_name
+        _stamp(store, sha)
+        _write_atomic(lease, {"repo": repo, "skill": skill, "key": key, "role": role, "scratch": str(scratch),
+                              "leased_at": _iso(_now())})
+        record_path = scratch / "snapshots.json"
+        record = _read_json(record_path)
+        record = record if isinstance(record, dict) else {}
+        record[role] = {"sha": sha, "path": str(target), "lease": str(lease)}
+        _write_atomic(record_path, record)
+    return {"role": role, "sha": sha, "path": str(target), "reused": reused, "lease": str(lease),
+            "scratch": str(scratch)}
+
+
+def _write_atomic(path: Path, value: Any) -> None:
+    _private_dir(path.parent)
+    fd, temp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(value, indent=2, sort_keys=True) + "\n")
+    os.replace(temp, path)
+
+
+def _github_state(repo: str, pr: int) -> str | None:
+    """OPEN, CLOSED or MERGED from GitHub; None when it cannot be read."""
+    result = subprocess.run(["gh", "pr", "view", str(pr), "--repo", repo, "--json", "state", "--jq", ".state"],
+                            capture_output=True, text=True, check=False)
+    state = result.stdout.strip()
+    return state if result.returncode == 0 and state in ("OPEN", "CLOSED", "MERGED") else None
+
+
+PR_KEY_RE = re.compile(r"^pr-([1-9][0-9]{0,9})$")
+
+
+def _newest_mtime(tree: Path) -> float:
+    newest = tree.lstat().st_mtime
+    for directory, dirs, files in os.walk(tree):
+        for name in [*dirs, *files]:
+            try:
+                newest = max(newest, (Path(directory) / name).lstat().st_mtime)
+            except FileNotFoundError:
+                continue
+    return newest
+
+
+def check_inactive(repo: str, skill: str, key: str | None, tree: Path, idle_hours: float, now: float) -> str:
+    """Why `tree` may be removed, or ActiveError. Never removes anything.
+
+    A held run lock always protects. A `pr-<n>` key needs GitHub to report the
+    PR merged or closed; any other key needs nothing in its tree changed for
+    `idle_hours`.
+    """
+    lock = Path(state_paths(repo, skill, key)["lock"])
+    if lock.exists():
+        raise ActiveError("lock-held", f"{skill} holds its run lock at {lock}")
+    match = PR_KEY_RE.match(key or "")
+    if match:
+        state = _github_state(repo, int(match.group(1)))
+        if state is None:
+            raise ActiveError("state-unknown", f"could not read the state of {repo}#{match.group(1)}")
+        if state == "OPEN":
+            raise ActiveError("pr-open", f"{repo}#{match.group(1)} is open")
+        return f"pr-{state.lower()}"
+    idle = now - _newest_mtime(tree)
+    if idle < idle_hours * 3600:
+        raise ActiveError("recent", f"{tree} changed {idle / 3600:.1f}h ago, under {idle_hours:g}h")
+    return "idle"
+
+
+def _release_leases(record: Any, storage_root: Path) -> list[str]:
+    """Drop the leases a removed scratch directory recorded and stamp their snapshots."""
+    released: list[str] = []
+    snapshots = _resolved(storage_root) / "snapshots"
+    for entry in record.values() if isinstance(record, dict) else []:
+        lease = Path(str(entry.get("lease"))) if isinstance(entry, dict) else None
+        if lease is None or not lease.is_relative_to(snapshots) or lease.parent.name[-5:] != ".refs":
+            continue
+        store, sha = lease.parent.parent, lease.parent.name[:-5]
+        with _store_lock(store):
+            if lease.exists():
+                lease.unlink()
+                released.append(str(lease))
+            if (store / f"{sha}.refs").is_dir():
+                _stamp(store, sha)
+    return released
+
+
+def release_scratch(repo: str, skill: str, key: str | None, storage_root: Path,
+                    idle_hours: float = DEFAULT_IDLE_HOURS, now: float | None = None) -> dict[str, Any]:
+    """Remove one run's scratch directory once it is inactive; durable state stays."""
+    paths = state_paths(repo, skill, key, storage_root)
+    scratch = Path(paths["scratch"])
+    kept = {"state": paths["state"], "approvals": paths["approvals"]}
+    if not scratch.exists():
+        return {"scratch": str(scratch), "removed": False, "reason": "absent", "kept": kept}
+    reason = check_inactive(repo, skill, key, scratch, idle_hours, time.time() if now is None else now)
+    record = _read_json(scratch / "snapshots.json")
+    # Leases stay live until the directory is gone, so a crash in between leaves
+    # nothing collectable that a run still uses; collection drops stale leases.
+    _remove_tree(scratch)
+    released = _release_leases(record, storage_root)
+    return {"scratch": str(scratch), "removed": True, "reason": reason, "released_leases": released, "kept": kept}
+
+
+def _scratch_units(base: Path) -> Iterator[tuple[str, str, str, Path]]:
+    """(repo, skill, key, directory) for every `<owner>__<name>/<skill>/<key>` directory under `base`."""
+    if not base.is_dir():
+        return
+    for owner_dir in sorted(base.iterdir()):
+        owner, sep, name = owner_dir.name.partition("__")
+        repo = f"{owner}/{name}"
+        if not sep or not owner_dir.is_dir() or owner_dir.is_symlink() or not REPO_RE.match(repo):
+            continue
+        for skill_dir in sorted(owner_dir.iterdir()):
+            if skill_dir.is_symlink() or not skill_dir.is_dir() or not SKILL_RE.match(skill_dir.name):
+                continue
+            for key_dir in sorted(skill_dir.iterdir()):
+                if not key_dir.is_symlink() and key_dir.is_dir() and KEY_RE.match(key_dir.name):
+                    yield repo, skill_dir.name, key_dir.name, key_dir
+
+
+def collect_garbage(storage_root: Path, ttl_days: int, idle_hours: float = DEFAULT_IDLE_HOURS,
+                    scratch: bool = True, dry_run: bool = False, now: float | None = None) -> dict[str, Any]:
+    """Release inactive scratch directories, then remove unleased snapshots unused for `ttl_days`."""
+    moment = time.time() if now is None else now
+    root = _resolved(storage_root)
+    report: dict[str, Any] = {"dry_run": dry_run, "scratch": [], "snapshots": []}
+    if scratch:
+        for repo, skill, key, directory in _scratch_units(root / "scratch"):
+            entry: dict[str, Any] = {"path": str(directory)}
+            try:
+                entry["reason"] = check_inactive(repo, skill, key, directory, idle_hours, moment)
+                if not dry_run:
+                    release_scratch(repo, skill, key, root, idle_hours, moment)
+                entry["action"] = "removed"
+            except ActiveError as exc:
+                entry.update(action="kept", reason=exc.reason)
+            report["scratch"].append(entry)
+    snapshots = root / "snapshots"
+    for store in sorted(snapshots.iterdir()) if snapshots.is_dir() else []:
+        if not store.is_dir() or store.is_symlink():
+            continue
+        with _store_lock(store, blocking=False) as held:
+            if not held:
+                report["snapshots"].append({"path": str(store), "action": "kept", "reason": "store-busy"})
+                continue
+            shas = {path.name.removesuffix(".refs") for path in store.iterdir()} - {".lock", "store.json"}
+            for sha in sorted(name for name in shas if SHA_RE.match(name)):
+                entry = {"path": str(store / sha)}
+                leases = _leases(store, sha)
+                live = [lease for lease, alive in leases if alive]
+                if not dry_run:
+                    for lease, alive in leases:
+                        if not alive:
+                            lease.unlink()
+                if live:
+                    entry.update(action="kept", reason="leased", leases=len(live))
+                elif moment - _last_used(store, sha) < ttl_days * 86400:
+                    entry.update(action="kept", reason="recent")
+                else:
+                    if not dry_run:
+                        _remove_snapshot(store, sha)
+                    entry.update(action="removed", reason="expired")
+                report["snapshots"].append(entry)
+    return report
+
+
+def migrate_legacy(legacy_root: Path, idle_hours: float = DEFAULT_IDLE_HOURS, dry_run: bool = False,
+                   now: float | None = None) -> dict[str, Any]:
+    """Remove inactive pre-snapshot scratch directories (default under /tmp) and prune their worktrees."""
+    moment = time.time() if now is None else now
+    report: dict[str, Any] = {"legacy_root": str(legacy_root), "dry_run": dry_run, "entries": []}
+    commons: set[Path] = set()
+    for repo, skill, key, directory in _scratch_units(legacy_root):
+        entry: dict[str, Any] = {"path": str(directory)}
+        try:
+            entry["reason"] = check_inactive(repo, skill, key, directory, idle_hours, moment)
+        except ActiveError as exc:
+            entry.update(action="kept", reason=exc.reason)
+            report["entries"].append(entry)
+            continue
+        entry["action"] = "removed"
+        if not dry_run:
+            commons.update(_linked_commons(directory))
+            _remove_tree(directory)
+            for parent in (directory.parent, directory.parent.parent):
+                if parent.is_dir() and not any(parent.iterdir()):
+                    parent.rmdir()
+        report["entries"].append(entry)
+    for common in sorted(commons):
+        if common.is_dir():
+            _store_git_ok("--git-dir", common, "worktree", "prune")
+    report["pruned_object_stores"] = [str(common) for common in sorted(commons)]
+    return report
+
+
+def _linked_commons(tree: Path, depth: int = 2) -> set[Path]:
+    """Object stores of the linked worktrees (`.git` files) within `depth` levels of `tree`."""
+    found: set[Path] = set()
+    for directory, dirs, files in os.walk(tree):
+        here = Path(directory)
+        if len(here.relative_to(tree).parts) >= depth:
+            dirs.clear()
+        if ".git" in files:
+            text = (here / ".git").read_text(encoding="utf-8", errors="replace").strip()
+            if text.startswith("gitdir: "):
+                admin = Path(text.removeprefix("gitdir: "))
+                if admin.parent.name == "worktrees":
+                    found.add(admin.parent.parent)
+        dirs[:] = [name for name in dirs if name != ".git"]
+    return found
 
 
 # --- agy policy gate -------------------------------------------------------------
@@ -2851,6 +3288,29 @@ def main(argv: list[str] | None = None) -> int:
         command.add_argument("--skill", required=True)
         command.add_argument("--key")
 
+    snapshot = commands.add_parser("snapshot", help="lease the shared read-only snapshot of one commit to a run")
+    snapshot.add_argument("--repo", required=True)
+    snapshot.add_argument("--skill", required=True)
+    snapshot.add_argument("--key")
+    snapshot.add_argument("--role", required=True, choices=SNAPSHOT_ROLES)
+    snapshot.add_argument("--sha", required=True)
+    snapshot.add_argument("--source", type=Path, default=Path("."),
+                          help="a checkout whose object store holds the commit (default: this directory)")
+    release = commands.add_parser("release", help="remove an inactive run's scratch directory (exit 7 if active)")
+    release.add_argument("--repo", required=True)
+    release.add_argument("--key", required=True)
+    release.add_argument("--skill", help="default: the key under every skill")
+    gc = commands.add_parser("gc", help="release inactive scratch and remove expired unleased snapshots")
+    gc.add_argument("--ttl-days", type=int, help="default: storage.snapshot_ttl_days")
+    gc.add_argument("--snapshots-only", action="store_true", help="leave scratch directories alone")
+    gc.add_argument("--dry-run", action="store_true")
+    migrate = commands.add_parser("migrate-legacy", help="remove inactive pre-snapshot scratch under the old /tmp root")
+    migrate.add_argument("--legacy-root", type=Path)
+    migrate.add_argument("--dry-run", action="store_true")
+    for command in (release, gc, migrate):
+        command.add_argument("--idle-hours", type=float, default=DEFAULT_IDLE_HOURS,
+                             help="for keys other than pr-<n>: hours without a change before removal")
+
     approve = commands.add_parser(
         "approve-restart",
         help="for you to run in your own terminal: approve one restart of an ended review run",
@@ -2997,13 +3457,40 @@ def main(argv: list[str] | None = None) -> int:
             )
             _emit(permission_report(read_user(args.path or user_config_path()), engines, texts))
         elif args.command == "claude-settings":
-            tmp = Path(os.environ.get("TMPDIR") or "/tmp")
-            draft = args.draft or tmp / "activeloom-herd" / "claude-settings.draft.json"
             loaded = read_user(args.path or user_config_path())
+            draft = args.draft or Path(loaded["config"]["storage"]["root"]) / "claude-settings.draft.json"
             engines = list(dict.fromkeys(args.engine))
             _emit(auto_mode_report(loaded, engines, args.session_mode, args.project_dir, draft, args.read_only))
+        elif args.command in ("snapshot", "release", "gc"):
+            storage = read_user(user_config_path())["config"]["storage"]
+            root = Path(storage["root"])
+            if args.command == "snapshot":
+                _emit(materialize_snapshot(args.repo, args.skill, args.key, args.sha, args.role,
+                                           args.source.resolve(), root))
+            elif args.command == "release":
+                flat = flat_repo(args.repo)
+                skills = [args.skill] if args.skill else sorted(
+                    path.name for path in (_resolved(root) / "scratch" / flat).glob("*") if SKILL_RE.match(path.name))
+                results, active = [], False
+                for skill in skills:
+                    try:
+                        results.append(release_scratch(args.repo, skill, args.key, root, args.idle_hours))
+                    except ActiveError as exc:
+                        active = True
+                        results.append({"skill": skill, "removed": False, "reason": exc.reason, "detail": str(exc)})
+                _emit({"released": results})
+                if active:
+                    return ACTIVE_EXIT
+            else:
+                ttl = args.ttl_days if args.ttl_days is not None else storage["snapshot_ttl_days"]
+                if ttl < 1:
+                    raise UsageError("--ttl-days must be at least 1")
+                _emit(collect_garbage(root, ttl, args.idle_hours, not args.snapshots_only, args.dry_run))
+        elif args.command == "migrate-legacy":
+            _emit(migrate_legacy(args.legacy_root or legacy_scratch_root(), args.idle_hours, args.dry_run))
         else:
-            resolved = state_paths(args.repo, args.skill, args.key)
+            storage_root = Path(read_user(user_config_path())["config"]["storage"]["root"])
+            resolved = state_paths(args.repo, args.skill, args.key, storage_root)
             if args.command == "paths":
                 _private_dir(Path(resolved["state"]))
                 _private_dir(Path(resolved["scratch"]))
@@ -3035,6 +3522,9 @@ def main(argv: list[str] | None = None) -> int:
     except SplitError as exc:
         print(f"split refused [{exc.reason}]: {exc}", file=sys.stderr)
         return 5
+    except ActiveError as exc:
+        print(f"active [{exc.reason}]: {exc}; nothing removed", file=sys.stderr)
+        return ACTIVE_EXIT
     except AgyGateError as exc:
         action = "input" if args.command == "agy-input" else "launch"
         print(f"agy {action} blocked [{exc.reason}]: {exc}", file=sys.stderr)

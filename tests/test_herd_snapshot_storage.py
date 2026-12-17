@@ -1,0 +1,456 @@
+"""Contract for herd snapshot and scratch storage (`herd-config.py snapshot|release|gc|migrate-legacy`).
+
+Snapshots are shared read-only worktrees keyed by object store and commit; a run
+leases them from its scratch directory; release, collection and migration never
+remove anything an active run or held lock still owns. See
+docs/decisions/0021-herd-snapshot-storage.md.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "prompts/skills/hreview/scripts"
+REPO = "acme/widgets"
+DAY = 86400.0
+
+
+def load(name: str, module: str) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(module, SCRIPTS / name)
+    assert spec and spec.loader
+    loaded = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(loaded)
+    return loaded
+
+
+herd = load("herd-config.py", "herd_config_storage")
+entry = load("reviewer-entry.py", "reviewer_entry_storage")
+
+
+def git(*args: str, cwd: Path) -> str:
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def make_repo(path: Path, files: int = 5) -> tuple[Path, str]:
+    path.mkdir(parents=True)
+    git("init", "--quiet", "--initial-branch=main", cwd=path)
+    for index in range(files):
+        (path / f"file{index}.txt").write_text(f"{index}\n")
+    (path / "sub").mkdir()
+    (path / "sub/tool.py").write_text("print('tool')\n")
+    git("add", ".", cwd=path)
+    git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--quiet", "-m", "init", cwd=path)
+    return path, git("rev-parse", "HEAD", cwd=path)
+
+
+@pytest.fixture
+def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "tmp"))
+    monkeypatch.setenv("ACTIVELOOM_HERD_USER_CONFIG", str(tmp_path / "herd.json"))
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    return tmp_path
+
+
+@pytest.fixture
+def source(env: Path) -> tuple[Path, str]:
+    return make_repo(env / "primary")
+
+
+def storage(env: Path) -> Path:
+    return (env / "cache/activeloom-herd").resolve()
+
+
+def snap(source: tuple[Path, str], key: str = "pr-1", role: str = "policy", skill: str = "hreview") -> dict[str, Any]:
+    result: dict[str, Any] = herd.materialize_snapshot(REPO, skill, key, source[1], role, source[0])
+    return result
+
+
+def worktrees(repo: Path) -> list[str]:
+    return [line.split(" ", 1)[1] for line in git("worktree", "list", "--porcelain", cwd=repo).splitlines()
+            if line.startswith("worktree ")]
+
+
+def states(monkeypatch: pytest.MonkeyPatch, mapping: dict[int, str | None]) -> list[int]:
+    calls: list[int] = []
+
+    def fake(repo: str, pr: int) -> str | None:
+        calls.append(pr)
+        return mapping.get(pr)
+
+    monkeypatch.setattr(herd, "_github_state", fake)
+    return calls
+
+
+def age(path: Path, seconds: float) -> None:
+    """Backdate every entry under `path`, the tree itself included."""
+    moment = time.time() - seconds
+    for directory, dirs, files in os.walk(path):
+        for name in [*dirs, *files]:
+            os.utime(Path(directory) / name, (moment, moment), follow_symlinks=False)
+    os.utime(path, (moment, moment))
+
+
+# --- paths and configuration -------------------------------------------------------
+
+
+def test_default_root_is_the_user_cache_not_tmp(env: Path) -> None:
+    paths = herd.state_paths(REPO, "hreview", "pr-3")
+    assert paths["scratch"] == str(storage(env) / "scratch/acme__widgets/hreview/pr-3")
+    assert paths["snapshots"] == str(storage(env) / "snapshots")
+    assert not paths["scratch"].startswith(str(env / "tmp"))
+    # Durable state, locks and approvals do not follow storage.root.
+    custom = herd.state_paths(REPO, "hreview", "pr-3", env / "elsewhere")
+    assert custom["state"] == paths["state"] and custom["lock"] == paths["lock"]
+    assert custom["approvals"] == paths["approvals"]
+
+
+def test_default_root_without_xdg_is_home_cache(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("XDG_CACHE_HOME")
+    monkeypatch.setenv("HOME", str(env / "home"))
+    assert herd.default_storage_root() == env / "home/.cache/activeloom-herd"
+
+
+def test_configured_root_moves_scratch_and_snapshots(env: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (env / "herd.json").write_text(json.dumps({"schema_version": 1, "storage": {"root": str(env / "disk/herd")}}))
+    assert herd.main(["paths", "--repo", REPO, "--skill", "hreview", "--key", "pr-4"]) == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["scratch"] == str((env / "disk/herd").resolve() / "scratch/acme__widgets/hreview/pr-4")
+    assert Path(printed["scratch"]).is_dir()
+    assert printed["state"].startswith(str(env / "cache"))
+
+
+def test_user_storage_defaults_and_home_expansion(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(env / "home"))
+    config = herd.validate_user({"schema_version": 1})
+    assert config["storage"] == {"root": str(storage(env)), "snapshot_ttl_days": 7}
+    tilde = herd.validate_user({"schema_version": 1, "storage": {"root": "~/herd", "snapshot_ttl_days": 2}})
+    assert tilde["storage"] == {"root": str(env / "home/herd"), "snapshot_ttl_days": 2}
+    assert herd.validate_user(tilde) == tilde
+
+
+@pytest.mark.parametrize(
+    ("storage_value", "message"),
+    [
+        ({"root": "relative/dir"}, "storage.root"),
+        ({"root": "/tmp/has space"}, "storage.root"),
+        ({"root": ""}, "storage.root"),
+        ({"snapshot_ttl_days": 0}, "storage.snapshot_ttl_days"),
+        ({"snapshot_ttl_days": True}, "storage.snapshot_ttl_days"),
+        ({"ttl": 3}, "unknown key 'ttl'"),
+        ([], "storage: must be an object"),
+    ],
+)
+def test_invalid_storage_settings_are_refused(env: Path, storage_value: Any, message: str) -> None:
+    with pytest.raises(herd.ConfigError) as caught:
+        herd.validate_user({"schema_version": 1, "storage": storage_value})
+    assert any(message in error for error in caught.value.errors), caught.value.errors
+
+
+# --- deduplication -------------------------------------------------------------------
+
+
+def test_one_snapshot_per_commit_across_runs_roles_and_rounds(source: tuple[Path, str], env: Path) -> None:
+    first = snap(source, "pr-1", "policy")
+    again = snap(source, "pr-1", "policy")
+    tooling = snap(source, "pr-1", "tooling")
+    other_pr = snap(source, "pr-2", "policy")
+    other_skill = snap(source, "pr-2", "tooling", skill="auto-glance")
+    assert first["reused"] is False
+    assert all(result["reused"] for result in (again, tooling, other_pr, other_skill))
+    assert len({result["path"] for result in (first, again, tooling, other_pr, other_skill)}) == 1
+    snapshot = Path(first["path"])
+    assert snapshot.parent.parent == storage(env) / "snapshots"
+    assert snapshot.name == source[1]
+    assert worktrees(source[0]).count(str(snapshot)) == 1
+    # The run's scratch holds a lease record, not a copy.
+    scratch = Path(first["scratch"])
+    assert json.loads((scratch / "snapshots.json").read_text())["tooling"]["path"] == str(snapshot)
+    assert sorted(path.name for path in scratch.iterdir()) == ["snapshots.json"]
+    assert len(list((snapshot.parent / f"{source[1]}.refs").glob("*.json"))) == 4
+
+
+def test_snapshot_passes_reviewer_entry_input_checks(source: tuple[Path, str], env: Path,
+                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    snapshot = Path(snap(source)["path"])
+    monkeypatch.chdir(source[0])
+    entry.verify_checkout(snapshot, source[1], input_tree=True)
+    common = ("git", "rev-parse", "--path-format=absolute", "--git-common-dir")
+    assert entry.run(*common, cwd=snapshot) == entry.run(*common)
+    assert entry.run("git", "branch", "--show-current", cwd=snapshot) == ""
+
+
+def test_snapshot_is_read_only_and_locked(source: tuple[Path, str]) -> None:
+    snapshot = Path(snap(source)["path"])
+    assert not os.stat(snapshot / "file0.txt").st_mode & 0o222
+    assert not os.stat(snapshot / "sub").st_mode & 0o222
+    if os.geteuid() != 0:
+        with pytest.raises(PermissionError):
+            (snapshot / "new.txt").write_text("x")
+    listing = git("worktree", "list", "--porcelain", cwd=source[0])
+    assert f"worktree {snapshot}" in listing and "locked activeloom-herd snapshot" in listing
+    # A user's `git worktree prune` leaves it registered.
+    git("worktree", "prune", cwd=source[0])
+    assert str(snapshot) in worktrees(source[0])
+
+
+def test_different_object_stores_get_different_snapshots(source: tuple[Path, str], env: Path) -> None:
+    clone = env / "clone"
+    subprocess.run(["git", "clone", "--quiet", str(source[0]), str(clone)], check=True)
+    mine = Path(snap(source)["path"])
+    theirs = Path(herd.materialize_snapshot(REPO, "hreview", "pr-9", source[1], "policy", clone)["path"])
+    assert mine != theirs and mine.name == theirs.name == source[1]
+    assert str(theirs) in worktrees(clone) and str(theirs) not in worktrees(source[0])
+
+
+def test_missing_commit_is_fetched_from_origin(env: Path, source: tuple[Path, str]) -> None:
+    clone = env / "clone"
+    subprocess.run(["git", "clone", "--quiet", str(source[0]), str(clone)], check=True)
+    (source[0] / "later.txt").write_text("later\n")
+    git("add", ".", cwd=source[0])
+    git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--quiet", "-m", "later", cwd=source[0])
+    later = git("rev-parse", "HEAD", cwd=source[0])
+    result = herd.materialize_snapshot(REPO, "hreview", "pr-1", later, "policy", clone)
+    assert (Path(result["path"]) / "later.txt").is_file()
+
+
+def test_unknown_commit_and_bad_inputs_are_refused(source: tuple[Path, str]) -> None:
+    with pytest.raises(herd.UsageError):
+        herd.materialize_snapshot(REPO, "hreview", "pr-1", "0" * 40, "policy", source[0])
+    with pytest.raises(herd.UsageError):
+        herd.materialize_snapshot(REPO, "hreview", "pr-1", source[1][:12], "policy", source[0])
+    with pytest.raises(herd.UsageError):
+        herd.materialize_snapshot(REPO, "hreview", "pr-1", source[1], "candidate", source[0])
+
+
+def test_damaged_snapshot_is_rebuilt_only_without_live_leases(source: tuple[Path, str], env: Path) -> None:
+    first = snap(source, "pr-1")
+    snapshot = Path(first["path"])
+    snapshot.chmod(0o755)
+    (snapshot / "stray.pyc").write_text("x")
+    with pytest.raises(herd.UsageError, match="another run holds a lease"):
+        snap(source, "pr-2")
+    assert (snapshot / "stray.pyc").exists()
+    herd._remove_tree(Path(first["scratch"]))
+    rebuilt = snap(source, "pr-2")
+    assert rebuilt["reused"] is False and not (snapshot / "stray.pyc").exists()
+    assert worktrees(source[0]).count(str(snapshot)) == 1
+
+
+# --- concurrency -----------------------------------------------------------------------
+
+
+def test_parallel_sessions_materialize_one_snapshot(source: tuple[Path, str], env: Path) -> None:
+    command = [sys.executable, "-I", str(SCRIPTS / "herd-config.py"), "snapshot", "--repo", REPO,
+               "--skill", "hreview", "--role", "policy", "--sha", source[1], "--source", str(source[0])]
+    children = [subprocess.Popen([*command, "--key", f"pr-{index}"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 text=True, env=dict(os.environ)) for index in range(1, 7)]
+    results = []
+    for child in children:
+        out, err = child.communicate(timeout=120)
+        assert child.returncode == 0, err
+        results.append(json.loads(out))
+    assert len({result["path"] for result in results}) == 1
+    assert sum(not result["reused"] for result in results) == 1
+    assert worktrees(source[0]).count(results[0]["path"]) == 1
+    refs = Path(results[0]["path"]).parent / f"{source[1]}.refs"
+    assert len(list(refs.glob("*.json"))) == 6
+
+
+def test_gc_skips_a_store_another_session_holds(source: tuple[Path, str], env: Path) -> None:
+    result = snap(source)
+    snapshot = Path(result["path"])
+    herd._remove_tree(Path(result["scratch"]))
+    age(snapshot.parent, 30 * DAY)
+    with herd._store_lock(snapshot.parent) as held:
+        assert held
+        report = herd.collect_garbage(storage(env), 7, scratch=False)
+    assert report["snapshots"] == [{"path": str(snapshot.parent), "action": "kept", "reason": "store-busy"}]
+    assert snapshot.is_dir()
+
+
+# --- release -----------------------------------------------------------------------------
+
+
+def test_release_refuses_open_prs_and_held_locks(source: tuple[Path, str], env: Path,
+                                                 monkeypatch: pytest.MonkeyPatch,
+                                                 capsys: pytest.CaptureFixture[str]) -> None:
+    states(monkeypatch, {1: "OPEN", 2: "MERGED", 3: None})
+    for key in ("pr-1", "pr-2", "pr-3"):
+        snap(source, key)
+    scratch = storage(env) / "scratch/acme__widgets/hreview"
+    assert herd.main(["release", "--repo", REPO, "--key", "pr-1"]) == herd.ACTIVE_EXIT
+    assert json.loads(capsys.readouterr().out)["released"][0]["reason"] == "pr-open"
+    assert herd.main(["release", "--repo", REPO, "--key", "pr-3"]) == herd.ACTIVE_EXIT
+    assert json.loads(capsys.readouterr().out)["released"][0]["reason"] == "state-unknown"
+    assert herd.main(["lock", "--repo", REPO, "--skill", "hreview", "--key", "pr-2"]) == 0
+    assert herd.main(["release", "--repo", REPO, "--skill", "hreview", "--key", "pr-2"]) == herd.ACTIVE_EXIT
+    assert "lock-held" in capsys.readouterr().out
+    assert all((scratch / key).is_dir() for key in ("pr-1", "pr-2", "pr-3"))
+
+
+def test_release_of_a_merged_pr_keeps_durable_state(source: tuple[Path, str], env: Path,
+                                                    monkeypatch: pytest.MonkeyPatch,
+                                                    capsys: pytest.CaptureFixture[str]) -> None:
+    states(monkeypatch, {5: "MERGED"})
+    hreview = snap(source, "pr-5", skill="hreview")
+    glance = snap(source, "pr-5", "tooling", skill="auto-glance")
+    keep = snap(source, "pr-6")
+    assert herd.main(["paths", "--repo", REPO, "--skill", "hreview", "--key", "pr-5"]) == 0
+    state = Path(json.loads(capsys.readouterr().out)["state"])
+    (state / "state.md").write_text("run ids only\n")
+    stamp = Path(hreview["path"]).parent / f"{source[1]}.refs/.last-used"
+    os.utime(stamp, (0, 0))
+    assert herd.main(["release", "--repo", REPO, "--key", "pr-5"]) == 0
+    released = json.loads(capsys.readouterr().out)["released"]
+    assert {item["reason"] for item in released} == {"pr-merged"} and all(item["removed"] for item in released)
+    assert not Path(hreview["scratch"]).exists() and not Path(glance["scratch"]).exists()
+    assert not Path(hreview["lease"]).exists() and not Path(glance["lease"]).exists()
+    assert Path(keep["lease"]).exists() and Path(keep["scratch"]).is_dir()
+    assert (state / "state.md").read_text() == "run ids only\n"
+    assert stamp.stat().st_mtime > time.time() - 60
+    # Releasing an absent directory is a no-op.
+    assert herd.release_scratch(REPO, "hreview", "pr-5", storage(env))["reason"] == "absent"
+
+
+def test_release_of_other_keys_waits_for_idle(env: Path) -> None:
+    scratch = Path(herd.state_paths(REPO, "hgrill", "issue-8", storage(env))["scratch"])
+    scratch.mkdir(parents=True)
+    (scratch / "notes.txt").write_text("x")
+    with pytest.raises(herd.ActiveError) as caught:
+        herd.release_scratch(REPO, "hgrill", "issue-8", storage(env))
+    assert caught.value.reason == "recent"
+    age(scratch, 2 * DAY)
+    assert herd.release_scratch(REPO, "hgrill", "issue-8", storage(env))["reason"] == "idle"
+    assert not scratch.exists()
+
+
+# --- collection ----------------------------------------------------------------------------
+
+
+def test_gc_protects_leased_and_recent_snapshots_and_reclaims_expired(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    primary, first = make_repo(env / "primary")
+    (primary / "second.txt").write_text("2\n")
+    git("add", ".", cwd=primary)
+    git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--quiet", "-m", "2", cwd=primary)
+    second = git("rev-parse", "HEAD", cwd=primary)
+    (primary / "third.txt").write_text("3\n")
+    git("add", ".", cwd=primary)
+    git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--quiet", "-m", "3", cwd=primary)
+    third = git("rev-parse", "HEAD", cwd=primary)
+    states(monkeypatch, {1: "OPEN", 2: "CLOSED", 3: "MERGED"})
+
+    leased = snap((primary, first), "pr-1")  # open PR: live lease, however old
+    released = snap((primary, second), "pr-2")  # closed PR: gc releases it, which stamps the snapshot
+    abandoned = snap((primary, third), "pr-3")  # scratch already gone (a crashed session): stale lease
+    store = Path(leased["path"]).parent
+    herd._remove_tree(Path(abandoned["scratch"]))
+    for result in (leased, released, abandoned):
+        age(store / f"{result['sha']}.refs", 30 * DAY)
+        age(Path(result["path"]), 30 * DAY)
+
+    dry = herd.collect_garbage(storage(env), 7, dry_run=True)
+    assert [entry["action"] for entry in dry["scratch"]] == ["kept", "removed"]
+    assert {entry["path"]: entry["action"] for entry in dry["snapshots"]}[abandoned["path"]] == "removed"
+    assert Path(released["scratch"]).is_dir() and Path(abandoned["path"]).is_dir()
+    assert Path(abandoned["lease"]).exists()
+
+    report = herd.collect_garbage(storage(env), 7)
+    by_path = {entry["path"]: entry for entry in report["snapshots"]}
+    assert by_path[leased["path"]]["reason"] == "leased"
+    assert by_path[released["path"]]["reason"] == "recent"
+    assert by_path[abandoned["path"]] == {"path": abandoned["path"], "action": "removed", "reason": "expired"}
+    assert Path(leased["path"]).is_dir() and Path(released["path"]).is_dir()
+    assert not Path(released["scratch"]).exists() and Path(leased["scratch"]).is_dir()
+    assert not Path(abandoned["path"]).exists() and not (store / f"{third}.refs").exists()
+    assert abandoned["path"] not in worktrees(primary)
+
+    # Once the released snapshot's TTL passes, the next collection reclaims it.
+    age(store / f"{second}.refs", 8 * DAY)
+    later = herd.collect_garbage(storage(env), 7)
+    assert {entry["path"]: entry["action"] for entry in later["snapshots"]}[released["path"]] == "removed"
+    assert Path(leased["path"]).is_dir()
+
+
+def test_gc_counts_an_unreadable_lease_as_live(source: tuple[Path, str], env: Path) -> None:
+    result = snap(source)
+    Path(result["lease"]).write_text("{not json")
+    herd._remove_tree(Path(result["scratch"]))
+    age(Path(result["path"]).parent, 30 * DAY)
+    report = herd.collect_garbage(storage(env), 7, scratch=False)
+    assert report["snapshots"][0]["reason"] == "leased"
+    assert Path(result["path"]).is_dir()
+
+
+def test_gc_cli_uses_configured_ttl(source: tuple[Path, str], env: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (env / "herd.json").write_text(json.dumps({"schema_version": 1, "storage": {"snapshot_ttl_days": 40}}))
+    result = snap(source)
+    herd._remove_tree(Path(result["scratch"]))
+    age(Path(result["path"]).parent, 30 * DAY)
+    assert herd.main(["gc", "--snapshots-only"]) == 0
+    assert json.loads(capsys.readouterr().out)["snapshots"][0]["reason"] == "recent"
+    assert herd.main(["gc", "--snapshots-only", "--ttl-days", "7"]) == 0
+    assert json.loads(capsys.readouterr().out)["snapshots"][0]["action"] == "removed"
+    assert herd.main(["gc", "--ttl-days", "0"]) == 2
+
+
+# --- legacy migration -------------------------------------------------------------------------
+
+
+def test_migrate_legacy_removes_only_inactive_runs_and_prunes_worktrees(
+    source: tuple[Path, str], env: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    states(monkeypatch, {10: "MERGED", 11: "OPEN", 12: "CLOSED"})
+    legacy = env / "tmp/activeloom-herd/acme__widgets"
+    for key in ("pr-10", "pr-11", "pr-12"):
+        run = legacy / "hreview" / key
+        run.mkdir(parents=True)
+        (run / "authorization.txt").write_text("x")
+        for name in ("policy", "tooling"):
+            git("worktree", "add", "--quiet", "--detach", str(run / name), source[1], cwd=source[0])
+    grill = legacy / "hgrill/issue-4"
+    grill.mkdir(parents=True)
+    (grill / "state.txt").write_text("x")
+    assert herd.main(["lock", "--repo", REPO, "--skill", "hreview", "--key", "pr-12"]) == 0
+    capsys.readouterr()
+    (env / "tmp/activeloom-herd/claude-settings.draft.json").write_text("{}")
+
+    assert herd.main(["migrate-legacy", "--dry-run"]) == 0
+    dry = json.loads(capsys.readouterr().out)
+    assert [entry["action"] for entry in dry["entries"]] == ["kept", "removed", "kept", "kept"]
+    assert (legacy / "hreview/pr-10/policy").is_dir()
+
+    assert herd.main(["migrate-legacy"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    reasons = {Path(entry["path"]).name: (entry["action"], entry["reason"]) for entry in report["entries"]}
+    assert reasons == {"issue-4": ("kept", "recent"), "pr-10": ("removed", "pr-merged"),
+                       "pr-11": ("kept", "pr-open"), "pr-12": ("kept", "lock-held")}
+    assert not (legacy / "hreview/pr-10").exists()
+    assert (legacy / "hreview/pr-11/policy/file0.txt").is_file()
+    registered = worktrees(source[0])
+    assert str(legacy / "hreview/pr-10/policy") not in registered
+    assert str(legacy / "hreview/pr-11/policy") in registered
+    assert report["pruned_object_stores"] == [str((source[0] / ".git").resolve())]
+    assert (env / "tmp/activeloom-herd/claude-settings.draft.json").exists()
+
+    age(grill, 2 * DAY)
+    report = herd.migrate_legacy(env / "tmp/activeloom-herd")
+    assert not (legacy / "hgrill").exists()
+
+
+def test_migrate_legacy_with_no_legacy_root_is_a_no_op(env: Path) -> None:
+    assert herd.migrate_legacy(env / "missing")["entries"] == []

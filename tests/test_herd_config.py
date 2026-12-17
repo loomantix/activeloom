@@ -785,7 +785,9 @@ def test_state_paths_are_flat_per_repository(tmp_path: Path, monkeypatch: pytest
     monkeypatch.setenv("TMPDIR", str(tmp_path / "tmp"))
     paths = herd.state_paths("acme/widgets", "hreview", "pr-12")
     assert paths["state"] == str(tmp_path / "cache/activeloom-herd/acme__widgets/hreview/pr-12")
-    assert paths["scratch"] == str(tmp_path / "tmp/activeloom-herd/acme__widgets/hreview/pr-12")
+    # Scratch moved off TMPDIR (often an inode-bounded tmpfs) into the cache by default.
+    assert paths["scratch"] == str(tmp_path / "cache/activeloom-herd/scratch/acme__widgets/hreview/pr-12")
+    assert paths["snapshots"] == str(tmp_path / "cache/activeloom-herd/snapshots")
 
 
 @pytest.mark.parametrize("repo", ["acme", "acme/../x", "../acme/w", "acme/w/x"])
