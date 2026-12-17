@@ -1498,13 +1498,25 @@ def _remove_tree(tree: Path) -> None:
         shutil.rmtree(tree)
 
 
+def _read_only_tree(tree: Path) -> bool:
+    mode = tree.lstat().st_mode
+    if stat.S_ISLNK(mode):
+        return True  # Never inspect the target of a tracked link.
+    if mode & 0o222:
+        return False
+    return not stat.S_ISDIR(mode) or all(_read_only_tree(child) for child in tree.iterdir())
+
+
 def _snapshot_ok(tree: Path, sha: str) -> bool:
-    """The checks reviewer-entry applies to an input tree: its own top level, at `sha`, clean."""
+    """A clean checkout can still be incomplete if creation stopped before lock or chmod."""
     try:
         return (
-            _store_git("rev-parse", "--show-toplevel", cwd=tree) == str(tree)
+            not tree.is_symlink()
+            and _store_git("rev-parse", "--show-toplevel", cwd=tree) == str(tree)
             and _store_git("rev-parse", "HEAD", cwd=tree) == sha
             and _store_git("status", "--porcelain", "--ignored", cwd=tree) == ""
+            and (Path(_store_git("rev-parse", "--absolute-git-dir", cwd=tree)) / "locked").is_file()
+            and _read_only_tree(tree)
         )
     except (UsageError, OSError):
         return False
@@ -1566,6 +1578,15 @@ def _remove_snapshot(store: Path, sha: str, *, remove_refs: bool = True) -> None
         _remove_tree(store / f"{sha}.refs")
 
 
+def _check_scratch_path(root: Path, scratch: Path) -> None:
+    """Allow a configured root alias, but never follow a link below it into durable state."""
+    current = _resolved(root)
+    for part in scratch.relative_to(current).parts:
+        current /= part
+        if current.is_symlink():
+            raise UsageError(f"refusing scratch symlink at {current}")
+
+
 def materialize_snapshot(
     repo: str, skill: str, key: str | None, sha: str, role: str, source: Path, storage_root: Path | None = None
 ) -> dict[str, Any]:
@@ -1578,6 +1599,7 @@ def materialize_snapshot(
         raise UsageError(f"--role must be one of {', '.join(SNAPSHOT_ROLES)}")
     paths = state_paths(repo, skill, key, storage_root)
     scratch = Path(paths["scratch"])
+    _check_scratch_path(storage_root or default_storage_root(), scratch)
     _private_dir(scratch)
     common = Path(_store_git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=source)).resolve()
     if not _store_git_ok("cat-file", "-e", f"{sha}^{{commit}}", cwd=source):
@@ -1761,6 +1783,7 @@ def release_scratch(repo: str, skill: str, key: str | None, storage_root: Path,
     _validate_idle_hours(idle_hours)
     paths = state_paths(repo, skill, key, storage_root)
     scratch = Path(paths["scratch"])
+    _check_scratch_path(storage_root, scratch)
     kept = {"state": paths["state"], "approvals": paths["approvals"]}
     if not scratch.exists():
         return {"scratch": str(scratch), "removed": False, "reason": "absent", "kept": kept}
@@ -1770,6 +1793,7 @@ def release_scratch(repo: str, skill: str, key: str | None, storage_root: Path,
         if not scratch.exists():
             return {"scratch": str(scratch), "removed": False, "reason": "absent", "kept": kept}
         _check_local_inactive(key, scratch, idle_hours, moment)
+        _check_scratch_path(storage_root, scratch)
         released = _remove_scratch(scratch, storage_root, blocking)
     return {"scratch": str(scratch), "removed": True, "reason": reason, "released_leases": released, "kept": kept}
 
@@ -1799,6 +1823,7 @@ def collect_garbage(storage_root: Path, ttl_days: int, idle_hours: float = DEFAU
     root = _resolved(storage_root)
     report: dict[str, Any] = {"dry_run": dry_run, "scratch": [], "snapshots": []}
     if scratch:
+        _check_scratch_path(root, root / "scratch")
         for repo, skill, key, directory in _scratch_units(root / "scratch"):
             entry: dict[str, Any] = {"path": str(directory)}
             try:

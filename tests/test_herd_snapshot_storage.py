@@ -249,6 +249,23 @@ def test_damaged_snapshot_is_rebuilt_only_without_live_leases(source: tuple[Path
     assert worktrees(source[0]).count(str(snapshot)) == 1
 
 
+@pytest.mark.parametrize("damage", ["unlocked", "writable"])
+def test_incomplete_snapshot_is_never_shared(source: tuple[Path, str], damage: str) -> None:
+    first = snap(source)
+    tree = Path(first["path"])
+    if damage == "unlocked":
+        git("worktree", "unlock", str(tree), cwd=source[0])
+    else:
+        (tree / "sub/tool.py").chmod(0o644)
+    with pytest.raises(herd.UsageError, match="another run holds a lease"):
+        snap(source, "pr-2")
+    assert tree.is_dir()
+    herd._remove_tree(Path(first["scratch"]))
+    assert snap(source, "pr-2")["reused"] is False
+    assert not (tree / "sub/tool.py").stat().st_mode & 0o222
+    assert "locked activeloom-herd snapshot" in git("worktree", "list", "--porcelain", cwd=source[0])
+
+
 def test_snapshot_is_rebuilt_after_its_directory_is_deleted(source: tuple[Path, str], env: Path) -> None:
     # Clearing the cache leaves the snapshot's locked registration behind.
     first = snap(source, "pr-1")
@@ -352,6 +369,27 @@ def test_release_keeps_private_red_team_findings(source: tuple[Path, str], env: 
     assert [item["reason"] for item in report["scratch"]] == ["private-findings"] and finding.exists()
     finding.unlink()
     assert herd.release_scratch(REPO, "hred-team", "pr-5", storage(env))["removed"] is True
+
+
+@pytest.mark.parametrize("operation", ["gc", "release"])
+def test_cleanup_refuses_scratch_alias_to_state(env: Path, monkeypatch: pytest.MonkeyPatch, operation: str) -> None:
+    states(monkeypatch, {1: "MERGED"})
+    root = storage(env)
+    paths = herd.state_paths(REPO, "hreview", "pr-1")
+    state = Path(paths["state"])
+    state.mkdir(parents=True)
+    (state / "state.md").touch()
+    if operation == "gc":
+        (root / "scratch").symlink_to(root, target_is_directory=True)
+        with pytest.raises(herd.UsageError, match="symlink"):
+            herd.collect_garbage(root, 7)
+    else:
+        skill = Path(paths["scratch"]).parent
+        skill.parent.mkdir(parents=True)
+        skill.symlink_to(state.parent, target_is_directory=True)
+        with pytest.raises(herd.UsageError, match="symlink"):
+            herd.release_scratch(REPO, "hreview", "pr-1", root)
+    assert (state / "state.md").is_file()
 
 
 def test_release_of_other_keys_waits_for_idle(env: Path) -> None:
