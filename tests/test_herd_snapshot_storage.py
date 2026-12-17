@@ -452,5 +452,59 @@ def test_migrate_legacy_removes_only_inactive_runs_and_prunes_worktrees(
     assert not (legacy / "hgrill").exists()
 
 
+def test_migration_refuses_durable_cache(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    state = storage(env) / "acme__widgets/hreview/pr-1"
+    state.mkdir(parents=True)
+    (state / "state.md").touch()
+    states(monkeypatch, {1: "MERGED"})
+    monkeypatch.setenv("TMPDIR", str(env / "cache"))
+    assert herd.main(["migrate-legacy"]) == 2
+    alias = env / "alias"
+    alias.symlink_to(storage(env))
+    assert herd.main(["migrate-legacy", "--legacy-root", str(alias)]) == 2
+    assert (state / "state.md").exists()
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_lock_acquired_during_state_lookup_protects_run(
+    env: Path, monkeypatch: pytest.MonkeyPatch, legacy: bool
+) -> None:
+    paths = herd.state_paths(REPO, "hreview", "pr-1")
+    run = env / "tmp/activeloom-herd/acme__widgets/hreview/pr-1" if legacy else Path(paths["scratch"])
+    run.mkdir(parents=True)
+    lock = Path(paths["lock"])
+
+    def acquire(repo: str, pr: int) -> str:
+        lock.mkdir(parents=True)
+        return "CLOSED"
+
+    monkeypatch.setattr(herd, "_github_state", acquire)
+    if legacy:
+        assert herd.migrate_legacy(herd.legacy_scratch_root())["entries"][0]["reason"] == "lock-held"
+    else:
+        with pytest.raises(herd.ActiveError, match="lock"):
+            herd.release_scratch(REPO, "hreview", "pr-1", storage(env))
+    assert run.is_dir() and lock.is_dir()
+
+
+def test_gc_skips_scratch_with_busy_store(
+    source: tuple[Path, str], env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    states(monkeypatch, {1: "MERGED"})
+    result = snap(source)
+    flock = herd.fcntl.flock
+
+    def nonblocking(fd: int, flags: int) -> None:
+        assert flags != herd.fcntl.LOCK_EX
+        flock(fd, flags)
+
+    with herd._store_lock(Path(result["path"]).parent):
+        monkeypatch.setattr(herd.fcntl, "flock", nonblocking)
+        report = herd.collect_garbage(storage(env), 7)
+    assert report["scratch"][0]["reason"] == "store-busy"
+    assert Path(result["scratch"]).is_dir() and Path(result["lease"]).is_file()
+    assert not Path(herd.state_paths(REPO, "hreview", "pr-1")["lock"]).exists()
+
+
 def test_migrate_legacy_with_no_legacy_root_is_a_no_op(env: Path) -> None:
     assert herd.migrate_legacy(env / "missing")["entries"] == []

@@ -70,7 +70,7 @@ import argparse
 import importlib.util
 import fcntl
 import hashlib
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import json
 import os
 import re
@@ -1666,17 +1666,49 @@ def check_inactive(repo: str, skill: str, key: str | None, tree: Path, idle_hour
     return "idle"
 
 
-def _release_leases(record: Any, storage_root: Path) -> list[str]:
-    """Drop the leases a removed scratch directory recorded and stamp their snapshots."""
-    released: list[str] = []
+@contextmanager
+def _reserve_cleanup(repo: str, skill: str, key: str | None) -> Iterator[None]:
+    """Compete with the run's lock command after the potentially slow inactivity check."""
+    lock = Path(state_paths(repo, skill, key)["lock"])
+    _private_dir(lock.parent)
+    try:
+        lock.mkdir(mode=0o700)
+    except FileExistsError:
+        raise ActiveError("lock-held", f"{skill} holds its run lock at {lock}") from None
+    try:
+        yield
+    finally:
+        lock.rmdir()
+
+
+def _scratch_leases(scratch: Path, storage_root: Path) -> list[Path]:
+    record = _read_json(scratch / "snapshots.json")
+    leases: list[Path] = []
     snapshots = _resolved(storage_root) / "snapshots"
     for entry in record.values() if isinstance(record, dict) else []:
         lease = Path(str(entry.get("lease"))) if isinstance(entry, dict) else None
-        if lease is None or not lease.is_relative_to(snapshots) or lease.parent.name[-5:] != ".refs":
+        if lease is None or lease.parent.parent.parent != snapshots or not lease.parent.name.endswith(".refs"):
             continue
-        store, sha = lease.parent.parent, lease.parent.name[:-5]
-        with _store_lock(store):
+        if SHA_RE.fullmatch(lease.parent.name[:-5]) and re.fullmatch("[0-9a-f]{16}", lease.parent.parent.name):
+            leases.append(lease)
+    return leases
+
+
+def _remove_scratch(scratch: Path, storage_root: Path, blocking: bool) -> list[str]:
+    """Hold every referenced store before deleting scratch so busy stores leave leases intact."""
+    leases = _scratch_leases(scratch, storage_root)
+    released: list[str] = []
+    with ExitStack() as stack:
+        for store in sorted({lease.parent.parent for lease in leases}):
+            if not stack.enter_context(_store_lock(store, blocking=blocking)):
+                raise ActiveError("store-busy", f"snapshot store busy at {store}")
+        _remove_tree(scratch)
+        for lease in leases:
+            store, sha = lease.parent.parent, lease.parent.name[:-5]
             if lease.exists():
+                data = _read_json(lease)
+                if not isinstance(data, dict) or data.get("scratch") != str(scratch):
+                    continue
                 lease.unlink()
                 released.append(str(lease))
             if (store / f"{sha}.refs").is_dir():
@@ -1685,7 +1717,8 @@ def _release_leases(record: Any, storage_root: Path) -> list[str]:
 
 
 def release_scratch(repo: str, skill: str, key: str | None, storage_root: Path,
-                    idle_hours: float = DEFAULT_IDLE_HOURS, now: float | None = None) -> dict[str, Any]:
+                    idle_hours: float = DEFAULT_IDLE_HOURS, now: float | None = None, *,
+                    blocking: bool = True) -> dict[str, Any]:
     """Remove one run's scratch directory once it is inactive; durable state stays."""
     paths = state_paths(repo, skill, key, storage_root)
     scratch = Path(paths["scratch"])
@@ -1693,11 +1726,8 @@ def release_scratch(repo: str, skill: str, key: str | None, storage_root: Path,
     if not scratch.exists():
         return {"scratch": str(scratch), "removed": False, "reason": "absent", "kept": kept}
     reason = check_inactive(repo, skill, key, scratch, idle_hours, time.time() if now is None else now)
-    record = _read_json(scratch / "snapshots.json")
-    # Leases stay live until the directory is gone, so a crash in between leaves
-    # nothing collectable that a run still uses; collection drops stale leases.
-    _remove_tree(scratch)
-    released = _release_leases(record, storage_root)
+    with _reserve_cleanup(repo, skill, key):
+        released = _remove_scratch(scratch, storage_root, blocking)
     return {"scratch": str(scratch), "removed": True, "reason": reason, "released_leases": released, "kept": kept}
 
 
@@ -1728,9 +1758,11 @@ def collect_garbage(storage_root: Path, ttl_days: int, idle_hours: float = DEFAU
         for repo, skill, key, directory in _scratch_units(root / "scratch"):
             entry: dict[str, Any] = {"path": str(directory)}
             try:
-                entry["reason"] = check_inactive(repo, skill, key, directory, idle_hours, moment)
-                if not dry_run:
-                    release_scratch(repo, skill, key, root, idle_hours, moment)
+                if dry_run:
+                    entry["reason"] = check_inactive(repo, skill, key, directory, idle_hours, moment)
+                else:
+                    entry["reason"] = release_scratch(repo, skill, key, root, idle_hours, moment,
+                                                      blocking=False)["reason"]
                 entry["action"] = "removed"
             except ActiveError as exc:
                 entry.update(action="kept", reason=exc.reason)
@@ -1767,6 +1799,8 @@ def collect_garbage(storage_root: Path, ttl_days: int, idle_hours: float = DEFAU
 def migrate_legacy(legacy_root: Path, idle_hours: float = DEFAULT_IDLE_HOURS, dry_run: bool = False,
                    now: float | None = None) -> dict[str, Any]:
     """Remove inactive pre-snapshot scratch directories (default under /tmp) and prune their worktrees."""
+    if _resolved(legacy_root) == _resolved(default_storage_root()):
+        raise UsageError("legacy scratch root overlaps the durable herd cache")
     moment = time.time() if now is None else now
     report: dict[str, Any] = {"legacy_root": str(legacy_root), "dry_run": dry_run, "entries": []}
     commons: set[Path] = set()
@@ -1774,14 +1808,16 @@ def migrate_legacy(legacy_root: Path, idle_hours: float = DEFAULT_IDLE_HOURS, dr
         entry: dict[str, Any] = {"path": str(directory)}
         try:
             entry["reason"] = check_inactive(repo, skill, key, directory, idle_hours, moment)
+            if not dry_run:
+                with _reserve_cleanup(repo, skill, key):
+                    commons.update(_linked_commons(directory))
+                    _remove_tree(directory)
         except ActiveError as exc:
             entry.update(action="kept", reason=exc.reason)
             report["entries"].append(entry)
             continue
         entry["action"] = "removed"
         if not dry_run:
-            commons.update(_linked_commons(directory))
-            _remove_tree(directory)
             for parent in (directory.parent, directory.parent.parent):
                 if parent.is_dir() and not any(parent.iterdir()):
                     parent.rmdir()
