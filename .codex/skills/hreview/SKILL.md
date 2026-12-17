@@ -48,16 +48,20 @@ Every engine, Gemini included, runs as an interactive session: in its pane, or i
 ## Bind the review inputs
 
 Resolve absolute helper paths from the trusted controller installation before entering
-any candidate. For each chain keep a clean dedicated tooling checkout at that
-installation's full trusted commit. `E` is its absolute
-`.codex/skills/hreview/scripts/reviewer-entry.py`. Use its adjacent H, L, P and C
-throughout (run Python with `-IB` to keep these inputs clean).
+any candidate. For each chain use the tooling snapshot at that installation's full
+trusted commit: `python3 -IB $C snapshot --repo $repo --skill hreview --key pr-<n>
+--role tooling --sha <trusted SHA> --source <installation checkout>`. `E` is the
+returned `path`'s absolute `.codex/skills/hreview/scripts/reviewer-entry.py`. Use
+its adjacent H, L, P and C throughout (run Python with `-IB` to keep these inputs clean).
 
 At step 5, pin the live target branch tip with
-`git ls-remote --exit-code origin refs/heads/<baseRefName>`, fetch that SHA, and
-create a separate clean detached worktree at it in private scratch outside the
-candidate. Verify origin belongs to the PR repository. Keep the policy and tooling
-SHAs and paths in private run state. On resume use the saved pins and supply `--receipt <saved receipt>` on check and context; an active run
+`git ls-remote --exit-code origin refs/heads/<baseRefName>` and take the policy
+snapshot at that SHA from the PR repository's checkout: the same command with
+`--role policy --sha <target SHA> --source <primary checkout>`. It fetches a missing
+commit. Verify origin belongs to the PR repository. Snapshots are shared, read-only
+and outside the candidate (herdr.md, [Scratch storage](../../references/herdr.md#scratch-storage)):
+never write into one, copy one, or check one out again per round or restart. Keep the
+policy and tooling SHAs and returned paths in private run state. On resume use the saved pins and supply `--receipt <saved receipt>` on check and context; an active run
 whose original policy cannot be established is blocked. The target tip governs policy;
 the merge base remains the ledger's review-range base. For each command below,
 `<binding>` means `--policy-tree <detached path> --policy-revision <target SHA>
