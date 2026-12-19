@@ -560,6 +560,22 @@ function dockerfileSkeleton(content: string): string | null {
 
 const YAML_SPACE = /[ \t\r]/;
 const YAML_FLOW_INDICATOR = /[,[\]{}]/;
+const YAML_BLOCK_SCALAR_HEADER = String.raw`(?:[&!]\S*\s+)*[|>](?:[1-9][+-]?|[+-][1-9]?)?\s*$`;
+/** A block scalar header after a key, `?`, `:`, `-` or `---` on its line. */
+const YAML_INLINE_BLOCK_SCALAR = new RegExp(
+  String.raw`[:?-]\s+${YAML_BLOCK_SCALAR_HEADER}`,
+);
+/** A block scalar header, with any node properties, alone on its line. */
+const YAML_OWN_LINE_BLOCK_SCALAR = new RegExp(
+  String.raw`^\s*${YAML_BLOCK_SCALAR_HEADER}`,
+);
+/**
+ * A block mapping entry, optionally the first in a sequence item, whose key is
+ * a plain word or a quoted scalar without escapes. Groups 3-5 hold the plain,
+ * double-quoted and single-quoted key.
+ */
+const YAML_ENTRY =
+  /^(\s*)(-\s+)?(?:([\w.-]+)|"([^"\\]*)"|'((?:[^']|'')*)')\s*:(?:\s|$)/;
 
 /** The index of the quote closing the YAML quoted scalar opened at `start`. */
 function yamlQuoteEnd(raw: string, start: number): number {
@@ -722,6 +738,8 @@ function contentSkeleton(
   // hide a line break before `validYamlLine` runs.
   if (yaml && /\r(?!\n)|[\u0085\u2028\u2029]/.test(content)) return null;
   let scalarIndent: number | undefined;
+  // The indentation of the last line that carried YAML structure.
+  let structuralIndent = -1;
   let unsupportedQuotes = false;
   const flowClosers: string[] = [];
   const flowState = { nodeStart: true };
@@ -740,6 +758,8 @@ function contentSkeleton(
         // Blank and comment-only lines carry no structure; they must not pop
         // the parent path of the entries that follow them.
         if (!line || line.startsWith('#')) return raw;
+        const previousIndent = structuralIndent;
+        structuralIndent = indent;
         // Reject a line whose quoted scalar does not close, that has text
         // after a closed one, or whose flow closer does not match. Balanced
         // single-line strings remain supported; block scalar bodies stay
@@ -758,25 +778,39 @@ function contentSkeleton(
         if (inFlow) return raw;
         // A block scalar header outside the comment (`# see: |` is not one),
         // and never inside a flow collection, where `|` and `>` are plain.
-        if (
-          flowClosers.length === 0 &&
-          /(?:^|[:?-]\s+)(?:[&!]\S*\s+)*[|>](?:[1-9][+-]?|[+-][1-9]?)?\s*$/.test(
-            yamlLine.slice(0, codeEnd),
-          )
-        ) {
-          scalarIndent = indent;
-          return raw;
+        // Its body is every following line indented past the node that owns
+        // the scalar, so masking from a shallower column only masks more.
+        const code = yamlLine.slice(0, codeEnd);
+        if (flowClosers.length === 0) {
+          if (YAML_INLINE_BLOCK_SCALAR.test(code)) {
+            // A `--- |` document scalar's body may start at column 0.
+            scalarIndent = code.startsWith('---') ? -1 : indent;
+            return raw;
+          }
+          // A header on its own line belongs to the node on the line above
+          // (`run:` then `  |`); its body may sit at the header's column.
+          if (YAML_OWN_LINE_BLOCK_SCALAR.test(code)) {
+            scalarIndent = Math.min(previousIndent, indent - 1);
+            return raw;
+          }
         }
-        const entry = /^(\s*)(-\s+)?([\w.-]+):(?:\s|$)/.exec(raw);
-        const entryIndent = indent + (entry?.[2]?.length ?? 0);
+        const entry = YAML_ENTRY.exec(raw);
+        const entryIndent =
+          indent + (/^\s*((?:-(?:\s+|$))*)/.exec(raw)?.[1]?.length ?? 0);
         while (
           yamlParents.length &&
           yamlParents[yamlParents.length - 1]!.indent >= entryIndent
         )
           yamlParents.pop();
         if (entry) {
-          yamlPath = [...yamlParents.map((parent) => parent.key), entry[3]!];
-          yamlParents.push({ key: entry[3]!, indent: entryIndent });
+          const key = entry[3] ?? entry[4] ?? entry[5]!.replace(/''/g, "'");
+          yamlPath = [...yamlParents.map((parent) => parent.key), key];
+          yamlParents.push({ key, indent: entryIndent });
+        } else {
+          // A key this scan cannot read (an escaped quoted key, an explicit
+          // `? key` / `: value` pair, a key with spaces) or a bare node still
+          // owns the lines nested under it: give them no dependency path.
+          yamlParents.push({ key: '\0', indent: entryIndent });
         }
       }
       if (MANIFEST_BASENAMES.has(name)) {

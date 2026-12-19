@@ -754,12 +754,44 @@ const cases: [string, string, string, string, boolean][] = [
     `      - {!<tag:yaml.org,2002:null> :"echo }\n      - uses: actions/checkout@v4\n        y"}\n`,
     // Explicit mapping key block scalar hides a pin-shaped line inside its key.
     `      - ? |\n          uses: actions/checkout@v4\n        : value\n`,
+    // A block scalar after a quoted key is scalar text, not step keys.
+    `      - "run": |\n          uses: actions/checkout@v4\n`,
+    `      - 'run': >-\n          uses: actions/checkout@v4\n`,
+    `      - name: x\n        "run": |2\n          uses: actions/checkout@v4\n`,
+    `      - "run" : |\n          uses: actions/checkout@v4\n`,
+    // A block scalar header on its own indented line opens the same scalar;
+    // its body may sit at the header's column.
+    `      - run:\n          |\n          uses: actions/checkout@v4\n`,
+    `      - run:\n          >+\n            uses: actions/checkout@v4\n`,
+    `      - "run":\n          |\n          uses: actions/checkout@v4\n`,
+    `      - run:\n          &a !!str |\n          uses: actions/checkout@v4\n`,
+    `      - run:\n          # note\n\n          |\n          uses: actions/checkout@v4\n`,
+    `      -\n        |\n        uses: actions/checkout@v4\n`,
+    // Lines nested under a quoted key, or a key this scan cannot read, are
+    // not step keys.
+    `      - "run":\n          uses: actions/checkout@v4\n`,
+    `      - "r\\u0075n":\n          uses: actions/checkout@v4\n`,
+    `      - ? run\n        :\n          uses: actions/checkout@v4\n`,
+    `      - my step:\n          uses: actions/checkout@v4\n`,
   ].map((steps): [string, string, string, string, boolean] => [
     '.github/workflows/ci.yml',
     `jobs:\n  build:\n    steps:\n${steps}`,
     '@v4',
     '@v5',
     false,
+  ]),
+  // A real pin after a quoted-key or own-line block scalar is still a pin.
+  ...[
+    `      - "run": |\n          echo ready\n      - uses: actions/checkout@v4\n`,
+    `      - name: x\n        'run': >-\n          echo ready\n        uses: actions/checkout@v4\n`,
+    `      - run:\n          |\n          echo ready\n      - uses: actions/checkout@v4\n`,
+    `      - name: x\n        "run":\n          >\n          echo ready\n        uses: actions/checkout@v4\n`,
+  ].map((steps): [string, string, string, string, boolean] => [
+    '.github/workflows/ci.yml',
+    `jobs:\n  build:\n    steps:\n${steps}`,
+    '@v4',
+    '@v5',
+    true,
   ]),
   // CRLF line endings are not lone CRs.
   [
