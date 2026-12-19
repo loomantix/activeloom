@@ -14,6 +14,7 @@ const { resolveTier } = require('./tiers');
 const { agyPolicyActive } = require('./review-config');
 const {
   HARNESSES,
+  FORGE_DEFAULT_HOSTS,
   chooseHarnesses: sharedChooseHarnesses,
 } = require('./detect');
 
@@ -226,6 +227,35 @@ function yamlScalar(value) {
 }
 
 /**
+ * Render the forge keys for a non-GitHub forge. GitHub is the default when
+ * `forge` is absent, so a GitHub consumer's config is unchanged.
+ *
+ * @param {ReturnType<import('./detect').detect>['git']} git
+ * @returns {string}
+ */
+function renderForgeBlock(git) {
+  if (
+    !git ||
+    typeof git.forge !== 'string' ||
+    !Object.prototype.hasOwnProperty.call(FORGE_DEFAULT_HOSTS, git.forge) ||
+    git.forge === 'github'
+  ) {
+    return '';
+  }
+  const lines = [
+    '',
+    `# The forge hosting this repo. Paid-tier capabilities are opt-in: an`,
+    `# empty list is the free tier.`,
+    `forge: ${git.forge}`,
+  ];
+  if (git.forgeHost && git.forgeHost !== FORGE_DEFAULT_HOSTS[git.forge]) {
+    lines.push(`forge_host: ${yamlScalar(git.forgeHost)}`);
+  }
+  lines.push('forge_capabilities: []', '');
+  return lines.join('\n');
+}
+
+/**
  * Render a `.activeloom-config.yml` from detected facts.
  *
  * @param {object} args
@@ -237,9 +267,11 @@ function yamlScalar(value) {
 function renderConfig({ harnesses, facts, tierNumber = 1 }) {
   // Tier 2 uses GITHUB_TOKEN which cannot push workflow changes.
   const skipsWorkflowTarget = tierNumber === 2;
-  const name = facts.git.slug
-    ? facts.git.slug.split('/')[1]
+  const projectPath = facts.git.slug ?? facts.git.projectPath ?? null;
+  const name = projectPath
+    ? projectPath.split('/').pop()
     : path.basename(facts.repoDir);
+  const forgeBlock = renderForgeBlock(facts.git);
 
   const stackRows = [];
   if (facts.ecosystems.length > 0) {
@@ -284,7 +316,7 @@ function renderConfig({ harnesses, facts, tierNumber = 1 }) {
 # Which harnesses this repo runs. You receive these target sets plus the
 # shared one.
 harnesses: [${harnesses.join(', ')}]
-
+${forgeBlock}
 substitutions:
   PROJECT_NAME: ${yamlScalar(name)}
 
@@ -509,22 +541,37 @@ async function init(args) {
     return 1;
   }
 
+  // Check the interpreter first: detect parses the config with it, so an
+  // unusable interpreter must not be reported as an invalid config.
+  const python3 = checkPython(python);
+  if (!python3.ok) {
+    ui.fail(`${python3.reason} — the sync engine needs it.`);
+    ui.info(`  ${python3.remedy}`);
+    return 1;
+  }
+
+  if (facts.git.forgeConfigErrors && facts.git.forgeConfigErrors.length > 0) {
+    for (const error of facts.git.forgeConfigErrors) {
+      ui.fail(`invalid forge configuration: ${error}`);
+    }
+    return 1;
+  }
+
   // Tiers 2 and 3 require a GitHub origin remote.
   if (tier.n >= 2 && !facts.git.slug) {
+    const forgeSubject =
+      facts.git.forgeSource === 'remote'
+        ? `\`origin\` is on ${facts.git.forge}`
+        : `this repository is configured for ${facts.git.forge}`;
     ui.fail(
-      'no GitHub `origin` remote — tiers 2 and 3 install a GitHub Actions workflow.',
+      facts.git.forge && facts.git.forge !== 'github'
+        ? `${forgeSubject} — tiers 2 and 3 install a GitHub Actions workflow, and ${facts.git.forge} sync automation is not available yet.`
+        : 'no GitHub `origin` remote — tiers 2 and 3 install a GitHub Actions workflow.',
     );
     ui.info(
       '  Add a GitHub remote, or drop to Tier 1 (files only, no automation):',
     );
     ui.info('      npx activeloom init');
-    return 1;
-  }
-
-  const python3 = checkPython(python);
-  if (!python3.ok) {
-    ui.fail(`${python3.reason} — the sync engine needs it.`);
-    ui.info(`  ${python3.remedy}`);
     return 1;
   }
 
@@ -765,6 +812,7 @@ function printNextSteps(tier, harnesses, facts, configWritten, agy = {}) {
 module.exports = {
   init,
   renderConfig,
+  renderForgeBlock,
   chooseHarnesses,
   writeWorkflow,
   checkPython,

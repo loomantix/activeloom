@@ -118,6 +118,9 @@ class ConsumerConfig(TypedDict, total=False):
     allowed_destinations: list[str]
     allow_sensitive_writes: list[str]
     telemetry: dict[str, object]
+    forge: str
+    forge_host: str
+    forge_capabilities: list[str]
 
 
 CANONICAL_CONFIG_NAME: Final[str] = ".activeloom-config.yml"
@@ -142,6 +145,35 @@ TELEMETRY_GATES: Final[dict[str, str]] = {
 }
 
 TELEMETRY_VALUES: Final[frozenset[str]] = frozenset({"on", "off"})
+
+# Forge configuration (ADR 0022). `forge` names the hosting forge; absent, the
+# installer detects it from the origin remote. `forge_host` overrides the
+# forge's default host for a custom or self-managed instance. `forge_capabilities`
+# lists paid-tier capabilities the consumer opts into: empty means the free
+# tier and nothing is ever enabled by detection. Nothing gates on the list yet:
+# capability preflight, which will fail closed when a listed capability is
+# unavailable, is planned in the ADR. Mirrored in `cli/lib/detect.js`; both are
+# held to `tests/fixtures/forge-config-cases.json`.
+FORGE_DEFAULT_HOSTS: Final[dict[str, str]] = {
+    "github": "github.com",
+    "gitlab": "gitlab.com",
+}
+FORGE_CAPABILITIES: Final[dict[str, frozenset[str]]] = {
+    "github": frozenset(),
+    "gitlab": frozenset({
+        "code_owner_approval",
+        "external_status_checks",
+        "project_access_tokens",
+        "pull_mirroring",
+        "required_approvals",
+        "scoped_labels",
+    }),
+}
+# A bare DNS name with an optional port: no scheme, user, path or whitespace.
+FORGE_HOST_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?=.{1,253}(?::|$))[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    r"(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*(?::[0-9]{1,5})?"
+)
 
 KNOWN_CONFIG_FIELDS: Final[frozenset[str]] = frozenset(ConsumerConfig.__annotations__)
 KNOWN_HARNESS_CONFIG_FIELDS: Final[frozenset[str]] = frozenset(HarnessConfig.__annotations__)
@@ -1175,6 +1207,74 @@ def render_telemetry_env(raw: object, config_path: Path) -> str | None:
     return "{ " + ", ".join(rendered) + " }"
 
 
+def forge_config_errors(config_doc: dict[str, Any]) -> list[str]:
+    """Validate the `forge`, `forge_host` and `forge_capabilities` keys.
+
+    Returns one message per problem, empty when the keys are absent or valid.
+    The checks fail closed: a value the engine cannot classify is an error,
+    never a silent default, because preflight gates will read these keys.
+    """
+    errors: list[str] = []
+    forge: str | None = None
+    if "forge" in config_doc:
+        raw_forge = config_doc["forge"]
+        if isinstance(raw_forge, str) and raw_forge in FORGE_DEFAULT_HOSTS:
+            forge = raw_forge
+        else:
+            errors.append(
+                f"`forge` must be one of {', '.join(sorted(FORGE_DEFAULT_HOSTS))}, "
+                f"got {raw_forge!r}"
+            )
+    else:
+        # Without `forge` the installer detects the forge, so a host or a paid
+        # capability would bind to whichever forge detection happened to find.
+        dependants = [key for key in ("forge_host",) if key in config_doc]
+        if config_doc.get("forge_capabilities"):
+            dependants.append("forge_capabilities")
+        if dependants:
+            errors.append(
+                f"`{'` and `'.join(dependants)}` "
+                f"{'needs' if len(dependants) == 1 else 'need'} an explicit `forge:` "
+                f"(one of: {', '.join(sorted(FORGE_DEFAULT_HOSTS))})"
+            )
+
+    if "forge_host" in config_doc:
+        host = config_doc["forge_host"]
+        valid = isinstance(host, str) and FORGE_HOST_RE.fullmatch(host) is not None
+        if valid and ":" in host:
+            valid = 1 <= int(host.rpartition(":")[2]) <= 65535
+        if not valid:
+            errors.append(
+                "`forge_host` must be a lowercase host name with an optional "
+                f"port, such as `gitlab.example.com`, got {host!r}"
+            )
+
+    if "forge_capabilities" in config_doc:
+        raw = config_doc["forge_capabilities"]
+        if raw is None:
+            errors.append(
+                "`forge_capabilities:` is present but null. Use `[]` for the "
+                "free tier, or remove the key"
+            )
+        elif not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
+            errors.append("`forge_capabilities` must be a list of strings")
+        else:
+            duplicates = sorted({item for item in raw if raw.count(item) > 1})
+            if duplicates:
+                errors.append(
+                    f"`forge_capabilities` lists {', '.join(duplicates)} more than once"
+                )
+            if forge is not None:
+                known = FORGE_CAPABILITIES[forge]
+                unknown = sorted({item for item in raw if item not in known})
+                if unknown:
+                    errors.append(
+                        f"`forge_capabilities` has no {', '.join(unknown)} for "
+                        f"`forge: {forge}` (known: {', '.join(sorted(known)) or 'none'})"
+                    )
+    return errors
+
+
 def parse_manifest(
     targets_doc: dict[str, Any], targets_path: Path
 ) -> tuple[dict[str, dict[str, Any]], list[Any]] | None:
@@ -1415,6 +1515,12 @@ def resolve_scopes(
 
     telemetry_env = render_telemetry_env(config_doc.get("telemetry"), config_path)
     if telemetry_env is None:
+        return None
+
+    forge_errors = forge_config_errors(config_doc)
+    if forge_errors:
+        for message in forge_errors:
+            sys.stderr.write(f"{config_path}: {message}\n")
         return None
 
     base_values = config_doc.get("substitutions") or {}

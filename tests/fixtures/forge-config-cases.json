@@ -1,0 +1,273 @@
+{
+  "_comment": "Forge configuration contract (ADR 0022), shared by tests/test_sync_config_v2.py (scripts/sync-engine.py) and tests/cli/forge-detect.test.js (cli/lib/detect.js). Hosts are placeholders.",
+  "default_hosts": { "github": "github.com", "gitlab": "gitlab.com" },
+  "capabilities": {
+    "github": [],
+    "gitlab": [
+      "code_owner_approval",
+      "external_status_checks",
+      "project_access_tokens",
+      "pull_mirroring",
+      "required_approvals",
+      "scoped_labels"
+    ]
+  },
+  "config_cases": [
+    { "name": "absent", "config": {}, "errors": [] },
+    { "name": "github", "config": { "forge": "github" }, "errors": [] },
+    {
+      "name": "gitlab free",
+      "config": { "forge": "gitlab", "forge_capabilities": [] },
+      "errors": []
+    },
+    {
+      "name": "gitlab custom host with port and paid capabilities",
+      "config": {
+        "forge": "gitlab",
+        "forge_host": "git.example.com:8443",
+        "forge_capabilities": ["required_approvals", "scoped_labels"]
+      },
+      "errors": []
+    },
+    {
+      "name": "empty capabilities without forge",
+      "config": { "forge_capabilities": [] },
+      "errors": []
+    },
+    {
+      "name": "empty-string capabilities without forge",
+      "config": { "forge_capabilities": "" },
+      "errors": ["`forge_capabilities` must be a list of strings"]
+    },
+    {
+      "name": "empty mapping capabilities without forge",
+      "config": { "forge_capabilities": {} },
+      "errors": ["`forge_capabilities` must be a list of strings"]
+    },
+    {
+      "name": "unknown forge",
+      "config": { "forge": "bitbucket" },
+      "errors": ["`forge` must be one of github, gitlab"]
+    },
+    {
+      "name": "forge as a list",
+      "config": { "forge": ["gitlab"] },
+      "errors": ["`forge` must be one of github, gitlab"]
+    },
+    {
+      "name": "forge as a mapping",
+      "config": { "forge": { "name": "gitlab" } },
+      "errors": ["`forge` must be one of github, gitlab"]
+    },
+    {
+      "name": "host without forge",
+      "config": { "forge_host": "git.example.com" },
+      "errors": ["`forge_host` needs an explicit `forge:`"]
+    },
+    {
+      "name": "host and capabilities without forge",
+      "config": {
+        "forge_host": "git.example.com",
+        "forge_capabilities": ["scoped_labels"]
+      },
+      "errors": [
+        "`forge_host` and `forge_capabilities` need an explicit `forge:`"
+      ]
+    },
+    {
+      "name": "host with scheme",
+      "config": { "forge": "gitlab", "forge_host": "https://git.example.com" },
+      "errors": ["`forge_host` must be a lowercase host name"]
+    },
+    {
+      "name": "host with path",
+      "config": { "forge": "gitlab", "forge_host": "git.example.com/gitlab" },
+      "errors": ["`forge_host` must be a lowercase host name"]
+    },
+    {
+      "name": "host with uppercase",
+      "config": { "forge": "gitlab", "forge_host": "Git.Example.com" },
+      "errors": ["`forge_host` must be a lowercase host name"]
+    },
+    {
+      "name": "host with port out of range",
+      "config": { "forge": "gitlab", "forge_host": "git.example.com:70000" },
+      "errors": ["`forge_host` must be a lowercase host name"]
+    },
+    {
+      "name": "null capabilities",
+      "config": { "forge": "gitlab", "forge_capabilities": null },
+      "errors": ["`forge_capabilities:` is present but null"]
+    },
+    {
+      "name": "capabilities not a list",
+      "config": { "forge": "gitlab", "forge_capabilities": "scoped_labels" },
+      "errors": ["`forge_capabilities` must be a list of strings"]
+    },
+    {
+      "name": "duplicate capability",
+      "config": {
+        "forge": "gitlab",
+        "forge_capabilities": ["scoped_labels", "scoped_labels"]
+      },
+      "errors": ["`forge_capabilities` lists scoped_labels more than once"]
+    },
+    {
+      "name": "unknown capability",
+      "config": { "forge": "gitlab", "forge_capabilities": ["merge_trains"] },
+      "errors": ["`forge_capabilities` has no merge_trains for `forge: gitlab`"]
+    },
+    {
+      "name": "gitlab capability on github",
+      "config": { "forge": "github", "forge_capabilities": ["scoped_labels"] },
+      "errors": [
+        "`forge_capabilities` has no scoped_labels for `forge: github` (known: none)"
+      ]
+    }
+  ],
+  "remote_cases": [
+    {
+      "name": "github scp",
+      "remote": "git@github.com:example/widget.git",
+      "config": {},
+      "expect": {
+        "forge": "github",
+        "host": "github.com",
+        "projectPath": "example/widget",
+        "source": "remote"
+      }
+    },
+    {
+      "name": "github https",
+      "remote": "https://github.com/example/widget",
+      "config": {},
+      "expect": {
+        "forge": "github",
+        "host": "github.com",
+        "projectPath": "example/widget",
+        "source": "remote"
+      }
+    },
+    {
+      "name": "github ssh url",
+      "remote": "ssh://git@github.com/example/widget.git",
+      "config": {},
+      "expect": {
+        "forge": "github",
+        "host": "github.com",
+        "projectPath": "example/widget",
+        "source": "remote"
+      }
+    },
+    {
+      "name": "gitlab scp",
+      "remote": "git@gitlab.com:example/dogfood.git",
+      "config": {},
+      "expect": {
+        "forge": "gitlab",
+        "host": "gitlab.com",
+        "projectPath": "example/dogfood",
+        "source": "remote"
+      }
+    },
+    {
+      "name": "gitlab https nested group with credentials",
+      "remote": "https://oauth2:placeholder@gitlab.com/example/team/dogfood.git",
+      "config": {},
+      "expect": {
+        "forge": "gitlab",
+        "host": "gitlab.com",
+        "projectPath": "example/team/dogfood",
+        "source": "remote"
+      }
+    },
+    {
+      "name": "gitlab ssh url with port",
+      "remote": "ssh://git@gitlab.com:22/example/dogfood.git",
+      "config": {},
+      "expect": {
+        "forge": "gitlab",
+        "host": "gitlab.com",
+        "projectPath": "example/dogfood",
+        "source": "remote"
+      }
+    },
+    {
+      "name": "custom host without config is unknown",
+      "remote": "git@git.example.com:example/dogfood.git",
+      "config": {},
+      "expect": {
+        "forge": null,
+        "host": "git.example.com",
+        "projectPath": null,
+        "source": null
+      }
+    },
+    {
+      "name": "custom host ssh with configured host",
+      "remote": "ssh://git@git.example.com:2222/example/team/dogfood.git",
+      "config": { "forge": "gitlab", "forge_host": "git.example.com" },
+      "expect": {
+        "forge": "gitlab",
+        "host": "git.example.com",
+        "projectPath": "example/team/dogfood",
+        "source": "config"
+      }
+    },
+    {
+      "name": "custom host https with configured host and web port",
+      "remote": "https://git.example.com:8443/example/dogfood.git",
+      "config": { "forge": "gitlab", "forge_host": "git.example.com:8443" },
+      "expect": {
+        "forge": "gitlab",
+        "host": "git.example.com:8443",
+        "projectPath": "example/dogfood",
+        "source": "config"
+      }
+    },
+    {
+      "name": "configured forge with a remote on another host",
+      "remote": "git@github.com:example/widget.git",
+      "config": { "forge": "gitlab", "forge_host": "git.example.com" },
+      "expect": {
+        "forge": "gitlab",
+        "host": "git.example.com",
+        "projectPath": null,
+        "source": "config"
+      }
+    },
+    {
+      "name": "github path deeper than owner and repo",
+      "remote": "https://github.com/example/widget/extra",
+      "config": {},
+      "expect": {
+        "forge": "github",
+        "host": "github.com",
+        "projectPath": null,
+        "source": "remote"
+      }
+    },
+    {
+      "name": "local path",
+      "remote": "/srv/git/widget.git",
+      "config": {},
+      "expect": {
+        "forge": null,
+        "host": null,
+        "projectPath": null,
+        "source": null
+      }
+    },
+    {
+      "name": "no remote",
+      "remote": null,
+      "config": {},
+      "expect": {
+        "forge": null,
+        "host": null,
+        "projectPath": null,
+        "source": null
+      }
+    }
+  ]
+}

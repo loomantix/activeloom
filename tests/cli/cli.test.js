@@ -518,6 +518,90 @@ const initArgs = (repoDir, overrides = {}) => ({
   ...overrides,
 });
 
+/** Run init with captured output; returns its status and both streams. */
+async function initCaptured(t, args) {
+  const out = [];
+  t.mock.method(console, 'log', (line) => out.push(line));
+  t.mock.method(console, 'error', (line) => out.push(line));
+  try {
+    return { status: await initLib.init(args), output: out.join('\n') };
+  } finally {
+    t.mock.restoreAll();
+  }
+}
+
+test('init refuses an invalid forge config before choosing a tier', async (t) => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'activeloom-consumer-'));
+  try {
+    const git = {
+      ...facts().git,
+      forgeConfigErrors: ['`forge` must be one of: github, gitlab'],
+    };
+    const { status, output } = await initCaptured(
+      t,
+      initArgs(repo, { facts: facts({ repoDir: repo, git }), sync: true }),
+    );
+    assert.strictEqual(status, 1);
+    assert.match(output, /invalid forge configuration: `forge` must be one of/);
+    assert.doesNotMatch(output, /no GitHub `origin` remote/);
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('init reports an unusable interpreter, not an invalid forge config', async (t) => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'activeloom-consumer-'));
+  try {
+    const git = {
+      ...facts().git,
+      forgeConfigErrors: [
+        '.activeloom-config.yml: cannot parse config with Python and PyYAML',
+      ],
+    };
+    const { status, output } = await initCaptured(
+      t,
+      initArgs(repo, {
+        facts: facts({ repoDir: repo, git }),
+        python: path.join(repo, 'missing-python'),
+      }),
+    );
+    assert.strictEqual(status, 1);
+    assert.match(output, /is not runnable — the sync engine needs it/);
+    assert.doesNotMatch(output, /invalid forge configuration/);
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('init tiers 2 and 3 name the GitLab forge and where it came from', async (t) => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'activeloom-consumer-'));
+  try {
+    for (const [forgeSource, subject] of [
+      ['remote', /`origin` is on gitlab/],
+      ['config', /this repository is configured for gitlab/],
+    ]) {
+      const git = {
+        ...facts().git,
+        forge: 'gitlab',
+        forgeHost: 'gitlab.com',
+        forgeSource,
+        forgeConfigErrors: [],
+      };
+      for (const tier of [{ sync: true }, { app: true }]) {
+        const { status, output } = await initCaptured(
+          t,
+          initArgs(repo, { facts: facts({ repoDir: repo, git }), ...tier }),
+        );
+        assert.strictEqual(status, 1);
+        assert.match(output, subject);
+        assert.match(output, /gitlab sync automation is not available yet/);
+      }
+    }
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
 test('init --yes recommends auto-glance setup without opting the repository in', async (t) => {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'activeloom-consumer-'));
   const lines = [];
