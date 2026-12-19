@@ -109,6 +109,7 @@ import {
   readLifecycle,
   resetGitHubRunner,
   setGitHubRunner,
+  verifyHead,
 } from './github.js';
 import { SilentRunner, isReadOnlyGhCall } from './silent-runner.js';
 import { postSummary, renderSummary } from './silent-summary.js';
@@ -767,13 +768,17 @@ function runCliCommand(argv: string[]): number | Promise<number> {
     case 'head-pipeline': {
       if (!args.repo || args.pr === undefined || !args.head)
         failUsage('head-pipeline requires --repo, --pr, and --head');
+      const head = requireSha(args.head, '--head');
       const pipeline = headPipeline(args.repo, args.pr);
-      if (pipeline.sha !== null && pipeline.sha !== args.head) {
+      if (pipeline.sha !== null && pipeline.sha !== head) {
         fail(
-          `head pipeline ran on ${pipeline.sha}, not the reviewed head ${args.head}`,
+          `head pipeline ran on ${pipeline.sha}, not the reviewed head ${head}`,
         );
       }
-      writeSortedJson({ ...pipeline, head: args.head });
+      if (pipeline.sha === null) {
+        verifyHead(args.repo, args.pr, head);
+      }
+      writeSortedJson({ ...pipeline, head });
       break;
     }
     case 'preflight-fix': {

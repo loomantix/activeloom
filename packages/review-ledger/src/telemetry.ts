@@ -3,7 +3,6 @@ import {
   CANONICAL_TOKEN_BUCKETS,
   OPEN_TOKEN_RE,
   PROVIDER_BUCKET_KEY_RE,
-  REPO_RE,
   SHA_64_RE,
   SHA_RE,
   SUPPORTED_SEVERITIES,
@@ -30,7 +29,7 @@ import {
   postIssueComment,
   verifyIssueComment,
 } from './github.js';
-import { onGitLab } from './forges/config.js';
+import { isRepoPath, onGitLab } from './forges/config.js';
 import {
   activeMetricsStore,
   metricsStores,
@@ -380,8 +379,12 @@ export function validateTelemetryRecord(value: unknown): TelemetryRecord {
     fail('telemetry emittedAt must be an RFC 3339 UTC timestamp');
   }
   const repo = source['repo'];
-  if (typeof repo !== 'string' || !REPO_RE.test(repo)) {
-    fail('telemetry repo must be owner/name');
+  if (typeof repo !== 'string' || !isRepoPath(repo)) {
+    fail(
+      onGitLab()
+        ? 'telemetry repo must be a GitLab project path (group[/subgroup]/project)'
+        : 'telemetry repo must be owner/name',
+    );
   }
   const pr = source['pr'];
   if (typeof pr !== 'number' || !Number.isSafeInteger(pr) || pr < 1) {
@@ -834,7 +837,11 @@ export function prCommentSink(target: {
 /** A silent PR keeps its records in its own local ledger, whatever the store. */
 function storeForPr(repo: string, pr: number): 'pr' | 'issue' {
   const runner = getGitHubRunner();
-  if (runner instanceof SilentRunner && runner.storeFor(repo, pr) !== null)
+  if (
+    !onGitLab() &&
+    runner instanceof SilentRunner &&
+    runner.storeFor(repo, pr) !== null
+  )
     return 'pr';
   return telemetryStore();
 }

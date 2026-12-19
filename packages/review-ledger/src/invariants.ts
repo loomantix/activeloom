@@ -21,8 +21,9 @@ import {
 import { availableParallelism, homedir, tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { PACKAGE_VERSION, REPO_RE, SHA_RE } from './constants.js';
+import { PACKAGE_VERSION, SHA_RE } from './constants.js';
 import { fail, LedgerError } from './errors.js';
+import { isRepoPath, onGitLab } from './forges/config.js';
 import {
   currentActor,
   getAllIssueComments,
@@ -351,8 +352,8 @@ function trailerEntries(
 // --- stores ------------------------------------------------------------------
 
 function repoKey(repo: string): string {
-  if (!REPO_RE.test(repo)) fail('--repo must be OWNER/REPO');
-  return repo.toLowerCase().replace('/', '__');
+  if (!isRepoPath(repo)) fail('--repo must be OWNER/REPO');
+  return repo.toLowerCase().replaceAll('/', '__');
 }
 
 function receiptDir(repo: string): string {
@@ -367,7 +368,7 @@ function receiptDir(repo: string): string {
 export function verdictDir(repo: string, pr: number | undefined): string {
   const runner = getGitHubRunner();
   const store =
-    pr !== undefined && runner instanceof SilentRunner
+    !onGitLab() && pr !== undefined && runner instanceof SilentRunner
       ? runner.storeFor(repo, pr)
       : null;
   return store !== null
@@ -456,7 +457,7 @@ function resolveComparison(
   target: string,
   head: string,
 ): Comparison {
-  if (!REPO_RE.test(repo)) fail('--repo must be OWNER/REPO');
+  if (!isRepoPath(repo)) fail('--repo must be OWNER/REPO');
   resolveCommit(target, 'base');
   resolveCommit(head, 'head');
   let mergeBase: string;

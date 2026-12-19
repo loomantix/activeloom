@@ -27,6 +27,8 @@ const FORGE_HOST_RE =
 
 const GITHUB_LOGIN = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:\[bot\])?$/;
 const GITLAB_USERNAME = /^[A-Za-z0-9_.][A-Za-z0-9_.-]{0,254}$/;
+const GITHUB_REPO = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+const GITLAB_PATH_SEGMENT = /^[A-Za-z0-9_.][A-Za-z0-9_.-]*$/;
 
 const CONFIG_FILE = '.activeloom-config.yml';
 const FORGE_KEYS = ['forge', 'forge_host'] as const;
@@ -58,6 +60,18 @@ export function onGitLab(): boolean {
 /** Account-name pattern for the active forge's comment authors. */
 export function loginPattern(): RegExp {
   return onGitLab() ? GITLAB_USERNAME : GITHUB_LOGIN;
+}
+
+/** True when `repo` is a valid repository or project path for the active forge. */
+export function isRepoPath(repo: string): boolean {
+  if (!onGitLab()) return GITHUB_REPO.test(repo);
+  const segments = repo.split('/');
+  return (
+    segments.length >= 2 &&
+    segments.every(
+      (s) => GITLAB_PATH_SEGMENT.test(s) && s !== '.' && s !== '..',
+    )
+  );
 }
 
 /** Validate a `forge_host` value. */

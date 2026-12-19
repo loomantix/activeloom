@@ -469,6 +469,8 @@ var FORGE_DEFAULT_HOSTS = Object.freeze({ github: "github.com", gitlab: "gitlab.
 var FORGE_HOST_RE = /^(?=.{1,253}(?::|$))[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*(?::[0-9]{1,5})?$/;
 var GITHUB_LOGIN = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:\[bot\])?$/;
 var GITLAB_USERNAME = /^[A-Za-z0-9_.][A-Za-z0-9_.-]{0,254}$/;
+var GITHUB_REPO = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+var GITLAB_PATH_SEGMENT = /^[A-Za-z0-9_.][A-Za-z0-9_.-]*$/;
 var CONFIG_FILE = ".activeloom-config.yml";
 var override = null;
 var cached = null;
@@ -482,6 +484,13 @@ function onGitLab() {
 }
 function loginPattern() {
   return onGitLab() ? GITLAB_USERNAME : GITHUB_LOGIN;
+}
+function isRepoPath(repo) {
+  if (!onGitLab()) return GITHUB_REPO.test(repo);
+  const segments = repo.split("/");
+  return segments.length >= 2 && segments.every(
+    (s) => GITLAB_PATH_SEGMENT.test(s) && s !== "." && s !== ".."
+  );
 }
 function isForgeHost(value) {
   if (typeof value !== "string" || !FORGE_HOST_RE.test(value)) return false;
@@ -993,7 +1002,7 @@ function readNote(value, actor) {
     fail(`GitLab note ${id} has no edit metadata`);
   }
   const editedBy = note["lastEditedBy"];
-  if (editedBy !== null) username(editedBy, "note editor");
+  const editor = editedBy !== null ? username(editedBy, "note editor") : null;
   const body = note["body"];
   const createdAt2 = note["createdAt"];
   const updatedAt = note["updatedAt"];
@@ -1001,8 +1010,9 @@ function readNote(value, actor) {
     fail(`GitLab note ${id} has an unexpected shape`);
   }
   const author = username(note["author"], "note author");
-  const edited = editedBy !== null;
-  if (edited && author === actor && LEDGER_MARKER.test(body) && !body.startsWith(TELEMETRY_MARKER_PREFIX)) {
+  const edited = editor !== null;
+  const telemetryOnly = note["position"] === null && editor === actor && body.startsWith(TELEMETRY_MARKER_PREFIX) && !LEDGER_MARKER.test(body.slice(TELEMETRY_MARKER_PREFIX.length));
+  if (edited && author === actor && LEDGER_MARKER.test(body) && !telemetryOnly) {
     fail(
       `GitLab note ${id} carries a ledger marker and was edited after posting; its record cannot be trusted`
     );
@@ -22743,8 +22753,10 @@ function validateTelemetryRecord(value) {
     fail("telemetry emittedAt must be an RFC 3339 UTC timestamp");
   }
   const repo = source["repo"];
-  if (typeof repo !== "string" || !REPO_RE.test(repo)) {
-    fail("telemetry repo must be owner/name");
+  if (typeof repo !== "string" || !isRepoPath(repo)) {
+    fail(
+      onGitLab() ? "telemetry repo must be a GitLab project path (group[/subgroup]/project)" : "telemetry repo must be owner/name"
+    );
   }
   const pr = source["pr"];
   if (typeof pr !== "number" || !Number.isSafeInteger(pr) || pr < 1) {
@@ -23100,7 +23112,7 @@ function prCommentSink(target) {
 }
 function storeForPr(repo, pr) {
   const runner2 = getGitHubRunner();
-  if (runner2 instanceof SilentRunner && runner2.storeFor(repo, pr) !== null)
+  if (!onGitLab() && runner2 instanceof SilentRunner && runner2.storeFor(repo, pr) !== null)
     return "pr";
   return telemetryStore();
 }
@@ -25495,8 +25507,8 @@ function trailerEntries(mergeBase, head) {
   return entries;
 }
 function repoKey(repo) {
-  if (!REPO_RE.test(repo)) fail("--repo must be OWNER/REPO");
-  return repo.toLowerCase().replace("/", "__");
+  if (!isRepoPath(repo)) fail("--repo must be OWNER/REPO");
+  return repo.toLowerCase().replaceAll("/", "__");
 }
 function receiptDir(repo) {
   const root = reviewRoot(() => runGit(["rev-parse", "--git-common-dir"]));
@@ -25504,7 +25516,7 @@ function receiptDir(repo) {
 }
 function verdictDir(repo, pr) {
   const runner2 = getGitHubRunner();
-  const store = pr !== void 0 && runner2 instanceof SilentRunner ? runner2.storeFor(repo, pr) : null;
+  const store = !onGitLab() && pr !== void 0 && runner2 instanceof SilentRunner ? runner2.storeFor(repo, pr) : null;
   return store !== null ? join5(store.dir, "invariant-verdicts") : join5(receiptDir(repo), "verdicts");
 }
 function approvalsDir(repo) {
@@ -25546,7 +25558,7 @@ function isApproved(repo, binding) {
   return record["rule_id"] === binding.rule_id && record["rule_sha256"] === binding.rule_sha256 && record["reason"] === binding.reason && record["matched_content_sha256"] === binding.matched_content_sha256;
 }
 function resolveComparison(repo, target, head) {
-  if (!REPO_RE.test(repo)) fail("--repo must be OWNER/REPO");
+  if (!isRepoPath(repo)) fail("--repo must be OWNER/REPO");
   resolveCommit(target, "base");
   resolveCommit(head, "head");
   let mergeBase;
@@ -26893,13 +26905,17 @@ function runCliCommand(argv) {
     case "head-pipeline": {
       if (!args.repo || args.pr === void 0 || !args.head)
         failUsage("head-pipeline requires --repo, --pr, and --head");
+      const head = requireSha(args.head, "--head");
       const pipeline = headPipeline(args.repo, args.pr);
-      if (pipeline.sha !== null && pipeline.sha !== args.head) {
+      if (pipeline.sha !== null && pipeline.sha !== head) {
         fail(
-          `head pipeline ran on ${pipeline.sha}, not the reviewed head ${args.head}`
+          `head pipeline ran on ${pipeline.sha}, not the reviewed head ${head}`
         );
       }
-      writeSortedJson({ ...pipeline, head: args.head });
+      if (pipeline.sha === null) {
+        verifyHead(args.repo, args.pr, head);
+      }
+      writeSortedJson({ ...pipeline, head });
       break;
     }
     case "preflight-fix": {

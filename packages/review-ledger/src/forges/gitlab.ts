@@ -239,7 +239,7 @@ function readNote(value: unknown, actor: string): DiscussionNote | null {
     fail(`GitLab note ${id} has no edit metadata`);
   }
   const editedBy = note['lastEditedBy'];
-  if (editedBy !== null) username(editedBy, 'note editor');
+  const editor = editedBy !== null ? username(editedBy, 'note editor') : null;
   const body = note['body'];
   const createdAt = note['createdAt'];
   const updatedAt = note['updatedAt'];
@@ -251,12 +251,17 @@ function readNote(value: unknown, actor: string): DiscussionNote | null {
     fail(`GitLab note ${id} has an unexpected shape`);
   }
   const author = username(note['author'], 'note author');
-  const edited = editedBy !== null;
+  const edited = editor !== null;
+  const telemetryOnly =
+    note['position'] === null &&
+    editor === actor &&
+    body.startsWith(TELEMETRY_MARKER_PREFIX) &&
+    !LEDGER_MARKER.test(body.slice(TELEMETRY_MARKER_PREFIX.length));
   if (
     edited &&
     author === actor &&
     LEDGER_MARKER.test(body) &&
-    !body.startsWith(TELEMETRY_MARKER_PREFIX)
+    !telemetryOnly
   ) {
     fail(
       `GitLab note ${id} carries a ledger marker and was edited after posting; its record cannot be trusted`,

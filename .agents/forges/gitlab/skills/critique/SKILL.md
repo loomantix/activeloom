@@ -174,7 +174,7 @@ finding and disposition in the PR.
 
 ## GitLab merge requests
 
-This repository is on GitLab. Read the rest of this skill with these mappings:
+This repository is on GitLab. Read this skill (including the preflight and gate sections above) with these mappings:
 
 - A pull request (PR) is a merge request (MR), written `!N`; issues stay `#N`.
   Pass the MR IID as `--pr` and the full project path
@@ -198,8 +198,9 @@ This repository is on GitLab. Read the rest of this skill with these mappings:
 - Read CI at the reviewed head with
   `node .agents/skills/critique/scripts/review-ledger.js head-pipeline --repo <path> --pr <iid> --head <sha>`.
   It refuses a pipeline that ran on another commit.
-- Silent mode is not available on GitLab, and the ledger refuses it. Run the
-  review loud.
+- Silent mode is not available on GitLab, and the ledger refuses it. If the
+  caller explicitly requested `silent`, report the refusal and stop rather than
+  continuing loud; otherwise run the review loud.
 - File an urgent follow-up as a GitLab issue.
 
 ## Pass measurement

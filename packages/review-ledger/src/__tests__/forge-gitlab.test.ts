@@ -21,10 +21,14 @@ import {
   verifyIssueComment,
 } from '../github.js';
 import {
+  isRepoPath,
+  loginPattern,
   parseForgeKeys,
   resolveForgeSettings,
   setForgeSettings,
 } from '../forges/config.js';
+import { approvalsDir } from '../invariants.js';
+import { buildTelemetryRecord, validateTelemetryRecord } from '../telemetry.js';
 import {
   gitlabOperations,
   positionLines,
@@ -431,6 +435,79 @@ describe('GitLab posting', () => {
     ).toThrow(/could not verify PR comment 101/);
   });
 
+  it('rejects an edited actor note even when prefixed with a telemetry marker', () => {
+    const note = discussions()[1].notes.nodes[0];
+    note.body =
+      '<!-- local-review-telemetry:v1 -->\n<!-- local-review-disposition:v1 engine=claude round=1 head=' +
+      fixture['head'] +
+      ' fingerprint=abc outcome=dismissed -->';
+    note.lastEditedBy = { username: 'maintainer' };
+    note.lastEditedAt = '2026-04-17T12:05:00Z';
+    expect(() => getAllReviewComments(project, iid)).toThrow(
+      /edited after posting/,
+    );
+  });
+
+  it('accepts GitLab subgroup paths and dot/underscore usernames', () => {
+    expect(isRepoPath('group/subgroup/project')).toBe(true);
+    expect(isRepoPath('group/../project')).toBe(false);
+    expect(loginPattern().test('jane.doe_1')).toBe(true);
+    expect(() =>
+      validateTelemetryRecord(
+        buildTelemetryRecord({
+          emittedAt: '2026-04-17T12:00:00Z',
+          repo: 'group/subgroup/project',
+          pr: 7,
+          engine: 'gemini',
+          passType: 'review',
+          round: 1,
+          stance: 'adversarial',
+          reviewTier: 'lean',
+          trigger: 'interactive',
+          status: 'clean',
+          baseSha: fixture['base'],
+          headSha: fixture['head'],
+          tokenSource: 'unavailable',
+          truncated: false,
+          findings: {
+            posted: 0,
+            bySeverityAndOutcome: {
+              blocking: {
+                validFixed: 0,
+                validDeferred: 0,
+                invalidDismissed: 0,
+              },
+              major: { validFixed: 0, validDeferred: 0, invalidDismissed: 0 },
+              minor: { validFixed: 0, validDeferred: 0, invalidDismissed: 0 },
+              nit: { validFixed: 0, validDeferred: 0, invalidDismissed: 0 },
+            },
+            chainInducedRegressions: 0,
+          },
+          changeset: {
+            classifierVersion: 1,
+            reviewSignificantFiles: 1,
+            files: { app: 1, test: 0, docsConfig: 0, generated: 0 },
+            linesChanged: {
+              app: 1,
+              test: 0,
+              docsConfig: 0,
+              generated: 0,
+              comment: null,
+              blank: 0,
+            },
+            linesByLanguage: { ts: 1 },
+          },
+        }),
+      ),
+    ).not.toThrow();
+    expect(approvalsDir('group/subgroup/project')).toContain(
+      'group__subgroup__project',
+    );
+    setForgeSettings({ kind: 'github', host: 'github.com' });
+    expect(isRepoPath('group/subgroup/project')).toBe(false);
+    expect(loginPattern().test('jane.doe_1')).toBe(false);
+  });
+
   it('rejects a read-back of a system note', () => {
     glab.responses[
       'GET projects/example%2Fdogfood/merge_requests/7/notes/101'
@@ -509,6 +586,51 @@ describe('GitLab CLI mode', () => {
         other,
       ]),
     ).toThrow(/head pipeline ran on a{40}, not the reviewed head b{40}/);
+  });
+
+  it('verifies MR head when head_pipeline is null and rejects invalid --head', () => {
+    const output = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    glab.responses['GET projects/example%2Fdogfood/merge_requests/7'][
+      'head_pipeline'
+    ] = null;
+    expect(
+      runCli([
+        'head-pipeline',
+        '--repo',
+        'example/dogfood',
+        '--pr',
+        '7',
+        '--head',
+        fixture['head'],
+      ]),
+    ).toBe(0);
+    expect(JSON.parse(String(output.mock.calls[0]![0]))).toMatchObject({
+      head: fixture['head'],
+      sha: null,
+      status: 'none',
+    });
+    expect(() =>
+      runCli([
+        'head-pipeline',
+        '--repo',
+        'example/dogfood',
+        '--pr',
+        '7',
+        '--head',
+        'b'.repeat(40),
+      ]),
+    ).toThrow(/PR head mismatch/);
+    expect(() =>
+      runCli([
+        'head-pipeline',
+        '--repo',
+        'example/dogfood',
+        '--pr',
+        '7',
+        '--head',
+        'not-a-sha',
+      ]),
+    ).toThrow(/--head/);
   });
 
   it('stops before transport when a pin is unreadable', () => {
