@@ -84,6 +84,7 @@ function validateForgeConfig(config) {
   let forge = null;
   if (has('forge')) {
     if (
+      typeof config.forge === 'string' &&
       Object.prototype.hasOwnProperty.call(FORGE_DEFAULT_HOSTS, config.forge)
     ) {
       forge = config.forge;

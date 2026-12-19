@@ -1217,7 +1217,7 @@ def forge_config_errors(config_doc: dict[str, Any]) -> list[str]:
     forge: str | None = None
     if "forge" in config_doc:
         raw_forge = config_doc["forge"]
-        if raw_forge in FORGE_DEFAULT_HOSTS:
+        if isinstance(raw_forge, str) and raw_forge in FORGE_DEFAULT_HOSTS:
             forge = raw_forge
         else:
             errors.append(

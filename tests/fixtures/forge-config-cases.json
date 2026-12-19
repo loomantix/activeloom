@@ -40,6 +40,16 @@
       "errors": ["`forge` must be one of github, gitlab"]
     },
     {
+      "name": "forge as a list",
+      "config": { "forge": ["gitlab"] },
+      "errors": ["`forge` must be one of github, gitlab"]
+    },
+    {
+      "name": "forge as a mapping",
+      "config": { "forge": { "name": "gitlab" } },
+      "errors": ["`forge` must be one of github, gitlab"]
+    },
+    {
       "name": "host without forge",
       "config": { "forge_host": "git.example.com" },
       "errors": ["`forge_host` needs an explicit `forge:`"]
