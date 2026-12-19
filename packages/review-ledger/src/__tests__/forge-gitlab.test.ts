@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runCli } from '../cli.js';
 import {
+  DefaultGitHubRunner,
   fetchReviewThreads,
   getAllIssueComments,
   getAllReviewComments,
@@ -447,6 +448,13 @@ describe('GitLab CLI mode', () => {
     vi.stubEnv('ACTIVELOOM_SILENT_ROOT', root);
     vi.stubEnv('ACTIVELOOM_REVIEW_PROFILE', path.join(root, 'no-profile'));
     vi.stubEnv('ACTIVELOOM_REVIEW_SILENT', '0');
+    // `dispatchCli` installs a fresh default runner, replacing `noGitHub`, so
+    // guard the default runner too: a GitHub call here is a seam leak.
+    vi.spyOn(DefaultGitHubRunner.prototype, 'runGh').mockImplementation(
+      (args: string[]) => {
+        throw new Error(`unexpected gh ${args.join(' ')}`);
+      },
+    );
   });
   afterEach(() => {
     vi.restoreAllMocks();
@@ -473,6 +481,34 @@ describe('GitLab CLI mode', () => {
       /silent mode is not available/,
     );
     expect(glab.calls).toHaveLength(0);
+  });
+
+  it('reports a head pipeline that ran on the reviewed head', () => {
+    const output = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    const pipelineScope = ['--repo', 'example/dogfood', '--pr', '7'];
+    expect(
+      runCli(['head-pipeline', ...pipelineScope, '--head', fixture['head']]),
+    ).toBe(0);
+    expect(JSON.parse(String(output.mock.calls[0]![0]))).toMatchObject({
+      head: fixture['head'],
+      sha: fixture['head'],
+      status: 'pending',
+    });
+  });
+
+  it('refuses a head pipeline that ran on another commit', () => {
+    const other = 'b'.repeat(40);
+    expect(() =>
+      runCli([
+        'head-pipeline',
+        '--repo',
+        'example/dogfood',
+        '--pr',
+        '7',
+        '--head',
+        other,
+      ]),
+    ).toThrow(/head pipeline ran on a{40}, not the reviewed head b{40}/);
   });
 
   it('stops before transport when a pin is unreadable', () => {
