@@ -152,6 +152,17 @@ allowed_destinations:
 telemetry:
   emit: on
 
+# Optional, top level only: the forge hosting this repository (ADR 0022).
+# Omit all three for GitHub. Absent `forge`, the installer detects it from
+# a github.com or gitlab.com origin. `forge_host` (a lowercase host name with
+# an optional port) names a custom or self-managed host, and needs `forge`.
+# `forge_capabilities` lists paid-tier capabilities you opt into: `[]` is the
+# free tier, a non-empty list needs `forge`, and each entry must be one the
+# forge knows. A bad value refuses the sync.
+# forge: gitlab
+# forge_host: gitlab.example.com
+# forge_capabilities: []
+
 substitutions:
   PROJECT_NAME: <your project>
   PROJECT_OVERVIEW: |
