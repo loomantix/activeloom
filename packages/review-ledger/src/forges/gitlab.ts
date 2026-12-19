@@ -1160,7 +1160,10 @@ export function scopeInputs(repo: string, iid: number): ScopeInputs {
       path,
       ...(typeof old === 'string' && old !== path ? { previousPath: old } : {}),
       deleted: row['deleted_file'],
-      patch: !truncated && typeof diff === 'string' && diff !== '',
+      // An empty diff GitLab did not truncate is a file with no changed
+      // lines (a pure rename, a mode change, an empty or binary file), which
+      // the GitHub path does not count as missing a patch either.
+      patch: !truncated && typeof diff === 'string',
     };
   });
   if (files.length !== Number(count)) {

@@ -363,6 +363,24 @@ describe('GitLab scope inputs', () => {
     });
   });
 
+  it.each([
+    ['a pure rename', { renamed_file: true, old_path: 'src/old.ts' }],
+    ['an empty new file', { new_file: true }],
+  ])('does not flag %s with an empty diff as patchless', (_case, extra) => {
+    const file = glab.responses[`${MR}/diffs?per_page=100&page=1`][0];
+    Object.assign(file, extra, { diff: '' });
+    expect(scopeInputs(project, iid).files[0]).toMatchObject({
+      path: 'src/parser.ts',
+      patch: true,
+    });
+  });
+
+  it('flags a collapsed diff as patchless', () => {
+    const file = glab.responses[`${MR}/diffs?per_page=100&page=1`][0];
+    Object.assign(file, { collapsed: true, diff: '' });
+    expect(scopeInputs(project, iid).files[0]).toMatchObject({ patch: false });
+  });
+
   it('reads commits with parent counts and flags a patchless file', () => {
     expect(scopeInputs(project, iid)).toEqual({
       commits: [

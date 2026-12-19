@@ -227,6 +227,45 @@ def test_gitlab_reviewer_binding(monkeypatch: pytest.MonkeyPatch) -> None:
         entry.gitlab_binding(ledger, "forge.example", args)
 
 
+@pytest.mark.parametrize(
+    ("origin", "host", "accepted"),
+    [
+        (f"ssh://git@forge.example:2222/{REPO}.git", "forge.example", True),
+        (f"git@forge.example:{REPO}.git", "forge.example:8443", True),
+        (f"https://forge.example:8443/{REPO}", "forge.example:8443", True),
+        (f"git+ssh://git@forge.example/{REPO}.git", "forge.example", True),
+        (f"https://forge.example/{REPO.upper()}/", "forge.example", True),
+        (f"https://other.example:8443/{REPO}", "forge.example:8443", False),
+        (f"https://forge.example/{REPO}-fork", "forge.example", False),
+        (f"https://forge.example/{REPO}?x=1", "forge.example", False),
+        (f"file:///srv/{REPO}", "forge.example", False),
+    ],
+)
+def test_gitlab_reviewer_binding_compares_host_names(
+    monkeypatch: pytest.MonkeyPatch, origin: str, host: str, accepted: bool
+) -> None:
+    entry = load(ROOT / "prompts/skills/hreview/scripts/reviewer-entry.py", "gitlab_entry_hosts")
+    args = argparse.Namespace(repo=REPO, pr=7, head=HEAD)
+    mr = {"head": HEAD, "baseRef": "main", "state": "OPEN", "crossProject": False}
+    ledger = Path("ledger")
+
+    def run(*cmd: Any) -> str:
+        return {
+            ("git", "remote", "get-url", "origin"): origin,
+            ("git", "check-ref-format", "refs/heads/main"): "",
+            ("git", "ls-remote", "--exit-code", "origin", "refs/heads/main"): MOVED + "\trefs/heads/main",
+            ("node", ledger, "mr-view", "--repo", REPO, "--pr", "7"): json.dumps(mr),
+            ("node", ledger, "whoami"): '{"login":"review-bot"}',
+        }[cmd]
+
+    monkeypatch.setattr(entry, "run", run)
+    if accepted:
+        assert entry.gitlab_binding(ledger, host, args)[0] == "main"
+    else:
+        with pytest.raises(ValueError, match="origin"):
+            entry.gitlab_binding(ledger, host, args)
+
+
 def test_gitlab_split_and_restart_reads(controller: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
     herd = load(ROOT / "prompts/skills/hreview/scripts/herd-config.py", "gitlab_split")
     repo = "example/dogfood"

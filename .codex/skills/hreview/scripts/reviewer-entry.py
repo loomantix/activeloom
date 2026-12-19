@@ -157,9 +157,12 @@ def gitlab_binding(ledger: Path, host: str, args: argparse.Namespace) -> tuple[s
     if "://" not in origin:
         origin = "ssh://" + origin.replace(":", "/", 1)
     url = urlsplit(origin)
-    authority = url.netloc.rsplit("@", 1)[-1].lower()
-    if (url.scheme not in ("https", "http", "ssh") or authority != host
-            or url.path.removeprefix("/").removesuffix(".git") != args.repo
+    # ADR 0022 compares by host name: an SSH URL's port is not the web port
+    # `forge_host` may carry. GitLab project paths are case-insensitive.
+    path = url.path.removeprefix("/").removesuffix("/").removesuffix(".git")
+    if (url.scheme.lower() not in ("https", "http", "ssh", "git+ssh", "ssh+git", "git")
+            or url.hostname != host.rsplit(":", 1)[0]
+            or path.lower() != args.repo.lower()
             or url.query or url.fragment):
         raise ValueError("candidate origin differs from the assigned GitLab project")
     mr = json.loads(run("node", ledger, "mr-view", "--repo", args.repo, "--pr", str(args.pr)))
