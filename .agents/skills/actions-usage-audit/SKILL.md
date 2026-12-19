@@ -5,6 +5,8 @@ description: Audit an org's GitHub Actions minute consumption — build a month-
 
 # actions-usage-audit
 
+**GitHub only.** Before anything else, check the forge. If `.activeloom-config.yml` sets a top-level `forge:` other than `github`, or `git remote get-url origin` points at a GitLab host, reply "`actions-usage-audit` works only on GitHub; this repository is on <forge>." and stop.
+
 Read-only cost analysis of GitHub Actions minute usage for an organization. Produces (1) a month×repo minutes matrix, (2) spike attribution, (3) a per-workflow billable-minutes drilldown for the top repos, and (4) a ranked cut list. Pure `gh api` reads — changes nothing.
 
 ## Prereqs

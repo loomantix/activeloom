@@ -1,0 +1,18 @@
+# Skills that run on only some forges, read by scripts/sync-engine.py
+# (`activeloom init` and the scheduled sync) and `activeloom add`.
+#
+#   <skill>: <forge ...>
+#
+# A listed skill is installed only for a consumer whose forge is named: the
+# sync engine skips its files under `<root>/skills/<skill>/`, and `add` skips
+# the skill, when the consumer's forge is another one (ADR 0022). A skill not
+# listed runs on every forge. Forges are `github` and `gitlab`; a consumer
+# without `forge:` in `.activeloom-config.yml` is on GitHub. Each listed skill
+# also stops at its first step on any other forge, so a copy installed before
+# the declaration, or by hand, fails fast. tests/test_skill_forges.py holds the
+# list, the skill text and both readers to this.
+
+actions-usage-audit: github
+copilot-review: github
+pr-stats: github
+reviewit: github

@@ -87,7 +87,7 @@ function checkPython(python) {
       reason: `\`${python}\` is not runnable`,
       remedy:
         'Install Python 3.9+ and re-run, or pass --python <path>. ' +
-        'Only `add` (Tier 0) works without Python.',
+        '`add` works without Python outside configured checkouts.',
     };
   }
   // Strip working directory from sys.path to avoid local yaml.py shadowing.

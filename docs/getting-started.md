@@ -19,7 +19,7 @@ git clone https://github.com/loomantix/activeloom.git
 node activeloom/cli/bin/activeloom.js tiers
 ```
 
-Requirements: Node 18.17+; Python 3.9+ with PyYAML for `init`; network access to fetch upstream content. Installation does not supply an agent client, model access, GitHub authentication, or the additional tools a skill needs to run.
+Requirements: Node 18.17+; Python 3.9+ with PyYAML for `init` and for `add` and `detect` to read an existing configuration; network access to fetch upstream content. Installation does not supply an agent client, model access, GitHub authentication, or the additional tools a skill needs to run.
 
 ## Choose an adoption tier
 
@@ -267,7 +267,9 @@ telemetry:
 
 Substitution is plain `<<KEY>>` find-and-replace — no template engine. Multi-line values use YAML block scalars (`|`). All keys must match `[A-Z][A-Z0-9_]*`.
 
-`forge_host` and a non-empty `forge_capabilities` need an explicit `forge`, and each capability must be one the forge knows (GitLab: `required_approvals`, `code_owner_approval`, `project_access_tokens`, `scoped_labels`, `pull_mirroring`, `external_status_checks`). Nothing turns a paid capability on by detection; see [ADR 0022](decisions/0022-gitlab-forge-abstraction.md).
+`forge_host` and a non-empty `forge_capabilities` need an explicit `forge`, and each capability must be one the forge knows (GitLab: `required_approvals`, `code_owner_approval`, `project_access_tokens`, `scoped_labels`, `pull_mirroring`, `external_status_checks`). Nothing turns a paid capability on by detection; see [ADR 0022](decisions/0022-gitlab-forge-abstraction.md). ActiveLoom's `scripts/forge-capabilities.py` is the capability preflight, run from an ActiveLoom checkout with `--repo-dir <your repository>` and an authenticated `glab`; it is not synced to consumers and no gate runs it yet. It probes each listed capability with read-only API calls and exits 3, enabling none, when one is unavailable or cannot be proven. `--report` also names paid capabilities it finds that you have not listed, without enabling them.
+
+On GitLab, `init` and `add` skip the GitHub-only skills listed in `scripts/skill-forges.txt` (`actions-usage-audit`, `copilot-review`, `pr-stats`, `reviewit`), and each of those stops at its first step if run in a GitLab repository.
 
 `skip_targets`, `allowed_destinations`, `allow_sensitive_writes`, and `substitutions` may also be set per harness under a `harnesses:` mapping — see [`docs/sync.md`](sync.md#how-the-two-levels-compose) for how the two levels compose, which is not the same rule for every key.
 
@@ -399,7 +401,7 @@ This installs for the Antigravity CLI (`agy`). The Antigravity app and IDE read 
 ## Troubleshooting
 
 - **`no tag sync-v2 in loomantix/activeloom`** — check repository access and whether the selected upstream has that tag. Choose another verified ref only if you intend to install its content; `main` selects development content.
-- **`python3 cannot import PyYAML`** — the sync engine needs it: `python3 -m pip install pyyaml`. Only `init` needs Python; `add` does not.
+- **`python3 cannot import PyYAML`** — the sync engine needs it: `python3 -m pip install pyyaml`. `add` works without Python when there is no `.activeloom-config.yml` to read.
 - **`refusing to sync a tree into itself`** — you ran `init` from inside an activeloom checkout. Run it from the repository that should receive the files.
 - **Sync workflow fails with missing placeholder errors** — a required substitution is missing from `.activeloom-config.yml`. The log names which; the `onboard` skill fills them.
 - **Sync workflow fails with "could not read Username for github.com"** — the upstream is private, so you need Tier 3 and an `UPSTREAM_READ_TOKEN`.

@@ -34,7 +34,7 @@ ${ui.bold('Options')}
   --harness <id>     claude | codex | gemini. Repeatable. Default: detected.
   --ref <ref>        upstream ref to install from (default: ${DEFAULT_REF})
   --base-branch <b>  branch sync PRs land on (default: origin's HEAD)
-  --python <path>    interpreter for the sync engine (default: python3)
+  --python <path>    interpreter for config and sync (default: python3)
   --upstream-dir <d> install from a local checkout instead of downloading
   --consumer-dir <d> repository to write into (default: current directory)
   --yes, -y          accept detected harnesses without asking
@@ -147,6 +147,7 @@ function parseArgs(argv) {
 const COMMAND_OPTIONS = Object.freeze({
   add: new Set([
     '--harness',
+    '--python',
     '--ref',
     '--upstream-dir',
     '--consumer-dir',
@@ -302,7 +303,9 @@ async function main(argv) {
 
   const facts = detect({
     repoDir: opts.consumerDir,
-    python: ['init', 'detect'].includes(opts.command) ? opts.python : null,
+    python: ['init', 'detect', 'add'].includes(opts.command)
+      ? opts.python
+      : null,
   });
 
   if (opts.command === 'detect') {

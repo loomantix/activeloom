@@ -6,6 +6,8 @@ argument-hint: PR number (e.g., 1206)
 
 # Copilot Review Resolver
 
+**GitHub only.** Before anything else, check the forge. If `.activeloom-config.yml` sets a top-level `forge:` other than `github`, or `git remote get-url origin` points at a GitLab host, reply "`copilot-review` works only on GitHub; this repository is on <forge>." and stop.
+
 You are helping a developer address GitHub Copilot code review comments on a pull request. Follow a systematic approach: fetch comments, create an isolated worktree, analyze each comment, address or defer appropriately, reply to confirm resolution, and iterate until complete.
 
 ## Core Principles

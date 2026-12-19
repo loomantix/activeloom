@@ -1,0 +1,60 @@
+{
+  "_comment": "Read-only GitLab API responses for capability preflight (ADR 0022, spike result 4). `free` is a GitLab Free project whose namespace plan the token can read; `paid` overrides it, per capability, with what that capability being on looks like. Paths are relative to /api/v4/.",
+  "project": "example/dogfood",
+  "mr": 7,
+  "free": {
+    "projects/example%2Fdogfood": {
+      "status": 200,
+      "body": { "default_branch": "main", "namespace": { "id": 42 } }
+    },
+    "namespaces/42": { "status": 200, "body": { "plan": "free" } },
+    "projects/example%2Fdogfood/merge_requests/7/approvals": {
+      "status": 200,
+      "body": { "approvals_required": 0 }
+    },
+    "projects/example%2Fdogfood/protected_branches/main": {
+      "status": 200,
+      "body": { "name": "main", "code_owner_approval_required": false }
+    },
+    "projects/example%2Fdogfood/mirror/pull": {
+      "status": 403,
+      "body": { "message": "403 Forbidden" }
+    },
+    "projects/example%2Fdogfood/external_status_checks": {
+      "status": 401,
+      "body": { "message": "401 Unauthorized" }
+    }
+  },
+  "paid": {
+    "required_approvals": {
+      "projects/example%2Fdogfood/merge_requests/7/approvals": {
+        "status": 200,
+        "body": { "approvals_required": 1 }
+      }
+    },
+    "code_owner_approval": {
+      "projects/example%2Fdogfood/protected_branches/main": {
+        "status": 200,
+        "body": { "name": "main", "code_owner_approval_required": true }
+      }
+    },
+    "project_access_tokens": {
+      "namespaces/42": { "status": 200, "body": { "plan": "premium" } }
+    },
+    "scoped_labels": {
+      "namespaces/42": { "status": 200, "body": { "plan": "premium" } }
+    },
+    "pull_mirroring": {
+      "projects/example%2Fdogfood/mirror/pull": {
+        "status": 200,
+        "body": { "enabled": true }
+      }
+    },
+    "external_status_checks": {
+      "projects/example%2Fdogfood/external_status_checks": {
+        "status": 200,
+        "body": []
+      }
+    }
+  }
+}
