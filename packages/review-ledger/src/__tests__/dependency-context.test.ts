@@ -815,6 +815,10 @@ const cases: [string, string, string, string, boolean][] = [
     `      - run:\n          &a !!str |\n          uses: actions/checkout@v4\n`,
     `      - run:\n          # note\n\n          |\n          uses: actions/checkout@v4\n`,
     `      -\n        |\n        uses: actions/checkout@v4\n`,
+    // Indicator lines carrying only node properties still own the scalar from
+    // the indicator column, so a body line between `-` and the property stays masked.
+    `      - !!str\n        |\n       uses: actions/checkout@v4\n`,
+    `      - &a\n        |\n       uses: actions/checkout@v4\n`,
     // A block scalar body ends at its key's column, so a quote opened on the
     // next key's line is still checked; here it hides the pin line in `run`.
     `      - name: |\n          Build\n        run: "echo start\n      - uses: actions/checkout@v4\n        done"\n`,

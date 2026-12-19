@@ -789,7 +789,9 @@ function contentSkeleton(
         const indicators = YAML_LEADING_INDICATORS.exec(code)?.[1] ?? '';
         const node = code.trimStart().slice(indicators.length);
         const nodeColumn =
-          node && !YAML_OWN_LINE_BLOCK_SCALAR.test(node)
+          node &&
+          !YAML_OWN_LINE_BLOCK_SCALAR.test(node) &&
+          !YAML_PROPERTIES_ONLY.test(node)
             ? indent + indicators.length
             : indent + indicators.trimEnd().length - 1;
         if (flowClosers.length === 0) {

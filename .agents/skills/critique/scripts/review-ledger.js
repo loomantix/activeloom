@@ -20004,7 +20004,7 @@ function contentSkeleton(path, name, content) {
       const code2 = yamlLine.slice(0, codeEnd);
       const indicators = YAML_LEADING_INDICATORS.exec(code2)?.[1] ?? "";
       const node = code2.trimStart().slice(indicators.length);
-      const nodeColumn = node && !YAML_OWN_LINE_BLOCK_SCALAR.test(node) ? indent + indicators.length : indent + indicators.trimEnd().length - 1;
+      const nodeColumn = node && !YAML_OWN_LINE_BLOCK_SCALAR.test(node) && !YAML_PROPERTIES_ONLY.test(node) ? indent + indicators.length : indent + indicators.trimEnd().length - 1;
       if (flowClosers.length === 0) {
         if (YAML_INLINE_BLOCK_SCALAR.test(code2)) {
           scalarIndent = code2.startsWith("---") ? -1 : nodeColumn;
