@@ -19868,6 +19868,16 @@ function dockerfileSkeleton(content) {
 }
 var YAML_SPACE = /[ \t\r]/;
 var YAML_FLOW_INDICATOR = /[,[\]{}]/;
+var YAML_BLOCK_SCALAR_HEADER = String.raw`(?:[&!]\S*\s+)*[|>](?:[1-9][+-]?|[+-][1-9]?)?\s*$`;
+var YAML_INLINE_BLOCK_SCALAR = new RegExp(
+  String.raw`[:?-]\s+${YAML_BLOCK_SCALAR_HEADER}`
+);
+var YAML_OWN_LINE_BLOCK_SCALAR = new RegExp(
+  String.raw`^\s*${YAML_BLOCK_SCALAR_HEADER}`
+);
+var YAML_LEADING_INDICATORS = /^\s*((?:[-?:](?:\s+|$))*)/;
+var YAML_PROPERTIES_ONLY = /^[&!]\S*(?:\s+[&!]\S*)*\s*$/;
+var YAML_ENTRY = /^(\s*)(-\s+)?(?:([\w.-]+)|"([^"\\]*)"|'((?:[^']|'')*)')\s*:(?:\s|$)/;
 function yamlQuoteEnd(raw, start) {
   const quote = raw[start];
   for (let i = start + 1; i < raw.length; i += 1) {
@@ -19967,7 +19977,12 @@ function contentSkeleton(path, name, content) {
   let mavenArtifact = false;
   const yaml = /\.ya?ml$/.test(name);
   if (yaml && /\r(?!\n)|[\u0085\u2028\u2029]/.test(content)) return null;
+  if (yaml && /[\v\f\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\ufeff]/.test(
+    content.replace(/^\uFEFF/, "")
+  ))
+    return null;
   let scalarIndent;
+  let ownerColumn = -1;
   let unsupportedQuotes = false;
   const flowClosers = [];
   const flowState = { nodeStart: true };
@@ -19976,13 +19991,13 @@ function contentSkeleton(path, name, content) {
     const line = raw.trim();
     let yamlPath = [];
     if (yaml) {
-      const indent = raw.length - raw.trimStart().length;
+      const yamlLine = lineIndex === 0 ? raw.replace(/^\uFEFF/, "") : raw;
+      const indent = yamlLine.length - yamlLine.trimStart().length;
       if (scalarIndent !== void 0) {
         if (!line || indent > scalarIndent) return raw;
         scalarIndent = void 0;
       }
       if (!line || line.startsWith("#")) return raw;
-      const yamlLine = lineIndex === 0 ? raw.replace(/^\uFEFF/, "") : raw;
       const inFlow = flowClosers.length > 0;
       const codeEnd = validYamlLine(yamlLine, flowClosers, flowState);
       if (codeEnd === null) {
@@ -19990,19 +20005,33 @@ function contentSkeleton(path, name, content) {
         return raw;
       }
       if (inFlow) return raw;
-      if (flowClosers.length === 0 && /(?:^|[:?-]\s+)(?:[&!]\S*\s+)*[|>](?:[1-9][+-]?|[+-][1-9]?)?\s*$/.test(
-        yamlLine.slice(0, codeEnd)
-      )) {
-        scalarIndent = indent;
-        return raw;
+      const code2 = yamlLine.slice(0, codeEnd);
+      const indicators = YAML_LEADING_INDICATORS.exec(code2)?.[1] ?? "";
+      const node = code2.trimStart().slice(indicators.length);
+      const nodeColumn = node && !YAML_OWN_LINE_BLOCK_SCALAR.test(node) && !YAML_PROPERTIES_ONLY.test(node) ? indent + indicators.length : indent + indicators.trimEnd().length - 1;
+      if (flowClosers.length === 0) {
+        if (YAML_INLINE_BLOCK_SCALAR.test(code2)) {
+          scalarIndent = code2.startsWith("---") ? -1 : nodeColumn;
+          return raw;
+        }
+        if (YAML_OWN_LINE_BLOCK_SCALAR.test(code2)) {
+          if (indent <= ownerColumn) unsupportedQuotes = true;
+          scalarIndent = ownerColumn;
+          return raw;
+        }
       }
-      const entry = /^(\s*)(-\s+)?([\w.-]+):(?:\s|$)/.exec(raw);
-      const entryIndent = indent + (entry?.[2]?.length ?? 0);
+      if (indicators || !YAML_PROPERTIES_ONLY.test(node))
+        ownerColumn = nodeColumn;
+      const entry = YAML_ENTRY.exec(yamlLine);
+      const entryIndent = indent + (/^\s*((?:-(?:\s+|$))*)/.exec(yamlLine)?.[1]?.length ?? 0);
       while (yamlParents.length && yamlParents[yamlParents.length - 1].indent >= entryIndent)
         yamlParents.pop();
       if (entry) {
-        yamlPath = [...yamlParents.map((parent) => parent.key), entry[3]];
-        yamlParents.push({ key: entry[3], indent: entryIndent });
+        const key = entry[3] ?? entry[4] ?? entry[5].replace(/''/g, "'");
+        yamlPath = [...yamlParents.map((parent) => parent.key), key];
+        yamlParents.push({ key, indent: entryIndent });
+      } else {
+        yamlParents.push({ key: "\0", indent: entryIndent });
       }
     }
     if (MANIFEST_BASENAMES.has(name)) {
@@ -20054,6 +20083,8 @@ function contentSkeleton(path, name, content) {
         return raw.replace(/--hash=\S+/, "--hash=<pin>");
       return raw;
     }
+    if (yamlPath.some((key) => key.includes("/") || key.includes("\0")))
+      return raw;
     const workflow = isWorkflowPath(path, name);
     const keys = yamlPath.join("/");
     if (workflow && /^(?:jobs\/[^/]+\/steps|runs\/steps)\/uses$/.test(keys) && isActionPinLine(line)) {

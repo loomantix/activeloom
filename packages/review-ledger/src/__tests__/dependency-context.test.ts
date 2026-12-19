@@ -11,6 +11,116 @@ import {
 } from '../index.js';
 
 const cases: [string, string, string, string, boolean][] = [
+  [
+    '.github/workflows/ci.yml',
+    '"jobs/build/steps":\n  - uses: actions/checkout@v4\n',
+    '@v4',
+    '@v5',
+    false,
+  ],
+  [
+    '.github/workflows/ci.yml',
+    'jobs:\n  "b\\u0075ild":\n    steps:\n      - uses: actions/checkout@v4\n',
+    '@v4',
+    '@v5',
+    false,
+  ],
+  [
+    '.github/workflows/ci.yml',
+    '"jobs":\n  "build":\n    "steps":\n      - uses: actions/checkout@v4\n',
+    '@v4',
+    '@v5',
+    true,
+  ],
+  // An own-line block scalar owned by `steps` itself, with or without its
+  // properties on a line of their own, makes `steps` a string; its body may
+  // sit shallower than the header.
+  ...['', '      !!str\n', '      &a\n', '     !!str\n'].map(
+    (properties): [string, string, string, string, boolean] => [
+      '.github/workflows/ci.yml',
+      `jobs:\n  build:\n    steps:\n${properties}      |\n     uses: actions/checkout@v4\n`,
+      '@v4',
+      '@v5',
+      false,
+    ],
+  ),
+  [
+    'docker-compose.yml',
+    'services:\n  web:\n    !!str\n    |\n   image: nginx:1.25\n',
+    '1.25',
+    '1.27',
+    false,
+  ],
+  // Unicode whitespace other than a space or tab is content to YAML: here it
+  // is part of a key and of an anchor name, not separation.
+  [
+    '.github/workflows/ci.yml',
+    'jobs:\n  a:\n    steps:\n      - \u00a0run: |\n         uses: evil/x@v1\n',
+    '@v1',
+    '@v2',
+    false,
+  ],
+  [
+    '.github/workflows/ci.yml',
+    'jobs:\n  a:\n    steps:\n      - run: ./deploy.sh\n        env: &e\u00a0|\n          REF: "x\n      - uses: a/b@v1\n          y"\n',
+    '@v1',
+    '@v2',
+    false,
+  ],
+  [
+    '.github/workflows/ci.yml',
+    '\ufeffjobs:\n  build:\n    steps:\n      - uses: actions/checkout@v4\n',
+    '@v4',
+    '@v5',
+    true,
+  ],
+  [
+    '.github/workflows/ci.yml',
+    '\ufeffjobs:\n build:\n  steps:\n   - uses: actions/checkout@v4\n',
+    '@v4',
+    '@v5',
+    true,
+  ],
+  [
+    '.github/workflows/ci.yml',
+    '\ufeffname: |\n jobs:\n  build:\n   steps:\n    - uses: actions/checkout@v4\n',
+    '@v4',
+    '@v5',
+    false,
+  ],
+  [
+    '.github/workflows/ci.yml',
+    '\ufeffname:\n  |\n jobs:\n  build:\n   steps:\n    - uses: actions/checkout@v4\n',
+    '@v4',
+    '@v5',
+    false,
+  ],
+  // A `--- |` document is one string, even when its body is a workflow.
+  [
+    '.github/workflows/ci.yml',
+    '--- |\njobs:\n  build:\n    steps:\n      - uses: actions/checkout@v4\n',
+    '@v4',
+    '@v5',
+    false,
+  ],
+  // An own-line header at its owner's column must not turn the owner's
+  // siblings into body, which would hide a quoted scalar opened on one.
+  ...['      - run:\n', '      - name: t\n        run:\n'].map(
+    (owner): [string, string, string, string, boolean] => [
+      '.github/workflows/ci.yml',
+      `jobs:\n  a:\n    steps:\n${owner}        |\n          echo\n        env: "x\n      - uses: a/b@v1\n          y"\n`,
+      '@v1',
+      '@v2',
+      false,
+    ],
+  ),
+  [
+    'docker-compose.yml',
+    'services:\n  web:\n    command:\n    |\n      echo\n    environment: "x\n  db:\n    image: nginx:1.25\n      y"\n',
+    '1.25',
+    '1.27',
+    false,
+  ],
   ...['image', 'uses'].map((key): [string, string, string, string, boolean] => [
     '.github/workflows/ci.yml',
     `jobs:\n  build:\n    env:\n      ${key}: example/policy:1\n    steps:\n      - uses: actions/checkout@v4\n      - run: echo "$${key}"\n`,
@@ -754,12 +864,53 @@ const cases: [string, string, string, string, boolean][] = [
     `      - {!<tag:yaml.org,2002:null> :"echo }\n      - uses: actions/checkout@v4\n        y"}\n`,
     // Explicit mapping key block scalar hides a pin-shaped line inside its key.
     `      - ? |\n          uses: actions/checkout@v4\n        : value\n`,
+    // A block scalar after a quoted key is scalar text, not step keys.
+    `      - "run": |\n          uses: actions/checkout@v4\n`,
+    `      - 'run': >-\n          uses: actions/checkout@v4\n`,
+    `      - name: x\n        "run": |2\n          uses: actions/checkout@v4\n`,
+    `      - "run" : |\n          uses: actions/checkout@v4\n`,
+    // A block scalar header on its own indented line opens the same scalar;
+    // its body may sit at the header's column.
+    `      - run:\n          |\n          uses: actions/checkout@v4\n`,
+    `      - run:\n          >+\n            uses: actions/checkout@v4\n`,
+    `      - "run":\n          |\n          uses: actions/checkout@v4\n`,
+    `      - run:\n          &a !!str |\n          uses: actions/checkout@v4\n`,
+    `      - run:\n          # note\n\n          |\n          uses: actions/checkout@v4\n`,
+    `      -\n        |\n        uses: actions/checkout@v4\n`,
+    // Indicator lines carrying only node properties still own the scalar from
+    // the indicator column, so a body line between `-` and the property stays masked.
+    `      - !!str\n        |\n       uses: actions/checkout@v4\n`,
+    `      - &a\n        |\n       uses: actions/checkout@v4\n`,
+    // A block scalar body ends at its key's column, so a quote opened on the
+    // next key's line is still checked; here it hides the pin line in `run`.
+    `      - name: |\n          Build\n        run: "echo start\n      - uses: actions/checkout@v4\n        done"\n`,
+    `      - name:\n          |\n          Build\n        run: "echo start\n      - uses: actions/checkout@v4\n        done"\n`,
+    // Lines nested under a quoted key, or a key this scan cannot read, are
+    // not step keys.
+    `      - "run":\n          uses: actions/checkout@v4\n`,
+    `      - "r\\u0075n":\n          uses: actions/checkout@v4\n`,
+    `      - ? run\n        :\n          uses: actions/checkout@v4\n`,
+    `      - my step:\n          uses: actions/checkout@v4\n`,
   ].map((steps): [string, string, string, string, boolean] => [
     '.github/workflows/ci.yml',
     `jobs:\n  build:\n    steps:\n${steps}`,
     '@v4',
     '@v5',
     false,
+  ]),
+  // A real pin after a quoted-key or own-line block scalar is still a pin.
+  ...[
+    `      - "run": |\n          echo ready\n      - uses: actions/checkout@v4\n`,
+    `      - name: x\n        'run': >-\n          echo ready\n        uses: actions/checkout@v4\n`,
+    `      - run:\n          |\n          echo ready\n      - uses: actions/checkout@v4\n`,
+    `      - name: x\n        "run":\n          >\n          echo ready\n        uses: actions/checkout@v4\n`,
+    `      - name:\n          |\n          Build\n        uses: actions/checkout@v4\n`,
+  ].map((steps): [string, string, string, string, boolean] => [
+    '.github/workflows/ci.yml',
+    `jobs:\n  build:\n    steps:\n${steps}`,
+    '@v4',
+    '@v5',
+    true,
   ]),
   // CRLF line endings are not lone CRs.
   [
