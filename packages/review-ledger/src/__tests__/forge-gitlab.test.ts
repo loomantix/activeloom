@@ -1,7 +1,8 @@
-import { readFileSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runCli } from '../cli.js';
 import {
   fetchReviewThreads,
   getAllIssueComments,
@@ -439,7 +440,72 @@ describe('GitLab posting', () => {
   });
 });
 
+describe('GitLab CLI mode', () => {
+  const scope = ['--repo', 'group/subgroup/project', '--pr', '7'];
+  beforeEach(() => {
+    const root = mkdtempSync(path.join(tmpdir(), 'gitlab-mode-'));
+    vi.stubEnv('ACTIVELOOM_SILENT_ROOT', root);
+    vi.stubEnv('ACTIVELOOM_REVIEW_PROFILE', path.join(root, 'no-profile'));
+    vi.stubEnv('ACTIVELOOM_REVIEW_SILENT', '0');
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
+
+  it('reads subgroup status and ledger without a GitHub store', () => {
+    fixture['responses']['POST graphql'].data.project.fullPath = scope[1];
+    const output = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    expect(runCli(['silent-status', ...scope])).toBe(0);
+    expect(runCli(['read-ledger', ...scope])).toBe(0);
+    const rows = output.mock.calls.map(([line]) => JSON.parse(String(line)));
+    expect(rows[0]).toEqual({ silent: false });
+    expect(rows[1]).toMatchObject({ mode: 'loud' });
+    expect(rows[1].threads.length).toBeGreaterThan(0);
+  });
+
+  it('refuses explicit and profile-driven silent mode before transport', () => {
+    expect(() => runCli(['silent-pin', ...scope])).toThrow(
+      /silent mode is not available/,
+    );
+    vi.stubEnv('ACTIVELOOM_REVIEW_SILENT', '1');
+    expect(() => runCli(['read-ledger', ...scope])).toThrow(
+      /silent mode is not available/,
+    );
+    expect(glab.calls).toHaveLength(0);
+  });
+
+  it('stops before transport when a pin is unreadable', () => {
+    const dir = path.join(
+      process.env['ACTIVELOOM_SILENT_ROOT']!,
+      'group-project-7',
+      'silent',
+    );
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, 'mode.json'), '{');
+    expect(() =>
+      runCli([
+        'head-pipeline',
+        '--repo',
+        'group/project',
+        '--pr',
+        '7',
+        '--head',
+        fixture['head'],
+      ]),
+    ).toThrow(/pin is unreadable/);
+    expect(glab.calls).toHaveLength(0);
+  });
+});
+
 describe('custom forge_host', () => {
+  it('recognizes indented root keys while ignoring deeper substitutions', () => {
+    expect(
+      parseForgeKeys(
+        '---\n  substitutions:\n    forge: github\n  forge: gitlab\n  forge_host: git.example.com\n',
+      ),
+    ).toEqual({ forge: 'gitlab', forge_host: 'git.example.com' });
+  });
   it('sends every request to the configured host', () => {
     setForgeSettings({ kind: 'gitlab', host: fixture['custom_host'] });
     getAllIssueComments(project, iid);

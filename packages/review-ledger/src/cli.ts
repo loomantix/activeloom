@@ -1704,7 +1704,10 @@ function runCliCommand(argv: string[]): number | Promise<number> {
       if (!args.repo || args.pr === undefined)
         failUsage('read-ledger requires --repo and --pr');
       writeSortedJson({
-        mode: silentRunner().storeFor(args.repo, args.pr) ? 'silent' : 'loud',
+        mode:
+          !onGitLab() && silentRunner().storeFor(args.repo, args.pr)
+            ? 'silent'
+            : 'loud',
         review_comments: getReviewComments(args.repo, args.pr),
         issue_comments: getAllIssueComments(args.repo, args.pr),
         threads: fetchReviewThreads(args.repo, args.pr),
@@ -1774,6 +1777,10 @@ function silentCommand(
   pr: number,
   args: CliArgs,
 ): unknown {
+  if (onGitLab()) {
+    if (command === 'silent-status') return { silent: false };
+    fail('silent mode is not available on GitLab yet; run this review loud');
+  }
   const runner = silentRunner();
   if (command === 'silent-pin') return runner.pin(repo, pr, 'run-arg');
   const store = runner.storeFor(repo, pr);

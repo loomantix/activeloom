@@ -150,8 +150,14 @@ export function parseForgeKeys(
   const body = text.replace(/^\uFEFF/, '');
   const lines = body.split(/\r?\n/);
   const firstContent = lines.find(
-    (line) => line.trim() !== '' && !line.trimStart().startsWith('#'),
+    (line) =>
+      line.trim() !== '' &&
+      !line.trimStart().startsWith('#') &&
+      !/^---\s*(?:#.*)?$/.test(line),
   );
+  // YAML permits a uniformly indented root mapping. Only remove that
+  // prefix so nested keys cannot be mistaken for forge settings.
+  const indent = firstContent?.match(/^ */)?.[0] ?? '';
   // A flow-style or tagged root mapping, a directive, or a second document can
   // carry the keys in a form this reader does not follow.
   if (
@@ -162,12 +168,13 @@ export function parseForgeKeys(
   }
   const values: Partial<Record<ForgeKey, string>> = {};
   let documents = 0;
-  for (const line of lines) {
-    if (/^(?:---|\.\.\.)\s*(?:#.*)?$/.test(line)) {
+  for (const raw of lines) {
+    if (/^(?:---|\.\.\.)\s*(?:#.*)?$/.test(raw)) {
       documents += 1;
       if (documents > 1 && /forge/.test(body)) unsupported();
       continue;
     }
+    const line = raw.startsWith(indent) ? raw.slice(indent.length) : raw;
     // Merge keys and complex keys can introduce root keys indirectly.
     if (/^(?:<<|\?)/.test(line) && /forge/.test(body)) unsupported();
     const key = /^(["']?)(forge|forge_host)\1\s*:(.*)$/.exec(line);

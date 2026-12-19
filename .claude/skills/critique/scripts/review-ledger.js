@@ -548,19 +548,21 @@ function parseForgeKeys(text) {
   const body = text.replace(/^\uFEFF/, "");
   const lines = body.split(/\r?\n/);
   const firstContent = lines.find(
-    (line) => line.trim() !== "" && !line.trimStart().startsWith("#")
+    (line) => line.trim() !== "" && !line.trimStart().startsWith("#") && !/^---\s*(?:#.*)?$/.test(line)
   );
+  const indent = firstContent?.match(/^ */)?.[0] ?? "";
   if (firstContent !== void 0 && /^\s*(?:[{[!&*%]|---\s*\S)/.test(firstContent)) {
     if (/forge/.test(body)) unsupported();
   }
   const values = {};
   let documents = 0;
-  for (const line of lines) {
-    if (/^(?:---|\.\.\.)\s*(?:#.*)?$/.test(line)) {
+  for (const raw of lines) {
+    if (/^(?:---|\.\.\.)\s*(?:#.*)?$/.test(raw)) {
       documents += 1;
       if (documents > 1 && /forge/.test(body)) unsupported();
       continue;
     }
+    const line = raw.startsWith(indent) ? raw.slice(indent.length) : raw;
     if (/^(?:<<|\?)/.test(line) && /forge/.test(body)) unsupported();
     const key = /^(["']?)(forge|forge_host)\1\s*:(.*)$/.exec(line);
     if (!key) {
@@ -22060,21 +22062,18 @@ var SilentRunner = class {
   }
   /**
    * True when the scoped PR is pinned silent or the review profile makes it
-   * silent, without pinning or reading the forge. A store that cannot exist
-   * (no checkout, or a path the store does not accept) holds no pin.
+   * silent, without pinning or reading the forge. GitHub stores only exist
+   * for two-part names. Propagate store errors before any public write.
    */
   silentRequested() {
     if (!this.scope) return false;
     if (profileSaysSilent(this.scope.repo) !== null) return true;
-    try {
-      return new LocalStore(
-        this.reviewRoot(),
-        this.scope.repo,
-        this.scope.pr
-      ).pin() !== null;
-    } catch {
-      return false;
-    }
+    if (this.scope.repo.split("/").length > 2) return false;
+    return new LocalStore(
+      this.reviewRoot(),
+      this.scope.repo,
+      this.scope.pr
+    ).pin() !== null;
   }
   /** The PR's store when it is silent, pinning it on first use if the profile says so. */
   storeFor(repo, pr) {
@@ -27648,7 +27647,7 @@ function runCliCommand(argv) {
       if (!args.repo || args.pr === void 0)
         failUsage("read-ledger requires --repo and --pr");
       writeSortedJson({
-        mode: silentRunner().storeFor(args.repo, args.pr) ? "silent" : "loud",
+        mode: !onGitLab() && silentRunner().storeFor(args.repo, args.pr) ? "silent" : "loud",
         review_comments: getReviewComments(args.repo, args.pr),
         issue_comments: getAllIssueComments(args.repo, args.pr),
         threads: fetchReviewThreads(args.repo, args.pr)
@@ -27705,6 +27704,10 @@ function silentRunner() {
   return runner2;
 }
 function silentCommand(command, repo, pr, args) {
+  if (onGitLab()) {
+    if (command === "silent-status") return { silent: false };
+    fail("silent mode is not available on GitLab yet; run this review loud");
+  }
   const runner2 = silentRunner();
   if (command === "silent-pin") return runner2.pin(repo, pr, "run-arg");
   const store = runner2.storeFor(repo, pr);
