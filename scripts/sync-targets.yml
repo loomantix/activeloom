@@ -419,6 +419,11 @@ harnesses:
         substitutions: []
         mode: '0755'
 
+      - source: .claude/skills/horch/scripts/waiting.py
+        destination: .claude/skills/horch/scripts/waiting.py
+        substitutions: []
+        mode: '0755'
+
       - source: .claude/skills/hloop/SKILL.md
         destination: .claude/skills/hloop/SKILL.md
         substitutions: []
@@ -1062,6 +1067,11 @@ harnesses:
         substitutions: []
         mode: '0755'
 
+      - source: .codex/skills/horch/scripts/waiting.py
+        destination: .codex/skills/horch/scripts/waiting.py
+        substitutions: []
+        mode: '0755'
+
       - source: .codex/skills/hloop/SKILL.md
         destination: .codex/skills/hloop/SKILL.md
         substitutions: []
@@ -1649,6 +1659,11 @@ harnesses:
 
       - source: .agents/skills/horch/scripts/completion-events.py
         destination: .agents/skills/horch/scripts/completion-events.py
+        substitutions: []
+        mode: '0755'
+
+      - source: .agents/skills/horch/scripts/waiting.py
+        destination: .agents/skills/horch/scripts/waiting.py
         substitutions: []
         mode: '0755'
 
