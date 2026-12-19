@@ -216,9 +216,36 @@ def test_resolve_removes_exactly_one_id(env: Env) -> None:
     assert out(by_coords) == {"badge": "cleared", "count": 0, "id": keep, "status": "resolved"}
 
 
+def test_raise_clamps_seen_when_clock_steps_backward(env: Env) -> None:
+    env.raise_item(*MERGE)
+    path = env.state() / "waiting.json"
+    ledger = json.loads(path.read_text())
+    ledger["items"][0]["since"] = ledger["items"][0]["seen"] = "2099-01-01T00:00:00Z"
+    path.write_text(json.dumps(ledger))
+    again = env.raise_item(*MERGE)
+    assert again.returncode == 0 and out(again)["status"] == "updated"
+    item = json.loads(path.read_text())["items"][0]
+    assert item["since"] == "2099-01-01T00:00:00Z" and item["seen"] == "2099-01-01T00:00:00Z"
+
+
 def test_resolve_refuses_id_with_coordinates(env: Env) -> None:
     done = env.writer("resolve", "--id", "0" * 32, "--reason", "merge-ready")
     assert done.returncode == 2
+
+
+@pytest.mark.parametrize("extra", [
+    ["--reason", "merge-ready", "--target-type", "pr"],
+    ["--reason", "merge-ready", "--target-type", "issue", "--target", "7"],
+    ["--reason", "scope-needed", "--target-type", "workspace", "--target", "3"],
+    ["--reason", "merge-ready", "--target-type", "pr", "--target", "7", "--head", "abc"],
+    ["--reason", "merge-ready", "--target-type", "pr", "--target", "7", "--run-id", "https://x/y"],
+    ["--reason", "merge-ready", "--target-type", "pr", "--target", "7", "--occurrence", "two words"],
+])
+def test_resolve_rejects_malformed_coordinates(env: Env, extra: list[str]) -> None:
+    env.raise_item(*MERGE)
+    done = env.writer("resolve", *extra)
+    assert done.returncode == 2, done.stdout
+    assert len(env.listed()["items"]) == 1
 
 
 @pytest.mark.parametrize("extra", [
@@ -611,3 +638,11 @@ def test_clear_needs_a_verified_absent_owner(env: Env) -> None:
     assert cleared == {"badge": "cleared", "removed": 1, "status": "cleared"}
     assert not (env.state() / "waiting.json").exists()
     assert out(env.run(*clear)) == {"status": "absent"}
+
+
+def test_clear_on_absent_workspace_creates_no_directory(env: Env) -> None:
+    missing = env.state("typo")
+    assert not missing.exists()
+    done = env.run("clear", "--repo", REPO, "--workspace", "typo")
+    assert done.returncode == 0 and out(done) == {"status": "absent"}
+    assert not missing.exists()

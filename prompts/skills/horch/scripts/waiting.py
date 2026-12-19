@@ -511,7 +511,7 @@ def cmd_raise(args: argparse.Namespace) -> dict[str, Any]:
         for existing in ledger["items"]:
             if existing["id"] == item["id"]:
                 existing.update({"source": item["source"], "pane_id": item["pane_id"],
-                                 "hold_label": item["hold_label"], "seen": item["seen"]})
+                                 "hold_label": item["hold_label"], "seen": max(existing["seen"], item["seen"])})
                 return {"id": item["id"], "status": "updated"}
         if len(ledger["items"]) >= MAX_ITEMS:
             raise WaitingError("ledger is full")
@@ -529,6 +529,19 @@ def _resolve_id(args: argparse.Namespace) -> str:
         return _match(args.id, "id", ID_RE, optional=False)  # type: ignore[return-value]
     if args.reason is None or args.target_type is None:
         raise WaitingError("resolve needs --id or --reason and --target-type")
+    if args.reason not in REASONS:
+        raise WaitingError("invalid reason")
+    _, targets, _ = REASONS[args.reason]
+    if args.target_type not in targets:
+        raise WaitingError("target type not allowed for this reason")
+    if args.target_type == "workspace":
+        if args.target is not None:
+            raise WaitingError("workspace target takes no number")
+    elif isinstance(args.target, bool) or not isinstance(args.target, int) or not 0 < args.target < 10**9:
+        raise WaitingError("invalid target")
+    _match(args.head, "head", HEAD_RE)
+    _match(args.run_id, "run_id", TOKEN_RE)
+    _match(args.occurrence, "occurrence", TOKEN_RE)
     identity = {"repo": args.repo, "workspace": args.workspace, "target_type": args.target_type,
                 "target": args.target, "reason": args.reason, "head": args.head,
                 "run_id": args.run_id, "occurrence": args.occurrence}
@@ -874,7 +887,10 @@ def cmd_clear(args: argparse.Namespace) -> dict[str, Any]:
     repo = _match(args.repo, "repo", REPO_RE, optional=False)
     workspace = _match(args.workspace, "workspace", KEY_RE, optional=False)
     owner_name, name = repo.split("/", 1)  # type: ignore[union-attr]
-    store = Ledger(cache_root(args.cache_root) / f"{owner_name}__{name}" / "horch" / workspace)  # type: ignore[operator]
+    state_dir = cache_root(args.cache_root) / f"{owner_name}__{name}" / "horch" / workspace  # type: ignore[operator]
+    if not state_dir.exists() and not state_dir.is_symlink():
+        return {"status": "absent"}
+    store = Ledger(state_dir)
     with store.lock():
         ledger = store.read()
         if ledger is None:
