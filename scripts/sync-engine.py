@@ -150,8 +150,9 @@ TELEMETRY_VALUES: Final[frozenset[str]] = frozenset({"on", "off"})
 # installer detects it from the origin remote. `forge_host` overrides the
 # forge's default host for a custom or self-managed instance. `forge_capabilities`
 # lists paid-tier capabilities the consumer opts into: empty means the free
-# tier, nothing is ever enabled by detection, and preflight fails closed when a
-# listed capability is unavailable. Mirrored in `cli/lib/detect.js`; both are
+# tier and nothing is ever enabled by detection. Nothing gates on the list yet:
+# capability preflight, which will fail closed when a listed capability is
+# unavailable, is planned in the ADR. Mirrored in `cli/lib/detect.js`; both are
 # held to `tests/fixtures/forge-config-cases.json`.
 FORGE_DEFAULT_HOSTS: Final[dict[str, str]] = {
     "github": "github.com",

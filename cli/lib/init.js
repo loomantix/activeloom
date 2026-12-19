@@ -238,8 +238,7 @@ function renderForgeBlock(git) {
   const lines = [
     '',
     `# The forge hosting this repo, detected from the origin remote. Paid-tier`,
-    `# capabilities are opt-in: an empty list is the free tier, and preflight`,
-    `# fails closed when a listed capability is unavailable.`,
+    `# capabilities are opt-in: an empty list is the free tier.`,
     `forge: ${git.forge}`,
   ];
   if (git.forgeHost && git.forgeHost !== FORGE_DEFAULT_HOSTS[git.forge]) {
