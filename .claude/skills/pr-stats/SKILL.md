@@ -6,6 +6,8 @@ argument-hint: '[--months N | --start YYYY-MM --end YYYY-MM] [--owner <org>] [--
 
 # /pr-stats — org-wide PR author breakdown
 
+**GitHub only.** Before anything else, check the forge. If `.activeloom-config.yml` sets a top-level `forge:` other than `github`, or `git remote get-url origin` points at a GitLab host, reply "`pr-stats` works only on GitHub; this repository is on <forge>." and stop.
+
 You are aggregating PR authorship across a GitHub org for a time window the user specifies (or 12 months back by default). The output is three tables: monthly trend per human author, top repos per human, and bot totals separated out.
 
 ## Arguments

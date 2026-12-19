@@ -11,6 +11,7 @@ const path = require('node:path');
 const ui = require('./ui');
 const {
   HARNESSES,
+  FORGE_DEFAULT_HOSTS,
   chooseHarnesses: sharedChooseHarnesses,
 } = require('./detect');
 
@@ -64,6 +65,69 @@ function readRequires(upstreamDir) {
     );
   }
   return requires;
+}
+
+/**
+ * Read the forges each forge-restricted skill runs on, from
+ * `scripts/skill-forges.txt` (`<skill>: <forge ...>`). A skill not listed runs
+ * on every forge; an upstream without the file restricts none. The sync
+ * engine's `parse_skill_forges` reads the same file with the same rules.
+ *
+ * @param {string} upstreamDir
+ * @returns {Map<string, string[]>}
+ */
+function readSkillForges(upstreamDir) {
+  const file = path.join(upstreamDir, 'scripts', 'skill-forges.txt');
+  /** @type {Map<string, string[]>} */
+  const forges = new Map();
+  let text;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return forges;
+    throw error;
+  }
+  const known = Object.keys(FORGE_DEFAULT_HOSTS);
+  text.split('\n').forEach((raw, index) => {
+    const line = raw.replace(/#.*/, '').trim();
+    if (!line) return;
+    const where = `${file}:${index + 1}`;
+    const colon = line.indexOf(':');
+    const skill = colon < 0 ? '' : line.slice(0, colon).trim();
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(skill)) {
+      throw new Error(`${where}: expected \`<skill>: <forge ...>\``);
+    }
+    const names = line
+      .slice(colon + 1)
+      .split(/\s+/)
+      .filter(Boolean);
+    const unknown = names.filter((name) => !known.includes(name));
+    if (names.length === 0 || unknown.length > 0) {
+      throw new Error(
+        `${where}: \`${skill}\` must name forges from ${known.join(', ')}` +
+          (unknown.length > 0 ? ` (unknown: ${unknown.join(', ')})` : ''),
+      );
+    }
+    if (forges.has(skill)) {
+      throw new Error(`${where}: \`${skill}\` is listed more than once`);
+    }
+    forges.set(skill, names);
+  });
+  return forges;
+}
+
+/**
+ * Whether a skill runs on a forge. An undetected forge (`null`) restricts
+ * nothing, matching the sync engine's GitHub default.
+ *
+ * @param {string} name
+ * @param {Map<string, string[]>} skillForges
+ * @param {string | null | undefined} forge
+ * @returns {boolean}
+ */
+function runsOnForge(name, skillForges, forge) {
+  const forges = skillForges.get(name);
+  return !forge || !forges || forges.includes(forge);
 }
 
 /**
@@ -271,18 +335,39 @@ function installSupportFiles(upstreamDir, harness, homeDir, dryRun, force) {
  * @returns {Promise<number>} process exit code
  */
 async function add({ skills, upstreamDir, facts, harnesses, dryRun, force }) {
+  if (facts.git?.forgeConfigErrors?.length) {
+    for (const error of facts.git.forgeConfigErrors) {
+      ui.fail(`invalid forge configuration: ${error}`);
+    }
+    return 1;
+  }
   const interactive = Boolean(process.stdin.isTTY);
   const chosen = await askHarnesses(
     chooseHarnesses(facts, harnesses, { interactive }),
   );
 
+  const forge = facts.git ? facts.git.forge : null;
+  const skillForges = readSkillForges(upstreamDir);
+  const onForge = (name) => runsOnForge(name, skillForges, forge);
+
   if (skills.length === 0) {
     ui.info(`Skills available for ${ui.bold(chosen.ids.join(', '))}:\n`);
+    const hidden = new Set();
     for (const id of chosen.ids) {
       const harness = HARNESSES.find((h) => h.id === id);
       ui.info(`  ${ui.bold(id)}`);
-      for (const name of listSkills(upstreamDir, harness.root)) ui.step(name);
+      for (const name of listSkills(upstreamDir, harness.root)) {
+        if (onForge(name)) ui.step(name);
+        else hidden.add(name);
+      }
       ui.info('');
+    }
+    if (hidden.size > 0) {
+      ui.info(
+        ui.dim(
+          `Not listed, because this repository is on ${forge}: ${[...hidden].sort().join(', ')}.`,
+        ),
+      );
     }
     ui.info(`Install one with ${ui.bold('npx activeloom add <skill>')}.`);
     return 0;
@@ -296,16 +381,49 @@ async function add({ skills, upstreamDir, facts, harnesses, dryRun, force }) {
 
   for (const id of chosen.ids) {
     const harness = HARNESSES.find((h) => h.id === id);
-    const available = listSkills(upstreamDir, harness.root);
+    const shipped = listSkills(upstreamDir, harness.root);
+    // A skill that does not run on this repository's forge is never
+    // installed, whether requested or required.
+    const available = shipped.filter(onForge);
     const destRoot = path.join(facts.homeDir, harness.skills);
     if (skills.some((name) => available.includes(name))) {
       installSupportFiles(upstreamDir, harness, facts.homeDir, dryRun, force);
     }
 
     const { order, requiredBy } = requiredClosure(skills, requires, available);
+    // The closure walks only `available`, so name each required skill the
+    // forge excludes rather than dropping it without a word.
+    const forgeDropped = new Map();
+    for (const name of order) {
+      for (const dep of requires.get(name) || []) {
+        if (
+          shipped.includes(dep) &&
+          !available.includes(dep) &&
+          !skills.includes(dep) &&
+          !forgeDropped.has(dep)
+        ) {
+          forgeDropped.set(dep, name);
+        }
+      }
+    }
+    for (const [dep, neededBy] of forgeDropped) {
+      ui.warn(
+        `${id}: skipped "${dep}" (required by ${neededBy}) — it runs on ` +
+          `${skillForges.get(dep).join(', ')} only, and this repository is on ${forge}.`,
+      );
+      skipped += 1;
+    }
     const unknown = skills.filter((name) => !available.includes(name));
     for (const name of [...unknown, ...order]) {
       const neededBy = requiredBy.get(name);
+      if (shipped.includes(name) && !available.includes(name)) {
+        ui.warn(
+          `${id}: skipped "${name}" — it runs on ${skillForges.get(name).join(', ')} only, ` +
+            `and this repository is on ${forge}.`,
+        );
+        skipped += 1;
+        continue;
+      }
       if (!available.includes(name)) {
         ui.warn(
           `${id}: no skill named "${name}" (have: ${available.join(', ')})`,
@@ -417,5 +535,7 @@ module.exports = {
   walkFiles,
   installSupportFiles,
   readRequires,
+  readSkillForges,
+  runsOnForge,
   requiredClosure,
 };
