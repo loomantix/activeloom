@@ -11,6 +11,10 @@ import sys
 
 ROOTS = (".agents", ".claude", ".codex")
 LEDGER = "skills/critique/scripts/review-ledger.version"
+INTEGRITY = "skills/critique/scripts/review-ledger.integrity"
+# A rebuilt bundle can keep its version while its integrity hash changes, so
+# both files must agree across harnesses and with the pinned surface.
+FIELDS = ((LEDGER, "ledger version"), (INTEGRITY, "ledger integrity"))
 REPAIR = (
     "Commit A must bump and vendor the ledger; commit B must pin A in both "
     "pinned launchers and AGY_SURFACE_SHA in tests/test_agy_review_launcher.py. "
@@ -33,7 +37,7 @@ def check(repo: Path, ref: str | None = None) -> str:
         return git(repo, "show", f"{ref}:{path}") if ref else (repo / path).read_text().strip()
 
     pins = set()
-    versions = set()
+    values: dict[str, set[str]] = {path: set() for path, _ in FIELDS}
     for root in ROOTS:
         # The native .agents agent-loop launcher trusts the fetched base, not
         # a companion pin. Its ledger must still agree with the relay surface.
@@ -43,26 +47,38 @@ def check(repo: Path, ref: str | None = None) -> str:
             if len(matches) != 1:
                 raise ValueError(f"{path}: expected exactly one full commit pin")
             pins.add(matches[0])
-        version = read(f"{root}/{LEDGER}")
-        if not version:
-            raise ValueError(f"{root}/{LEDGER}: empty ledger version")
-        versions.add(version)
+        for path, label in FIELDS:
+            value = read(f"{root}/{path}")
+            if not value:
+                raise ValueError(f"{root}/{path}: empty {label}")
+            values[path].add(value)
     if len(pins) != 1:
         raise ValueError("Agy launcher pins differ across harnesses")
-    if len(versions) != 1:
+    if len(values[LEDGER]) != 1:
         raise ValueError("Engine ledger versions differ across harnesses")
+    if len(values[INTEGRITY]) != 1:
+        raise ValueError("Engine ledger integrity hashes differ across harnesses")
     pin = pins.pop()
-    try:
-        surface = git(repo, "show", f"{pin}:.agents/{LEDGER}")
-    except ValueError as error:
-        raise ValueError(
-            f"Cannot read pinned surface {pin}; fetch full history (fetch-depth: 0) "
-            f"or fetch that SHA. {error}"
-        ) from error
-    current = versions.pop()
-    if surface != current:
-        raise ValueError(f"Pinned surface {pin} ledger is {surface}; engine ledger is {current}")
-    return f"Agy surface {pin}: all three engines match ledger {current}"
+    current = {path: values[path].pop() for path, _ in FIELDS}
+    for path, label in FIELDS:
+        try:
+            surface = git(repo, "show", f"{pin}:.agents/{path}")
+        except ValueError as error:
+            raise ValueError(
+                f"Cannot read pinned surface {pin} .agents/{path}; fetch full history "
+                f"(fetch-depth: 0) or fetch that SHA. {error}"
+            ) from error
+        if not surface:
+            raise ValueError(f"Pinned surface {pin} .agents/{path}: empty {label}")
+        if surface != current[path]:
+            noun = "ledger" if path == LEDGER else "ledger integrity"
+            raise ValueError(
+                f"Pinned surface {pin} {noun} is {surface}; engine {noun} is {current[path]}"
+            )
+    return (
+        f"Agy surface {pin}: all three engines match ledger {current[LEDGER]} "
+        f"(integrity {current[INTEGRITY]})"
+    )
 
 
 def main() -> int:

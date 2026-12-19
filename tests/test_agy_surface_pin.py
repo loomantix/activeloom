@@ -9,6 +9,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 CHECK = ROOT / "scripts/check-agy-surface.py"
 LEDGER = "skills/critique/scripts/review-ledger.version"
+INTEGRITY = "skills/critique/scripts/review-ledger.integrity"
 
 
 def git(repo: Path, *args: str) -> str:
@@ -31,6 +32,7 @@ def repo(tmp_path: Path) -> Path:
         path = tmp_path / root / LEDGER
         path.parent.mkdir(parents=True)
         path.write_text("1.11.0\n")
+        (path.parent / "review-ledger.integrity").write_text("sha512-old==\n")
     git(tmp_path, "add", ".")
     git(tmp_path, "-c", "commit.gpgsign=false", "commit", "-qm", "ledger")
     pin = git(tmp_path, "rev-parse", "HEAD")
@@ -46,6 +48,61 @@ def repo(tmp_path: Path) -> Path:
 def test_matching_real_pin(repo: Path) -> None:
     assert run(repo).returncode == 0
     assert run(repo, "--ref", "HEAD").returncode == 0
+
+
+def test_matching_version_and_integrity_passes(repo: Path) -> None:
+    result = run(repo)
+    assert result.returncode == 0, result.stderr
+    assert "ledger 1.11.0 (integrity sha512-old==)" in result.stdout
+
+
+@pytest.mark.parametrize("root", [".agents", ".claude", ".codex"])
+def test_integrity_mismatch_across_roots_fails(repo: Path, root: str) -> None:
+    # Same version, re-vendored bundle in one root only.
+    (repo / root / INTEGRITY).write_text("sha512-new==\n")
+    result = run(repo)
+    assert result.returncode == 1
+    assert "integrity hashes differ across harnesses" in result.stderr
+    assert "Land both commits together with a merge commit" in result.stderr
+
+
+def test_integrity_mismatch_at_pinned_surface_fails(repo: Path) -> None:
+    # A dependency-only rebuild: version unchanged, bundle hash changed, pin not moved.
+    for root in (".agents", ".claude", ".codex"):
+        (repo / root / INTEGRITY).write_text("sha512-new==\n")
+    result = run(repo)
+    assert result.returncode == 1
+    assert "ledger integrity is sha512-old==; engine ledger integrity is sha512-new==" in (
+        result.stderr
+    )
+    assert "Land both commits together with a merge commit" in result.stderr
+    assert run(repo, "--ref", "HEAD").returncode == 0
+    git(repo, "add", ".")
+    git(repo, "-c", "commit.gpgsign=false", "commit", "-qm", "rebuild")
+    assert run(repo, "--ref", "HEAD").returncode == 1
+
+
+@pytest.mark.parametrize("path", [LEDGER, INTEGRITY])
+def test_empty_ledger_file_fails(repo: Path, path: str) -> None:
+    (repo / ".claude" / path).write_text("\n")
+    result = run(repo)
+    assert result.returncode == 1
+    assert "empty ledger" in result.stderr
+
+
+def test_empty_integrity_at_pinned_surface_fails(repo: Path) -> None:
+    (repo / ".agents" / INTEGRITY).write_text("\n")
+    git(repo, "add", ".")
+    git(repo, "-c", "commit.gpgsign=false", "commit", "-qm", "empty")
+    pin = git(repo, "rev-parse", "HEAD")
+    for root in (".claude", ".codex"):
+        (repo / root / "skills/critique/scripts/run-agy-review.sh").write_text(
+            f'agy_surface_sha="{pin}"\n'
+        )
+    (repo / ".agents" / INTEGRITY).write_text("sha512-old==\n")
+    result = run(repo)
+    assert result.returncode == 1
+    assert f"Pinned surface {pin} .agents/{INTEGRITY}: empty ledger integrity" in result.stderr
 
 
 def test_ledger_bump_without_pin_move(repo: Path) -> None:
