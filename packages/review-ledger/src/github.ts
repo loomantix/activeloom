@@ -1115,6 +1115,9 @@ export function headPipeline(repo: string, pr: number): HeadPipeline {
     fail('GitHub returned an unexpected check rollup');
   }
   const jobs = rollup.map((entry: unknown) => {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+      fail('GitHub returned an unexpected check rollup');
+    }
     const check = entry as Record<string, unknown>;
     const name = check['name'] ?? check['context'];
     const state =

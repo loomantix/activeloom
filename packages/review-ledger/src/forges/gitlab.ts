@@ -17,7 +17,11 @@
  * skipping it would silently drop ledger evidence.
  */
 import { execFileSync } from 'node:child_process';
-import { SUBPROCESS_MAX_BUFFER } from '../constants.js';
+import {
+  SHA_RE,
+  SUBPROCESS_MAX_BUFFER,
+  TELEMETRY_MARKER_PREFIX,
+} from '../constants.js';
 import { fail } from '../errors.js';
 import { parseJsonOrFail } from '../io.js';
 import type {
@@ -68,12 +72,9 @@ export function setGlabRunner(next: GlabRunner | null): void {
 
 const PAGE_SIZE = 100;
 const MAX_PAGES = 1000;
-const SHA = /^[0-9a-f]{40}$/;
 const NOTE_GID = /^gid:\/\/gitlab\/[A-Za-z]*Note\/([1-9][0-9]*)$/;
 const DISCUSSION_GID = /^gid:\/\/gitlab\/Discussion\/([0-9a-f]{40})$/;
 const LEDGER_MARKER = /<!-- [a-z][a-z0-9-]*:v[0-9]+[\s-]/;
-/** Telemetry records are updated in place by design and are not ledger evidence. */
-const TELEMETRY_MARKER = /^<!-- local-review-telemetry:/;
 
 type Json = Record<string, unknown>;
 
@@ -233,7 +234,7 @@ function readNote(value: unknown, actor: string): DiscussionNote | null {
   if (note['system'] || note['internal']) return null;
   const gid = typeof note['id'] === 'string' ? NOTE_GID.exec(note['id']) : null;
   if (!gid) fail('GitLab returned a malformed note identity');
-  const id = Number(gid[1]);
+  const id = positiveId(Number(gid[1]), 'note identity');
   if (!Object.hasOwn(note, 'lastEditedBy')) {
     fail(`GitLab note ${id} has no edit metadata`);
   }
@@ -255,7 +256,7 @@ function readNote(value: unknown, actor: string): DiscussionNote | null {
     edited &&
     author === actor &&
     LEDGER_MARKER.test(body) &&
-    !TELEMETRY_MARKER.test(body)
+    !body.startsWith(TELEMETRY_MARKER_PREFIX)
   ) {
     fail(
       `GitLab note ${id} carries a ledger marker and was edited after posting; its record cannot be trusted`,
@@ -508,9 +509,9 @@ function diffRefs(mr: Json): { base: string; start: string; head: string } {
     typeof base !== 'string' ||
     typeof start !== 'string' ||
     typeof head !== 'string' ||
-    !SHA.test(base) ||
-    !SHA.test(start) ||
-    !SHA.test(head)
+    !SHA_RE.test(base) ||
+    !SHA_RE.test(start) ||
+    !SHA_RE.test(head)
   ) {
     fail('GitLab merge request diff refs are incomplete');
   }
@@ -538,7 +539,7 @@ function findDiscussion(
   iid: number,
   threadId: string,
 ): Discussion {
-  if (!SHA.test(threadId))
+  if (!SHA_RE.test(threadId))
     fail(`GitLab discussion id ${threadId} is malformed`);
   const matches = readDiscussions(repo, iid).filter((d) => d.id === threadId);
   if (matches.length !== 1) {
@@ -558,7 +559,7 @@ export const gitlabOperations: ForgeOperations = {
   viewChange(repo: string, iid: number): ChangeView {
     const mr = viewMr(repo, iid);
     const head = mr['sha'];
-    if (typeof head !== 'string' || !SHA.test(head)) {
+    if (typeof head !== 'string' || !SHA_RE.test(head)) {
       fail('GitLab merge request has no head commit');
     }
     return { headSha: head, baseSha: diffRefs(mr).start };
@@ -737,7 +738,7 @@ export const gitlabOperations: ForgeOperations = {
     threadId: string,
     resolved: boolean,
   ): void {
-    if (!SHA.test(threadId))
+    if (!SHA_RE.test(threadId))
       fail(`GitLab discussion id ${threadId} is malformed`);
     const discussion = object(
       api(
@@ -774,7 +775,7 @@ export const gitlabOperations: ForgeOperations = {
     const status = head['status'];
     if (
       typeof sha !== 'string' ||
-      !SHA.test(sha) ||
+      !SHA_RE.test(sha) ||
       typeof status !== 'string'
     ) {
       fail('GitLab head pipeline has an unexpected shape');

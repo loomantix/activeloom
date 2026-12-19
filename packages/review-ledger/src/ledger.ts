@@ -1556,17 +1556,6 @@ export function postFinding(params: PostFindingParams): PostFindingResult {
     commentId = res.commentId;
     replayed = res.replayed;
   } else {
-    const payload: Record<string, unknown> = {
-      body,
-      commit_id: params.head,
-      path: params.path,
-    };
-    if (params.fileLevel) {
-      payload['subject_type'] = 'file';
-    } else {
-      payload['line'] = params.line;
-      payload['side'] = params.side ?? 'RIGHT';
-    }
     const response = postInlineComment(params.repo, params.pr, {
       body,
       commitId: params.head,

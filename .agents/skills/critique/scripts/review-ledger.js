@@ -864,11 +864,9 @@ var DefaultGlabRunner = class {
 var runner = new DefaultGlabRunner();
 var PAGE_SIZE = 100;
 var MAX_PAGES = 1e3;
-var SHA = /^[0-9a-f]{40}$/;
 var NOTE_GID = /^gid:\/\/gitlab\/[A-Za-z]*Note\/([1-9][0-9]*)$/;
 var DISCUSSION_GID = /^gid:\/\/gitlab\/Discussion\/([0-9a-f]{40})$/;
 var LEDGER_MARKER = /<!-- [a-z][a-z0-9-]*:v[0-9]+[\s-]/;
-var TELEMETRY_MARKER = /^<!-- local-review-telemetry:/;
 function object(value, what) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     fail(`GitLab returned a malformed ${what}`);
@@ -990,7 +988,7 @@ function readNote(value, actor) {
   if (note["system"] || note["internal"]) return null;
   const gid = typeof note["id"] === "string" ? NOTE_GID.exec(note["id"]) : null;
   if (!gid) fail("GitLab returned a malformed note identity");
-  const id = Number(gid[1]);
+  const id = positiveId(Number(gid[1]), "note identity");
   if (!Object.hasOwn(note, "lastEditedBy")) {
     fail(`GitLab note ${id} has no edit metadata`);
   }
@@ -1004,7 +1002,7 @@ function readNote(value, actor) {
   }
   const author = username(note["author"], "note author");
   const edited = editedBy !== null;
-  if (edited && author === actor && LEDGER_MARKER.test(body) && !TELEMETRY_MARKER.test(body)) {
+  if (edited && author === actor && LEDGER_MARKER.test(body) && !body.startsWith(TELEMETRY_MARKER_PREFIX)) {
     fail(
       `GitLab note ${id} carries a ledger marker and was edited after posting; its record cannot be trusted`
     );
@@ -1193,7 +1191,7 @@ function diffRefs(mr) {
   const base = refs["base_sha"];
   const start = refs["start_sha"];
   const head = refs["head_sha"];
-  if (typeof base !== "string" || typeof start !== "string" || typeof head !== "string" || !SHA.test(base) || !SHA.test(start) || !SHA.test(head)) {
+  if (typeof base !== "string" || typeof start !== "string" || typeof head !== "string" || !SHA_RE.test(base) || !SHA_RE.test(start) || !SHA_RE.test(head)) {
     fail("GitLab merge request diff refs are incomplete");
   }
   return { base, start, head };
@@ -1214,7 +1212,7 @@ function pipelineStatus(raw) {
   }
 }
 function findDiscussion(repo, iid, threadId) {
-  if (!SHA.test(threadId))
+  if (!SHA_RE.test(threadId))
     fail(`GitLab discussion id ${threadId} is malformed`);
   const matches = readDiscussions(repo, iid).filter((d) => d.id === threadId);
   if (matches.length !== 1) {
@@ -1230,7 +1228,7 @@ var gitlabOperations = {
   viewChange(repo, iid) {
     const mr = viewMr(repo, iid);
     const head = mr["sha"];
-    if (typeof head !== "string" || !SHA.test(head)) {
+    if (typeof head !== "string" || !SHA_RE.test(head)) {
       fail("GitLab merge request has no head commit");
     }
     return { headSha: head, baseSha: diffRefs(mr).start };
@@ -1369,7 +1367,7 @@ var gitlabOperations = {
     ];
   },
   setThreadResolved(repo, iid, threadId, resolved) {
-    if (!SHA.test(threadId))
+    if (!SHA_RE.test(threadId))
       fail(`GitLab discussion id ${threadId} is malformed`);
     const discussion = object(
       api(
@@ -1398,7 +1396,7 @@ var gitlabOperations = {
     const head = object(pipeline, "head pipeline");
     const sha = head["sha"];
     const status = head["status"];
-    if (typeof sha !== "string" || !SHA.test(sha) || typeof status !== "string") {
+    if (typeof sha !== "string" || !SHA_RE.test(sha) || typeof status !== "string") {
       fail("GitLab head pipeline has an unexpected shape");
     }
     const id = positiveId(head["id"], "pipeline id");
@@ -2132,6 +2130,9 @@ function headPipeline(repo, pr) {
     fail("GitHub returned an unexpected check rollup");
   }
   const jobs = rollup.map((entry) => {
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+      fail("GitHub returned an unexpected check rollup");
+    }
     const check = entry;
     const name = check["name"] ?? check["context"];
     const state = check["status"] === "COMPLETED" || check["state"] !== void 0 ? check["conclusion"] ?? check["state"] : check["status"];
@@ -2853,10 +2854,10 @@ function failUsage(message) {
 }
 var oneOf = (values) => values.join("|");
 var ENGINE = `<${oneOf(SUPPORTED_ENGINES)}>`;
-var SHA2 = "<full-sha>";
+var SHA = "<full-sha>";
 var SCOPE = "--repo <owner/repo> --pr <number>";
 var PASS = `--engine ${ENGINE} --round <n>`;
-var RESULT_IDENTITY = `--head ${SHA2} ${PASS} --base ${SHA2} --before ${SHA2}`;
+var RESULT_IDENTITY = `--head ${SHA} ${PASS} --base ${SHA} --before ${SHA}`;
 var THREAD_SNAPSHOT = "[--threads-file <file> --expected-threads-sha256 <sha256>]";
 var HISTORY = "[--historical-comment-ids-file <file>]";
 var COMMANDS = {
@@ -2866,60 +2867,60 @@ var COMMANDS = {
   },
   "head-pipeline": {
     summary: "Print the CI pipeline (or check rollup) state at the exact reviewed head.",
-    synopsis: `${SCOPE} --head ${SHA2}`
+    synopsis: `${SCOPE} --head ${SHA}`
   },
   "preflight-anchor": {
     summary: "Check that a finding can anchor on the PR diff.",
-    synopsis: `${SCOPE} --head ${SHA2} --path <file> (--line <n> | --file-level) [--side <${oneOf(SUPPORTED_SIDES)}>]`
+    synopsis: `${SCOPE} --head ${SHA} --path <file> (--line <n> | --file-level) [--side <${oneOf(SUPPORTED_SIDES)}>]`
   },
   "post-finding": {
     summary: "Post one verified finding inline, before any fix.",
-    synopsis: `${SCOPE} --head ${SHA2} --path <file> (--line <n> | --file-level) [--side <${oneOf(SUPPORTED_SIDES)}>] ${PASS} --fingerprint <stable-id> [--occurrence <n>] --severity <${oneOf(SUPPORTED_SEVERITIES)}> --lens <lens> --content-file <file>`,
+    synopsis: `${SCOPE} --head ${SHA} --path <file> (--line <n> | --file-level) [--side <${oneOf(SUPPORTED_SIDES)}>] ${PASS} --fingerprint <stable-id> [--occurrence <n>] --severity <${oneOf(SUPPORTED_SEVERITIES)}> --lens <lens> --content-file <file>`,
     notes: [
       "--content-file holds the finding prose only; the helper writes the marker and its content-sha256. There is no hash flag."
     ]
   },
   "reopen-occurrence": {
     summary: "Reopen a disposed finding as a new occurrence on its thread.",
-    synopsis: `${SCOPE} --head ${SHA2} ${PASS} --fingerprint <stable-id> --occurrence <n> --severity <${oneOf(SUPPORTED_SEVERITIES)}> --lens <lens> --comment-id <root-comment-id> --thread-id <thread-node-id> --content-file <file>`
+    synopsis: `${SCOPE} --head ${SHA} ${PASS} --fingerprint <stable-id> --occurrence <n> --severity <${oneOf(SUPPORTED_SEVERITIES)}> --lens <lens> --comment-id <root-comment-id> --thread-id <thread-node-id> --content-file <file>`
   },
   "revalidate-occurrence": {
     summary: "Carry an undisposed occurrence, reproduced at the current head, into this pass's run.",
-    synopsis: `${SCOPE} --head ${SHA2} ${PASS} --fingerprint <stable-id> --occurrence <n> --comment-id <root-comment-id> --thread-id <thread-node-id> --content-file <file>`,
+    synopsis: `${SCOPE} --head ${SHA} ${PASS} --fingerprint <stable-id> --occurrence <n> --comment-id <root-comment-id> --thread-id <thread-node-id> --content-file <file>`,
     notes: [
       "--content-file holds the current-head reproduction only; the helper writes the revalidation marker and its content hash."
     ]
   },
   "correct-severity": {
     summary: "Record a corrected severity for a posted finding.",
-    synopsis: `${SCOPE} --head ${SHA2} ${PASS} --fingerprint <stable-id> --occurrence <n> [--from-severity <${oneOf(SUPPORTED_SEVERITIES)}>] --severity <${oneOf(SUPPORTED_SEVERITIES)}> --comment-id <root-comment-id> --thread-id <thread-node-id> --content-file <file>`
+    synopsis: `${SCOPE} --head ${SHA} ${PASS} --fingerprint <stable-id> --occurrence <n> [--from-severity <${oneOf(SUPPORTED_SEVERITIES)}>] --severity <${oneOf(SUPPORTED_SEVERITIES)}> --comment-id <root-comment-id> --thread-id <thread-node-id> --content-file <file>`
   },
   "preflight-fix": {
     summary: "Authorize a fix for a posted finding before editing.",
-    synopsis: `${SCOPE} --head ${SHA2} ${PASS} --fingerprint <stable-id> --occurrence <n>`
+    synopsis: `${SCOPE} --head ${SHA} ${PASS} --fingerprint <stable-id> --occurrence <n>`
   },
   "preflight-publish": {
     summary: "Check a publish-fixes manifest before pushing.",
-    synopsis: `${SCOPE} --head ${SHA2} ${PASS} --findings-file <file>`
+    synopsis: `${SCOPE} --head ${SHA} ${PASS} --findings-file <file>`
   },
   dispose: {
     summary: "Reply with a finding disposition and resolve its thread; resumable, so retry the identical command.",
-    synopsis: `${SCOPE} --head ${SHA2} ${PASS} --fingerprint <stable-id> [--occurrence <n>] --outcome <${oneOf(SUPPORTED_OUTCOMES)}> --comment-id <root-comment-id> --thread-id <thread-node-id> --content-file <file>`,
+    synopsis: `${SCOPE} --head ${SHA} ${PASS} --fingerprint <stable-id> [--occurrence <n>] --outcome <${oneOf(SUPPORTED_OUTCOMES)}> --comment-id <root-comment-id> --thread-id <thread-node-id> --content-file <file>`,
     notes: [
       "Run it once per finding. The helper refuses a second disposition for the same occurrence."
     ]
   },
   reply: {
     summary: "Reply on a review thread.",
-    synopsis: `${SCOPE} --head ${SHA2} --comment-id <root-comment-id> (--content-file <file> | --body-file <file>) [${PASS}] [--fingerprint <stable-id>] [--outcome <${oneOf(SUPPORTED_OUTCOMES)}>]`
+    synopsis: `${SCOPE} --head ${SHA} --comment-id <root-comment-id> (--content-file <file> | --body-file <file>) [${PASS}] [--fingerprint <stable-id>] [--outcome <${oneOf(SUPPORTED_OUTCOMES)}>]`
   },
   resolve: {
     summary: "Resolve a review thread.",
-    synopsis: `${SCOPE} --head ${SHA2} --thread-id <thread-node-id>`
+    synopsis: `${SCOPE} --head ${SHA} --thread-id <thread-node-id>`
   },
   reconcile: {
     summary: "Show the occurrences, dispositions and next action for one fingerprint.",
-    synopsis: `${SCOPE} --head ${SHA2} --fingerprint <stable-id>`
+    synopsis: `${SCOPE} --head ${SHA} --fingerprint <stable-id>`
   },
   "retract-record": {
     summary: "Delete your own most recent ledger record whose content hash fails, so the ledger can be read again.",
@@ -2927,15 +2928,15 @@ var COMMANDS = {
   },
   "post-pr-comment": {
     summary: "Post a PR conversation comment.",
-    synopsis: `${SCOPE} --head ${SHA2} --body-file <file>`
+    synopsis: `${SCOPE} --head ${SHA} --body-file <file>`
   },
   "classify-effect": {
     summary: "Classify the effect of a commit range.",
-    synopsis: `--base ${SHA2} --head ${SHA2}`
+    synopsis: `--base ${SHA} --head ${SHA}`
   },
   "classify-changeset": {
     summary: "Classify a range for the human-glance gate and tier.",
-    synopsis: `(--base ${SHA2} --head ${SHA2} | --diff-file <file>) [--prompt-surface <glob>]... [--force-review]`
+    synopsis: `(--base ${SHA} --head ${SHA} | --diff-file <file>) [--prompt-surface <glob>]... [--force-review]`
   },
   "write-result": {
     summary: "Write this pass's canonical v3 result file for a clean or changed pass.",
@@ -2956,7 +2957,7 @@ var COMMANDS = {
   },
   "validate-result": {
     summary: "Validate a result file and print its resultSha256.",
-    synopsis: `${RESULT_IDENTITY} --result-file <file> [--result-head ${SHA2}]`
+    synopsis: `${RESULT_IDENTITY} --result-file <file> [--result-head ${SHA}]`
   },
   "export-threads": {
     summary: "Write the PR's complete review-thread snapshot for attest and print its sha256.",
@@ -2982,11 +2983,11 @@ var COMMANDS = {
   },
   "verify-ledger": {
     summary: "Verify every finding's disposition, optionally against a result.",
-    synopsis: `${SCOPE} --head ${SHA2} ${THREAD_SNAPSHOT} [--actor <login>] ${HISTORY} [${PASS} --base ${SHA2} --before ${SHA2} --result-file <file> [--result-head ${SHA2}] [--allowed-heads-file <file>]]`
+    synopsis: `${SCOPE} --head ${SHA} ${THREAD_SNAPSHOT} [--actor <login>] ${HISTORY} [${PASS} --base ${SHA} --before ${SHA} --result-file <file> [--result-head ${SHA}] [--allowed-heads-file <file>]]`
   },
   "post-roster": {
     summary: "Declare the review roster.",
-    synopsis: `${SCOPE} --head ${SHA2} --author ${ENGINE} --reviewers <engine[,engine]|none> --content-file <file> [--actor <login>]`
+    synopsis: `${SCOPE} --head ${SHA} --author ${ENGINE} --reviewers <engine[,engine]|none> --content-file <file> [--actor <login>]`
   },
   "read-roster": {
     summary: "Print the effective review roster.",
@@ -2994,19 +2995,19 @@ var COMMANDS = {
   },
   coverage: {
     summary: "Report attestation coverage at a head.",
-    synopsis: `${SCOPE} --head ${SHA2} [--actor <login>]`
+    synopsis: `${SCOPE} --head ${SHA} [--actor <login>]`
   },
   "verify-coverage": {
     summary: "Require every declared reviewer to have attested a head.",
-    synopsis: `${SCOPE} --head ${SHA2} [--actor <login>]`
+    synopsis: `${SCOPE} --head ${SHA} [--actor <login>]`
   },
   "emit-telemetry": {
     summary: "Record this pass's telemetry; always exits 0.",
-    synopsis: `${SCOPE} --engine <engine> --pass-type <${oneOf(TELEMETRY_PASS_TYPES)}> --trigger <${oneOf(TELEMETRY_TRIGGERS)}> --stance <${oneOf(TELEMETRY_STANCES)}> --status <${oneOf(TELEMETRY_STATUSES)}> --token-source <${oneOf(TELEMETRY_TOKEN_SOURCES)}> --round <n> --base ${SHA2} --head ${SHA2} --findings-file <file> [--review-tier <${oneOf(TELEMETRY_REVIEW_TIERS)}>] [--idempotency-key <key>] [--telemetry-run-id <id>] [--engine-version <v>] [--tokens-file <file>] [--lanes-file <file>] [--changeset-file <file> | --diff-file <file>] [--prompt-surface <glob>]... [--duration-seconds <n>] [--emitted-at <iso>] [--prompt-stack-sha256 <sha256>] [--prompt-stack-version <v>] [--repo-instructions-sha256 <sha256>] [--truncated] [--dry-run] [--actor <login>]`
+    synopsis: `${SCOPE} --engine <engine> --pass-type <${oneOf(TELEMETRY_PASS_TYPES)}> --trigger <${oneOf(TELEMETRY_TRIGGERS)}> --stance <${oneOf(TELEMETRY_STANCES)}> --status <${oneOf(TELEMETRY_STATUSES)}> --token-source <${oneOf(TELEMETRY_TOKEN_SOURCES)}> --round <n> --base ${SHA} --head ${SHA} --findings-file <file> [--review-tier <${oneOf(TELEMETRY_REVIEW_TIERS)}>] [--idempotency-key <key>] [--telemetry-run-id <id>] [--engine-version <v>] [--tokens-file <file>] [--lanes-file <file>] [--changeset-file <file> | --diff-file <file>] [--prompt-surface <glob>]... [--duration-seconds <n>] [--emitted-at <iso>] [--prompt-stack-sha256 <sha256>] [--prompt-stack-version <v>] [--repo-instructions-sha256 <sha256>] [--truncated] [--dry-run] [--actor <login>]`
   },
   "enrich-telemetry-duration": {
     summary: "Add a measured duration to an emitted telemetry record.",
-    synopsis: `${SCOPE} --idempotency-key <key> --engine <engine> --round <n> --base ${SHA2} --head ${SHA2} --duration-seconds <n> [--actor <login>]`
+    synopsis: `${SCOPE} --idempotency-key <key> --engine <engine> --round <n> --base ${SHA} --head ${SHA} --duration-seconds <n> [--actor <login>]`
   },
   "replay-telemetry": {
     summary: "Re-emit a saved telemetry recovery record.",
@@ -3059,7 +3060,7 @@ var COMMANDS = {
   },
   invariants: {
     summary: "Run, approve a waiver for, or validate .review/invariants.json command and classifier rules.",
-    synopsis: `(check --repo <owner/repo> --base <target-sha> --head ${SHA2} [--pr <number>] [--ship] [--rerun] | approve --repo <owner/repo> --base <target-sha> --head ${SHA2} --rule <id> | validate --file <file>)`,
+    synopsis: `(check --repo <owner/repo> --base <target-sha> --head ${SHA} [--pr <number>] [--ship] [--rerun] | approve --repo <owner/repo> --base <target-sha> --head ${SHA} --rule <id> | validate --file <file>)`,
     notes: [
       "check: --base is the target branch tip; rules come from the merge base. Exit 0 passes or finds no contract, 3 blocks; prints the JSON report. --pr posts the review-invariants:v1 report (silent PRs keep it local). --ship also blocks when the target contract changed since the merge base. A valid local receipt is reused unless --rerun.",
       "classifier rules: the review profile's checker (Claude or Codex, set with review-setup) answers each rule question per matched file, on the raw and the comment-stripped diff; either YES is a violation. A missing checker, an invalid answer, a CLI error or timeout, and binary or oversized input block as incomplete. Valid verdicts are cached locally (in the silent store for silent PRs) and reused, even with --rerun.",
@@ -19551,17 +19552,6 @@ function postFinding(params) {
     commentId = res.commentId;
     replayed = res.replayed;
   } else {
-    const payload = {
-      body,
-      commit_id: params.head,
-      path: params.path
-    };
-    if (params.fileLevel) {
-      payload["subject_type"] = "file";
-    } else {
-      payload["line"] = params.line;
-      payload["side"] = params.side ?? "RIGHT";
-    }
     const response = postInlineComment(params.repo, params.pr, {
       body,
       commitId: params.head,
