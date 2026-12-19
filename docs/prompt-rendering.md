@@ -116,6 +116,28 @@ For later behavior changes, edit the partial, advance `PROMPT_STACK_VERSION`
 according to the rules below, and regenerate. Verify composition with
 `npm test --prefix prompts` and the renderer with `--check`.
 
+## Forge variants
+
+ADR 0022 renders forge-specific prose at sync time, so no consumer carries both
+forges' text. A composed document listed in `FORGE_VARIANT_DOCUMENTS` is composed
+once per forge in `FORGES`. The default forge's (GitHub's) render is the document
+itself; GitLab's goes to `<root>/forges/gitlab/<rest>`, and the sync manifest's
+`forge_sources` delivers it at the same destination to a `forge: gitlab`
+consumer.
+
+A variant template includes forge prose as `{{> forge/<name>}}`. Each forge
+supplies it from `prompts/partials/forge/<forge>/<name>.hbs`, and every forge
+must supply the same names. A forge partial may be empty: GitHub's `critique`
+partial is, so the GitHub documents render exactly as before and only the GitLab
+variant gains a section. Only a variant template may include a forge partial; a
+shared partial or another template that does fails the render. Prose depends on
+the forge only: paid-tier capabilities are read by scripts at runtime and never
+render.
+
+To give another composed document a GitLab variant, add it to
+`FORGE_VARIANT_DOCUMENTS`, add its `forge_sources` entry to
+`scripts/sync-targets.yml`, and render.
+
 ## Adding a rendered skill
 
 Create `prompts/skills/<name>/SKILL.md` and add whatever per-skill values it

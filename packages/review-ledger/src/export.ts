@@ -9,6 +9,7 @@
 import { isCanonicalUtcTimestamp, REPO_RE } from './constants.js';
 import { errorMessage, fail } from './errors.js';
 import { flattenPages, getAllIssueComments, jsonOutput } from './github.js';
+import { onGitLab } from './forges/config.js';
 import {
   isTelemetryComment,
   isTelemetryReplay,
@@ -297,6 +298,7 @@ export function exportTelemetry(params: {
   warn: (message: string) => void;
 }): ExportTrailer {
   const { repo, write, warn } = params;
+  if (onGitLab()) fail('telemetry export is not available on GitLab yet');
   if (!REPO_RE.test(repo)) {
     fail('export --repo must be owner/name');
   }

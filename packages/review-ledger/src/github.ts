@@ -28,6 +28,9 @@ import type {
   GitHubReviewThreadNode,
   GitHubRunner,
 } from './types.js';
+import { onGitLab } from './forges/config.js';
+import { gitlabOperations } from './forges/gitlab.js';
+import type { HeadPipeline, InlineCommentRequest } from './forges/types.js';
 
 let defaultActor: string | null = null;
 
@@ -85,6 +88,7 @@ export class DefaultGitHubRunner implements GitHubRunner {
     if (this.actorOverride !== null) {
       return this.actorOverride;
     }
+    if (onGitLab()) return gitlabOperations.authenticatedUser();
     return resolveLoginOrFail(this.runGh(['api', 'user']));
   }
 
@@ -182,6 +186,11 @@ export function compareIsForward(
   before: string,
   after: string,
 ): boolean {
+  if (onGitLab()) {
+    // GitLab's compare API reports no merge base or direction; the local clone
+    // already holds both commits for every caller.
+    return before !== after && isAncestor(before, after);
+  }
   const comparison = activeRunner.gitCompare
     ? (activeRunner.gitCompare(repo, before, after) as Record<string, unknown>)
     : jsonOutput<Record<string, unknown>>([
@@ -228,7 +237,9 @@ export function currentActor(): string {
     login = activeRunner.currentActor();
   } else {
     if (defaultActor === null) {
-      defaultActor = resolveLoginOrFail(runGh(['api', 'user']));
+      defaultActor = onGitLab()
+        ? gitlabOperations.authenticatedUser()
+        : resolveLoginOrFail(runGh(['api', 'user']));
     }
     login = defaultActor;
   }
@@ -268,7 +279,9 @@ export function assertLiveActor(expected?: string | undefined): string {
   }
   const actor = activeRunner.liveActor
     ? activeRunner.liveActor()
-    : resolveLoginOrFail(runGh(['api', 'user']));
+    : onGitLab()
+      ? gitlabOperations.authenticatedUser()
+      : resolveLoginOrFail(runGh(['api', 'user']));
   return assertActorPins(actor, expected);
 }
 
@@ -307,17 +320,19 @@ export function verifyHead(
   pr: number,
   expectedHead: string,
 ): void {
-  const actual = runGh([
-    'pr',
-    'view',
-    String(pr),
-    '--repo',
-    repo,
-    '--json',
-    'headRefOid',
-    '--jq',
-    '.headRefOid',
-  ]).trim();
+  const actual = onGitLab()
+    ? gitlabOperations.viewChange(repo, pr).headSha
+    : runGh([
+        'pr',
+        'view',
+        String(pr),
+        '--repo',
+        repo,
+        '--json',
+        'headRefOid',
+        '--jq',
+        '.headRefOid',
+      ]).trim();
   if (actual !== expectedHead) {
     fail(
       `PR head mismatch: expected ${expectedHead}, found ${actual || '<empty>'}`,
@@ -358,17 +373,19 @@ export function verifyReviewBase(
   if (!isAncestor(base, before)) {
     fail('review base is not an ancestor of beforeSha');
   }
-  const prBase = runGh([
-    'pr',
-    'view',
-    String(pr),
-    '--repo',
-    repo,
-    '--json',
-    'baseRefOid',
-    '--jq',
-    '.baseRefOid',
-  ]).trim();
+  const prBase = onGitLab()
+    ? gitlabOperations.viewChange(repo, pr).baseSha
+    : runGh([
+        'pr',
+        'view',
+        String(pr),
+        '--repo',
+        repo,
+        '--json',
+        'baseRefOid',
+        '--jq',
+        '.baseRefOid',
+      ]).trim();
   if (prBase === base) {
     return;
   }
@@ -440,6 +457,7 @@ export function getPrFiles(
   repo: string,
   pr: number,
 ): Record<string, string | null> {
+  if (onGitLab()) return gitlabOperations.listChangeFiles(repo, pr);
   const pages = jsonOutput<unknown[]>([
     'api',
     '--paginate',
@@ -478,6 +496,7 @@ export function getAllReviewComments(
   repo: string,
   pr: number,
 ): GitHubReviewCommentNode[] {
+  if (onGitLab()) return gitlabOperations.listInlineComments(repo, pr);
   const pages = jsonOutput<unknown[]>([
     'api',
     '--paginate',
@@ -531,6 +550,9 @@ function lifecycleMetadata(
   rows: Array<Record<string, unknown>>,
 ): Array<Record<string, unknown>> {
   if (!hasLifecycle(rows)) return rows;
+  // GitLab notes are already read through GraphQL with their edit state and
+  // creation time, so there is no second inventory to reconcile.
+  if (onGitLab()) return rows;
   const [owner, name, extra] = repo.split('/');
   if (!owner || !name || extra) fail('invalid lifecycle repository');
   const fields =
@@ -632,6 +654,7 @@ export function getAllIssueComments(
   repo: string,
   pr: number,
 ): Array<Record<string, unknown>> {
+  if (onGitLab()) return gitlabOperations.listNotes(repo, pr);
   const pages = jsonOutput<unknown[]>([
     'api',
     '--paginate',
@@ -650,9 +673,11 @@ export function verifyComment(
   commentId: number,
   expectedBody: string,
   expectedActor?: string,
+  pr?: number,
 ): void {
   verifyOwnedComment(
-    `repos/${repo}/pulls/comments/${commentId}`,
+    gitlabCommentRead(repo, pr, commentId) ??
+      `repos/${repo}/pulls/comments/${commentId}`,
     commentId,
     expectedBody,
     'review comment',
@@ -668,9 +693,11 @@ export function verifyIssueComment(
   commentId: number,
   expectedBody: string,
   expectedActor?: string,
+  pr?: number,
 ): void {
   verifyOwnedComment(
-    `repos/${repo}/issues/comments/${commentId}`,
+    gitlabCommentRead(repo, pr, commentId) ??
+      `repos/${repo}/issues/comments/${commentId}`,
     commentId,
     expectedBody,
     'PR comment',
@@ -678,8 +705,26 @@ export function verifyIssueComment(
   );
 }
 
+/**
+ * On GitLab a note is addressed through its merge request, so a read-back
+ * needs the change number; without it verification fails closed.
+ */
+function gitlabCommentRead(
+  repo: string,
+  pr: number | undefined,
+  commentId: number,
+): (() => Record<string, unknown>) | null {
+  if (!onGitLab()) return null;
+  return () => {
+    if (pr === undefined) {
+      fail(`cannot verify GitLab note ${commentId} without its merge request`);
+    }
+    return gitlabOperations.getNote(repo, pr, commentId);
+  };
+}
+
 function verifyOwnedComment(
-  endpoint: string,
+  endpoint: string | (() => Record<string, unknown>),
   commentId: number,
   expectedBody: string,
   label: string,
@@ -689,7 +734,10 @@ function verifyOwnedComment(
     expectedActor === undefined
       ? assertActor()
       : assertLiveActor(expectedActor);
-  const response = jsonOutput<Record<string, unknown>>(['api', endpoint]);
+  const response =
+    typeof endpoint === 'string'
+      ? jsonOutput<Record<string, unknown>>(['api', endpoint])
+      : endpoint();
   if (expectedActor !== undefined) {
     assertLiveActor(actor);
   }
@@ -769,12 +817,14 @@ export function deleteIssueComment(
   commentId: number,
 ): void {
   try {
-    runGh([
-      'api',
-      '-X',
-      'DELETE',
-      `repos/${repo}/issues/comments/${commentId}`,
-    ]);
+    if (onGitLab()) gitlabOperations.deleteNote(repo, pr, commentId);
+    else
+      runGh([
+        'api',
+        '-X',
+        'DELETE',
+        `repos/${repo}/issues/comments/${commentId}`,
+      ]);
   } catch (error) {
     if (issueCommentExists(repo, pr, commentId)) {
       throw error;
@@ -806,7 +856,14 @@ export function deleteReviewComment(
   commentId: number,
 ): void {
   try {
-    runGh(['api', '-X', 'DELETE', `repos/${repo}/pulls/comments/${commentId}`]);
+    if (onGitLab()) gitlabOperations.deleteInlineComment(repo, pr, commentId);
+    else
+      runGh([
+        'api',
+        '-X',
+        'DELETE',
+        `repos/${repo}/pulls/comments/${commentId}`,
+      ]);
   } catch (error) {
     if (reviewCommentExists(repo, pr, commentId)) {
       throw error;
@@ -834,10 +891,12 @@ function rollBackUnstoredBody(
   expectedBody: string,
 ): void {
   const actor = assertActor();
-  const response = jsonOutput<Record<string, unknown>>([
-    'api',
-    `repos/${repo}/pulls/comments/${commentId}`,
-  ]);
+  const response = onGitLab()
+    ? gitlabOperations.getInlineComment(repo, pr, commentId)
+    : jsonOutput<Record<string, unknown>>([
+        'api',
+        `repos/${repo}/pulls/comments/${commentId}`,
+      ]);
   const user = (response['user'] ?? response['author']) as
     | { login?: string }
     | undefined;
@@ -922,31 +981,25 @@ export function postReviewComment(
     body,
   );
   if (existing !== null) {
-    verifyComment(repo, existing, body);
+    verifyComment(repo, existing, body, undefined, pr);
     verifyHead(repo, pr, head);
     return { commentId: existing, replayed: true };
-  }
-
-  let endpoint: string;
-  let payload: Record<string, unknown>;
-  if (options.replyTo === undefined) {
-    payload = { body, commit_id: head, path: options.path };
-    if (options.fileLevel) {
-      payload['subject_type'] = 'file';
-    } else {
-      payload['line'] = options.line;
-      payload['side'] = options.side;
-    }
-    endpoint = `repos/${repo}/pulls/${pr}/comments`;
-  } else {
-    payload = { body };
-    endpoint = `repos/${repo}/pulls/${pr}/comments/${options.replyTo}/replies`;
   }
 
   let replayed = false;
   let commentId: number;
   try {
-    const response = jsonOutput(['api', '-X', 'POST', endpoint], payload);
+    const response =
+      options.replyTo === undefined
+        ? postInlineComment(repo, pr, {
+            body,
+            commitId: head,
+            path: options.path,
+            line: options.line,
+            side: options.side,
+            fileLevel: options.fileLevel,
+          })
+        : postReviewReply(repo, pr, options.replyTo, body);
     commentId = getPostedCommentId(response);
   } catch (error) {
     if (error instanceof LedgerError) {
@@ -970,9 +1023,121 @@ export function postReviewComment(
   if (!replayed) {
     rollBackUnstoredBody(repo, pr, commentId, body);
   }
-  verifyComment(repo, commentId, body);
+  verifyComment(repo, commentId, body, undefined, pr);
   verifyHead(repo, pr, head);
   return { commentId, replayed };
+}
+
+/** Post a conversation comment on the change and return the created record. */
+export function postIssueComment(
+  repo: string,
+  pr: number,
+  body: string,
+): unknown {
+  if (onGitLab()) return gitlabOperations.postNote(repo, pr, body);
+  return jsonOutput(
+    ['api', '-X', 'POST', `repos/${repo}/issues/${pr}/comments`],
+    { body },
+  );
+}
+
+/** Post a new inline review comment and return the created record. */
+export function postInlineComment(
+  repo: string,
+  pr: number,
+  request: InlineCommentRequest,
+): unknown {
+  if (onGitLab()) return gitlabOperations.postInlineComment(repo, pr, request);
+  const payload: Record<string, unknown> = {
+    body: request.body,
+    commit_id: request.commitId,
+    path: request.path,
+  };
+  if (request.fileLevel) {
+    payload['subject_type'] = 'file';
+  } else {
+    payload['line'] = request.line;
+    payload['side'] = request.side;
+  }
+  return jsonOutput(
+    ['api', '-X', 'POST', `repos/${repo}/pulls/${pr}/comments`],
+    payload,
+  );
+}
+
+/** Reply in the review thread rooted at `commentId`. */
+export function postReviewReply(
+  repo: string,
+  pr: number,
+  commentId: number,
+  body: string,
+): unknown {
+  if (onGitLab()) {
+    return gitlabOperations.replyToInlineComment(repo, pr, commentId, body);
+  }
+  return jsonOutput(
+    [
+      'api',
+      '-X',
+      'POST',
+      `repos/${repo}/pulls/${pr}/comments/${commentId}/replies`,
+    ],
+    { body },
+  );
+}
+
+const CHECK_FAILED = new Set([
+  'FAILURE',
+  'ERROR',
+  'CANCELLED',
+  'TIMED_OUT',
+  'ACTION_REQUIRED',
+  'STARTUP_FAILURE',
+  'STALE',
+]);
+const CHECK_PASSED = new Set(['SUCCESS', 'NEUTRAL', 'SKIPPED']);
+
+/** Read the CI state at the change's current head. */
+export function headPipeline(repo: string, pr: number): HeadPipeline {
+  if (onGitLab()) return gitlabOperations.headPipeline(repo, pr);
+  const view = jsonOutput<Record<string, unknown>>([
+    'pr',
+    'view',
+    String(pr),
+    '--repo',
+    repo,
+    '--json',
+    'headRefOid,statusCheckRollup',
+  ]);
+  const sha = view['headRefOid'];
+  const rollup = view['statusCheckRollup'];
+  if (typeof sha !== 'string' || !SHA_RE.test(sha) || !Array.isArray(rollup)) {
+    fail('GitHub returned an unexpected check rollup');
+  }
+  const jobs = rollup.map((entry: unknown) => {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+      fail('GitHub returned an unexpected check rollup');
+    }
+    const check = entry as Record<string, unknown>;
+    const name = check['name'] ?? check['context'];
+    const state =
+      check['status'] === 'COMPLETED' || check['state'] !== undefined
+        ? (check['conclusion'] ?? check['state'])
+        : check['status'];
+    if (typeof name !== 'string' || typeof state !== 'string') {
+      fail('GitHub returned an unexpected check rollup');
+    }
+    return { name, status: state };
+  });
+  let status: HeadPipeline['status'] = 'none';
+  if (jobs.length) {
+    if (jobs.some((job) => CHECK_FAILED.has(job.status))) status = 'failed';
+    else if (jobs.some((job) => !CHECK_PASSED.has(job.status)))
+      status = 'pending';
+    else if (jobs.every((job) => job.status === 'SKIPPED')) status = 'skipped';
+    else status = 'success';
+  }
+  return { sha, status, rawStatus: null, jobs };
 }
 
 /**
@@ -983,6 +1148,7 @@ export function getThreadState(
   commentId?: number,
   scope?: { repo: string; pr: number },
 ): boolean {
+  if (onGitLab()) return gitlabThreadState(threadId, commentId, scope);
   const query = `
 query($threadId: ID!) {
   node(id: $threadId) {
@@ -1077,6 +1243,18 @@ export function setThreadState(
   if (getThreadState(threadId, commentId, scope) === resolved) {
     return true;
   }
+  if (onGitLab()) {
+    gitlabOperations.setThreadResolved(
+      scope!.repo,
+      scope!.pr,
+      threadId,
+      resolved,
+    );
+    if (getThreadState(threadId, commentId, scope) !== resolved) {
+      fail(`could not verify review thread ${threadId} resolved=${resolved}`);
+    }
+    return false;
+  }
   const field = resolved ? 'resolveReviewThread' : 'unresolveReviewThread';
   const mutation = `
 mutation($threadId: ID!) {
@@ -1131,6 +1309,28 @@ mutation($threadId: ID!) {
     fail(`could not verify review thread ${threadId} resolved=${resolved}`);
   }
   return false;
+}
+
+/**
+ * GitLab discussions are addressed through their merge request, so a thread
+ * read without its scope fails closed.
+ */
+function gitlabThreadState(
+  threadId: string,
+  commentId: number | undefined,
+  scope: { repo: string; pr: number } | undefined,
+): boolean {
+  if (!scope) {
+    fail(`cannot verify GitLab discussion ${threadId} without --repo and --pr`);
+  }
+  const thread = gitlabOperations.readThread(scope.repo, scope.pr, threadId);
+  if (
+    commentId !== undefined &&
+    thread.comments.nodes[0]?.databaseId !== commentId
+  ) {
+    fail('--comment-id is not the root comment of --thread-id');
+  }
+  return thread.isResolved;
 }
 
 /** Validate a paginated review-thread response and flatten it to threads. */
@@ -1282,6 +1482,11 @@ export function fetchReviewThreads(
  * `--threads-file` snapshot holds. Validated before it is returned.
  */
 export function fetchReviewThreadPages(repo: string, pr: number): unknown[] {
+  if (onGitLab()) {
+    const pages = gitlabOperations.reviewThreadPages(repo, pr);
+    parseReviewThreadPages(pages);
+    return pages;
+  }
   const parts = repo.split('/');
   if (parts.length !== 2 || !parts[0] || !parts[1]) {
     fail('--repo must be OWNER/REPO');
@@ -1334,6 +1539,15 @@ export function findRootThread(
   pr: number,
   rootCommentId: number,
 ): GitHubReviewThreadNode | null {
+  if (onGitLab()) {
+    const matching = fetchReviewThreads(repo, pr).filter(
+      (thread) => thread.comments.nodes[0]?.databaseId === rootCommentId,
+    );
+    if (matching.length > 1) {
+      fail('could not identify exactly one root review thread');
+    }
+    return matching[0] ?? null;
+  }
   const parts = repo.split('/');
   if (parts.length !== 2 || !parts[0] || !parts[1]) {
     fail('--repo must be OWNER/REPO');

@@ -3,7 +3,6 @@ import {
   CANONICAL_TOKEN_BUCKETS,
   OPEN_TOKEN_RE,
   PROVIDER_BUCKET_KEY_RE,
-  REPO_RE,
   SHA_64_RE,
   SHA_RE,
   SUPPORTED_SEVERITIES,
@@ -23,12 +22,14 @@ import {
   assertActor,
   assertLiveActor,
   deleteIssueComment,
-  getIssueComments,
   getGitHubRunner,
+  getIssueComments,
   getPostedCommentId,
   jsonOutput,
+  postIssueComment,
   verifyIssueComment,
 } from './github.js';
+import { isRepoPath, onGitLab } from './forges/config.js';
 import {
   activeMetricsStore,
   metricsStores,
@@ -378,8 +379,12 @@ export function validateTelemetryRecord(value: unknown): TelemetryRecord {
     fail('telemetry emittedAt must be an RFC 3339 UTC timestamp');
   }
   const repo = source['repo'];
-  if (typeof repo !== 'string' || !REPO_RE.test(repo)) {
-    fail('telemetry repo must be owner/name');
+  if (typeof repo !== 'string' || !isRepoPath(repo)) {
+    fail(
+      onGitLab()
+        ? 'telemetry repo must be a GitLab project path (group[/subgroup]/project)'
+        : 'telemetry repo must be owner/name',
+    );
   }
   const pr = source['pr'];
   if (typeof pr !== 'number' || !Number.isSafeInteger(pr) || pr < 1) {
@@ -797,18 +802,10 @@ function commentSink(
       }
 
       assertLiveActor(actor);
-      const response = jsonOutput(
-        [
-          'api',
-          '-X',
-          'POST',
-          `repos/${target.repo}/issues/${target.pr}/comments`,
-        ],
-        { body },
-      );
+      const response = postIssueComment(target.repo, target.pr, body);
       const commentId = getPostedCommentId(response);
       try {
-        verifyIssueComment(target.repo, commentId, body, actor);
+        verifyIssueComment(target.repo, commentId, body, actor, target.pr);
       } catch (error) {
         try {
           deleteIssueComment(target.repo, target.pr, commentId);
@@ -840,7 +837,11 @@ export function prCommentSink(target: {
 /** A silent PR keeps its records in its own local ledger, whatever the store. */
 function storeForPr(repo: string, pr: number): 'pr' | 'issue' {
   const runner = getGitHubRunner();
-  if (runner instanceof SilentRunner && runner.storeFor(repo, pr) !== null)
+  if (
+    !onGitLab() &&
+    runner instanceof SilentRunner &&
+    runner.storeFor(repo, pr) !== null
+  )
     return 'pr';
   return telemetryStore();
 }
@@ -1014,6 +1015,9 @@ export function enrichTelemetryDuration(params: {
       payload['durationSeconds'] = params.durationSeconds;
       validateTelemetryRecord(payload);
       const body = `${prefix}\n\n\`\`\`json\n${JSON.stringify(payload, null, 2)}\n\`\`\``;
+      if (onGitLab()) {
+        fail('telemetry duration enrichment is not available on GitLab yet');
+      }
       verifyIssueComment(params.repo, commentId, original, actor);
       assertLiveActor(actor);
       jsonOutput(

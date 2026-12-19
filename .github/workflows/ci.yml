@@ -353,7 +353,7 @@ jobs:
         if: '!cancelled()'
         run: |
           python3 - <<'PY'
-          import yaml, sys
+          import os, yaml, sys
           doc = yaml.safe_load(open('scripts/sync-targets.yml'))
           assert 'targets' not in doc, "top-level `targets:` is the pre-sync-v2 shape"
           harnesses = doc.get('harnesses')
@@ -447,6 +447,11 @@ jobs:
                   assert set(collapse) <= set(substitutions), (
                       f"collapse_empty_substitutions must be declared substitutions: {t!r}"
                   )
+                  forge_sources = t.get('forge_sources', {})
+                  assert isinstance(forge_sources, dict) and all(
+                      forge == 'gitlab' and isinstance(path, str) and os.path.isfile(path)
+                      for forge, path in forge_sources.items()
+                  ), f"forge_sources must map gitlab to an existing file: {t!r}"
           print(f"OK: {len(targets)} targets")
           PY
 
@@ -458,6 +463,12 @@ jobs:
       - name: Lint collapse opt-ins against their template sites
         if: '!cancelled()'
         run: python3 scripts/lint-collapse-sites.py
+
+      # ADR 0022: code reads the GitLab host from `forge_host`; only the
+      # default-host tables may spell the default.
+      - name: Lint for hard-coded GitLab hosts
+        if: '!cancelled()'
+        run: python3 scripts/lint-forge-hosts.py
 
       - name: Review-ledger package passed
         if: '!cancelled()'

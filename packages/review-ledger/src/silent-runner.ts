@@ -189,6 +189,24 @@ export class SilentRunner implements GitHubRunner {
     return this.root;
   }
 
+  /**
+   * True when the scoped PR is pinned silent or the review profile makes it
+   * silent, without pinning or reading the forge. GitHub stores only exist
+   * for two-part names. Propagate store errors before any public write.
+   */
+  silentRequested(): boolean {
+    if (!this.scope) return false;
+    if (profileSaysSilent(this.scope.repo) !== null) return true;
+    if (this.scope.repo.split('/').length > 2) return false;
+    return (
+      new LocalStore(
+        this.reviewRoot(),
+        this.scope.repo,
+        this.scope.pr,
+      ).pin() !== null
+    );
+  }
+
   /** The PR's store when it is silent, pinning it on first use if the profile says so. */
   storeFor(repo: string, pr: number): LocalStore | null {
     const key = `${repo.toLowerCase()}#${pr}`;

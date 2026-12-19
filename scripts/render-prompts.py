@@ -138,6 +138,35 @@ COMPOSED_DOCUMENTS: frozenset[str] = frozenset(
     )
 )
 RETIRED_COMPOSED_DOCUMENTS: frozenset[str] = frozenset()
+
+# Forge rendering (ADR 0022). A composed document listed here is composed once
+# per forge: the default forge's render is the document itself, and every other
+# forge's render goes to `<root>/forges/<forge>/<rest>`, which the sync manifest
+# selects for a consumer whose config names that forge. Templates address forge
+# prose as `{{> forge/<name>}}`; each forge supplies it from
+# `prompts/partials/forge/<forge>/<name>.hbs`, and every forge must supply the
+# same names. Only templates listed here may include a forge partial.
+FORGES: tuple[str, ...] = ("github", "gitlab")
+DEFAULT_FORGE = "github"
+FORGE_VARIANT_DOCUMENTS: frozenset[str] = frozenset(
+    f"{root}/skills/critique/SKILL.md" for root in (".claude", ".codex", ".agents")
+)
+FORGE_PARTIAL_PREFIX = "forge/"
+FORGE_INCLUDE_RE = re.compile(r"\{\{>\s*forge/")
+
+
+def forge_variant_destination(relative: str, forge: str) -> str:
+    """Where a non-default forge's render of a composed document is written."""
+    root, rest = relative.split("/", 1)
+    return f"{root}/forges/{forge}/{rest}"
+
+
+FORGE_VARIANT_DESTINATIONS: frozenset[str] = frozenset(
+    forge_variant_destination(document, forge)
+    for document in FORGE_VARIANT_DOCUMENTS
+    for forge in FORGES
+    if forge != DEFAULT_FORGE
+)
 COMPOSER_PATH = PROMPTS_DIR / "compose.cjs"
 
 IGNORED_DIR_NAMES = frozenset({"__pycache__"})
@@ -555,31 +584,109 @@ def render_composed_documents(
     """Compose all engine templates once, then substitute profile vocabulary."""
     if not COMPOSED_DOCUMENTS:
         return []
+    variant_documents = FORGE_VARIANT_DOCUMENTS & COMPOSED_DOCUMENTS
     sources = {
         relative: _composition_source(composed_source_path(relative))
         for relative in sorted(COMPOSED_DOCUMENTS)
     }
-    partials: dict[str, str] = {}
+    base_partials, forge_partials = _load_partials()
+    expected = set(sources.values())
+    for source in _source_files(REPO_ROOT / "prompts/review"):
+        if source not in expected:
+            raise ValueError(f"review template has no declared destination: {source}")
+    templates = {
+        name: source.read_text(encoding="utf-8") for name, source in sources.items()
+    }
+    for name, text in templates.items():
+        if name not in variant_documents and FORGE_INCLUDE_RE.search(text):
+            raise ValueError(
+                f"{sources[name]} includes a forge partial but is not a "
+                "forge-variant document"
+            )
+
+    def with_forge(forge: str) -> dict[str, str]:
+        return base_partials | {
+            f"{FORGE_PARTIAL_PREFIX}{name}": text
+            for name, text in forge_partials[forge].items()
+        }
+
+    rendered = _compose(with_forge(DEFAULT_FORGE), templates)
+    origin = {name: name for name in templates}
+    for forge in FORGES:
+        if forge == DEFAULT_FORGE:
+            continue
+        variants = {
+            forge_variant_destination(name, forge): templates[name]
+            for name in sorted(variant_documents)
+        }
+        rendered |= _compose(with_forge(forge), variants)
+        origin |= {
+            forge_variant_destination(name, forge): name
+            for name in variant_documents
+        }
+    written: list[Path] = []
+    profiles_by_root = {profile.root: profile for profile in profiles}
+    for name in sorted(rendered):
+        document = origin[name]
+        source = sources[document]
+        relative = Path(name)
+        profile = profiles_by_root.get(relative.parts[0])
+        if profile is None:
+            continue
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        parts = Path(document).parts
+        skill = parts[2] if parts[1] == "skills" else ""
+        _render_file(
+            engine, rendered[name].encode("utf-8"), source, profile, skill, target
+        )
+        shutil.copymode(source, target)
+        written.append(relative)
+    return written
+
+
+def _load_partials() -> tuple[dict[str, str], dict[str, dict[str, str]]]:
+    """Read shared partials and each forge's partials, refusing an uneven set."""
     partial_root = REPO_ROOT / "prompts/partials"
     if partial_root.is_symlink():
         raise ValueError(
             f"composition sources must not contain symlinks: {partial_root}"
         )
+    base: dict[str, str] = {}
+    forges: dict[str, dict[str, str]] = {forge: {} for forge in FORGES}
     for source in sorted(_source_files(partial_root)):
         if source.suffix != ".hbs":
             raise ValueError(f"partial source must end in .hbs: {source}")
         name = source.relative_to(partial_root).with_suffix("").as_posix()
-        partials[name] = source.read_text(encoding="utf-8")
-    expected = set(sources.values())
-    for source in _source_files(REPO_ROOT / "prompts/review"):
-        if source not in expected:
-            raise ValueError(f"review template has no declared destination: {source}")
-    payload = {
-        "partials": partials,
-        "templates": {
-            name: source.read_text(encoding="utf-8") for name, source in sources.items()
-        },
-    }
+        text = source.read_text(encoding="utf-8")
+        if not name.startswith(FORGE_PARTIAL_PREFIX):
+            if FORGE_INCLUDE_RE.search(text):
+                raise ValueError(
+                    f"{source}: only a forge-variant template may include a forge partial"
+                )
+            base[name] = text
+            continue
+        parts = name.split("/")
+        if len(parts) != 3 or parts[1] not in forges:
+            raise ValueError(
+                f"forge partial must be prompts/partials/forge/<forge>/<name>.hbs "
+                f"with a forge in {', '.join(FORGES)}: {source}"
+            )
+        forges[parts[1]][parts[2]] = text
+    names = {forge: set(found) for forge, found in forges.items()}
+    reference = names[DEFAULT_FORGE]
+    for forge, found in names.items():
+        if found != reference:
+            raise ValueError(
+                f"forge partials differ: {forge} has {sorted(found)}, "
+                f"{DEFAULT_FORGE} has {sorted(reference)}"
+            )
+    return base, forges
+
+
+def _compose(partials: dict[str, str], templates: dict[str, str]) -> dict[str, str]:
+    """Run the Handlebars composer over one partial set."""
+    payload = {"partials": partials, "templates": templates}
     try:
         result = subprocess.run(
             ["node", str(COMPOSER_PATH)],
@@ -602,26 +709,11 @@ def render_composed_documents(
     rendered = json.loads(result.stdout)
     if (
         not isinstance(rendered, dict)
-        or rendered.keys() != sources.keys()
+        or rendered.keys() != templates.keys()
         or not all(isinstance(value, str) for value in rendered.values())
     ):
         raise ValueError("composer returned an invalid document set")
-    written: list[Path] = []
-    profiles_by_root = {profile.root: profile for profile in profiles}
-    for name, source in sources.items():
-        relative = Path(name)
-        profile = profiles_by_root.get(relative.parts[0])
-        if profile is None:
-            continue
-        target = destination / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        skill = relative.parts[2] if relative.parts[1] == "skills" else ""
-        _render_file(
-            engine, rendered[name].encode("utf-8"), source, profile, skill, target
-        )
-        shutil.copymode(source, target)
-        written.append(relative)
-    return written
+    return rendered
 
 
 def render_documents(profiles: list[Profile], destination: Path) -> list[Path]:
@@ -850,6 +942,8 @@ def _validate_generated_path(path: Path) -> None:
         return
     if path.as_posix() in COMPOSED_DOCUMENTS | RETIRED_COMPOSED_DOCUMENTS:
         composed_source_path(path.as_posix())
+        return
+    if path.as_posix() in FORGE_VARIANT_DESTINATIONS:
         return
     if (
         len(path.parts) < 4

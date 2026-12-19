@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { REPO_RE } from './constants.js';
 import { fail } from './errors.js';
 import { flattenPages, jsonOutput, runGh } from './github.js';
+import { onGitLab } from './forges/config.js';
 
 export const METRICS_STORE_LABEL = 'activeloom:review-metrics';
 export const METRICS_STORE_WARNING = 2000;
@@ -59,6 +60,7 @@ export function metricsStores(
   repo: string,
   state: 'open' | 'all' = 'open',
 ): MetricsStoreIssue[] {
+  if (onGitLab()) fail('the metrics store is not available on GitLab yet');
   if (!REPO_RE.test(repo)) fail('metrics store --repo must be owner/name');
   const rows = flattenPages<Record<string, unknown>>(
     jsonOutput<unknown[]>([

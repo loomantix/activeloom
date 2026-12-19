@@ -161,7 +161,7 @@ export function retractRecord(
     );
   }
 
-  verifyComment(params.repo, params.commentId, body, actor);
+  verifyComment(params.repo, params.commentId, body, actor, params.pr);
   deleteReviewComment(params.repo, params.pr, params.commentId);
   assertLiveActor(actor);
   return { comment_id: params.commentId, marker, retracted: true };

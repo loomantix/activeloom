@@ -23,6 +23,7 @@ import {
   TOKEN_RE,
 } from './constants.js';
 import { fail } from './errors.js';
+import { onGitLab } from './forges/config.js';
 import {
   UsageError,
   commandHelp,
@@ -103,10 +104,12 @@ import {
   getAllIssueComments,
   getGitHubRunner,
   getReviewComments,
+  headPipeline,
   loadReviewThreads,
   readLifecycle,
   resetGitHubRunner,
   setGitHubRunner,
+  verifyHead,
 } from './github.js';
 import { SilentRunner, isReadOnlyGhCall } from './silent-runner.js';
 import { postSummary, renderSummary } from './silent-summary.js';
@@ -760,6 +763,21 @@ function runCliCommand(argv: string[]): number | Promise<number> {
       if (!args.repo || args.pr === undefined)
         failUsage('lifecycle-state requires --repo and --pr');
       writeSortedJson(readLifecycle(args.repo, args.pr));
+      break;
+    }
+    case 'head-pipeline': {
+      if (!args.repo || args.pr === undefined || !args.head)
+        failUsage('head-pipeline requires --repo, --pr, and --head');
+      const head = requireSha(args.head, '--head');
+      const pipeline = headPipeline(args.repo, args.pr);
+      if (pipeline.sha !== null && pipeline.sha !== head) {
+        fail(
+          `head pipeline ran on ${pipeline.sha}, not the reviewed head ${head}`,
+        );
+      }
+      // The source branch may have advanced while we fetched pipeline jobs.
+      verifyHead(args.repo, args.pr, head);
+      writeSortedJson({ ...pipeline, head });
       break;
     }
     case 'preflight-fix': {
@@ -1690,7 +1708,10 @@ function runCliCommand(argv: string[]): number | Promise<number> {
       if (!args.repo || args.pr === undefined)
         failUsage('read-ledger requires --repo and --pr');
       writeSortedJson({
-        mode: silentRunner().storeFor(args.repo, args.pr) ? 'silent' : 'loud',
+        mode:
+          !onGitLab() && silentRunner().storeFor(args.repo, args.pr)
+            ? 'silent'
+            : 'loud',
         review_comments: getReviewComments(args.repo, args.pr),
         issue_comments: getAllIssueComments(args.repo, args.pr),
         threads: fetchReviewThreads(args.repo, args.pr),
@@ -1760,6 +1781,12 @@ function silentCommand(
   pr: number,
   args: CliArgs,
 ): unknown {
+  if (onGitLab()) {
+    if (command === 'silent-status') return { silent: false };
+    fail(
+      'silent mode is not available on GitLab yet; stop and report this refusal rather than reviewing loud',
+    );
+  }
   const runner = silentRunner();
   if (command === 'silent-pin') return runner.pin(repo, pr, 'run-arg');
   const store = runner.storeFor(repo, pr);
@@ -1907,14 +1934,20 @@ function helpRequest(argv: readonly string[]): string | undefined {
 
 function dispatchCli(argv: string[]): number | Promise<number> {
   resetGitHubRunner();
-  setGitHubRunner(
-    new SilentRunner(
-      getGitHubRunner() as DefaultGitHubRunner,
-      scopeFromArgv(
-        argv.slice(0, argv.includes('--') ? argv.indexOf('--') : argv.length),
-      ),
+  const silent = new SilentRunner(
+    getGitHubRunner() as DefaultGitHubRunner,
+    scopeFromArgv(
+      argv.slice(0, argv.includes('--') ? argv.indexOf('--') : argv.length),
     ),
   );
+  setGitHubRunner(silent);
+  // GitLab operations do not pass through the silent runner, so a silent
+  // review there would write to the merge request.
+  if (onGitLab() && silent.silentRequested()) {
+    fail(
+      'silent mode is not available on GitLab yet; stop and report this refusal. A loud review needs the silent setting (review profile, environment or pin) cleared first',
+    );
+  }
   if (argv[0] === 'local-gh') return localGh(argv);
   if (
     ![
