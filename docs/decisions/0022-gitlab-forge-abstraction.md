@@ -105,8 +105,9 @@ available for current license`; `relates_to` succeeds. Text
   adapter byte-identical. Standalone skill scripts get a synced Python
   forge module limited to the operations they call, so `issues` and
   `backlog-refinement` keep installing without Node. Both languages run
-  shared contract fixtures in the `fast` lane, as
-  `tests/fixtures/forge-config-cases.json` already does for this config.
+  shared contract fixtures, as `tests/fixtures/forge-config-cases.json`
+  already does for this config: Python in the `fast` lane, Node in the CLI
+  test job.
   Prompts render forge partials from `prompts/partials/forge/{github,gitlab}`
   at sync time, so no consumer carries both forges' prose.
 - **Host portability.** Design for any host, test GitLab.com only in

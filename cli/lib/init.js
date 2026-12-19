@@ -541,6 +541,15 @@ async function init(args) {
     return 1;
   }
 
+  // Check the interpreter first: detect parses the config with it, so an
+  // unusable interpreter must not be reported as an invalid config.
+  const python3 = checkPython(python);
+  if (!python3.ok) {
+    ui.fail(`${python3.reason} — the sync engine needs it.`);
+    ui.info(`  ${python3.remedy}`);
+    return 1;
+  }
+
   if (facts.git.forgeConfigErrors && facts.git.forgeConfigErrors.length > 0) {
     for (const error of facts.git.forgeConfigErrors) {
       ui.fail(`invalid forge configuration: ${error}`);
@@ -563,13 +572,6 @@ async function init(args) {
       '  Add a GitHub remote, or drop to Tier 1 (files only, no automation):',
     );
     ui.info('      npx activeloom init');
-    return 1;
-  }
-
-  const python3 = checkPython(python);
-  if (!python3.ok) {
-    ui.fail(`${python3.reason} — the sync engine needs it.`);
-    ui.info(`  ${python3.remedy}`);
     return 1;
   }
 

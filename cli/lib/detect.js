@@ -207,6 +207,8 @@ sys.path = [p for p in sys.path if p]
 import json, yaml
 try:
     doc = yaml.safe_load(sys.stdin.buffer)
+    if doc is None:
+        doc = {}
     if not isinstance(doc, dict):
         sys.exit(2)
     print(json.dumps({k: doc[k] for k in sys.argv[1:] if k in doc}, allow_nan=False))
@@ -216,10 +218,11 @@ except (yaml.YAMLError, ValueError, TypeError, RecursionError):
   let values;
   try {
     values = JSON.parse(
-      execFileSync(python, ['-E', '-B', '-c', script, ...FORGE_KEYS], {
+      execFileSync(python, ['-B', '-c', script, ...FORGE_KEYS], {
         input: text,
         encoding: 'utf8',
         stdio: 'pipe',
+        timeout: 10000,
       }),
     );
   } catch (err) {

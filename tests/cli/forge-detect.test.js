@@ -174,6 +174,16 @@ test('an unavailable interpreter cannot restore the remote slug', () => {
   assert.match(git.forgeConfigErrors[0], /PyYAML/);
 });
 
+test('an empty or comment-only config reads as no forge fields', () => {
+  for (const text of ['', '# only a comment\n']) {
+    assert.deepStrictEqual(
+      detectLib.readForgeConfig(tempRepo(null, text)),
+      { values: {}, errors: [] },
+      JSON.stringify(text),
+    );
+  }
+});
+
 test('a quoted value followed by junk fails YAML parsing', () => {
   const comment = tempRepo(null, "forge: 'gitlab'   # hosted\n");
   assert.deepStrictEqual(detectLib.readForgeConfig(comment).values, {
