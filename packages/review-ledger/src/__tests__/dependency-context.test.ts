@@ -11,6 +11,27 @@ import {
 } from '../index.js';
 
 const cases: [string, string, string, string, boolean][] = [
+  [
+    '.github/workflows/ci.yml',
+    '"jobs/build/steps":\n  - uses: actions/checkout@v4\n',
+    '@v4',
+    '@v5',
+    false,
+  ],
+  [
+    '.github/workflows/ci.yml',
+    'jobs:\n  "b\\u0075ild":\n    steps:\n      - uses: actions/checkout@v4\n',
+    '@v4',
+    '@v5',
+    false,
+  ],
+  [
+    '.github/workflows/ci.yml',
+    '"jobs":\n  "build":\n    "steps":\n      - uses: actions/checkout@v4\n',
+    '@v4',
+    '@v5',
+    true,
+  ],
   ...['image', 'uses'].map((key): [string, string, string, string, boolean] => [
     '.github/workflows/ci.yml',
     `jobs:\n  build:\n    env:\n      ${key}: example/policy:1\n    steps:\n      - uses: actions/checkout@v4\n      - run: echo "$${key}"\n`,

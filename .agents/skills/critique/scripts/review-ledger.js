@@ -20073,6 +20073,8 @@ function contentSkeleton(path, name, content) {
         return raw.replace(/--hash=\S+/, "--hash=<pin>");
       return raw;
     }
+    if (yamlPath.some((key) => key.includes("/") || key.includes("\0")))
+      return raw;
     const workflow = isWorkflowPath(path, name);
     const keys = yamlPath.join("/");
     if (workflow && /^(?:jobs\/[^/]+\/steps|runs\/steps)\/uses$/.test(keys) && isActionPinLine(line)) {
