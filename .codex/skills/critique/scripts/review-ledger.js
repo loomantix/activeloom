@@ -26912,9 +26912,7 @@ function runCliCommand(argv) {
           `head pipeline ran on ${pipeline.sha}, not the reviewed head ${head}`
         );
       }
-      if (pipeline.sha === null) {
-        verifyHead(args.repo, args.pr, head);
-      }
+      verifyHead(args.repo, args.pr, head);
       writeSortedJson({ ...pipeline, head });
       break;
     }

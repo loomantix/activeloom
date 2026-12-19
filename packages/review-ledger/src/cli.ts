@@ -775,9 +775,8 @@ function runCliCommand(argv: string[]): number | Promise<number> {
           `head pipeline ran on ${pipeline.sha}, not the reviewed head ${head}`,
         );
       }
-      if (pipeline.sha === null) {
-        verifyHead(args.repo, args.pr, head);
-      }
+      // The source branch may have advanced while we fetched pipeline jobs.
+      verifyHead(args.repo, args.pr, head);
       writeSortedJson({ ...pipeline, head });
       break;
     }

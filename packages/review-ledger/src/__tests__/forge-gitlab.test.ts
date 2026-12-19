@@ -573,6 +573,27 @@ describe('GitLab CLI mode', () => {
     });
   });
 
+  it('refuses a matching pipeline when the MR advances during job reads', () => {
+    vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    const key = 'GET projects/example%2Fdogfood/merge_requests/7';
+    const mr = glab.responses[key];
+    let reads = 0;
+    glab.handlers.set(key, () =>
+      reads++ === 0 ? mr : { ...mr, sha: 'b'.repeat(40) },
+    );
+    expect(() =>
+      runCli([
+        'head-pipeline',
+        '--repo',
+        'example/dogfood',
+        '--pr',
+        '7',
+        '--head',
+        fixture['head'],
+      ]),
+    ).toThrow(/PR head mismatch/);
+  });
+
   it('refuses a head pipeline that ran on another commit', () => {
     const other = 'b'.repeat(40);
     expect(() =>
