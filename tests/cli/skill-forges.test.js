@@ -180,6 +180,30 @@ test('add does not pull a GitHub-only skill in as a dependency on GitLab', async
   }
 });
 
+test('add warns once when a GitHub-only skill is both requested and required on GitLab', async (t) => {
+  const upstream = upstreamTree();
+  const home = tmp('activeloom-home-');
+  try {
+    const { status, output } = await captured(t, () =>
+      addLib.add({
+        skills: ['needs-gh', 'gh-only'],
+        upstreamDir: upstream,
+        facts: facts({ homeDir: home, forge: 'gitlab' }),
+        harnesses: ['claude'],
+        dryRun: false,
+        force: false,
+      }),
+    );
+    assert.strictEqual(status, 1);
+    const matches = output.match(/skipped "gh-only"/g) || [];
+    assert.strictEqual(matches.length, 1, output);
+    assert.doesNotMatch(output, /required by needs-gh/);
+  } finally {
+    fs.rmSync(upstream, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 for (const forge of ['github', null]) {
   test(`add installs GitHub-only skills when the forge is ${forge}`, async (t) => {
     const upstream = upstreamTree();

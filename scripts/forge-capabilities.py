@@ -147,17 +147,23 @@ class GlabApi:
 
 
 def parse_included_response(text: str) -> Response:
-    """Split `--include` output into its status and JSON body."""
-    match = re.match(r"HTTP/[0-9.]+ ([0-9]{3})\b", text)
-    if not match:
+    """Split `--include` output into the final response's status and JSON body."""
+    remaining = text
+    status: int | None = None
+    while True:
+        match = re.match(r"HTTP/[0-9.]+ ([0-9]{3})\b", remaining)
+        if not match:
+            break
+        status = int(match.group(1))
+        parts = re.split(r"\r?\n\r?\n", remaining, maxsplit=1)
+        remaining = parts[1] if len(parts) > 1 else ""
+    if status is None:
         return Response(None)
-    parts = re.split(r"\r?\n\r?\n", text, maxsplit=1)
-    body_text = parts[1] if len(parts) > 1 else ""
     try:
-        body = json.loads(body_text) if body_text.strip() else None
+        body = json.loads(remaining) if remaining.strip() else None
     except json.JSONDecodeError:
         body = None
-    return Response(int(match.group(1)), body)
+    return Response(status, body)
 
 
 class GitLabProber:
@@ -202,11 +208,17 @@ class GitLabProber:
         status = AVAILABLE if tier >= CAPABILITY_TIERS[capability] else UNAVAILABLE
         return Probe(capability, status, f"{why}; {evidence}")
 
-    def _denied_read(self, capability: str, path: str) -> Probe:
+    def _denied_read(self, capability: str, path: str, expected_body: type) -> Probe:
         """A read the free tier refuses (401/403) and a paid plan serves."""
         response = self.api.get(path)
         if response.ok:
-            return Probe(capability, AVAILABLE, f"GET {path} returned {response.status}")
+            if isinstance(response.body, expected_body):
+                return Probe(capability, AVAILABLE, f"GET {path} returned {response.status}")
+            return Probe(
+                capability,
+                UNPROVEN,
+                f"GET {path} returned {response.status} with unexpected body",
+            )
         if response.status in (401, 403):
             return Probe(
                 capability,
@@ -227,11 +239,11 @@ class GitLabProber:
         return probes[capability]()
 
     def _probe_pull_mirroring(self) -> Probe:
-        return self._denied_read("pull_mirroring", f"projects/{self.encoded}/mirror/pull")
+        return self._denied_read("pull_mirroring", f"projects/{self.encoded}/mirror/pull", dict)
 
     def _probe_external_status_checks(self) -> Probe:
         return self._denied_read(
-            "external_status_checks", f"projects/{self.encoded}/external_status_checks"
+            "external_status_checks", f"projects/{self.encoded}/external_status_checks", list
         )
 
     def _probe_required_approvals(self) -> Probe:
@@ -344,15 +356,21 @@ def require_repo_root(repo_dir: Path) -> None:
 
 def read_config(repo_dir: Path) -> dict[str, object]:
     path = repo_dir / ".activeloom-config.yml"
-    if not path.exists():
-        return {}
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
+        if not path.is_symlink():
+            return {}
+        raise ConfigError(f"{path}: {exc}") from exc
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ConfigError(f"{path}: {exc}") from exc
     try:
         import yaml  # noqa: PLC0415 - only needed when a config exists
     except ImportError as exc:
         raise ConfigError("PyYAML is required to read .activeloom-config.yml") from exc
     try:
-        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except yaml.YAMLError as exc:
+        doc = yaml.safe_load(raw)
+    except (yaml.YAMLError, RecursionError) as exc:
         raise ConfigError(f"{path}: {exc}") from exc
     if doc is None:
         return {}
@@ -390,12 +408,15 @@ def resolve_forge(doc: dict[str, object]) -> tuple[str, str, list[str]]:
 
 
 def origin_project(repo_dir: Path, host: str) -> str:
-    run = subprocess.run(
-        ["git", "-C", str(repo_dir), "remote", "get-url", "origin"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        run = subprocess.run(
+            ["git", "-C", str(repo_dir), "remote", "get-url", "origin"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError as exc:
+        raise ConfigError(f"could not run git: {exc}") from exc
     parsed = parse_remote(run.stdout) if run.returncode == 0 else None
     if parsed is None:
         raise ConfigError("could not read the `origin` remote; pass --project")

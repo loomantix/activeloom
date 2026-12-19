@@ -141,14 +141,90 @@ def test_every_capability_on_passes(fc: ModuleType) -> None:
 
 
 @pytest.mark.parametrize("capability", ["project_access_tokens", "scoped_labels"])
+@pytest.mark.parametrize(
+    "namespace_response",
+    [
+        {"status": 403, "body": {}},
+        {"status": 200, "body": {}},
+        {"status": 200, "body": {"plan": None}},
+        {"status": 200, "body": {"plan": ""}},
+    ],
+)
 def test_hidden_plan_leaves_a_plan_only_capability_unproven(
-    fc: ModuleType, capability: str
+    fc: ModuleType, capability: str, namespace_response: dict[str, Any]
 ) -> None:
-    api = FakeApi(fc, responses(**{"namespaces/42": {"status": 403, "body": {}}}))
+    api = FakeApi(fc, responses(**{"namespaces/42": namespace_response}))
     result = fc.preflight("gitlab", [capability], prober(fc, api))
     assert not result.ok
+    assert result.enabled == []
     assert result.failures[0].status == fc.UNPROVEN
     assert "not visible" in result.failures[0].evidence
+
+
+def test_failed_project_read_leaves_plan_unproven(fc: ModuleType) -> None:
+    api = FakeApi(fc, responses(**{"projects/example%2Fdogfood": {"status": 500, "body": None}}))
+    result = fc.preflight("gitlab", ["scoped_labels"], prober(fc, api))
+    assert not result.ok
+    assert result.enabled == []
+    assert result.failures[0].status == fc.UNPROVEN
+
+
+@pytest.mark.parametrize(
+    "mr_response",
+    [
+        {"status": 403, "body": {}},
+        {"status": 500, "body": None},
+        {"status": None, "body": None},
+        {"status": 200, "body": {}},
+        {"status": 200, "body": {"approvals_required": True}},
+    ],
+)
+def test_required_approvals_fails_closed_on_invalid_mr_response(
+    fc: ModuleType, mr_response: dict[str, Any]
+) -> None:
+    api = FakeApi(
+        fc,
+        responses(
+            "scoped_labels",
+            **{"projects/example%2Fdogfood/merge_requests/7/approvals": mr_response},
+        ),
+    )
+    result = fc.preflight("gitlab", ["required_approvals"], prober(fc, api))
+    assert not result.ok
+    assert result.enabled == []
+    assert result.failures[0].status == fc.UNPROVEN
+
+
+def test_code_owner_approval_falls_back_to_plan(fc: ModuleType) -> None:
+    paid = FakeApi(
+        fc,
+        responses(
+            "scoped_labels",
+            **{"projects/example%2Fdogfood/protected_branches/main": {"status": 404, "body": {}}},
+        ),
+    )
+    ok = fc.preflight("gitlab", ["code_owner_approval"], prober(fc, paid))
+    assert ok.ok
+    assert ok.enabled == ["code_owner_approval"]
+
+    hidden = FakeApi(
+        fc,
+        responses(
+            **{
+                "namespaces/42": {"status": 200, "body": {}},
+                "projects/example%2Fdogfood/protected_branches/main": {"status": 404, "body": {}},
+            }
+        ),
+    )
+    unproven = fc.preflight("gitlab", ["code_owner_approval"], prober(fc, hidden))
+    assert not unproven.ok
+    assert unproven.enabled == []
+    assert unproven.failures[0].status == fc.UNPROVEN
+
+    no_project = FakeApi(fc, responses(**{"projects/example%2Fdogfood": {"status": 503}}))
+    failed_proj = fc.preflight("gitlab", ["code_owner_approval"], prober(fc, no_project))
+    assert not failed_proj.ok
+    assert failed_proj.failures[0].status == fc.UNPROVEN
 
 
 def test_unknown_plan_proves_nothing(fc: ModuleType) -> None:
@@ -199,6 +275,25 @@ def test_failed_direct_read_stays_unproven_on_ultimate(
     assert result.failures[0].capability == capability
 
 
+@pytest.mark.parametrize(
+    ("capability", "endpoint", "bad_body"),
+    [
+        ("pull_mirroring", "mirror/pull", None),
+        ("pull_mirroring", "mirror/pull", []),
+        ("external_status_checks", "external_status_checks", None),
+        ("external_status_checks", "external_status_checks", {}),
+    ],
+)
+def test_denied_read_fails_closed_on_unexpected_2xx_body(
+    fc: ModuleType, capability: str, endpoint: str, bad_body: Any
+) -> None:
+    data = responses(**{f"projects/example%2Fdogfood/{endpoint}": {"status": 200, "body": bad_body}})
+    result = fc.preflight("gitlab", [capability], prober(fc, FakeApi(fc, data)))
+    assert not result.ok
+    assert result.enabled == []
+    assert result.failures[0].status == fc.UNPROVEN
+
+
 def test_probes_only_read(fc: ModuleType) -> None:
     calls: list[list[str]] = []
 
@@ -226,6 +321,16 @@ def test_glab_failure_reads_as_unknown_status(fc: ModuleType) -> None:
     [
         ('HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n\r\n{"plan": "free"}', 200, {"plan": "free"}),
         ("HTTP/1.1 403 Forbidden\nX: y\n\n{\"message\": \"403\"}", 403, {"message": "403"}),
+        (
+            'HTTP/1.1 200 Connection established\r\n\r\nHTTP/2 403 Forbidden\r\n\r\n{"message": "403"}',
+            403,
+            {"message": "403"},
+        ),
+        (
+            'HTTP/1.1 301 Moved Permanently\r\nLocation: https://gitlab.example.com/api/v4/x\r\n\r\nHTTP/2.0 200 OK\r\n\r\n{"enabled": true}',
+            200,
+            {"enabled": True},
+        ),
         ("HTTP/2.0 204 No Content\r\n\r\n", 204, None),
         ("HTTP/2.0 200 OK\r\n\r\nnot json", 200, None),
         ("glab: not logged in", None, None),
@@ -354,6 +459,30 @@ def test_main_refuses_an_origin_on_another_host(fc: ModuleType, tmp_path: Path, 
 def test_main_refuses_invalid_config(fc: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str], config: dict[str, Any]) -> None:
     repo = _repo(tmp_path, config)
     code, out = _main(fc, ["--repo-dir", str(repo), "--project", "example/dogfood"], None, capsys)
+    assert code == fc.EXIT_CONFIG
+    assert out["error"]
+
+
+def test_main_refuses_unreadable_or_broken_config(
+    fc: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = _repo(tmp_path, None)
+    cfg = repo / ".activeloom-config.yml"
+
+    cfg.symlink_to(tmp_path / "missing-target.yml")
+    code, out = _main(fc, ["--repo-dir", str(repo)], None, capsys)
+    assert code == fc.EXIT_CONFIG
+    assert out["error"]
+    cfg.unlink()
+
+    cfg.write_bytes(b"\xff\xfe")
+    code, out = _main(fc, ["--repo-dir", str(repo)], None, capsys)
+    assert code == fc.EXIT_CONFIG
+    assert out["error"]
+    cfg.unlink()
+
+    cfg.mkdir()
+    code, out = _main(fc, ["--repo-dir", str(repo)], None, capsys)
     assert code == fc.EXIT_CONFIG
     assert out["error"]
 

@@ -399,6 +399,7 @@ async function add({ skills, upstreamDir, facts, harnesses, dryRun, force }) {
         if (
           shipped.includes(dep) &&
           !available.includes(dep) &&
+          !skills.includes(dep) &&
           !forgeDropped.has(dep)
         ) {
           forgeDropped.set(dep, name);
