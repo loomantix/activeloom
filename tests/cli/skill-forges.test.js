@@ -158,7 +158,7 @@ test('add does not pull a GitHub-only skill in as a dependency on GitLab', async
   const upstream = upstreamTree();
   const home = tmp('activeloom-home-');
   try {
-    const { status } = await captured(t, () =>
+    const { status, output } = await captured(t, () =>
       addLib.add({
         skills: ['needs-gh'],
         upstreamDir: upstream,
@@ -169,6 +169,7 @@ test('add does not pull a GitHub-only skill in as a dependency on GitLab', async
       }),
     );
     assert.strictEqual(status, 0);
+    assert.match(output, /skipped "gh-only" \(required by needs-gh\)/);
     assert.ok(
       fs.existsSync(path.join(home, '.claude/skills/needs-gh/SKILL.md')),
     );

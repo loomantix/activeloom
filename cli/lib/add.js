@@ -391,6 +391,27 @@ async function add({ skills, upstreamDir, facts, harnesses, dryRun, force }) {
     }
 
     const { order, requiredBy } = requiredClosure(skills, requires, available);
+    // The closure walks only `available`, so name each required skill the
+    // forge excludes rather than dropping it without a word.
+    const forgeDropped = new Map();
+    for (const name of order) {
+      for (const dep of requires.get(name) || []) {
+        if (
+          shipped.includes(dep) &&
+          !available.includes(dep) &&
+          !forgeDropped.has(dep)
+        ) {
+          forgeDropped.set(dep, name);
+        }
+      }
+    }
+    for (const [dep, neededBy] of forgeDropped) {
+      ui.warn(
+        `${id}: skipped "${dep}" (required by ${neededBy}) — it runs on ` +
+          `${skillForges.get(dep).join(', ')} only, and this repository is on ${forge}.`,
+      );
+      skipped += 1;
+    }
     const unknown = skills.filter((name) => !available.includes(name));
     for (const name of [...unknown, ...order]) {
       const neededBy = requiredBy.get(name);

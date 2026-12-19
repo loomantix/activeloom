@@ -283,6 +283,24 @@ def test_main_without_config_is_github_free(fc: ModuleType, tmp_path: Path, caps
     assert out["forge"] == "github" and out["enabled"] == [] and out["ok"]
 
 
+@pytest.mark.parametrize("where", ["missing", "subdirectory", "not-a-repo"])
+def test_main_refuses_a_directory_that_is_not_the_repository(
+    fc: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str], where: str
+) -> None:
+    repo = _repo(tmp_path, {"forge": "gitlab", "forge_capabilities": ["pull_mirroring"]})
+    if where == "missing":
+        target = tmp_path / "nonexistent"
+    elif where == "subdirectory":
+        target = repo / "sub"
+        target.mkdir()
+    else:
+        target = tmp_path / "plain"
+        target.mkdir()
+    code, out = _main(fc, ["--repo-dir", str(target)], None, capsys)
+    assert code == fc.EXIT_CONFIG
+    assert "Git work tree" in out["error"]
+
+
 def test_main_fails_closed_with_exit_3(fc: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     repo = _repo(
         tmp_path,

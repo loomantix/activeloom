@@ -322,6 +322,26 @@ class ConfigError(Exception):
     pass
 
 
+def require_repo_root(repo_dir: Path) -> None:
+    """Refuse a directory that is not the top of a Git work tree.
+
+    A missing config reads as GitHub with no capabilities, so a wrong
+    directory would otherwise pass the preflight.
+    """
+    try:
+        run = subprocess.run(
+            ["git", "-C", str(repo_dir), "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError as exc:
+        raise ConfigError(f"could not run git: {exc}") from exc
+    top = run.stdout.strip()
+    if run.returncode != 0 or not top or Path(top).resolve() != repo_dir.resolve():
+        raise ConfigError(f"{repo_dir} is not the top of a Git work tree; pass --repo-dir")
+
+
 def read_config(repo_dir: Path) -> dict[str, object]:
     path = repo_dir / ".activeloom-config.yml"
     if not path.exists():
@@ -394,6 +414,7 @@ def main(argv: list[str] | None = None, api_factory: Callable[[str], Api] = Glab
     args = parser.parse_args(argv)
 
     try:
+        require_repo_root(args.repo_dir)
         forge, host, configured = resolve_forge(read_config(args.repo_dir))
         prober = None
         if forge == "gitlab" and (configured or args.report):
