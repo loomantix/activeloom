@@ -995,11 +995,30 @@ export function setMergeRequestDraft(
   }
   putTitle(repo, iid, title);
   const after = mergeRequestState(repo, iid);
+  if (after.state !== 'OPEN') {
+    if (after.head !== head) {
+      fail(
+        `MR head moved to ${after.head} and merge request !${iid} is now ${after.state}, not open`,
+      );
+    }
+    fail(`merge request !${iid} became ${after.state}, not open`);
+  }
   if (after.head !== head) {
     if (!draft) {
-      putTitle(repo, iid, draftTitle(after.title, true));
-      if (!mergeRequestState(repo, iid).draft) {
-        fail('MR head moved and GitLab could not confirm draft restoration');
+      let restored: MergeRequestState;
+      try {
+        putTitle(repo, iid, draftTitle(after.title, true));
+        restored = mergeRequestState(repo, iid);
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        fail(
+          `MR head moved to ${after.head} during the ready flip and draft restoration failed: ${detail}`,
+        );
+      }
+      if (!restored.draft) {
+        fail(
+          `MR head moved to ${after.head} during the ready flip and GitLab could not confirm draft restoration`,
+        );
       }
     }
     fail(
@@ -1235,12 +1254,23 @@ export function evaluatePipelineGate(
     let pending = false;
     for (const name of required) {
       const matches = pipeline.jobs.filter((job) => job.name === name);
+      if (matches.length === 0) {
+        if (
+          pipeline.rawStatus === 'created' ||
+          pipeline.rawStatus === 'preparing'
+        ) {
+          pending = true;
+          continue;
+        }
+        return {
+          verdict: 'red',
+          reason: `required job ${name} is not in the head pipeline`,
+        };
+      }
       if (matches.length !== 1) {
         return {
           verdict: 'red',
-          reason: matches.length
-            ? `required job ${name} appears ${matches.length} times in the head pipeline`
-            : `required job ${name} is not in the head pipeline`,
+          reason: `required job ${name} appears ${matches.length} times in the head pipeline`,
         };
       }
       const status = matches[0]!.status;
@@ -1267,12 +1297,22 @@ export function evaluatePipelineGate(
           }
         : { verdict: 'red', reason: 'the head pipeline was skipped' };
     case 'pending':
-      return pipeline.rawStatus === 'manual'
-        ? {
-            verdict: 'red',
-            reason: 'the head pipeline waits for a manual action',
-          }
-        : { verdict: 'pending', reason: 'the head pipeline is still running' };
+      if (pipeline.rawStatus === 'manual') {
+        return {
+          verdict: 'red',
+          reason: 'the head pipeline waits for a manual action',
+        };
+      }
+      if (pipeline.rawStatus !== null && JOB_RUNNING.has(pipeline.rawStatus)) {
+        return {
+          verdict: 'pending',
+          reason: 'the head pipeline is still running',
+        };
+      }
+      return {
+        verdict: 'red',
+        reason: `the head pipeline is ${pipeline.rawStatus ?? pipeline.status}`,
+      };
     case 'none':
       return { verdict: 'none', reason: 'the merge request has no pipeline' };
     default:

@@ -126,6 +126,17 @@ def test_gitlab_entry_context(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["silent"] is False
 
+    # Candidate tampering with .activeloom-config.yml must be refused against pinned policy.
+    (candidate / ".activeloom-config.yml").write_text("forge: github\n")
+    tampered = commit(candidate, "tamper forge config")
+    tampered_res = subprocess.run(
+        ["python3", "-IB", str(tools / ENTRY), "context", "--tool-revision", base,
+         "--policy-tree", str(policy), "--policy-revision", base, "--head", tampered,
+         "--repo", "example/dogfood", "--pr", "7", "--engine", "gemini"],
+        cwd=candidate, env=env, text=True, capture_output=True)
+    assert tampered_res.returncode != 0
+    assert "candidate forge configuration differs" in tampered_res.stderr
+
 
 @pytest.mark.parametrize(("legacy", "silent"), [(True, True), (True, False), (False, False)])
 def test_bound_pass(tmp_path: Path, legacy: bool, silent: bool) -> None:

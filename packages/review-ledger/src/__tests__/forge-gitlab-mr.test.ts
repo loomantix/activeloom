@@ -250,6 +250,30 @@ describe('GitLab draft and ready transitions', () => {
     ).toThrow(/could not confirm draft/);
   });
 
+  it('reports rollback failure clearly when draft restoration throws', () => {
+    const moved = { ...mr(), draft: false, sha: fixture['moved_head'] };
+    mrReads(mr(), moved);
+    let puts = 0;
+    glab.handlers.set(PUT_MR, () => {
+      puts += 1;
+      if (puts === 1) return moved;
+      throw new Error('503 Service Unavailable');
+    });
+    expect(() =>
+      setMergeRequestDraft(project, iid, fixture['head'], false),
+    ).toThrow(/head moved .* draft restoration failed: .*503/);
+  });
+
+  it('refuses a merge request that closes or merges during the flip', () => {
+    const merged = { ...mr(), state: 'merged', draft: false };
+    mrReads(mr(), merged);
+    glab.handlers.set(PUT_MR, () => merged);
+    expect(() =>
+      setMergeRequestDraft(project, iid, fixture['head'], false),
+    ).toThrow(/became MERGED, not open/);
+    expect(glab.calls.filter((c) => c.method === 'PUT')).toHaveLength(1);
+  });
+
   it('fails when GitLab does not record the requested state', () => {
     mrReads(mr(), mr());
     glab.handlers.set(PUT_MR, () => mr());
@@ -526,6 +550,38 @@ describe('exact-head pipeline gate', () => {
         { ...strict, jobs: ['test'] },
       ).verdict,
     ).toBe('stale');
+  });
+
+  it.each(['created', 'preparing'])(
+    'treats missing required jobs as pending while pipeline is %s',
+    (rawStatus) => {
+      expect(
+        evaluatePipelineGate(pipeline('pending', rawStatus, []), HEAD, {
+          ...strict,
+          jobs: ['test'],
+        }).verdict,
+      ).toBe('pending');
+      expect(
+        evaluatePipelineGate(
+          pipeline('pending', rawStatus, [{ name: 'lint', status: 'failed' }]),
+          HEAD,
+          { ...strict, jobs: ['test', 'lint'] },
+        ).verdict,
+      ).toBe('red');
+    },
+  );
+
+  it('fails closed to red on an unrecognized pipeline status', () => {
+    expect(
+      evaluatePipelineGate(
+        pipeline('pending', 'unknown_future_state'),
+        HEAD,
+        strict,
+      ),
+    ).toEqual({
+      verdict: 'red',
+      reason: 'the head pipeline is unknown_future_state',
+    });
   });
 
   const gate = (...extra: string[]): string[] => [

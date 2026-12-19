@@ -16,6 +16,10 @@ from pathlib import Path
 from typing import Any
 
 LEDGER = Path(__file__).resolve().parents[2] / "critique/scripts/review-ledger.js"
+FORGE_DEFAULT_HOSTS = {
+    "github": "github.com",
+    "gitlab": "gitlab.com",
+}
 
 
 def gh(*args: str) -> subprocess.CompletedProcess[str]:
@@ -33,10 +37,33 @@ def ledger(*args: str) -> Any:
     return json.loads(result.stdout)
 
 
+def _may_be_gitlab() -> bool:
+    """Cheap pre-check: False only when nothing could select GitLab."""
+    root = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, check=False,
+    )
+    if root.returncode != 0:
+        return True
+    config = Path(root.stdout.strip()) / ".activeloom-config.yml"
+    try:
+        if "forge" in config.read_text(encoding="utf-8"):
+            return True
+    except FileNotFoundError:
+        pass
+    except (OSError, UnicodeError):
+        return True
+    origin = subprocess.run(
+        ["git", "remote", "get-url", "origin"], capture_output=True, text=True, check=False,
+    )
+    return origin.returncode == 0 and FORGE_DEFAULT_HOSTS["gitlab"] in origin.stdout.lower()
+
+
 def on_gitlab() -> bool:
-    """Ask the review ledger, which owns forge resolution, when it is installed."""
-    if not LEDGER.is_file():
+    """Ask the review ledger, which owns forge resolution, when GitLab is possible."""
+    if not _may_be_gitlab():
         return False
+    if not LEDGER.is_file():
+        raise ValueError(f"GitLab checks require the review ledger helper at {LEDGER}")
     forge = ledger("forge")
     if not isinstance(forge, dict) or forge.get("kind") not in ("github", "gitlab"):
         raise ValueError("Could not resolve the repository forge")

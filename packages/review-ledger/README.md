@@ -657,7 +657,7 @@ refuses a repository that is not on GitLab:
 
 - `mr-view` prints the MR state (`OPEN`, `CLOSED`, `MERGED`, `LOCKED`), draft
   flag, head, branches, author, labels, whether it comes from a fork
-  (`crossProject`) and `detailed_merge_status`.
+  (`crossProject`) and GitLab's `detailed_merge_status` as `mergeStatus`.
 - `mr-set-draft --head <sha> --state draft|ready` rewrites the `Draft:` title
   prefix, as `glab mr update --draft/--ready` does, and reads the flip back. A
   ready flip whose head moved meanwhile is put back to draft before failing.

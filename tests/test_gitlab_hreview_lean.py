@@ -233,6 +233,7 @@ def test_gitlab_reviewer_binding(monkeypatch: pytest.MonkeyPatch) -> None:
         (f"ssh://git@forge.example:2222/{REPO}.git", "forge.example", True),
         (f"git@forge.example:{REPO}.git", "forge.example:8443", True),
         (f"https://forge.example:8443/{REPO}", "forge.example:8443", True),
+        (f"https://forge.example:9999/{REPO}", "forge.example:8443", False),
         (f"git+ssh://git@forge.example/{REPO}.git", "forge.example", True),
         (f"https://forge.example/{REPO.upper()}/", "forge.example", True),
         (f"https://other.example:8443/{REPO}", "forge.example:8443", False),
@@ -363,6 +364,18 @@ def test_ship_gate_refuses_job_allowlist_on_github(
     )
     assert gate.main() == 1
     assert "only to GitLab" in capsys.readouterr().err
+
+
+def test_ship_gate_fails_closed_when_gitlab_ledger_is_missing(
+    gate: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(gate, "_may_be_gitlab", lambda: True)
+    monkeypatch.setattr(gate, "LEDGER", tmp_path / "missing-review-ledger.js")
+    with pytest.raises(ValueError, match="require the review ledger helper"):
+        gate.on_gitlab()
+
+    monkeypatch.setattr(gate, "_may_be_gitlab", lambda: False)
+    assert gate.on_gitlab() is False
 
 
 def test_ship_gate_copies_match() -> None:

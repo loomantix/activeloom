@@ -158,10 +158,20 @@ def gitlab_binding(ledger: Path, host: str, args: argparse.Namespace) -> tuple[s
         origin = "ssh://" + origin.replace(":", "/", 1)
     url = urlsplit(origin)
     # ADR 0022 compares by host name: an SSH URL's port is not the web port
-    # `forge_host` may carry. GitLab project paths are case-insensitive.
+    # `forge_host` may carry. For HTTP(S) origins that name a port, require it
+    # to match `forge_host`'s port too. GitLab project paths are case-insensitive.
     path = url.path.removeprefix("/").removesuffix("/").removesuffix(".git")
-    if (url.scheme.lower() not in ("https", "http", "ssh", "git+ssh", "ssh+git", "git")
-            or url.hostname != host.rsplit(":", 1)[0]
+    scheme = url.scheme.lower()
+    host_name, _, host_port = host.partition(":")
+    port_mismatch = (
+        scheme in ("http", "https")
+        and url.port is not None
+        and host_port != ""
+        and str(url.port) != host_port
+    )
+    if (scheme not in ("https", "http", "ssh", "git+ssh", "ssh+git", "git")
+            or url.hostname != host_name
+            or port_mismatch
             or path.lower() != args.repo.lower()
             or url.query or url.fragment):
         raise ValueError("candidate origin differs from the assigned GitLab project")
@@ -190,7 +200,13 @@ def entry(args: argparse.Namespace) -> None:
 
     root = tools / ROOTS[args.engine]
     ledger, version, digest = check_bundle(root)
-    forge = json.loads(run("node", ledger, "forge"))
+    policy_config = policy / ".activeloom-config.yml"
+    if policy_config.exists() or policy_config.is_symlink():
+        regular(policy_config)
+    forge = json.loads(run("node", ledger, "forge", cwd=policy))
+    candidate_forge = json.loads(run("node", ledger, "forge"))
+    if (candidate_forge.get("kind"), candidate_forge.get("host")) != (forge.get("kind"), forge.get("host")):
+        raise ValueError("candidate forge configuration differs from the pinned policy tree")
     if forge["kind"] == "gitlab":
         branch, tip, actor = gitlab_binding(ledger, forge["host"], args)
     elif forge["kind"] == "github":
