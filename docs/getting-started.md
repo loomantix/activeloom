@@ -256,13 +256,13 @@ skip_targets: []
 telemetry:
   emit: on
 
-# Optional: the forge. Omit for GitHub; `init` writes it for a GitLab remote.
-# forge_host is for a custom or self-managed host. forge_capabilities lists
-# paid-tier features you opt into; empty is the free tier. Nothing gates
-# on it yet (see ADR 0022).
-forge: gitlab
-forge_host: gitlab.example.com
-forge_capabilities: []
+# Optional: the forge. Omit for GitHub; `init` writes it for a gitlab.com
+# remote. forge_host is for a custom or self-managed host. forge_capabilities
+# lists paid-tier features you opt into; empty is the free tier. Nothing
+# gates on it yet (see ADR 0022). A self-managed GitLab example:
+# forge: gitlab
+# forge_host: gitlab.example.com
+# forge_capabilities: []
 ```
 
 Substitution is plain `<<KEY>>` find-and-replace — no template engine. Multi-line values use YAML block scalars (`|`). All keys must match `[A-Z][A-Z0-9_]*`.
