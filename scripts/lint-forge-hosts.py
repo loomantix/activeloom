@@ -18,7 +18,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 HOST_RE = re.compile(r"gitlab\.com", re.IGNORECASE)
 DEFAULT_ENTRY_RE = re.compile(r"""\bgitlab["']?\s*:\s*["']gitlab\.com["']""")
 SKIPPED_PREFIXES = ("tests/", "docs/", "packages/review-ledger/src/__tests__/")
-SKIPPED_SUFFIXES = (".md", ".png", ".jpg", ".gif", ".svg", ".lock")
+BINARY_SUFFIXES = (".png", ".jpg", ".gif", ".svg", ".lock")
+SKIPPED_SUFFIXES = (".md", *BINARY_SUFFIXES)
 SKIPPED_NAMES = frozenset({"pnpm-lock.yaml", "package-lock.json"})
 
 
@@ -36,7 +37,7 @@ def violations(path: str, text: str) -> list[str]:
 def scanned(path: str) -> bool:
     """Whether a repository-relative path is code or a prompt source."""
     if path.startswith("prompts/"):
-        return not path.endswith(SKIPPED_SUFFIXES[1:])
+        return not path.endswith(BINARY_SUFFIXES)
     return not (
         path.startswith(SKIPPED_PREFIXES)
         or path.endswith(SKIPPED_SUFFIXES)
