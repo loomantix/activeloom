@@ -2258,7 +2258,10 @@ def _restart_inventory(repo: str, pr: int, head: str | None = None) -> dict[str,
     controller = _review_controller()
     try:
         actor = controller._current_actor()
-        pages = controller._json_output(["api", "--paginate", "--slurp", f"repos/{repo}/issues/{pr}/comments?per_page=100"])
+        if controller._on_gitlab():
+            pages = [controller._ledger_json(["mr-notes", "--repo", repo, "--pr", str(pr)])]
+        else:
+            pages = controller._json_output(["api", "--paginate", "--slurp", f"repos/{repo}/issues/{pr}/comments?per_page=100"])
         rows = controller._flatten_pages(pages)
         if any(type(row.get("id")) is not int or not isinstance(row.get("body"), str)
                or not isinstance(row.get("user"), dict) or not row["user"].get("login") for row in rows):
@@ -2961,14 +2964,44 @@ def _changed_paths(info: Any, rows: list[Any]) -> list[str] | None:
     return sorted(set(names) | set(previous))
 
 
-def _live_pr_scope(repo: str, pr: int) -> tuple[str, list[str], str]:
-    """The open PR's live head, complete changed-file list and base branch, read from GitHub."""
-    info, rows = _github_read(lambda controller: (
-        controller._json_output(["api", f"repos/{repo}/pulls/{pr}"]),
-        controller._flatten_pages(
+def _split_info(controller: Any, repo: str, pr: int) -> dict[str, Any]:
+    """Normalize the MR fields used by the split lineage and replacement checks."""
+    if not controller._on_gitlab():
+        return controller._json_output(["api", f"repos/{repo}/pulls/{pr}"])
+    view = controller._ledger_json(["mr-view", "--repo", repo, "--pr", str(pr)])
+    if (not isinstance(view, dict) or view.get("iid") != pr or "description" not in view
+            or view.get("state") not in ("OPEN", "MERGED", "CLOSED", "LOCKED")):
+        raise SplitError("incomplete GitLab merge request for split checks")
+    count = view.get("changesCount")
+    return {
+        "number": pr, "body": view["description"], "draft": view.get("draft"),
+        "state": "open" if view["state"] == "OPEN" else "closed",
+        "merged": view["state"] == "MERGED",
+        "head": {"ref": view.get("headRef"), "sha": view.get("head"),
+                 "repo": {"full_name": repo if view.get("crossProject") is False else None}},
+        "base": {"ref": view.get("baseRef"), "repo": {"full_name": repo}},
+        "changed_files": int(count) if isinstance(count, str) and count.isdecimal() else None,
+    }
+
+
+def _split_files(controller: Any, repo: str, pr: int) -> list[Any]:
+    if not controller._on_gitlab():
+        return controller._flatten_pages(
             controller._json_output(["api", "--paginate", "--slurp", f"repos/{repo}/pulls/{pr}/files?per_page=100"]),
             "PR-file",
-        ),
+        )
+    scope = controller._ledger_json(["mr-scope-inputs", "--repo", repo, "--pr", str(pr)])
+    files = scope.get("files") if isinstance(scope, dict) else None
+    if not isinstance(files, list) or not all(isinstance(row, dict) for row in files):
+        raise SplitError("incomplete GitLab file list for split checks")
+    return [{"filename": row.get("path"), "previous_filename": row.get("previousPath"),
+             "status": "renamed" if "previousPath" in row else "modified"} for row in files]
+
+
+def _live_pr_scope(repo: str, pr: int) -> tuple[str, list[str], str]:
+    """The open change's live head, complete changed-file list and base branch."""
+    info, rows = _github_read(lambda controller: (
+        _split_info(controller, repo, pr), _split_files(controller, repo, pr),
     ), f"{repo}#{pr}")
     head = (info.get("head") or {}).get("sha") if isinstance(info, dict) else None
     base = (info.get("base") or {}).get("ref") if isinstance(info, dict) else None
@@ -3012,7 +3045,7 @@ def _refuse_unrecorded_lineage(repo: str, pr: int, records: list[dict[str, Any]]
     on another machine. Treating it as an ordinary PR would give it a fresh
     budget, let it be split again and drop its original's findings.
     """
-    info = _github_read(lambda controller: controller._json_output(["api", f"repos/{repo}/pulls/{pr}"]),
+    info = _github_read(lambda controller: _split_info(controller, repo, pr),
                         f"{repo}#{pr}")
     if not isinstance(info, dict) or info.get("number") != pr:
         raise SplitError(f"GitHub returned no PR {repo}#{pr}; cannot confirm its split lineage")
@@ -3256,7 +3289,7 @@ def _verify_replacement_pr(repo: str, number: int, branch: str, base: str, *,
     as a test its own review added, are reviewed there and do not block. With
     `marker`, its body must carry that split marker and no other.
     """
-    info = _github_read(lambda controller: controller._json_output(["api", f"repos/{repo}/pulls/{number}"]),
+    info = _github_read(lambda controller: _split_info(controller, repo, number),
                         f"{repo}#{number}")
     if not isinstance(info, dict) or info.get("number") != number:
         raise SplitError(f"GitHub returned no PR {repo}#{number}")
@@ -3278,10 +3311,7 @@ def _verify_replacement_pr(repo: str, number: int, branch: str, base: str, *,
             raise SplitError(f"replacement {repo}#{number}'s body must carry exactly this split marker: {marker}")
     if paths is None:
         return
-    rows = _github_read(lambda controller: controller._flatten_pages(
-        controller._json_output(["api", "--paginate", "--slurp", f"repos/{repo}/pulls/{number}/files?per_page=100"]),
-        "PR-file",
-    ), f"{repo}#{number} files")
+    rows = _github_read(lambda controller: _split_files(controller, repo, number), f"{repo}#{number} files")
     changed = _changed_paths(info, rows)
     if changed is None:
         raise SplitError(f"replacement {repo}#{number}: GitHub returned an incomplete file list")

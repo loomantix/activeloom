@@ -792,36 +792,59 @@ export const gitlabOperations: ForgeOperations = {
   },
 
   headPipeline(repo: string, iid: number): HeadPipeline {
-    const mr = viewMr(repo, iid);
-    const pipeline = mr['head_pipeline'];
-    if (pipeline === null || pipeline === undefined) {
-      return { sha: null, status: 'none', rawStatus: null, jobs: [] };
-    }
-    const head = object(pipeline, 'head pipeline');
-    const sha = head['sha'];
-    const status = head['status'];
-    if (
-      typeof sha !== 'string' ||
-      !SHA_RE.test(sha) ||
-      typeof status !== 'string'
-    ) {
-      fail('GitLab head pipeline has an unexpected shape');
-    }
-    const id = positiveId(head['id'], 'pipeline id');
-    const jobs = list(`${projectEndpoint(repo)}/pipelines/${id}/jobs`).map(
-      (job) => {
-        if (
-          typeof job['name'] !== 'string' ||
-          typeof job['status'] !== 'string'
-        ) {
-          fail('GitLab pipeline job has an unexpected shape');
-        }
-        return { name: job['name'], status: job['status'] };
-      },
-    );
-    return { sha, status: pipelineStatus(status), rawStatus: status, jobs };
+    return readPipeline(repo, viewMr(repo, iid));
   },
 };
+
+function readPipeline(repo: string, mr: Json): HeadPipeline {
+  const pipeline = mr['head_pipeline'];
+  if (pipeline === null || pipeline === undefined) {
+    return { sha: null, status: 'none', rawStatus: null, jobs: [] };
+  }
+  const head = object(pipeline, 'head pipeline');
+  const sha = head['sha'];
+  const status = head['status'];
+  if (
+    typeof sha !== 'string' ||
+    !SHA_RE.test(sha) ||
+    typeof status !== 'string'
+  ) {
+    fail('GitLab head pipeline has an unexpected shape');
+  }
+  const id = positiveId(head['id'], 'pipeline id');
+  const jobs = list(`${projectEndpoint(repo)}/pipelines/${id}/jobs`).map(
+    (job) => {
+      if (
+        typeof job['name'] !== 'string' ||
+        typeof job['status'] !== 'string'
+      ) {
+        fail('GitLab pipeline job has an unexpected shape');
+      }
+      return { name: job['name'], status: job['status'] };
+    },
+  );
+  return { sha, status: pipelineStatus(status), rawStatus: status, jobs };
+}
+
+/** Bind the jobs and merge status to the same pipeline, including same-SHA reruns. */
+export function pipelineSnapshot(repo: string, iid: number, head: string) {
+  const before = viewMr(repo, iid);
+  const pipeline = readPipeline(repo, before);
+  const after = viewMr(repo, iid);
+  const mr = mergeRequestFrom(after);
+  if (mr.head !== head || before['sha'] !== head) {
+    fail('MR head mismatch while reading the pipeline');
+  }
+  const identity = (row: Json) => {
+    if (row['head_pipeline'] == null) return null;
+    const p = object(row['head_pipeline'], 'head pipeline');
+    return JSON.stringify([p['id'], p['sha'], p['status']]);
+  };
+  if (identity(before) !== identity(after)) {
+    fail('GitLab head pipeline changed while reading jobs; check again');
+  }
+  return { mr, pipeline };
+}
 
 /*
  * Merge request lifecycle operations `hreview` Lean needs on GitLab: state,
@@ -836,6 +859,8 @@ export interface MergeRequestState {
   state: 'OPEN' | 'CLOSED' | 'MERGED' | 'LOCKED';
   draft: boolean;
   title: string;
+  description: string | null;
+  changesCount: string | null;
   head: string;
   /** Tip of the target branch the diff is compared against, or null. */
   base: string | null;
@@ -867,12 +892,15 @@ function mergeRequestFrom(mr: Json): MergeRequestState {
   const state = MR_STATES[String(mr['state'])];
   const head = mr['sha'];
   const title = mr['title'];
+  const description = mr['description'];
+  const count = mr['changes_count'];
   const headRef = mr['source_branch'];
   const baseRef = mr['target_branch'];
   if (
     state === undefined ||
     typeof mr['draft'] !== 'boolean' ||
     typeof title !== 'string' ||
+    (description !== null && typeof description !== 'string') ||
     typeof head !== 'string' ||
     !SHA_RE.test(head) ||
     typeof headRef !== 'string' ||
@@ -896,6 +924,8 @@ function mergeRequestFrom(mr: Json): MergeRequestState {
     state,
     draft: mr['draft'],
     title,
+    description,
+    changesCount: typeof count === 'string' ? count : null,
     head,
     base:
       mr['diff_refs'] === null || mr['diff_refs'] === undefined
@@ -966,7 +996,12 @@ export function setMergeRequestDraft(
   putTitle(repo, iid, title);
   const after = mergeRequestState(repo, iid);
   if (after.head !== head) {
-    if (!draft) putTitle(repo, iid, draftTitle(after.title, true));
+    if (!draft) {
+      putTitle(repo, iid, draftTitle(after.title, true));
+      if (!mergeRequestState(repo, iid).draft) {
+        fail('MR head moved and GitLab could not confirm draft restoration');
+      }
+    }
     fail(
       `MR head moved to ${after.head} during the ${draft ? 'draft' : 'ready'} flip` +
         (draft ? '' : '; it was put back to draft'),
@@ -1041,6 +1076,9 @@ export function labelHistory(repo: string, iid: number): LabelHistory {
   const replayed = new Set<string>();
   const everApplied = new Set<string>();
   for (const event of events) {
+    if (replayed.has(event.label) === (event.action === 'add')) {
+      fail('GitLab label history is incomplete: inconsistent label transition');
+    }
     if (event.action === 'add') {
       replayed.add(event.label);
       everApplied.add(event.label);
@@ -1070,7 +1108,12 @@ export function labelHistory(repo: string, iid: number): LabelHistory {
 /** What the run controller's scope checkpoint counts, read in full. */
 export interface ScopeInputs {
   commits: Array<{ sha: string; parents: number; headline: string }>;
-  files: Array<{ path: string; deleted: boolean; patch: boolean }>;
+  files: Array<{
+    path: string;
+    previousPath?: string;
+    deleted: boolean;
+    patch: boolean;
+  }>;
 }
 
 /**
@@ -1109,8 +1152,13 @@ export function scopeInputs(repo: string, iid: number): ScopeInputs {
     }
     const truncated = row['too_large'] === true || row['collapsed'] === true;
     const diff = row['diff'];
+    const old = row['old_path'];
+    if (row['renamed_file'] === true && (typeof old !== 'string' || !old)) {
+      fail('GitLab rename lacks its original path');
+    }
     return {
       path,
+      ...(typeof old === 'string' && old !== path ? { previousPath: old } : {}),
       deleted: row['deleted_file'],
       patch: !truncated && typeof diff === 'string' && diff !== '',
     };

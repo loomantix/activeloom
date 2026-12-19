@@ -109,6 +109,8 @@ describe('GitLab merge request state', () => {
       state: 'OPEN',
       draft: true,
       title: 'Draft: Add the parser',
+      description: null,
+      changesCount: '2',
       head: fixture['head'],
       base: 'c'.repeat(40),
       headRef: 'feat/parser',
@@ -227,7 +229,7 @@ describe('GitLab draft and ready transitions', () => {
       draft: false,
       sha: fixture['moved_head'],
     };
-    mrReads(mr(), moved);
+    mrReads(mr(), moved, { ...moved, draft: true });
     const titles: unknown[] = [];
     glab.handlers.set(PUT_MR, (payload) => {
       titles.push((payload as Json)['title']);
@@ -237,6 +239,15 @@ describe('GitLab draft and ready transitions', () => {
       setMergeRequestDraft(project, iid, fixture['head'], false),
     ).toThrow(/head moved .* put back to draft/);
     expect(titles).toEqual(['Add the parser', 'Draft: Add the parser']);
+  });
+
+  it('does not claim a rollback that still reads ready', () => {
+    const moved = { ...mr(), draft: false, sha: fixture['moved_head'] };
+    mrReads(mr(), moved);
+    glab.handlers.set(PUT_MR, () => moved);
+    expect(() =>
+      setMergeRequestDraft(project, iid, fixture['head'], false),
+    ).toThrow(/could not confirm draft/);
   });
 
   it('fails when GitLab does not record the requested state', () => {
@@ -299,6 +310,14 @@ describe('GitLab label history', () => {
     );
   });
 
+  it('rejects a removal with no recorded addition', () => {
+    mr()['labels'] = [];
+    glab.responses[`${EVENTS}?per_page=100&page=1`] = [
+      labelEvent(1, 'remove', 'review: full'),
+    ];
+    expect(() => labelHistory(project, iid)).toThrow(/incomplete/);
+  });
+
   it('fails closed on an event for a deleted label', () => {
     glab.responses[`${EVENTS}?per_page=100&page=1`][0].label = null;
     expect(() => labelHistory(project, iid)).toThrow(/deleted label/);
@@ -334,6 +353,16 @@ describe('GitLab label history', () => {
 });
 
 describe('GitLab scope inputs', () => {
+  it('keeps both paths of a rename for split coverage', () => {
+    const file = glab.responses[`${MR}/diffs?per_page=100&page=1`][0];
+    file.renamed_file = true;
+    file.old_path = 'src/old.ts';
+    expect(scopeInputs(project, iid).files[0]).toMatchObject({
+      path: 'src/parser.ts',
+      previousPath: 'src/old.ts',
+    });
+  });
+
   it('reads commits with parent counts and flags a patchless file', () => {
     expect(scopeInputs(project, iid)).toEqual({
       commits: [
@@ -515,6 +544,17 @@ describe('exact-head pipeline gate', () => {
     mr()['head_pipeline'].sha = 'd'.repeat(40);
     expect(captureStdout(() => runCli(gate()))['verdict']).toBe('stale');
   });
+
+  it.each([{ id: 56 }, { status: 'failed' }])(
+    'refuses a changed pipeline on the same commit (%j)',
+    (change) => {
+      mrReads(mr(), {
+        ...mr(),
+        head_pipeline: { ...mr()['head_pipeline'], ...change },
+      });
+      expect(() => runCli(gate('--job', 'test'))).toThrow(/pipeline changed/);
+    },
+  );
 
   it('fails when the head moves while the jobs are read', () => {
     const moved = { ...mr(), sha: 'd'.repeat(40) };

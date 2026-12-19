@@ -30,6 +30,7 @@ import {
   labelHistory,
   mergeRequestState,
   pipelinePolicy,
+  pipelineSnapshot,
   scopeInputs,
   setMergeRequestDraft,
 } from './forges/gitlab.js';
@@ -879,16 +880,11 @@ function runCliCommand(argv: string[]): number | Promise<number> {
         failUsage('pipeline-gate requires --repo, --pr, and --head');
       requireGitLab(args.command);
       const policy = pipelinePolicy(args.repo);
-      const pipeline = gitlabOperations.headPipeline(args.repo, args.pr);
+      const { mr, pipeline } = pipelineSnapshot(args.repo, args.pr, args.head);
       const decision = evaluatePipelineGate(pipeline, args.head, {
         skippedPasses: policy.skippedPasses,
         jobs: args.jobs,
       });
-      // The source branch may have advanced while the jobs were read.
-      const mr = mergeRequestState(args.repo, args.pr);
-      if (mr.head !== args.head) {
-        fail(`MR head mismatch: expected ${args.head}, found ${mr.head}`);
-      }
       writeSortedJson({
         ...decision,
         head: args.head,

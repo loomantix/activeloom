@@ -9,6 +9,7 @@
       "iid": 7,
       "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "title": "Draft: Add the parser",
+      "description": null,
       "draft": true,
       "state": "opened",
       "source_branch": "feat/parser",

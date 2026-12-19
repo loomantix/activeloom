@@ -1412,29 +1412,49 @@ var gitlabOperations = {
     return threadNode(repo, iid, discussion);
   },
   headPipeline(repo, iid) {
-    const mr = viewMr(repo, iid);
-    const pipeline = mr["head_pipeline"];
-    if (pipeline === null || pipeline === void 0) {
-      return { sha: null, status: "none", rawStatus: null, jobs: [] };
-    }
-    const head = object(pipeline, "head pipeline");
-    const sha = head["sha"];
-    const status = head["status"];
-    if (typeof sha !== "string" || !SHA_RE.test(sha) || typeof status !== "string") {
-      fail("GitLab head pipeline has an unexpected shape");
-    }
-    const id = positiveId(head["id"], "pipeline id");
-    const jobs = list(`${projectEndpoint(repo)}/pipelines/${id}/jobs`).map(
-      (job) => {
-        if (typeof job["name"] !== "string" || typeof job["status"] !== "string") {
-          fail("GitLab pipeline job has an unexpected shape");
-        }
-        return { name: job["name"], status: job["status"] };
-      }
-    );
-    return { sha, status: pipelineStatus(status), rawStatus: status, jobs };
+    return readPipeline(repo, viewMr(repo, iid));
   }
 };
+function readPipeline(repo, mr) {
+  const pipeline = mr["head_pipeline"];
+  if (pipeline === null || pipeline === void 0) {
+    return { sha: null, status: "none", rawStatus: null, jobs: [] };
+  }
+  const head = object(pipeline, "head pipeline");
+  const sha = head["sha"];
+  const status = head["status"];
+  if (typeof sha !== "string" || !SHA_RE.test(sha) || typeof status !== "string") {
+    fail("GitLab head pipeline has an unexpected shape");
+  }
+  const id = positiveId(head["id"], "pipeline id");
+  const jobs = list(`${projectEndpoint(repo)}/pipelines/${id}/jobs`).map(
+    (job) => {
+      if (typeof job["name"] !== "string" || typeof job["status"] !== "string") {
+        fail("GitLab pipeline job has an unexpected shape");
+      }
+      return { name: job["name"], status: job["status"] };
+    }
+  );
+  return { sha, status: pipelineStatus(status), rawStatus: status, jobs };
+}
+function pipelineSnapshot(repo, iid, head) {
+  const before = viewMr(repo, iid);
+  const pipeline = readPipeline(repo, before);
+  const after = viewMr(repo, iid);
+  const mr = mergeRequestFrom(after);
+  if (mr.head !== head || before["sha"] !== head) {
+    fail("MR head mismatch while reading the pipeline");
+  }
+  const identity2 = (row) => {
+    if (row["head_pipeline"] == null) return null;
+    const p = object(row["head_pipeline"], "head pipeline");
+    return JSON.stringify([p["id"], p["sha"], p["status"]]);
+  };
+  if (identity2(before) !== identity2(after)) {
+    fail("GitLab head pipeline changed while reading jobs; check again");
+  }
+  return { mr, pipeline };
+}
 var MR_STATES = {
   opened: "OPEN",
   closed: "CLOSED",
@@ -1451,9 +1471,11 @@ function mergeRequestFrom(mr) {
   const state = MR_STATES[String(mr["state"])];
   const head = mr["sha"];
   const title2 = mr["title"];
+  const description = mr["description"];
+  const count = mr["changes_count"];
   const headRef = mr["source_branch"];
   const baseRef = mr["target_branch"];
-  if (state === void 0 || typeof mr["draft"] !== "boolean" || typeof title2 !== "string" || typeof head !== "string" || !SHA_RE.test(head) || typeof headRef !== "string" || !headRef || typeof baseRef !== "string" || !baseRef) {
+  if (state === void 0 || typeof mr["draft"] !== "boolean" || typeof title2 !== "string" || description !== null && typeof description !== "string" || typeof head !== "string" || !SHA_RE.test(head) || typeof headRef !== "string" || !headRef || typeof baseRef !== "string" || !baseRef) {
     fail("GitLab merge request has an unexpected shape");
   }
   const mergeStatus = mr["detailed_merge_status"];
@@ -1470,6 +1492,8 @@ function mergeRequestFrom(mr) {
     state,
     draft: mr["draft"],
     title: title2,
+    description,
+    changesCount: typeof count === "string" ? count : null,
     head,
     base: mr["diff_refs"] === null || mr["diff_refs"] === void 0 ? null : diffRefs(mr).start,
     headRef,
@@ -1510,7 +1534,12 @@ function setMergeRequestDraft(repo, iid, head, draft) {
   putTitle(repo, iid, title2);
   const after = mergeRequestState(repo, iid);
   if (after.head !== head) {
-    if (!draft) putTitle(repo, iid, draftTitle(after.title, true));
+    if (!draft) {
+      putTitle(repo, iid, draftTitle(after.title, true));
+      if (!mergeRequestState(repo, iid).draft) {
+        fail("MR head moved and GitLab could not confirm draft restoration");
+      }
+    }
     fail(
       `MR head moved to ${after.head} during the ${draft ? "draft" : "ready"} flip` + (draft ? "" : "; it was put back to draft")
     );
@@ -1556,6 +1585,9 @@ function labelHistory(repo, iid) {
   const replayed = /* @__PURE__ */ new Set();
   const everApplied = /* @__PURE__ */ new Set();
   for (const event of events) {
+    if (replayed.has(event.label) === (event.action === "add")) {
+      fail("GitLab label history is incomplete: inconsistent label transition");
+    }
     if (event.action === "add") {
       replayed.add(event.label);
       everApplied.add(event.label);
@@ -1604,8 +1636,13 @@ function scopeInputs(repo, iid) {
     }
     const truncated = row["too_large"] === true || row["collapsed"] === true;
     const diff = row["diff"];
+    const old = row["old_path"];
+    if (row["renamed_file"] === true && (typeof old !== "string" || !old)) {
+      fail("GitLab rename lacks its original path");
+    }
     return {
       path: path2,
+      ...typeof old === "string" && old !== path2 ? { previousPath: old } : {},
       deleted: row["deleted_file"],
       patch: !truncated && typeof diff === "string" && diff !== ""
     };
@@ -27318,15 +27355,11 @@ function runCliCommand(argv) {
         failUsage("pipeline-gate requires --repo, --pr, and --head");
       requireGitLab(args.command);
       const policy = pipelinePolicy(args.repo);
-      const pipeline = gitlabOperations.headPipeline(args.repo, args.pr);
+      const { mr, pipeline } = pipelineSnapshot(args.repo, args.pr, args.head);
       const decision = evaluatePipelineGate(pipeline, args.head, {
         skippedPasses: policy.skippedPasses,
         jobs: args.jobs
       });
-      const mr = mergeRequestState(args.repo, args.pr);
-      if (mr.head !== args.head) {
-        fail(`MR head mismatch: expected ${args.head}, found ${mr.head}`);
-      }
       writeSortedJson({
         ...decision,
         head: args.head,

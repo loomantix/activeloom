@@ -6,6 +6,7 @@ only through review-ledger commands; these tests stub that one seam.
 
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import json
 import subprocess
@@ -199,6 +200,53 @@ def test_controller_asks_the_ledger_whenever_gitlab_is_possible(
     (tmp_path / ".activeloom-config.yml").write_text(config, encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     assert module._may_be_gitlab() is asks
+
+
+def test_gitlab_reviewer_binding(monkeypatch: pytest.MonkeyPatch) -> None:
+    entry = load(ROOT / "prompts/skills/hreview/scripts/reviewer-entry.py", "gitlab_entry")
+    args = argparse.Namespace(repo=REPO, pr=7, head=HEAD)
+    mr = {"head": HEAD, "baseRef": "main", "state": "OPEN", "crossProject": False}
+    ledger = Path("ledger")
+    origin = f"git@forge.example:{REPO}.git"
+
+    def run(*cmd: Any) -> str:
+        return {
+            ("git", "remote", "get-url", "origin"): origin,
+            ("git", "check-ref-format", "refs/heads/main"): "",
+            ("git", "ls-remote", "--exit-code", "origin", "refs/heads/main"): MOVED + "\trefs/heads/main",
+            ("node", ledger, "mr-view", "--repo", REPO, "--pr", "7"): json.dumps(mr),
+            ("node", ledger, "whoami"): '{"login":"review-bot"}',
+        }[cmd]
+
+    monkeypatch.setattr(entry, "run", run)
+    assert entry.gitlab_binding(ledger, "forge.example", args) == ("main", MOVED, "review-bot")
+    with pytest.raises(ValueError, match="origin"):
+        entry.gitlab_binding(ledger, "other.example", args)
+    mr["crossProject"] = True
+    with pytest.raises(ValueError, match="same-project"):
+        entry.gitlab_binding(ledger, "forge.example", args)
+
+
+def test_gitlab_split_and_restart_reads(controller: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    herd = load(ROOT / "prompts/skills/hreview/scripts/herd-config.py", "gitlab_split")
+    repo = "example/dogfood"
+    view = dict(iid=7, head=HEAD, headRef="topic", baseRef="main", state="OPEN",
+                draft=True, crossProject=False, description=None, changesCount="1")
+    ledger = Ledger({
+        "mr-view": view, "mr-notes": [], "whoami": {"login": "review-bot"},
+        "mr-scope-inputs": {"files": [{"path": "new", "previousPath": "old"}]},
+    })
+    monkeypatch.setattr(herd, "_review_controller", lambda: controller)
+    monkeypatch.setattr(herd, "_split_records", lambda _repo: [])
+    monkeypatch.setattr(controller, "_ledger_json", ledger)
+    monkeypatch.setattr(controller, "_require_lifecycle_owner", lambda *_: {"state": "none"})
+    assert herd._restart_inventory(repo, 7, HEAD)["budget_used"] == 0
+    assert herd._split_origin(repo, 7) is None
+    assert herd._live_pr_scope(repo, 7) == (HEAD, ["new", "old"], "main")
+    herd._verify_replacement_pr(repo, 7, "topic", "main", paths=["old", "new"])
+    view["crossProject"] = True
+    with pytest.raises(herd.SplitError, match="fork"):
+        herd._live_pr_scope(repo, 7)
 
 
 def test_herd_state_reads_a_gitlab_merge_request(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 ROOTS = {"codex": ".codex", "claude": ".claude", "gemini": ".agents"}
 SKILLS = ("critique", "deepcritique", "refactorpass")
@@ -151,6 +151,30 @@ def route_inputs(repo: str, pr: int) -> list[object]:
     return [str(store.resolve()), pin_hash, silent, os.environ.get("ACTIVELOOM_REVIEW_SILENT") == "1"]
 
 
+def gitlab_binding(ledger: Path, host: str, args: argparse.Namespace) -> tuple[str, str, str]:
+    """Bind the assigned project to origin before reading the MR or contacting the remote."""
+    origin = run("git", "remote", "get-url", "origin")
+    if "://" not in origin:
+        origin = "ssh://" + origin.replace(":", "/", 1)
+    url = urlsplit(origin)
+    authority = url.netloc.rsplit("@", 1)[-1].lower()
+    if (url.scheme not in ("https", "http", "ssh") or authority != host
+            or url.path.removeprefix("/").removesuffix(".git") != args.repo
+            or url.query or url.fragment):
+        raise ValueError("candidate origin differs from the assigned GitLab project")
+    mr = json.loads(run("node", ledger, "mr-view", "--repo", args.repo, "--pr", str(args.pr)))
+    if mr["state"] != "OPEN" or mr["head"] != args.head or mr["crossProject"] is not False:
+        raise ValueError("open same-project MR and exact candidate head required")
+    branch = mr["baseRef"]
+    ref = "refs/heads/" + branch
+    run("git", "check-ref-format", ref)
+    tip, actual = run("git", "ls-remote", "--exit-code", "origin", ref).split("\t")
+    if actual != ref or not re.fullmatch("[0-9a-f]{40}", tip):
+        raise ValueError("could not resolve the GitLab target branch")
+    actor = json.loads(run("node", ledger, "whoami"))["login"]
+    return branch, tip, actor
+
+
 def entry(args: argparse.Namespace) -> None:
     policy = args.policy_tree.resolve(strict=True)
     tools = Path(__file__).resolve().parents[4]
@@ -161,14 +185,23 @@ def entry(args: argparse.Namespace) -> None:
     if run(*common, cwd=policy) != run(*common) or run("git", "branch", "--show-current", cwd=policy):
         raise ValueError("use a detached policy worktree of the candidate repository")
 
-    if run("gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner").lower() != args.repo.lower():
-        raise ValueError("candidate repository differs from the assigned PR")
-    live = json.loads(run("gh", "pr", "view", str(args.pr), "--repo", args.repo,
-                          "--json", "baseRefName,headRefOid,state"))
-    if live["headRefOid"] != args.head or live["state"] != "OPEN":
-        raise ValueError("open PR and exact candidate head required")
-    branch = live["baseRefName"]
-    tip = run("gh", "api", f"repos/{args.repo}/branches/{quote(branch, safe='')}", "--jq", ".commit.sha")
+    root = tools / ROOTS[args.engine]
+    ledger, version, digest = check_bundle(root)
+    forge = json.loads(run("node", ledger, "forge"))
+    if forge["kind"] == "gitlab":
+        branch, tip, actor = gitlab_binding(ledger, forge["host"], args)
+    elif forge["kind"] == "github":
+        if run("gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner").lower() != args.repo.lower():
+            raise ValueError("candidate repository differs from the assigned PR")
+        live = json.loads(run("gh", "pr", "view", str(args.pr), "--repo", args.repo,
+                              "--json", "baseRefName,headRefOid,state"))
+        if live["headRefOid"] != args.head or live["state"] != "OPEN":
+            raise ValueError("open PR and exact candidate head required")
+        branch = live["baseRefName"]
+        tip = run("gh", "api", f"repos/{args.repo}/branches/{quote(branch, safe='')}", "--jq", ".commit.sha")
+        actor = run("gh", "api", "user", "--jq", ".login")
+    else:
+        raise ValueError("unknown review forge")
     if tip != args.policy_revision:
         if not args.receipt:
             raise ValueError("policy revision differs from the live target branch; resolve its tip again")
@@ -179,7 +212,6 @@ def entry(args: argparse.Namespace) -> None:
             run("git", "fetch", "--quiet", "--no-tags", "origin", tip)
         if not is_ancestor(args.policy_revision, tip):
             raise ValueError("the live target branch no longer descends from the pinned policy revision")
-    root = tools / ROOTS[args.engine]
     base = policy / ROOTS[args.engine]
     for local in (".review/addendum.local.md", ".activeloom-review.json", "AGENTS.md", "CLAUDE.md"):
         path = policy / local
@@ -191,7 +223,6 @@ def entry(args: argparse.Namespace) -> None:
         for name in SKILLS:
             regular(surface / "skills" / name / "SKILL.md")
     classifier, policy_version, _ = check_bundle(base)
-    ledger, version, digest = check_bundle(root)
     controller = check_transport(root, ledger)
     check_policy_version(policy_version, version)
     merge_base = run("git", "merge-base", args.policy_revision, args.head)
@@ -206,7 +237,6 @@ def entry(args: argparse.Namespace) -> None:
         raise ValueError("base classifier did not return a review decision")
     binding = dict(policy_root=str(base), classifier=str(classifier), classification=decision,
                    merge_base=merge_base, ledger=str(ledger), controller=str(controller))
-    actor = run("gh", "api", "user", "--jq", ".login")
     if not actor or os.environ.get("AGENT_LOOP_REVIEW_ACTOR", actor) != actor:
         raise ValueError("authenticated actor is missing or differs from the review actor")
     if args.action == "check" and not args.receipt:
@@ -214,6 +244,8 @@ def entry(args: argparse.Namespace) -> None:
         return
     context = [args.repo.lower(), args.pr, str(Path.cwd()), branch, args.policy_revision,
                args.tool_revision, actor, digest, hashlib.sha256(controller.read_bytes()).hexdigest()]
+    if forge["kind"] == "gitlab":
+        context.extend(["gitlab", forge["host"]])
     def scope_digest() -> str:
         return fingerprint([context, route_inputs(args.repo, args.pr)])
 
