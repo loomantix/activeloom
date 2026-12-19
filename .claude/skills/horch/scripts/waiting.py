@@ -309,7 +309,9 @@ def read_ledger(path: Path) -> dict[str, Any] | None:
         raise WaitingError("ledger too large")
     try:
         return validate_ledger(json.loads(data.decode("utf-8")))
-    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError, TypeError):
+    except WaitingError:
+        raise
+    except (ValueError, RecursionError, TypeError):  # decode errors, and integers past the digit limit
         raise WaitingError("ledger is corrupt") from None
 
 
@@ -550,6 +552,19 @@ def cmd_badge(args: argparse.Namespace) -> dict[str, Any]:
     return _with_ledger(args, lambda ledger: {"status": "synced"})
 
 
+def _is_caller(recorded: dict[str, Any] | None, owner: dict[str, Any], workspace_id: str) -> bool:
+    """The recorded owner is this pane and agent, and herdr shows that pane live under the caller's identity.
+
+    Only the session evidence differs (herdr may report it on one call and not the next), so this is
+    the same orchestrator, not a takeover.
+    """
+    if recorded is None or (recorded["pane_id"], recorded["agent"]) != (owner["pane_id"], owner["agent"]):
+        return False
+    agents = herdr_agents()
+    return agents is not None and pane_state(
+        agents, owner["pane_id"], owner["agent"], workspace_id, owner["session"]) == "live"
+
+
 def cmd_adopt(args: argparse.Namespace) -> dict[str, Any]:
     """Take over a workspace ledger whose recorded owner is verified gone."""
     owner = _owner(args)
@@ -563,7 +578,8 @@ def cmd_adopt(args: argparse.Namespace) -> dict[str, Any]:
         else:
             if ledger["repo"] != args.repo or ledger["workspace"] != args.workspace:
                 raise Refused("ledger belongs to another repository or workspace")
-            if ledger["owner"] == owner and ledger["workspace_id"] in (None, args.workspace_id):
+            if ledger["workspace_id"] in (None, args.workspace_id) and (
+                    ledger["owner"] == owner or _is_caller(ledger["owner"], owner, args.workspace_id)):
                 status = "already-owner"
             else:
                 state = owner_state(ledger, herdr_agents())
@@ -762,7 +778,8 @@ def build_inbox(root: Path, refresh: bool) -> dict[str, Any]:
                 "id": item["id"], "group": group, "repo": repo, "workspace": ledger["workspace"],
                 "kind": item["kind"], "reason": item["reason"], "target_type": item["target_type"],
                 "target": item["target"], "head": item["head"], "run_id": item["run_id"],
-                "source": item["source"], "since": item["since"], "seen": item["seen"],
+                "occurrence": item["occurrence"], "source": item["source"], "pane_id": item["pane_id"],
+                "hold_label": item["hold_label"], "since": item["since"], "seen": item["seen"],
                 "waiting": _age(item["since"], at), "observed": _age(item["seen"], at),
                 "status": status, "title": title, "url": forge_url(repo, item),
                 "owner": owner,

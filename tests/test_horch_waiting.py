@@ -373,6 +373,28 @@ def test_incomplete_owner_identity_cannot_authorize_clear_or_adopt(env: Env) -> 
     assert out(env.writer("adopt", owner=OTHER))["status"] == "adopted"
 
 
+@pytest.mark.parametrize(("recorded", "caller"), [(None, "s1"), ("s1", None)])
+def test_same_pane_adopts_itself_when_session_evidence_changes(
+        env: Env, recorded: str | None, caller: str | None) -> None:
+    def owner(session: str | None) -> list[str]:
+        return [*OWNER, "--owner-session", session] if session else OWNER
+
+    env.set_agents([{"pane_id": "w9:p1", "name": "demo-horch", "workspace_id": WS_ID,
+                     "agent_session": {"value": "s1"}}])
+    env.raise_item(*MERGE, owner=owner(recorded))
+    assert env.raise_item(*MERGE, owner=owner(caller)).returncode == 3
+    assert out(env.writer("adopt", owner=owner(caller)))["status"] == "already-owner"
+    assert env.raise_item(*MERGE, owner=owner(caller)).returncode == 0
+
+
+def test_same_pane_claim_with_a_different_live_session_still_needs_the_old_owner_gone(env: Env) -> None:
+    env.set_agents([{"pane_id": "w9:p1", "name": "demo-horch", "workspace_id": WS_ID,
+                     "agent_session": {"value": "s1"}}])
+    env.raise_item(*MERGE, owner=[*OWNER, "--owner-session", "s1"])
+    done = env.writer("adopt", owner=[*OWNER, "--owner-session", "s2"])
+    assert done.returncode == 3 and "still live" in out(done)["reason"]
+
+
 # --- badge ------------------------------------------------------------------------
 
 
@@ -452,6 +474,25 @@ def test_unreadable_directory_does_not_hide_other_repos(env: Env, monkeypatch: p
     assert inbox["degraded_workspaces"] == [{"path": "other__repo/horch", "reason": "read error 13"}]
 
 
+def test_oversized_integer_only_degrades_its_workspace(env: Env) -> None:
+    env.raise_item(*MERGE)
+    broken = env.state("broken")
+    broken.mkdir(parents=True, mode=0o700)
+    (broken / "waiting.json").write_text('{"schema": ' + "1" * 5000 + "}")
+    inbox = env.listed()
+    assert [item["workspace"] for item in inbox["items"]] == ["demo"]
+    assert inbox["degraded_workspaces"] == [{"path": f"{REPO.replace('/', '__')}/horch/broken",
+                                             "reason": "ledger is corrupt"}]
+
+
+def test_list_json_carries_every_field_a_re_raise_needs(env: Env) -> None:
+    env.raise_item("--kind", "signoff", "--reason", "grill-signoff", "--target-type", "issue", "--target", "4",
+                   "--occurrence", "second", "--source", "grill-4", "--pane", "w9:p3", "--hold-label", "agent: hold")
+    row = env.listed()["items"][0]
+    assert {key: row[key] for key in ("occurrence", "pane_id", "hold_label", "source")} == {
+        "occurrence": "second", "pane_id": "w9:p3", "hold_label": "agent: hold", "source": "grill-4"}
+
+
 @pytest.mark.parametrize("field", ["since", "seen", "updated"])
 def test_bad_calendar_date_only_degrades_its_workspace(env: Env, field: str) -> None:
     env.raise_item(*MERGE)
@@ -502,6 +543,21 @@ def test_refresh_hides_only_verified_resolutions(env: Env) -> None:
     assert "\x1b" not in rows[("post-ship-failed", 7)]["title"]
     assert "title" not in (env.state() / "waiting.json").read_text()
     assert "2 hidden (resolved upstream)" in env.run("list", "--refresh").stdout
+
+
+@pytest.mark.parametrize("state", ["MERGED", "CLOSED"])
+def test_closed_targets_hide_every_wait_except_the_survivors(env: Env, state: str) -> None:
+    survivors = {("post-ship-failed", "block"), ("manual-deploy", "promotion"), ("promotion-approval", "promotion")}
+    assert {reason for reason, _ in survivors} == wt.SURVIVE_CLOSE
+    for reason, kind in sorted(survivors):
+        env.raise_item("--kind", kind, "--reason", reason, "--target-type", "pr", "--target", "7")
+    env.raise_item(*MERGE)
+    env.raise_item("--kind", "block", "--reason", "ci-failed", "--target-type", "pr", "--target", "7")
+    env.gh_reply.write_text(json.dumps({"p7": {"state": state, "title": "T", "headRefOid": HEAD}}))
+    inbox = env.listed("--refresh")
+    assert inbox["hidden_resolved"] == 2
+    assert {(row["reason"], row["status"]) for row in inbox["items"]} == {
+        (reason, "verified") for reason, _ in survivors}
 
 
 @pytest.mark.parametrize("labels", [
