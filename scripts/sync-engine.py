@@ -150,10 +150,10 @@ TELEMETRY_VALUES: Final[frozenset[str]] = frozenset({"on", "off"})
 # installer detects it from the origin remote. `forge_host` overrides the
 # forge's default host for a custom or self-managed instance. `forge_capabilities`
 # lists paid-tier capabilities the consumer opts into: empty means the free
-# tier and nothing is ever enabled by detection. Nothing gates on the list yet:
-# capability preflight, which will fail closed when a listed capability is
-# unavailable, is planned in the ADR. Mirrored in `cli/lib/detect.js`; both are
-# held to `tests/fixtures/forge-config-cases.json`.
+# tier and nothing is ever enabled by detection. `scripts/forge-capabilities.py`
+# is the preflight that fails closed when a listed capability is unavailable.
+# Mirrored in `cli/lib/detect.js`; both are held to
+# `tests/fixtures/forge-config-cases.json`.
 FORGE_DEFAULT_HOSTS: Final[dict[str, str]] = {
     "github": "github.com",
     "gitlab": "gitlab.com",
@@ -1341,6 +1341,72 @@ def parse_manifest(
     return specs, shared_targets
 
 
+SKILL_FORGES_FILE: Final[str] = "scripts/skill-forges.txt"
+
+
+def parse_skill_forges(upstream_repo: Path) -> dict[str, frozenset[str]] | None:
+    """Read the forges each forge-restricted skill runs on.
+
+    `scripts/skill-forges.txt` lists `<skill>: <forge ...>`; a skill it does
+    not list runs on every forge, and an upstream without the file restricts
+    none. Returns None after writing the error when the file is malformed.
+    `cli/lib/add.js` reads the same file.
+    """
+    path = upstream_repo / SKILL_FORGES_FILE
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    declared: dict[str, frozenset[str]] = {}
+    for number, raw in enumerate(text.splitlines(), start=1):
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        skill, colon, rest = line.partition(":")
+        skill = skill.strip()
+        forges = rest.split()
+        problem = None
+        if not colon or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", skill):
+            problem = "expected `<skill>: <forge ...>`"
+        elif not forges:
+            problem = f"`{skill}` names no forge"
+        elif unknown := sorted(set(forges) - set(FORGE_DEFAULT_HOSTS)):
+            problem = (
+                f"`{skill}` names unknown forge(s) {', '.join(unknown)} "
+                f"(known: {', '.join(sorted(FORGE_DEFAULT_HOSTS))})"
+            )
+        elif skill in declared:
+            problem = f"`{skill}` is listed more than once"
+        if problem:
+            sys.stderr.write(f"{path}:{number}: {problem}\n")
+            return None
+        declared[skill] = frozenset(forges)
+    return declared
+
+
+def forge_excluded_skill(
+    target: object, root: str, skill_forges: dict[str, frozenset[str]], forge: str
+) -> str | None:
+    """The skill a copy target installs, when that skill does not run on `forge`.
+
+    A target belongs to skill `<name>` when its destination is under the
+    harness's `<root>/skills/<name>/`. Delete targets are never excluded: a
+    retirement still applies on every forge. Malformed entries return None
+    and are left to the main loop's validation.
+    """
+    if not isinstance(target, dict) or target.get("delete") is True:
+        return None
+    dest = target.get("destination")
+    prefix = f"{root.rstrip('/')}/skills/"
+    if not isinstance(dest, str) or not dest.startswith(prefix):
+        return None
+    name = dest[len(prefix):].split("/", 1)[0]
+    forges = skill_forges.get(name)
+    if forges is None or forge in forges:
+        return None
+    return name
+
+
 def parse_allowed_destinations(
     doc: dict[str, Any], config_path: Path, where: str
 ) -> tuple[bool, list[str]] | None:
@@ -1681,10 +1747,28 @@ def main() -> int:
         return 1
     shared_scope, harness_scopes = resolved_scopes
 
-    # Group targets by scope for admission control and execution ordering.
-    plan: list[tuple[Scope, list[Any]]] = [
-        (scope, list(specs[name]["targets"])) for name, scope in harness_scopes.items()
-    ]
+    skill_forges = parse_skill_forges(upstream_repo)
+    if skill_forges is None:
+        return 1
+    # `forge_config_errors` has validated it; a config without one is GitHub.
+    forge_for_skills = config_doc.get("forge") or "github"
+
+    # Group targets by scope for admission control and execution ordering. A
+    # skill that does not run on the consumer's forge is dropped here, before
+    # admission control, so a GitLab consumer's allowlist need not name it.
+    plan: list[tuple[Scope, list[Any]]] = []
+    forge_skipped: list[tuple[str, str]] = []
+    for name, scope in harness_scopes.items():
+        kept: list[Any] = []
+        for target in specs[name]["targets"]:
+            excluded = forge_excluded_skill(
+                target, specs[name]["root"], skill_forges, forge_for_skills
+            )
+            if excluded is None:
+                kept.append(target)
+            else:
+                forge_skipped.append((target["destination"], excluded))
+        plan.append((scope, kept))
     plan.append((shared_scope, list(shared_targets)))
 
     print(
@@ -1753,9 +1837,16 @@ def main() -> int:
     if args.dry_run:
         print("(dry run — no files will be written)")
 
+    for skipped_dest, skill in forge_skipped:
+        forges = ", ".join(sorted(skill_forges[skill]))
+        print(
+            f"  ⏭️  skip {skipped_dest} (`{skill}` runs on {forges} only; "
+            f"this repository's forge is {forge_for_skills})"
+        )
+
     written = 0
     removed = 0
-    skipped = 0
+    skipped = len(forge_skipped)
     unchanged = 0
     sensitive = 0
 

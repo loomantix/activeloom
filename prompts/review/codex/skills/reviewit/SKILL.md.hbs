@@ -5,6 +5,8 @@ description: Post-push AI review orchestrator for pull requests. Use when the us
 
 # Reviewit
 
+**GitHub only.** Before anything else, check the forge. If `.activeloom-config.yml` sets a top-level `forge:` other than `github`, or `git remote get-url origin` points at a GitLab host, reply "`reviewit` works only on GitHub; this repository is on <forge>." and stop.
+
 {{> review/human-glance-gate}}
 
 ## Review profile preflight

@@ -158,7 +158,9 @@ telemetry:
 # an optional port) names a custom or self-managed host, and needs `forge`.
 # `forge_capabilities` lists paid-tier capabilities you opt into: `[]` is the
 # free tier, a non-empty list needs `forge`, and each entry must be one the
-# forge knows. A bad value refuses the sync.
+# forge knows. A bad value refuses the sync. A skill listed in
+# `scripts/skill-forges.txt` is synced only to a consumer on a forge it names:
+# on GitLab the engine skips the GitHub-only skills' files.
 # forge: gitlab
 # forge_host: gitlab.example.com
 # forge_capabilities: []

@@ -6,6 +6,8 @@ argument-hint: PR number (e.g., 42), optionally followed by "deep" (e.g., 42 dee
 
 # reviewit — post-push AI review cycle
 
+**GitHub only.** Before anything else, check the forge. If `.activeloom-config.yml` sets a top-level `forge:` other than `github`, or `git remote get-url origin` points at a GitLab host, reply "`reviewit` works only on GitHub; this repository is on <forge>." and stop.
+
 ## Step 0: Human-glance gate
 
 After the reviewer environment preflight, when present, classify the range

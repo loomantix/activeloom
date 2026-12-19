@@ -258,8 +258,8 @@ telemetry:
 
 # Optional: the forge. Omit for GitHub; `init` writes it for a gitlab.com
 # remote. forge_host is for a custom or self-managed host. forge_capabilities
-# lists paid-tier features you opt into; empty is the free tier. Nothing
-# gates on it yet (see ADR 0022). A self-managed GitLab example:
+# lists paid-tier features you opt into; empty is the free tier. A
+# self-managed GitLab example:
 # forge: gitlab
 # forge_host: gitlab.example.com
 # forge_capabilities: []
@@ -267,7 +267,9 @@ telemetry:
 
 Substitution is plain `<<KEY>>` find-and-replace — no template engine. Multi-line values use YAML block scalars (`|`). All keys must match `[A-Z][A-Z0-9_]*`.
 
-`forge_host` and a non-empty `forge_capabilities` need an explicit `forge`, and each capability must be one the forge knows (GitLab: `required_approvals`, `code_owner_approval`, `project_access_tokens`, `scoped_labels`, `pull_mirroring`, `external_status_checks`). Nothing turns a paid capability on by detection; see [ADR 0022](decisions/0022-gitlab-forge-abstraction.md).
+`forge_host` and a non-empty `forge_capabilities` need an explicit `forge`, and each capability must be one the forge knows (GitLab: `required_approvals`, `code_owner_approval`, `project_access_tokens`, `scoped_labels`, `pull_mirroring`, `external_status_checks`). Nothing turns a paid capability on by detection; see [ADR 0022](decisions/0022-gitlab-forge-abstraction.md). `scripts/forge-capabilities.py` is the preflight: it probes each listed capability with read-only API calls and exits 3, enabling none, when one is unavailable or cannot be proven. `--report` also names paid capabilities it finds that you have not listed, without enabling them.
+
+On GitLab, `init` and `add` skip the GitHub-only skills listed in `scripts/skill-forges.txt` (`actions-usage-audit`, `copilot-review`, `pr-stats`, `reviewit`), and each of those stops at its first step if run in a GitLab repository.
 
 `skip_targets`, `allowed_destinations`, `allow_sensitive_writes`, and `substitutions` may also be set per harness under a `harnesses:` mapping — see [`docs/sync.md`](sync.md#how-the-two-levels-compose) for how the two levels compose, which is not the same rule for every key.
 
