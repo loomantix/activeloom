@@ -220,12 +220,19 @@ function readForgeConfig(repoDir) {
       lines[i],
     );
     if (!m) continue;
-    let value = parseYamlScalar(m[2] ?? '');
-    if (m[1] === 'forge_capabilities' && value === null) {
+    const raw = (m[2] ?? '').trim();
+    const empty = raw === '' || raw.startsWith('#');
+    let value = empty ? null : parseYamlScalar(raw);
+    if (m[1] === 'forge_capabilities' && empty) {
       const items = [];
-      while (i + 1 < lines.length && /^\s+-(?:\s|$)/.test(lines[i + 1])) {
+      while (i + 1 < lines.length) {
+        const next = lines[i + 1].trim();
+        if (next && !next.startsWith('#')) {
+          // YAML also allows sequence dashes aligned with the parent key.
+          if (!/^-(?:\s|$)/.test(next)) break;
+          items.push(parseYamlScalar(next.slice(1)));
+        }
         i += 1;
-        items.push(parseYamlScalar(lines[i].replace(/^\s+-/, '')));
       }
       if (items.length > 0) value = items;
     }

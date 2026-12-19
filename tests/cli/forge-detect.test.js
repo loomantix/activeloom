@@ -111,6 +111,31 @@ test('readForgeConfig reads scalars, quoted hosts and both list forms', () => {
   assert.deepStrictEqual(detectLib.readForgeConfig(nullCaps).errors.length, 1);
 });
 
+test('capability lists allow comments, blank lines and unindented items', () => {
+  const dir = tempRepo(
+    null,
+    'forge_capabilities: # paid\n- scoped_labels\n\n# another\n- pull_mirroring\nforge: gitlab\n',
+  );
+  assert.deepStrictEqual(detectLib.readForgeConfig(dir), {
+    values: {
+      forge: 'gitlab',
+      forge_capabilities: ['scoped_labels', 'pull_mirroring'],
+    },
+    errors: [],
+  });
+});
+
+test('a comment cannot hide an invalid capability from detection', () => {
+  const git = detectLib.detectGit(
+    tempRepo(
+      'git@gitlab.com:example/widget.git',
+      'forge: gitlab\nforge_capabilities:\n  - scoped_labels\n  # another\n  - merge_trains\n',
+    ),
+  );
+  assert.strictEqual(git.forge, null);
+  assert.match(git.forgeConfigErrors[0], /has no merge_trains/);
+});
+
 test('detectGit reports forge facts for SSH, HTTPS and custom-host remotes', () => {
   const ssh = detectLib.detectGit(
     tempRepo('git@gitlab.com:example/dogfood.git'),
