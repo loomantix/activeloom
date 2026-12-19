@@ -32,6 +32,33 @@ const cases: [string, string, string, string, boolean][] = [
     '@v5',
     true,
   ],
+  // An own-line block scalar owned by `steps` itself, with or without its
+  // properties on a line of their own, makes `steps` a string; its body may
+  // sit shallower than the header.
+  ...['', '      !!str\n', '      &a\n', '     !!str\n'].map(
+    (properties): [string, string, string, string, boolean] => [
+      '.github/workflows/ci.yml',
+      `jobs:\n  build:\n    steps:\n${properties}      |\n     uses: actions/checkout@v4\n`,
+      '@v4',
+      '@v5',
+      false,
+    ],
+  ),
+  [
+    'docker-compose.yml',
+    'services:\n  web:\n    !!str\n    |\n   image: nginx:1.25\n',
+    '1.25',
+    '1.27',
+    false,
+  ],
+  // A `--- |` document is one string, even when its body is a workflow.
+  [
+    '.github/workflows/ci.yml',
+    '--- |\njobs:\n  build:\n    steps:\n      - uses: actions/checkout@v4\n',
+    '@v4',
+    '@v5',
+    false,
+  ],
   ...['image', 'uses'].map((key): [string, string, string, string, boolean] => [
     '.github/workflows/ci.yml',
     `jobs:\n  build:\n    env:\n      ${key}: example/policy:1\n    steps:\n      - uses: actions/checkout@v4\n      - run: echo "$${key}"\n`,
@@ -788,6 +815,10 @@ const cases: [string, string, string, string, boolean][] = [
     `      - run:\n          &a !!str |\n          uses: actions/checkout@v4\n`,
     `      - run:\n          # note\n\n          |\n          uses: actions/checkout@v4\n`,
     `      -\n        |\n        uses: actions/checkout@v4\n`,
+    // A block scalar body ends at its key's column, so a quote opened on the
+    // next key's line is still checked; here it hides the pin line in `run`.
+    `      - name: |\n          Build\n        run: "echo start\n      - uses: actions/checkout@v4\n        done"\n`,
+    `      - name:\n          |\n          Build\n        run: "echo start\n      - uses: actions/checkout@v4\n        done"\n`,
     // Lines nested under a quoted key, or a key this scan cannot read, are
     // not step keys.
     `      - "run":\n          uses: actions/checkout@v4\n`,
@@ -807,6 +838,7 @@ const cases: [string, string, string, string, boolean][] = [
     `      - name: x\n        'run': >-\n          echo ready\n        uses: actions/checkout@v4\n`,
     `      - run:\n          |\n          echo ready\n      - uses: actions/checkout@v4\n`,
     `      - name: x\n        "run":\n          >\n          echo ready\n        uses: actions/checkout@v4\n`,
+    `      - name:\n          |\n          Build\n        uses: actions/checkout@v4\n`,
   ].map((steps): [string, string, string, string, boolean] => [
     '.github/workflows/ci.yml',
     `jobs:\n  build:\n    steps:\n${steps}`,

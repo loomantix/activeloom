@@ -19875,6 +19875,8 @@ var YAML_INLINE_BLOCK_SCALAR = new RegExp(
 var YAML_OWN_LINE_BLOCK_SCALAR = new RegExp(
   String.raw`^\s*${YAML_BLOCK_SCALAR_HEADER}`
 );
+var YAML_LEADING_INDICATORS = /^\s*((?:[-?:](?:\s+|$))*)/;
+var YAML_PROPERTIES_ONLY = /^[&!]\S*(?:\s+[&!]\S*)*\s*$/;
 var YAML_ENTRY = /^(\s*)(-\s+)?(?:([\w.-]+)|"([^"\\]*)"|'((?:[^']|'')*)')\s*:(?:\s|$)/;
 function yamlQuoteEnd(raw, start) {
   const quote = raw[start];
@@ -19976,7 +19978,7 @@ function contentSkeleton(path, name, content) {
   const yaml = /\.ya?ml$/.test(name);
   if (yaml && /\r(?!\n)|[\u0085\u2028\u2029]/.test(content)) return null;
   let scalarIndent;
-  let structuralIndent = -1;
+  let ownerColumn = -1;
   let unsupportedQuotes = false;
   const flowClosers = [];
   const flowState = { nodeStart: true };
@@ -19991,8 +19993,6 @@ function contentSkeleton(path, name, content) {
         scalarIndent = void 0;
       }
       if (!line || line.startsWith("#")) return raw;
-      const previousIndent = structuralIndent;
-      structuralIndent = indent;
       const yamlLine = lineIndex === 0 ? raw.replace(/^\uFEFF/, "") : raw;
       const inFlow = flowClosers.length > 0;
       const codeEnd = validYamlLine(yamlLine, flowClosers, flowState);
@@ -20002,16 +20002,21 @@ function contentSkeleton(path, name, content) {
       }
       if (inFlow) return raw;
       const code2 = yamlLine.slice(0, codeEnd);
+      const indicators = YAML_LEADING_INDICATORS.exec(code2)?.[1] ?? "";
+      const node = code2.trimStart().slice(indicators.length);
+      const nodeColumn = node && !YAML_OWN_LINE_BLOCK_SCALAR.test(node) ? indent + indicators.length : indent + indicators.trimEnd().length - 1;
       if (flowClosers.length === 0) {
         if (YAML_INLINE_BLOCK_SCALAR.test(code2)) {
-          scalarIndent = code2.startsWith("---") ? -1 : indent;
+          scalarIndent = code2.startsWith("---") ? -1 : nodeColumn;
           return raw;
         }
         if (YAML_OWN_LINE_BLOCK_SCALAR.test(code2)) {
-          scalarIndent = Math.min(previousIndent, indent - 1);
+          scalarIndent = Math.min(ownerColumn, indent - 1);
           return raw;
         }
       }
+      if (indicators || !YAML_PROPERTIES_ONLY.test(node))
+        ownerColumn = nodeColumn;
       const entry = YAML_ENTRY.exec(raw);
       const entryIndent = indent + (/^\s*((?:-(?:\s+|$))*)/.exec(raw)?.[1]?.length ?? 0);
       while (yamlParents.length && yamlParents[yamlParents.length - 1].indent >= entryIndent)

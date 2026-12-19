@@ -569,6 +569,10 @@ const YAML_INLINE_BLOCK_SCALAR = new RegExp(
 const YAML_OWN_LINE_BLOCK_SCALAR = new RegExp(
   String.raw`^\s*${YAML_BLOCK_SCALAR_HEADER}`,
 );
+/** The leading `-`, `?` and `:` indicators of a block line. */
+const YAML_LEADING_INDICATORS = /^\s*((?:[-?:](?:\s+|$))*)/;
+/** Node properties (anchors and tags) with no node after them. */
+const YAML_PROPERTIES_ONLY = /^[&!]\S*(?:\s+[&!]\S*)*\s*$/;
 /**
  * A block mapping entry, optionally the first in a sequence item, whose key is
  * a plain word or a quoted scalar without escapes. Groups 3-5 hold the plain,
@@ -738,8 +742,9 @@ function contentSkeleton(
   // hide a line break before `validYamlLine` runs.
   if (yaml && /\r(?!\n)|[\u0085\u2028\u2029]/.test(content)) return null;
   let scalarIndent: number | undefined;
-  // The indentation of the last line that carried YAML structure.
-  let structuralIndent = -1;
+  // The column of the node that owns a value starting on a later line: the
+  // key, or the last `-` / `?` / `:` indicator of a line without one.
+  let ownerColumn = -1;
   let unsupportedQuotes = false;
   const flowClosers: string[] = [];
   const flowState = { nodeStart: true };
@@ -758,8 +763,6 @@ function contentSkeleton(
         // Blank and comment-only lines carry no structure; they must not pop
         // the parent path of the entries that follow them.
         if (!line || line.startsWith('#')) return raw;
-        const previousIndent = structuralIndent;
-        structuralIndent = indent;
         // Reject a line whose quoted scalar does not close, that has text
         // after a closed one, or whose flow closer does not match. Balanced
         // single-line strings remain supported; block scalar bodies stay
@@ -779,21 +782,32 @@ function contentSkeleton(
         // A block scalar header outside the comment (`# see: |` is not one),
         // and never inside a flow collection, where `|` and `>` are plain.
         // Its body is every following line indented past the node that owns
-        // the scalar, so masking from a shallower column only masks more.
+        // the scalar, and nothing else: body lines skip the quote and flow
+        // checks, so ending the body at a shallower column would hide a
+        // quoted scalar or flow collection that opens on a structural line.
         const code = yamlLine.slice(0, codeEnd);
+        const indicators = YAML_LEADING_INDICATORS.exec(code)?.[1] ?? '';
+        const node = code.trimStart().slice(indicators.length);
+        const nodeColumn =
+          node && !YAML_OWN_LINE_BLOCK_SCALAR.test(node)
+            ? indent + indicators.length
+            : indent + indicators.trimEnd().length - 1;
         if (flowClosers.length === 0) {
           if (YAML_INLINE_BLOCK_SCALAR.test(code)) {
             // A `--- |` document scalar's body may start at column 0.
-            scalarIndent = code.startsWith('---') ? -1 : indent;
+            scalarIndent = code.startsWith('---') ? -1 : nodeColumn;
             return raw;
           }
-          // A header on its own line belongs to the node on the line above
-          // (`run:` then `  |`); its body may sit at the header's column.
+          // A header on its own line belongs to the node that owns a value on
+          // the lines above (`run:` then `  |`), past any lines holding only
+          // that node's properties; its body may sit at the header's column.
           if (YAML_OWN_LINE_BLOCK_SCALAR.test(code)) {
-            scalarIndent = Math.min(previousIndent, indent - 1);
+            scalarIndent = Math.min(ownerColumn, indent - 1);
             return raw;
           }
         }
+        if (indicators || !YAML_PROPERTIES_ONLY.test(node))
+          ownerColumn = nodeColumn;
         const entry = YAML_ENTRY.exec(raw);
         const entryIndent =
           indent + (/^\s*((?:-(?:\s+|$))*)/.exec(raw)?.[1]?.length ?? 0);
