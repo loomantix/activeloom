@@ -151,9 +151,9 @@ TELEMETRY_VALUES: Final[frozenset[str]] = frozenset({"on", "off"})
 # forge's default host for a custom or self-managed instance. `forge_capabilities`
 # lists paid-tier capabilities the consumer opts into: empty means the free
 # tier and nothing is ever enabled by detection. `scripts/forge-capabilities.py`
-# is the preflight that fails closed when a listed capability is unavailable.
-# Mirrored in `cli/lib/detect.js`; both are held to
-# `tests/fixtures/forge-config-cases.json`.
+# is the preflight that fails closed when a listed capability is unavailable;
+# nothing runs it automatically yet (see ADR 0022). Mirrored in
+# `cli/lib/detect.js`; both are held to `tests/fixtures/forge-config-cases.json`.
 FORGE_DEFAULT_HOSTS: Final[dict[str, str]] = {
     "github": "github.com",
     "gitlab": "gitlab.com",
