@@ -1783,7 +1783,9 @@ function silentCommand(
 ): unknown {
   if (onGitLab()) {
     if (command === 'silent-status') return { silent: false };
-    fail('silent mode is not available on GitLab yet; run this review loud');
+    fail(
+      'silent mode is not available on GitLab yet; stop and report this refusal rather than reviewing loud',
+    );
   }
   const runner = silentRunner();
   if (command === 'silent-pin') return runner.pin(repo, pr, 'run-arg');
@@ -1942,7 +1944,9 @@ function dispatchCli(argv: string[]): number | Promise<number> {
   // GitLab operations do not pass through the silent runner, so a silent
   // review there would write to the merge request.
   if (onGitLab() && silent.silentRequested()) {
-    fail('silent mode is not available on GitLab yet; run this review loud');
+    fail(
+      'silent mode is not available on GitLab yet; stop and report this refusal. A loud review needs the silent setting (review profile, environment or pin) cleared first',
+    );
   }
   if (argv[0] === 'local-gh') return localGh(argv);
   if (

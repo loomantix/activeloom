@@ -347,6 +347,8 @@ describe('GitLab posting', () => {
       id: 201,
       body,
       system: false,
+      type: 'DiffNote',
+      position: { new_path: 'src/app.ts', new_line: 13 },
       author: { username: 'review-bot' },
     };
     glab.handlers.set(
@@ -382,6 +384,83 @@ describe('GitLab posting', () => {
         old_line: 12,
       },
     });
+  });
+
+  it('refuses an inline finding that GitLab stored without a diff position', () => {
+    const head = fixture['head'] as string;
+    const body = finding(head);
+    for (const stored of [
+      { type: null, position: null },
+      { type: 'DiffNote', position: null },
+      { type: 'DiscussionNote', position: { new_line: 13 } },
+    ]) {
+      glab.handlers.set(
+        'POST projects/example%2Fdogfood/merge_requests/7/discussions',
+        () => ({
+          id: '5'.repeat(40),
+          notes: [
+            {
+              id: 201,
+              body,
+              system: false,
+              author: { username: 'review-bot' },
+              ...stored,
+            },
+          ],
+        }),
+      );
+      expect(() =>
+        gitlabOperations.postInlineComment(project, iid, {
+          body,
+          commitId: head,
+          path: 'src/app.ts',
+          line: 13,
+          side: 'RIGHT',
+        }),
+      ).toThrow(/without a diff position/);
+    }
+  });
+
+  it('refuses a note body GitLab would run as a quick action, before transport', () => {
+    const head = fixture['head'] as string;
+    const thread = fixture['threads']['resolved'] as string;
+    for (const body of [
+      '/approve',
+      'Major · Security.\n/merge',
+      'Quoted:\n  /target_branch main',
+    ]) {
+      const before = glab.calls.length;
+      expect(() => gitlabOperations.postNote(project, iid, body)).toThrow(
+        /quick action/,
+      );
+      expect(() =>
+        gitlabOperations.postInlineComment(project, iid, {
+          body,
+          commitId: head,
+          path: 'src/app.ts',
+          line: 13,
+          side: 'RIGHT',
+        }),
+      ).toThrow(/quick action/);
+      expect(() =>
+        gitlabOperations.replyToInlineComment(project, iid, 103, body),
+      ).toThrow(/quick action/);
+      expect(glab.calls.length).toBe(before);
+      expect(glab.calls.some((call) => call.endpoint.includes(thread))).toBe(
+        false,
+      );
+    }
+    glab.handlers.set(
+      'POST projects/example%2Fdogfood/merge_requests/7/notes',
+      (payload) => ({
+        id: 101,
+        body: (payload as Json)['body'],
+        author: { username: 'review-bot' },
+      }),
+    );
+    expect(
+      gitlabOperations.postNote(project, iid, 'Paths like a/b and // stay.'),
+    ).toMatchObject({ id: 101 });
   });
 
   it('refuses to anchor on a stale merge request diff', () => {
@@ -442,6 +521,29 @@ describe('GitLab posting', () => {
       fixture['head'] +
       ' fingerprint=abc outcome=dismissed -->';
     note.lastEditedBy = { username: 'maintainer' };
+    note.lastEditedAt = '2026-04-17T12:05:00Z';
+    expect(() => getAllReviewComments(project, iid)).toThrow(
+      /edited after posting/,
+    );
+  });
+
+  it('rejects an actor-edited general note that hides a marker behind the telemetry prefix', () => {
+    const note = discussions()[0].notes.nodes[0];
+    note.body =
+      '<!-- local-review-telemetry:v1 -->\n<!-- local-review-disposition:v1 engine=claude round=1 head=' +
+      fixture['head'] +
+      ' fingerprint=abc outcome=dismissed -->';
+    note.lastEditedBy = { username: 'review-bot' };
+    note.lastEditedAt = '2026-04-17T12:05:00Z';
+    expect(() => getAllIssueComments(project, iid)).toThrow(
+      /edited after posting/,
+    );
+  });
+
+  it('rejects an actor-edited telemetry body on a diff note', () => {
+    const note = discussions()[1].notes.nodes[0];
+    note.body = '<!-- local-review-telemetry:v1 -->\n{}';
+    note.lastEditedBy = { username: 'review-bot' };
     note.lastEditedAt = '2026-04-17T12:05:00Z';
     expect(() => getAllReviewComments(project, iid)).toThrow(
       /edited after posting/,
@@ -551,11 +653,11 @@ describe('GitLab CLI mode', () => {
 
   it('refuses explicit and profile-driven silent mode before transport', () => {
     expect(() => runCli(['silent-pin', ...scope])).toThrow(
-      /silent mode is not available/,
+      /silent mode is not available on GitLab yet; stop and report this refusal rather than reviewing loud/,
     );
     vi.stubEnv('ACTIVELOOM_REVIEW_SILENT', '1');
     expect(() => runCli(['read-ledger', ...scope])).toThrow(
-      /silent mode is not available/,
+      /stop and report this refusal\. A loud review needs the silent setting/,
     );
     expect(glab.calls).toHaveLength(0);
   });

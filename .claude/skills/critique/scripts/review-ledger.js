@@ -897,6 +897,15 @@ function mrEndpoint(repo, iid) {
     fail("--pr must be a positive merge request IID");
   return `${projectEndpoint(repo)}/merge_requests/${iid}`;
 }
+var QUICK_ACTION_LINE = /^[ \t]*\/[A-Za-z]/m;
+function noteBody(body) {
+  if (QUICK_ACTION_LINE.test(body)) {
+    fail(
+      'GitLab would run a line of this note that starts with "/" as a quick action; reword the content so no line starts with "/"'
+    );
+  }
+  return body;
+}
 function api(method, endpoint, payload) {
   const args = [
     "api",
@@ -1262,7 +1271,7 @@ var gitlabOperations = {
   },
   postNote(repo, iid, body) {
     return restNoteRow(
-      api("POST", `${mrEndpoint(repo, iid)}/notes`, { body }),
+      api("POST", `${mrEndpoint(repo, iid)}/notes`, { body: noteBody(body) }),
       "note"
     );
   },
@@ -1285,6 +1294,7 @@ var gitlabOperations = {
     );
   },
   postInlineComment(repo, iid, request) {
+    const body = noteBody(request.body);
     const refs = diffRefs(viewMr(repo, iid));
     if (refs.head !== request.commitId) {
       fail(
@@ -1320,19 +1330,23 @@ var gitlabOperations = {
       );
     }
     const discussion = object(
-      api("POST", `${mrEndpoint(repo, iid)}/discussions`, {
-        body: request.body,
-        position
-      }),
+      api("POST", `${mrEndpoint(repo, iid)}/discussions`, { body, position }),
       "discussion"
     );
     const notes = discussion["notes"];
     if (!Array.isArray(notes) || notes.length === 0) {
       fail("GitLab accepted the discussion but returned no note");
     }
-    return restNoteRow(notes[0], "note");
+    const first = object(notes[0], "note");
+    if (first["type"] !== "DiffNote" || first["position"] == null) {
+      fail(
+        "GitLab stored the inline finding as a note without a diff position"
+      );
+    }
+    return restNoteRow(first, "note");
   },
   replyToInlineComment(repo, iid, commentId, body) {
+    noteBody(body);
     const owning = readDiscussions(repo, iid).filter(
       (discussion) => isDiffDiscussion(discussion) && discussion.notes.some((note) => note.id === commentId)
     );
@@ -27710,7 +27724,9 @@ function silentRunner() {
 function silentCommand(command, repo, pr, args) {
   if (onGitLab()) {
     if (command === "silent-status") return { silent: false };
-    fail("silent mode is not available on GitLab yet; run this review loud");
+    fail(
+      "silent mode is not available on GitLab yet; stop and report this refusal rather than reviewing loud"
+    );
   }
   const runner2 = silentRunner();
   if (command === "silent-pin") return runner2.pin(repo, pr, "run-arg");
@@ -27830,7 +27846,9 @@ function dispatchCli(argv) {
   );
   setGitHubRunner(silent);
   if (onGitLab() && silent.silentRequested()) {
-    fail("silent mode is not available on GitLab yet; run this review loud");
+    fail(
+      "silent mode is not available on GitLab yet; stop and report this refusal. A loud review needs the silent setting (review profile, environment or pin) cleared first"
+    );
   }
   if (argv[0] === "local-gh") return localGh(argv);
   if (![

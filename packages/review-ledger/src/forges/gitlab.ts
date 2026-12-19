@@ -106,6 +106,23 @@ function mrEndpoint(repo: string, iid: number): string {
   return `${projectEndpoint(repo)}/merge_requests/${iid}`;
 }
 
+/** A line GitLab may run as a quick action, such as `/approve` or `/merge`. */
+const QUICK_ACTION_LINE = /^[ \t]*\/[A-Za-z]/m;
+
+/**
+ * GitLab executes quick actions in a posted note with the poster's rights, and
+ * model-written ledger prose can quote author-controlled text. Refuse the body
+ * before transport rather than let a quoted line approve or merge the MR.
+ */
+function noteBody(body: string): string {
+  if (QUICK_ACTION_LINE.test(body)) {
+    fail(
+      'GitLab would run a line of this note that starts with "/" as a quick action; reword the content so no line starts with "/"',
+    );
+  }
+  return body;
+}
+
 function api(method: string, endpoint: string, payload?: unknown): unknown {
   const args = [
     'api',
@@ -595,7 +612,7 @@ export const gitlabOperations: ForgeOperations = {
 
   postNote(repo: string, iid: number, body: string): NoteRow {
     return restNoteRow(
-      api('POST', `${mrEndpoint(repo, iid)}/notes`, { body }),
+      api('POST', `${mrEndpoint(repo, iid)}/notes`, { body: noteBody(body) }),
       'note',
     );
   },
@@ -633,6 +650,7 @@ export const gitlabOperations: ForgeOperations = {
     iid: number,
     request: InlineCommentRequest,
   ): GitHubReviewCommentNode {
+    const body = noteBody(request.body);
     const refs = diffRefs(viewMr(repo, iid));
     if (refs.head !== request.commitId) {
       fail(
@@ -668,17 +686,20 @@ export const gitlabOperations: ForgeOperations = {
       );
     }
     const discussion = object(
-      api('POST', `${mrEndpoint(repo, iid)}/discussions`, {
-        body: request.body,
-        position,
-      }),
+      api('POST', `${mrEndpoint(repo, iid)}/discussions`, { body, position }),
       'discussion',
     );
     const notes = discussion['notes'];
     if (!Array.isArray(notes) || notes.length === 0) {
       fail('GitLab accepted the discussion but returned no note');
     }
-    return restNoteRow(notes[0], 'note') as GitHubReviewCommentNode;
+    const first = object(notes[0], 'note');
+    if (first['type'] !== 'DiffNote' || first['position'] == null) {
+      fail(
+        'GitLab stored the inline finding as a note without a diff position',
+      );
+    }
+    return restNoteRow(first, 'note') as GitHubReviewCommentNode;
   },
 
   replyToInlineComment(
@@ -687,6 +708,7 @@ export const gitlabOperations: ForgeOperations = {
     commentId: number,
     body: string,
   ): GitHubReviewCommentNode {
+    noteBody(body);
     const owning = readDiscussions(repo, iid).filter(
       (discussion) =>
         isDiffDiscussion(discussion) &&
