@@ -53,7 +53,7 @@ node cli/bin/activeloom.js review-config set --repo owner/repo order.lean=codex,
 | `--ref <ref>`        | Upstream content ref; default `sync-v2`. A SHA fixes a revision; a branch or tag may move.                            |
 | `--upstream-dir <d>` | Install from a local checkout instead of downloading content.                                                         |
 | `--base-branch <b>`  | Branch sync PRs target; defaults to detected origin HEAD.                                                             |
-| `--python <path>`    | Python interpreter for `init`; default `python3`.                                                                     |
+| `--python <path>`    | Python interpreter for `init` and `detect`. Defaults to `python3`.                                                    |
 | `--consumer-dir <d>` | Consumer repository; default current directory.                                                                       |
 | `--yes`, `-y`        | Accept detected harnesses without prompting.                                                                          |
 | `--dry-run`          | Preview without installing consumer or personal files.                                                                |
@@ -72,7 +72,9 @@ CLI installation and scheduled sync default to the same distribution ref, but in
 ## Requirements and further setup
 
 - Node 18.17+ for the CLI; it declares zero npm runtime dependencies.
-- Python 3.9+ with PyYAML for `init`; `add` does not need Python.
+- Python 3.9+ with PyYAML for `init` and for `detect` to read an existing
+  `.activeloom-config.yml`. If parsing fails, `detect` reports the error and
+  leaves the forge unknown. `add` does not need Python.
 - Network access for remote content; use `--upstream-dir` for an existing local payload.
 - Separately installed agent clients and the tools/authentication required by each skill.
 

@@ -140,7 +140,41 @@ test('readForgeConfig reads quoted and spaced keys and a BOM, as YAML does', () 
   });
 });
 
-test('a quoted value followed by anything but a comment stays raw', () => {
+test('detectGit respects flow and indented root mappings over origin', () => {
+  for (const config of [
+    '{"harnesses":["claude"],"forge":"gitlab"}',
+    '  harnesses: [claude]\n  forge: gitlab\n',
+  ]) {
+    const git = detectLib.detectGit(
+      tempRepo('git@github.com:example/widget.git', config),
+    );
+    assert.strictEqual(git.forge, 'gitlab');
+    assert.strictEqual(git.slug, null);
+    assert.deepStrictEqual(git.forgeConfigErrors, []);
+  }
+});
+
+test('a boolean host is invalid and cannot restore the remote slug', () => {
+  const git = detectLib.detectGit(
+    tempRepo(
+      'git@github.com:example/widget.git',
+      'forge: github\nforge_host: false\n',
+    ),
+  );
+  assert.strictEqual(git.forge, null);
+  assert.strictEqual(git.slug, null);
+  assert.match(git.forgeConfigErrors[0], /forge_host/);
+});
+
+test('an unavailable interpreter cannot restore the remote slug', () => {
+  const dir = tempRepo('git@github.com:example/widget.git', 'forge: gitlab\n');
+  const git = detectLib.detectGit(dir, path.join(dir, 'missing-python'));
+  assert.strictEqual(git.forge, null);
+  assert.strictEqual(git.slug, null);
+  assert.match(git.forgeConfigErrors[0], /PyYAML/);
+});
+
+test('a quoted value followed by junk fails YAML parsing', () => {
   const comment = tempRepo(null, "forge: 'gitlab'   # hosted\n");
   assert.deepStrictEqual(detectLib.readForgeConfig(comment).values, {
     forge: 'gitlab',
@@ -148,7 +182,7 @@ test('a quoted value followed by anything but a comment stays raw', () => {
   for (const text of ["forge: 'gitlab' junk\n", 'forge: "gitlab"x\n']) {
     const { errors } = detectLib.readForgeConfig(tempRepo(null, text));
     assert.strictEqual(errors.length, 1, text);
-    assert.match(errors[0], /`forge` must be one of/);
+    assert.match(errors[0], /invalid YAML/);
   }
 });
 
@@ -315,7 +349,7 @@ test('readForgeConfig fails closed on indented block lines and accepts trailing 
   );
   const contRes = detectLib.readForgeConfig(continuation);
   assert.strictEqual(contRes.errors.length, 1);
-  assert.match(contRes.errors[0], /must be a list of strings/);
+  assert.match(contRes.errors[0], /has no scoped_labels unexpected/);
 
   const mapping = tempRepo(
     null,

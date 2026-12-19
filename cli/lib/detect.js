@@ -175,47 +175,14 @@ function validateForgeConfig(config) {
 }
 
 /**
- * Parse one plain YAML scalar as the sync engine's safe loader would for the
- * shapes the forge keys take: null, a bare or quoted string, or a flow list.
- *
- * @param {string} text  the value after `key:`, comment not yet removed
- * @returns {unknown}
- */
-function parseYamlScalar(text) {
-  let value = text.trim();
-  if (value.startsWith("'") || value.startsWith('"')) {
-    // Only a comment may follow the closing quote. Anything else (an escape,
-    // trailing text) stays raw so validation rejects it.
-    const end = value.indexOf(value[0], 1);
-    return end > 0 && /^(?:\s+#.*)?$/.test(value.slice(end + 1))
-      ? value.slice(1, end)
-      : value;
-  }
-  value = value.replace(/\s+#.*$/, '').trim();
-  if (value === '' || value === '~' || value === 'null') return null;
-  if (value.startsWith('[') && value.endsWith(']')) {
-    const inner = value.slice(1, -1).trim();
-    if (inner === '') return [];
-    const trimmed = /[^,\s]\s*,$/.test(inner)
-      ? inner.slice(0, -1).trimEnd()
-      : inner;
-    return trimmed.split(',').map((item) => parseYamlScalar(item));
-  }
-  return value;
-}
-
-/**
- * Read the forge keys from `.activeloom-config.yml` without a YAML library.
- *
- * Only top-level `forge`, `forge_host` and `forge_capabilities` are read, in
- * the shapes the reference documents (scalars, a flow list, or a block list).
- * Anything else stays as the raw string so validation rejects it. The sync
- * engine re-validates the whole file with a real YAML parser.
+ * Read only the root forge fields using the sync engine's YAML semantics.
+ * A missing config needs no interpreter.
  *
  * @param {string} repoDir
+ * @param {string} [python]
  * @returns {{values: Record<string, unknown>, errors: string[]}}
  */
-function readForgeConfig(repoDir) {
+function readForgeConfig(repoDir, python = 'python3') {
   let text;
   try {
     text = fs.readFileSync(
@@ -232,48 +199,35 @@ function readForgeConfig(repoDir) {
       ],
     };
   }
-  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
-  /** @type {Record<string, unknown>} */
-  const values = {};
-  for (let i = 0; i < lines.length; i += 1) {
-    // A key may be quoted and may have spaces before its colon.
-    const m =
-      /^(["']?)(forge|forge_host|forge_capabilities)\1[ \t]*:(?:\s(.*))?$/.exec(
-        lines[i],
-      );
-    if (!m) continue;
-    const key = m[2];
-    const raw = (m[3] ?? '').trim();
-    const empty = raw === '' || raw.startsWith('#');
-    let value = empty ? null : parseYamlScalar(raw);
-    if (key === 'forge_capabilities' && empty) {
-      const items = [];
-      let invalidBlock = false;
-      while (i + 1 < lines.length) {
-        const rawNext = lines[i + 1];
-        const next = rawNext.trim();
-        if (next && !next.startsWith('#')) {
-          // YAML also allows sequence dashes aligned with the parent key.
-          if (/^-(?:\s|$)/.test(next)) {
-            if (!invalidBlock) items.push(parseYamlScalar(next.slice(1)));
-          } else if (/^[ \t]/.test(rawNext)) {
-            // Indented non-sequence content (e.g. a continuation or mapping)
-            // cannot be a valid capability list; fail closed instead of
-            // validating a truncated prefix.
-            invalidBlock = true;
-          } else {
-            break;
-          }
-        }
-        i += 1;
-      }
-      if (invalidBlock) {
-        value = 'invalid-block';
-      } else if (items.length > 0) {
-        value = items;
-      }
-    }
-    values[key] = value;
+  // Exclude the working directory from Python imports. Never echo parser
+  // stderr, which can include unrelated lines from the consumer's config.
+  const script = `
+import sys
+sys.path = [p for p in sys.path if p]
+import json, yaml
+try:
+    doc = yaml.safe_load(sys.stdin.buffer)
+    if not isinstance(doc, dict):
+        sys.exit(2)
+    print(json.dumps({k: doc[k] for k in sys.argv[1:] if k in doc}, allow_nan=False))
+except (yaml.YAMLError, ValueError, TypeError, RecursionError):
+    sys.exit(2)
+`;
+  let values;
+  try {
+    values = JSON.parse(
+      execFileSync(python, ['-E', '-B', '-c', script, ...FORGE_KEYS], {
+        input: text,
+        encoding: 'utf8',
+        stdio: 'pipe',
+      }),
+    );
+  } catch (err) {
+    const reason =
+      err.status === 2
+        ? 'invalid YAML mapping or unsupported forge value'
+        : 'cannot parse config with Python and PyYAML';
+    return { values: {}, errors: [`.activeloom-config.yml: ${reason}`] };
   }
   return { values, errors: validateForgeConfig(values) };
 }
@@ -570,8 +524,9 @@ function detectScripts(repoDir) {
  * Detect git and forge repository facts from origin remote, config and HEAD.
  *
  * @param {string} repoDir
+ * @param {string|null} [python]
  */
-function detectGit(repoDir) {
+function detectGit(repoDir, python) {
   const inRepo =
     tryExec('git', ['rev-parse', '--is-inside-work-tree'], repoDir) === 'true';
   if (!inRepo) {
@@ -593,7 +548,10 @@ function detectGit(repoDir) {
   // `slug` stays the github.com `owner/repo`: tiers 2 and 3 install GitHub
   // Actions workflows and key off it. Derive it from the resolved forge so an
   // explicit non-GitHub config or an invalid forge config fails closed.
-  const forgeConfig = readForgeConfig(repoDir);
+  const forgeConfig =
+    python === null
+      ? { values: {}, errors: [] }
+      : readForgeConfig(repoDir, python);
   const forge =
     forgeConfig.errors.length > 0
       ? {
@@ -639,6 +597,7 @@ function detectGit(repoDir) {
  * @param {object} [options]
  * @param {string} [options.repoDir] Directory to inspect. Defaults to cwd.
  * @param {string} [options.homeDir] Home directory. Injectable for tests.
+ * @param {string|null} [options.python] Null skips config for commands that do not use forge facts.
  */
 function detect(options = {}) {
   const requestedDir = path.resolve(options.repoDir ?? process.cwd());
@@ -657,7 +616,7 @@ function detect(options = {}) {
     packageManager: detectPackageManager(repoDir),
     ecosystems: detectEcosystems(repoDir),
     scripts: detectScripts(repoDir),
-    git: detectGit(repoDir),
+    git: detectGit(repoDir, options.python),
     hasWorkflows: isDir(path.join(repoDir, '.github', 'workflows')),
     hasConfig: isFile(path.join(repoDir, '.activeloom-config.yml')),
   };

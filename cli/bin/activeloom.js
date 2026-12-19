@@ -167,7 +167,7 @@ const COMMAND_OPTIONS = Object.freeze({
     '--sync',
     '--app',
   ]),
-  detect: new Set(['--consumer-dir']),
+  detect: new Set(['--consumer-dir', '--python']),
   tiers: new Set(),
   'review-config': new Set(['--python', '--ref', '--upstream-dir']),
 });
@@ -300,7 +300,10 @@ async function main(argv) {
     return 0;
   }
 
-  const facts = detect({ repoDir: opts.consumerDir });
+  const facts = detect({
+    repoDir: opts.consumerDir,
+    python: ['init', 'detect'].includes(opts.command) ? opts.python : null,
+  });
 
   if (opts.command === 'detect') {
     printDetect(facts);
