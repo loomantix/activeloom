@@ -125,6 +125,42 @@ test('capability lists allow comments, blank lines and unindented items', () => 
   });
 });
 
+test('readForgeConfig reads quoted and spaced keys and a BOM, as YAML does', () => {
+  const dir = tempRepo(
+    null,
+    '\uFEFFforge : gitlab\n"forge_host": git.example.com\n\'forge_capabilities\' : [scoped_labels]\n',
+  );
+  assert.deepStrictEqual(detectLib.readForgeConfig(dir), {
+    values: {
+      forge: 'gitlab',
+      forge_host: 'git.example.com',
+      forge_capabilities: ['scoped_labels'],
+    },
+    errors: [],
+  });
+});
+
+test('a quoted value followed by anything but a comment stays raw', () => {
+  const comment = tempRepo(null, "forge: 'gitlab'   # hosted\n");
+  assert.deepStrictEqual(detectLib.readForgeConfig(comment).values, {
+    forge: 'gitlab',
+  });
+  for (const text of ["forge: 'gitlab' junk\n", 'forge: "gitlab"x\n']) {
+    const { errors } = detectLib.readForgeConfig(tempRepo(null, text));
+    assert.strictEqual(errors.length, 1, text);
+    assert.match(errors[0], /`forge` must be one of/);
+  }
+});
+
+test('an unreadable config is reported, not treated as absent', () => {
+  const dir = tempRepo(null);
+  fs.mkdirSync(path.join(dir, '.activeloom-config.yml'));
+  const { values, errors } = detectLib.readForgeConfig(dir);
+  assert.deepStrictEqual(values, {});
+  assert.strictEqual(errors.length, 1);
+  assert.match(errors[0], /^cannot read \.activeloom-config\.yml: EISDIR$/);
+});
+
 test('a comment cannot hide an invalid capability from detection', () => {
   const git = detectLib.detectGit(
     tempRepo(

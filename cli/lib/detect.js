@@ -71,8 +71,9 @@ const FORGE_HOST_RE =
 const FORGE_KEYS = Object.freeze(['forge', 'forge_host', 'forge_capabilities']);
 
 /**
- * Validate the forge keys of a parsed config. Same rules and messages as the
- * sync engine's `forge_config_errors`.
+ * Validate the forge keys of a parsed config. Same rules as the sync engine's
+ * `forge_config_errors`, with the same messages up to how an offending value
+ * is quoted (JSON here, a Python repr there).
  *
  * @param {Record<string, unknown>} config
  * @returns {string[]} one message per problem; empty when absent or valid
@@ -95,12 +96,22 @@ function validateForgeConfig(config) {
     }
   } else {
     const dependants = has('forge_host') ? ['forge_host'] : [];
+    // Python truthiness, as the sync engine tests it: empty strings, lists
+    // and mappings, zero and false are not a capability list to bind.
     const caps = config.forge_capabilities;
-    if (
+    const truthy =
       caps !== undefined &&
       caps !== null &&
-      !(Array.isArray(caps) && caps.length === 0)
-    ) {
+      caps !== false &&
+      caps !== 0 &&
+      caps !== '' &&
+      !(Array.isArray(caps) && caps.length === 0) &&
+      !(
+        typeof caps === 'object' &&
+        !Array.isArray(caps) &&
+        Object.keys(caps).length === 0
+      );
+    if (truthy) {
       dependants.push('forge_capabilities');
     }
     if (dependants.length > 0) {
@@ -172,13 +183,13 @@ function validateForgeConfig(config) {
  */
 function parseYamlScalar(text) {
   let value = text.trim();
-  if (value.startsWith("'")) {
-    const end = value.indexOf("'", 1);
-    return end > 0 ? value.slice(1, end) : value;
-  }
-  if (value.startsWith('"')) {
-    const end = value.indexOf('"', 1);
-    return end > 0 ? value.slice(1, end) : value;
+  if (value.startsWith("'") || value.startsWith('"')) {
+    // Only a comment may follow the closing quote. Anything else (an escape,
+    // trailing text) stays raw so validation rejects it.
+    const end = value.indexOf(value[0], 1);
+    return end > 0 && /^(?:\s+#.*)?$/.test(value.slice(end + 1))
+      ? value.slice(1, end)
+      : value;
   }
   value = value.replace(/\s+#.*$/, '').trim();
   if (value === '' || value === '~' || value === 'null') return null;
@@ -209,21 +220,31 @@ function readForgeConfig(repoDir) {
       path.join(repoDir, '.activeloom-config.yml'),
       'utf8',
     );
-  } catch {
-    return { values: {}, errors: [] };
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return { values: {}, errors: [] };
+    // An existing config that cannot be read is not an absent one.
+    return {
+      values: {},
+      errors: [
+        `cannot read .activeloom-config.yml: ${err && err.code ? err.code : String(err)}`,
+      ],
+    };
   }
-  const lines = text.split(/\r?\n/);
+  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
   /** @type {Record<string, unknown>} */
   const values = {};
   for (let i = 0; i < lines.length; i += 1) {
-    const m = /^(forge|forge_host|forge_capabilities):(?:\s(.*))?$/.exec(
-      lines[i],
-    );
+    // A key may be quoted and may have spaces before its colon.
+    const m =
+      /^(["']?)(forge|forge_host|forge_capabilities)\1[ \t]*:(?:\s(.*))?$/.exec(
+        lines[i],
+      );
     if (!m) continue;
-    const raw = (m[2] ?? '').trim();
+    const key = m[2];
+    const raw = (m[3] ?? '').trim();
     const empty = raw === '' || raw.startsWith('#');
     let value = empty ? null : parseYamlScalar(raw);
-    if (m[1] === 'forge_capabilities' && empty) {
+    if (key === 'forge_capabilities' && empty) {
       const items = [];
       while (i + 1 < lines.length) {
         const next = lines[i + 1].trim();
@@ -236,7 +257,7 @@ function readForgeConfig(repoDir) {
       }
       if (items.length > 0) value = items;
     }
-    values[m[1]] = value;
+    values[key] = value;
   }
   return { values, errors: validateForgeConfig(values) };
 }

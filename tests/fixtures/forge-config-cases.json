@@ -35,6 +35,16 @@
       "errors": []
     },
     {
+      "name": "empty-string capabilities without forge",
+      "config": { "forge_capabilities": "" },
+      "errors": ["`forge_capabilities` must be a list of strings"]
+    },
+    {
+      "name": "empty mapping capabilities without forge",
+      "config": { "forge_capabilities": {} },
+      "errors": ["`forge_capabilities` must be a list of strings"]
+    },
+    {
       "name": "unknown forge",
       "config": { "forge": "bitbucket" },
       "errors": ["`forge` must be one of github, gitlab"]
