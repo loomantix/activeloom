@@ -141,9 +141,14 @@ class GlabApi:
                 timeout=30,
                 check=False,
             )
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
             return Response(None)
-        return parse_included_response(run.stdout)
+        response = parse_included_response(run.stdout)
+        # glab also exits nonzero for HTTP denials. Preserve those, but
+        # never treat stdout from a failed command as proof of success.
+        if run.returncode and response.ok:
+            return Response(None)
+        return response
 
 
 def parse_included_response(text: str) -> Response:
@@ -370,8 +375,9 @@ def read_config(repo_dir: Path) -> dict[str, object]:
         raise ConfigError("PyYAML is required to read .activeloom-config.yml") from exc
     try:
         doc = yaml.safe_load(raw)
-    except (yaml.YAMLError, RecursionError) as exc:
-        raise ConfigError(f"{path}: {exc}") from exc
+    except (yaml.YAMLError, ValueError, OverflowError, RecursionError) as exc:
+        # Parser diagnostics can contain whole lines from the consumer config.
+        raise ConfigError(f"{path}: invalid YAML configuration") from exc
     if doc is None:
         return {}
     if not isinstance(doc, dict):

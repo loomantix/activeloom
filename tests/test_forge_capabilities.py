@@ -309,6 +309,17 @@ def test_probes_only_read(fc: ModuleType) -> None:
         assert not {"-X", "--method", "-f", "-F", "--field", "--raw-field", "--input"} & set(argv)
 
 
+@pytest.mark.parametrize(("status", "expected"), [(200, "unproven"), (403, "unavailable")])
+def test_failed_glab_cannot_prove_availability(fc: ModuleType, status: int, expected: str) -> None:
+    def runner(argv: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(argv, 1, f"HTTP/2 {status}\n\n[]", "")
+
+    api = fc.GlabApi("gitlab.example.com", runner=runner)
+    result = fc.preflight("gitlab", ["external_status_checks"], fc.GitLabProber(api, "example/dogfood"))
+    assert result.enabled == []
+    assert result.failures[0].status == expected
+
+
 def test_glab_failure_reads_as_unknown_status(fc: ModuleType) -> None:
     def missing(*_: Any, **__: Any) -> subprocess.CompletedProcess[str]:
         raise FileNotFoundError("glab")
@@ -461,6 +472,18 @@ def test_main_refuses_invalid_config(fc: ModuleType, tmp_path: Path, capsys: pyt
     code, out = _main(fc, ["--repo-dir", str(repo), "--project", "example/dogfood"], None, capsys)
     assert code == fc.EXIT_CONFIG
     assert out["error"]
+
+
+@pytest.mark.parametrize("value", ["2026-02-31", "[private-value}"])
+def test_main_sanitizes_yaml_errors(
+    fc: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str], value: str
+) -> None:
+    repo = _repo(tmp_path, None)
+    (repo / ".activeloom-config.yml").write_text(f"forge: gitlab\nother: {value}\n", encoding="utf-8")
+    code, out = _main(fc, ["--repo-dir", str(repo)], None, capsys)
+    assert code == fc.EXIT_CONFIG
+    assert "invalid YAML" in out["error"]
+    assert value not in out["error"]
 
 
 def test_main_refuses_unreadable_or_broken_config(
