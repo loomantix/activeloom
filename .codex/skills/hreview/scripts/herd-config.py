@@ -1652,7 +1652,16 @@ def _write_atomic(path: Path, value: Any) -> None:
 
 
 def _github_state(repo: str, pr: int) -> str | None:
-    """OPEN, CLOSED or MERGED from GitHub; None when it cannot be read."""
+    """OPEN, CLOSED or MERGED from the forge; None when it cannot be read."""
+    try:
+        controller = _review_controller()
+        if controller._on_gitlab():
+            view = controller._ledger_json(["mr-view", "--repo", repo, "--pr", str(pr)])
+            state = view.get("state") if isinstance(view, dict) else None
+            return state if state in ("OPEN", "CLOSED", "MERGED") else None
+    except (OSError, subprocess.SubprocessError, ImportError, ApprovalError, RuntimeError):
+        # The controller refuses with HandoffError, a RuntimeError.
+        return None
     try:
         result = subprocess.run(
             ["gh", "pr", "view", str(pr), "--repo", repo, "--json", "state", "--jq", ".state"],

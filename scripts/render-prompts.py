@@ -151,6 +151,16 @@ DEFAULT_FORGE = "github"
 FORGE_VARIANT_DOCUMENTS: frozenset[str] = frozenset(
     f"{root}/skills/critique/SKILL.md" for root in (".claude", ".codex", ".agents")
 )
+# Forge appendices: a rendered skill or vendored document that is not a composed
+# template gets its non-default forge variant by appending that forge's partial
+# to the default render. The default forge's partial must be empty, so the
+# default render is unchanged. Keys are root-relative outputs; values name the
+# partial and the rendered skill whose vocabulary it uses ("" for a vendored
+# document, whose appendix may hold no placeholders).
+FORGE_APPENDIX_DOCUMENTS: dict[str, tuple[str, str]] = {
+    "skills/hreview/SKILL.md": ("hreview", "hreview"),
+    "references/herdr.md": ("herdr", ""),
+}
 FORGE_PARTIAL_PREFIX = "forge/"
 FORGE_INCLUDE_RE = re.compile(r"\{\{>\s*forge/")
 
@@ -164,6 +174,11 @@ def forge_variant_destination(relative: str, forge: str) -> str:
 FORGE_VARIANT_DESTINATIONS: frozenset[str] = frozenset(
     forge_variant_destination(document, forge)
     for document in FORGE_VARIANT_DOCUMENTS
+    | {
+        f"{root}/{relative}"
+        for root in SUPPORTED_PROFILE_ROOTS
+        for relative in FORGE_APPENDIX_DOCUMENTS
+    }
     for forge in FORGES
     if forge != DEFAULT_FORGE
 )
@@ -536,6 +551,7 @@ def render_tree(
                 written.append(target.relative_to(destination))
     written.extend(render_composed_documents(engine, profiles, destination))
     written.extend(render_documents(profiles, destination))
+    written.extend(render_forge_appendices(engine, profiles, destination))
     written.extend(write_stack_manifests(profiles, destination, version))
     if len(written) != len(set(written)):
         raise ValueError("multiple prompt sources own the same destination")
@@ -642,6 +658,58 @@ def render_composed_documents(
         )
         shutil.copymode(source, target)
         written.append(relative)
+    return written
+
+
+def render_forge_appendices(
+    engine: ModuleType, profiles: list[Profile], destination: Path
+) -> list[Path]:
+    """Write each non-default forge's variant of a `FORGE_APPENDIX_DOCUMENTS` output.
+
+    Runs after the skill and vendored-document renders, so the default render it
+    appends to is this render's own output.
+    """
+    if not FORGE_APPENDIX_DOCUMENTS:
+        return []
+    _, forge_partials = _load_partials()
+    written: list[Path] = []
+    for relative, (partial, skill) in sorted(FORGE_APPENDIX_DOCUMENTS.items()):
+        if forge_partials[DEFAULT_FORGE].get(partial, "").strip():
+            raise ValueError(
+                f"the {DEFAULT_FORGE} forge appendix {partial!r} must be empty: "
+                "the default render is the document itself"
+            )
+        for profile in profiles:
+            base = destination / profile.root / relative
+            if not base.is_file():
+                raise ValueError(
+                    f"forge appendix target was not rendered: {profile.root}/{relative}"
+                )
+            for forge in FORGES:
+                if forge == DEFAULT_FORGE:
+                    continue
+                if partial not in forge_partials[forge]:
+                    raise ValueError(f"forge {forge} has no {partial!r} partial")
+                source = REPO_ROOT / "prompts/partials/forge" / forge / f"{partial}.hbs"
+                out = Path(forge_variant_destination(f"{profile.root}/{relative}", forge))
+                target = destination / out
+                target.parent.mkdir(parents=True, exist_ok=True)
+                text = forge_partials[forge][partial]
+                if skill:
+                    _render_file(
+                        engine, text.encode("utf-8"), source, profile, skill, target
+                    )
+                    text = target.read_text(encoding="utf-8")
+                elif _delimiter_residue(text):
+                    raise ValueError(
+                        f"{source} appends to a vendored document and may hold no placeholders"
+                    )
+                document = base.read_text(encoding="utf-8").rstrip("\n")
+                target.write_text(
+                    f"{document}\n\n{text.strip()}\n", encoding="utf-8"
+                )
+                shutil.copymode(base, target)
+                written.append(out)
     return written
 
 

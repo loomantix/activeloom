@@ -1,0 +1,96 @@
+{
+  "_comment": "GitLab merge request lifecycle contract for hreview Lean (ADR 0022): state, draft/ready, label events, scope inputs and project merge settings. Placeholder project and hosts. Requests are keyed 'METHOD endpoint'; list endpoints carry their page query.",
+  "project": "example/dogfood",
+  "iid": 7,
+  "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "moved_head": "dddddddddddddddddddddddddddddddddddddddd",
+  "responses": {
+    "GET projects/example%2Fdogfood/merge_requests/7": {
+      "iid": 7,
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "title": "Draft: Add the parser",
+      "draft": true,
+      "state": "opened",
+      "source_branch": "feat/parser",
+      "target_branch": "main",
+      "author": { "username": "dev-one" },
+      "labels": ["review: full"],
+      "source_project_id": 3,
+      "target_project_id": 3,
+      "detailed_merge_status": "draft_status",
+      "changes_count": "2",
+      "diff_refs": {
+        "base_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "start_sha": "cccccccccccccccccccccccccccccccccccccccc",
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "head_pipeline": {
+        "id": 55,
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "status": "success"
+      }
+    },
+    "GET projects/example%2Fdogfood": {
+      "id": 3,
+      "only_allow_merge_if_pipeline_succeeds": true,
+      "allow_merge_on_skipped_pipeline": false
+    },
+    "GET projects/example%2Fdogfood/pipelines/55/jobs?per_page=100&page=1": [
+      { "name": "test", "status": "success" },
+      { "name": "lint", "status": "success" }
+    ],
+    "GET projects/example%2Fdogfood/merge_requests/7/resource_label_events?per_page=100&page=1": [
+      {
+        "id": 501,
+        "action": "add",
+        "created_at": "2026-12-18T09:00:00Z",
+        "user": { "username": "maintainer" },
+        "label": { "id": 9, "name": "review: human-glance" }
+      },
+      {
+        "id": 502,
+        "action": "remove",
+        "created_at": "2026-12-18T09:30:00Z",
+        "user": { "username": "maintainer" },
+        "label": { "id": 9, "name": "review: human-glance" }
+      },
+      {
+        "id": 503,
+        "action": "add",
+        "created_at": "2026-12-18T10:00:00Z",
+        "user": { "username": "maintainer" },
+        "label": { "id": 10, "name": "review: full" }
+      }
+    ],
+    "GET projects/example%2Fdogfood/merge_requests/7/commits?per_page=100&page=1": [
+      {
+        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "title": "feat(parser): add the parser",
+        "parent_ids": ["eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"]
+      },
+      {
+        "id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "title": "Merge branch 'main' into feat/parser",
+        "parent_ids": [
+          "cccccccccccccccccccccccccccccccccccccccc",
+          "ffffffffffffffffffffffffffffffffffffffff"
+        ]
+      }
+    ],
+    "GET projects/example%2Fdogfood/merge_requests/7/diffs?per_page=100&page=1": [
+      {
+        "old_path": "src/parser.ts",
+        "new_path": "src/parser.ts",
+        "deleted_file": false,
+        "diff": "@@ -1 +1,2 @@\n line\n+added\n"
+      },
+      {
+        "old_path": "data/large.json",
+        "new_path": "data/large.json",
+        "deleted_file": false,
+        "too_large": true,
+        "diff": ""
+      }
+    ]
+  }
+}

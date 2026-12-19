@@ -1,0 +1,292 @@
+"""GitLab paths of the hreview Lean helpers (ADR 0022, Phase 1 slice 3).
+
+The run controller, herd configuration and the staging CI gate reach GitLab
+only through review-ledger commands; these tests stub that one seam.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import subprocess
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+REPO = "example/group/dogfood"
+HEAD = "a" * 40
+MOVED = "d" * 40
+
+
+def load(path: Path, name: str) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def controller(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    module = load(
+        ROOT / "packages/review-ledger/protocol/local-review-handoff.py", "gitlab_controller"
+    )
+    monkeypatch.setattr(module, "FORGE_KIND", "gitlab")
+
+    def no_gh(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("gh must not run on GitLab")
+
+    monkeypatch.setattr(module, "_run_gh", no_gh)
+    return module
+
+
+class Ledger:
+    """Answers ledger commands from a table keyed by subcommand."""
+
+    def __init__(self, replies: dict[str, Any]) -> None:
+        self.replies = replies
+        self.calls: list[list[str]] = []
+
+    def __call__(self, args: list[str]) -> Any:
+        self.calls.append(args)
+        reply = self.replies[args[0]]
+        return reply(args) if callable(reply) else reply
+
+
+def note(note_id: int, body: str, login: str = "review-bot") -> dict[str, Any]:
+    return {"id": note_id, "body": body, "user": {"login": login}}
+
+
+def test_controller_reads_actor_head_and_own_notes(
+    controller: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger = Ledger({
+        "whoami": {"login": "review-bot"},
+        "mr-view": {"head": HEAD, "state": "OPEN"},
+        "mr-notes": [note(1, "mine"), note(2, "theirs", "someone-else")],
+    })
+    monkeypatch.setattr(controller, "_ledger_json", ledger)
+    assert controller._current_actor() == "review-bot"
+    controller._verify_live_head(REPO, 7, HEAD)
+    with pytest.raises(controller.HandoffError, match="MR head mismatch"):
+        controller._verify_live_head(REPO, 7, MOVED)
+    assert [row["id"] for row in controller._actor_comments(REPO, 7)] == [1]
+    assert ["mr-notes", "--repo", REPO, "--pr", "7"] in ledger.calls
+
+
+def test_controller_posts_and_verifies_a_note(
+    controller: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    posted: list[dict[str, Any]] = []
+    bodies: list[str] = []
+
+    def post(args: list[str]) -> dict[str, Any]:
+        bodies.append(Path(args[args.index("--body-file") + 1]).read_text(encoding="utf-8"))
+        posted.append(note(9, bodies[-1]))
+        return posted[-1]
+
+    ledger = Ledger({
+        "whoami": {"login": "review-bot"},
+        "mr-post-note": post,
+        "mr-note": lambda args: posted[-1],
+    })
+    monkeypatch.setattr(controller, "_ledger_json", ledger)
+    monkeypatch.setattr(controller, "_actor_comments", lambda *_: list(posted))
+    body = "<!-- local-review-run:v1 example -->\nStarted."
+    comment_id, replayed = controller._post_issue_comment(
+        REPO, 7, "<!-- local-review-run:v1", body, lifecycle_write=True
+    )
+    assert (comment_id, replayed) == (9, False)
+    assert bodies == [body]
+    assert ["mr-note", "--repo", REPO, "--pr", "7", "--comment-id", "9"] in ledger.calls
+    with pytest.raises(controller.HandoffError, match="needs its merge request"):
+        controller._verify_issue_comment(REPO, 9, body)
+
+
+def test_controller_scope_signals_from_mr_inputs(
+    controller: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(controller, "_ledger_json", Ledger({
+        "mr-scope-inputs": {
+            "commits": [
+                {"sha": HEAD, "parents": 1, "headline": "feat(parser): add"},
+                {"sha": MOVED, "parents": 2, "headline": "fix: merge main"},
+                {"sha": "e" * 40, "parents": 1, "headline": "docs: notes"},
+            ],
+            "files": [
+                {"path": "src/a.ts", "deleted": False, "patch": True},
+                {"path": "data/big.json", "deleted": False, "patch": False},
+                {"path": "old/gone.bin", "deleted": True, "patch": False},
+            ],
+        },
+    }))
+    assert controller._scope_signals(REPO, 7) == {
+        "behaviour_commits": 1,
+        "missing_patch_files": ["data/big.json"],
+    }
+
+
+def test_controller_refuses_malformed_scope_inputs(
+    controller: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(controller, "_ledger_json", Ledger({
+        "mr-scope-inputs": {"commits": [{"sha": HEAD}], "files": []},
+    }))
+    with pytest.raises(controller.HandoffError, match="malformed MR commits"):
+        controller._scope_signals(REPO, 7)
+
+
+def test_controller_refuses_silent_mode_on_gitlab(
+    controller: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import argparse
+
+    monkeypatch.setenv(controller.SILENT_FORCE_ENV, "1")
+    with pytest.raises(controller.HandoffError, match="not available on GitLab yet"):
+        controller._enter_silent_scope(argparse.Namespace(repo=REPO, pr=7, silent=False))
+    assert controller.SILENT_SCOPE is None
+
+
+def test_controller_restart_marker_accepts_a_subgroup_project(controller: ModuleType) -> None:
+    marker = (
+        "<!-- local-review-restart:v1 source=user-approval id=0123456789abcdef "
+        f"policy-sha256=none repo={REPO} pr=7 head={HEAD} ended-run=none "
+        "ended-outcome=none budget-used=none -->"
+    )
+    match = controller.RESTART_V1_RE.fullmatch(marker)
+    assert match and match["repo"] == REPO
+
+
+def test_controller_resolves_github_without_the_ledger(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    module = load(
+        ROOT / "packages/review-ledger/protocol/local-review-handoff.py", "github_controller"
+    )
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "remote", "add", "origin", "https://github.com/example/dogfood"],
+        check=True,
+    )
+    monkeypatch.chdir(tmp_path)
+
+    def no_ledger(_args: list[str]) -> Any:
+        raise AssertionError("a GitHub repository needs no ledger call")
+
+    monkeypatch.setattr(module, "_ledger_json", no_ledger)
+    assert module._on_gitlab() is False
+
+
+@pytest.mark.parametrize(
+    ("config", "origin", "asks"),
+    [
+        ("forge: gitlab\n", "https://code.example.com/example/dogfood", True),
+        ("harnesses: [claude]\n", "git@gitlab.com:example/dogfood.git", True),
+        ("harnesses: [claude]\n", "https://github.com/example/dogfood", False),
+    ],
+)
+def test_controller_asks_the_ledger_whenever_gitlab_is_possible(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, config: str, origin: str, asks: bool
+) -> None:
+    module = load(
+        ROOT / "packages/review-ledger/protocol/local-review-handoff.py", "probe_controller"
+    )
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "remote", "add", "origin", origin], check=True)
+    (tmp_path / ".activeloom-config.yml").write_text(config, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert module._may_be_gitlab() is asks
+
+
+def test_herd_state_reads_a_gitlab_merge_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    herd = load(ROOT / "prompts/skills/hreview/scripts/herd-config.py", "gitlab_herd")
+    fake = load(
+        ROOT / "packages/review-ledger/protocol/local-review-handoff.py", "herd_controller"
+    )
+    monkeypatch.setattr(fake, "FORGE_KIND", "gitlab")
+    views = iter([{"state": "MERGED"}, {"state": "LOCKED"}])
+    monkeypatch.setattr(fake, "_ledger_json", lambda _args: next(views))
+    monkeypatch.setattr(herd, "_review_controller", lambda: fake)
+    assert herd._github_state(REPO, 7) == "MERGED"
+    assert herd._github_state(REPO, 7) is None
+
+    def refuse(_args: list[str]) -> Any:
+        raise fake.HandoffError("GitLab operation failed")
+
+    monkeypatch.setattr(fake, "_ledger_json", refuse)
+    assert herd._github_state(REPO, 7) is None
+
+
+@pytest.fixture(params=[".codex", ".agents"])
+def gate(request: pytest.FixtureRequest) -> ModuleType:
+    return load(
+        ROOT / request.param / "skills/ship-staging/scripts/check-pr-checks.py",
+        f"ship_checks_gitlab_{request.param[1:]}",
+    )
+
+
+def pipeline_gate(verdict: str, merge_status: str = "mergeable") -> dict[str, Any]:
+    return {"verdict": verdict, "reason": f"pipeline is {verdict}", "mergeStatus": merge_status}
+
+
+def test_ship_gate_passes_a_green_mergeable_mr(
+    gate: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[str, ...]] = []
+
+    def ledger(*args: str) -> Any:
+        calls.append(args)
+        return pipeline_gate("green")
+
+    monkeypatch.setattr(gate, "ledger", ledger)
+    assert gate.verify_gitlab(REPO, "7", HEAD, ["test"]) == {
+        "head": HEAD, "verdict": "green", "merge_status": "mergeable",
+    }
+    assert calls == [("pipeline-gate", "--repo", REPO, "--pr", "7", "--head", HEAD, "--job", "test")]
+
+
+@pytest.mark.parametrize(
+    ("reply", "message"),
+    [
+        (pipeline_gate("pending"), "still pending"),
+        (pipeline_gate("stale"), "No CI evidence at the head"),
+        (pipeline_gate("none"), "No CI evidence at the head"),
+        (pipeline_gate("red"), "not acceptable for merge"),
+        (pipeline_gate("green", "conflict"), "not mergeable"),
+        ({"reason": "missing verdict"}, "Invalid pipeline gate response"),
+    ],
+)
+def test_ship_gate_refuses_anything_but_green(
+    gate: ModuleType, monkeypatch: pytest.MonkeyPatch, reply: dict[str, Any], message: str
+) -> None:
+    monkeypatch.setattr(gate, "ledger", lambda *_args: reply)
+    with pytest.raises(ValueError, match=message):
+        gate.verify_gitlab(REPO, "7", HEAD, [])
+
+
+def test_ship_gate_refuses_job_allowlist_on_github(
+    gate: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(gate, "on_gitlab", lambda: False)
+    monkeypatch.setattr(
+        "sys.argv", ["check-pr-checks.py", "--repo", "a/b", "--pr", "1", "--head", HEAD, "--job", "x"]
+    )
+    assert gate.main() == 1
+    assert "only to GitLab" in capsys.readouterr().err
+
+
+def test_ship_gate_copies_match() -> None:
+    codex = ROOT / ".codex/skills/ship-staging/scripts/check-pr-checks.py"
+    agents = ROOT / ".agents/skills/ship-staging/scripts/check-pr-checks.py"
+    assert codex.read_bytes() == agents.read_bytes()
+
+
+def test_lifecycle_fixture_is_shared_with_the_ledger() -> None:
+    fixture = json.loads(
+        (ROOT / "tests/fixtures/forge-contract/gitlab-merge-request-lifecycle.json").read_text()
+    )
+    mr = fixture["responses"]["GET projects/example%2Fdogfood/merge_requests/7"]
+    assert mr["draft"] is True and mr["title"].startswith("Draft: ")

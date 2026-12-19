@@ -20,6 +20,13 @@ from urllib.parse import quote
 
 
 CURRENT_ACTOR: str | None = None
+# The forge the ledger helper resolves for this repository (ADR 0022), read once.
+FORGE_KIND: str | None = None
+# Default hosts, for the cheap pre-check only; the ledger helper owns resolution.
+FORGE_DEFAULT_HOSTS = {
+    "github": "github.com",
+    "gitlab": "gitlab.com",
+}
 # Set when the PR this command names is in silent mode: every gh call then goes
 # through the ledger helper's silent runner, which keeps the ledger local.
 SILENT_SCOPE: tuple[str, int] | None = None
@@ -28,7 +35,7 @@ SILENT_FORCE_ENV = "ACTIVELOOM_REVIEW_SILENT"
 RESTART_V1_RE = re.compile(
     r"<!-- local-review-restart:v1 source=(?P<source>autonomy-policy|user-approval) "
     r"id=(?P<id>[0-9a-f]{16}) policy-sha256=(?P<policy_sha256>[0-9a-f]{64}|none) "
-    r"repo=(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+) pr=(?P<pr>[1-9][0-9]*) "
+    r"repo=(?P<repo>[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+) pr=(?P<pr>[1-9][0-9]*) "
     r"head=(?P<head>[0-9a-f]{40}) ended-run=(?P<ended_run_id>[0-9a-f]{64}|none) "
     r"ended-outcome=(?P<ended_outcome>converged|exhausted|aborted|transitioned|none) "
     r"budget-used=(?P<budget_used>[0-9]+|none) -->"
@@ -128,6 +135,62 @@ def _ledger_helper() -> str:
     return str(Path(__file__).with_name("review-ledger.js"))
 
 
+def _ledger_json(args: list[str]) -> Any:
+    """Run one ledger helper command and return its JSON output."""
+    result = subprocess.run(
+        ["node", _ledger_helper(), *args], capture_output=True, text=True, check=False,
+    )
+    if result.returncode != 0:
+        detail = result.stderr.strip() or "no diagnostic returned"
+        _fail(f"GitLab operation failed: {detail}")
+    try:
+        return json.loads(result.stdout)
+    except json.JSONDecodeError as error:
+        raise HandoffError("the ledger helper returned invalid JSON") from error
+
+
+def _may_be_gitlab() -> bool:
+    """Cheap pre-check: False only when nothing could select GitLab.
+
+    The ledger helper owns forge resolution. It reads `forge:` from the
+    repository config and otherwise checks whether `origin` is on the default
+    GitLab host, so a config that never mentions `forge` with any other origin
+    is GitHub and needs no helper call.
+    """
+    root = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, check=False,
+    )
+    if root.returncode != 0:
+        return True
+    config = Path(root.stdout.strip()) / ".activeloom-config.yml"
+    try:
+        if "forge" in config.read_text(encoding="utf-8"):
+            return True
+    except FileNotFoundError:
+        pass
+    except (OSError, UnicodeError):
+        return True
+    origin = subprocess.run(
+        ["git", "remote", "get-url", "origin"], capture_output=True, text=True, check=False,
+    )
+    return origin.returncode == 0 and FORGE_DEFAULT_HOSTS["gitlab"] in origin.stdout.lower()
+
+
+def _on_gitlab() -> bool:
+    """True when the ledger helper resolves this repository to GitLab."""
+    global FORGE_KIND
+    if FORGE_KIND is None:
+        if not _may_be_gitlab():
+            FORGE_KIND = "github"
+        else:
+            forge = _ledger_json(["forge"])
+            kind = forge.get("kind") if isinstance(forge, dict) else None
+            if kind not in ("github", "gitlab"):
+                _fail("the ledger helper resolved an unknown forge")
+            FORGE_KIND = kind
+    return FORGE_KIND == "gitlab"
+
+
 def _silent_pattern_matches(pattern: str, repo: str) -> bool:
     """Mirror of the ledger helper's matcher; tests/fixtures/silent-globs.json pins both."""
     value, target = pattern.lower(), repo.lower()
@@ -191,6 +254,10 @@ def _enter_silent_scope(args: argparse.Namespace) -> None:
         if result.returncode != 0:
             _fail(f"could not pin silent mode: {result.stderr.strip() or 'no diagnostic'}")
     if explicit or _silent_pinned(repo, pr) or _profile_says_silent(repo):
+        # The ledger helper refuses `silent-pin` on GitLab; this covers a
+        # profile, environment or earlier pin selecting silent mode.
+        if _on_gitlab():
+            _fail("silent mode is not available on GitLab yet; stop and report this refusal")
         SILENT_SCOPE = (repo, pr)
 
 
@@ -226,7 +293,12 @@ def _json_output(args: list[str], payload: dict[str, Any] | None = None) -> Any:
 def _current_actor() -> str:
     global CURRENT_ACTOR
     if CURRENT_ACTOR is None:
-        actor = _run_gh(["api", "user", "--jq", ".login"]).strip()
+        if _on_gitlab():
+            who = _ledger_json(["whoami"])
+            login = who.get("login") if isinstance(who, dict) else None
+            actor = login if isinstance(login, str) else ""
+        else:
+            actor = _run_gh(["api", "user", "--jq", ".login"]).strip()
         if not actor:
             _fail("could not resolve the authenticated GitHub actor")
         CURRENT_ACTOR = actor
@@ -245,16 +317,22 @@ def _flatten_pages(value: Any, label: str = "PR-comment") -> list[dict[str, Any]
 
 
 def _actor_comments(repo: str, pr: int) -> list[dict[str, Any]]:
-    rows = _flatten_pages(
-        _json_output(
-            [
-                "api",
-                "--paginate",
-                "--slurp",
-                f"repos/{repo}/issues/{pr}/comments?per_page=100",
-            ]
+    if _on_gitlab():
+        # The helper returns general MR notes only: never system, internal or
+        # diff notes, and never a marker note of this actor that was edited.
+        notes = _ledger_json(["mr-notes", "--repo", repo, "--pr", str(pr)])
+        rows = _flatten_pages([notes], "MR-note")
+    else:
+        rows = _flatten_pages(
+            _json_output(
+                [
+                    "api",
+                    "--paginate",
+                    "--slurp",
+                    f"repos/{repo}/issues/{pr}/comments?per_page=100",
+                ]
+            )
         )
-    )
     actor = _current_actor()
     return [
         row
@@ -296,6 +374,13 @@ def _issue_comments(repo: str, pr: int) -> list[dict[str, Any]]:
 
 
 def _verify_live_head(repo: str, pr: int, expected_head: str) -> None:
+    if _on_gitlab():
+        view = _ledger_json(["mr-view", "--repo", repo, "--pr", str(pr)])
+        head = view.get("head") if isinstance(view, dict) else None
+        actual = head if isinstance(head, str) else ""
+        if actual != expected_head:
+            _fail(f"MR head mismatch: expected {expected_head}, found {actual or '<empty>'}")
+        return
     actual = _run_gh(
         [
             "pr",
@@ -389,6 +474,12 @@ def _classic_signatures_required(repo: str, base_ref: str) -> bool:
 
 def _verify_signed_pr_history(repo: str, pr: int, expected_head: str) -> None:
     """Require GitHub to verify every commit currently introduced by the PR."""
+    if _on_gitlab():
+        # GitLab enforces its signed-commit rule ("Reject unsigned commits", a
+        # paid push rule) when the commit is pushed, not on the merge request,
+        # so there is no per-MR verification to repeat here. Verifying it
+        # independently belongs with the paid gates (Phase 2).
+        return
     pull = _json_output(["api", f"repos/{repo}/pulls/{pr}"])
     if not isinstance(pull, dict):
         _fail("GitHub returned malformed pull-request metadata")
@@ -500,9 +591,13 @@ def _post_issue_comment(repo: str, pr: int, marker: str, body: str, *, lifecycle
     replayed = comment_id is not None
     if comment_id is None:
         try:
-            response = _json_output(
-                ["api", "-X", "POST", f"repos/{repo}/issues/{pr}/comments"],
-                {"body": body},
+            response = (
+                _post_gitlab_note(repo, pr, body)
+                if _on_gitlab()
+                else _json_output(
+                    ["api", "-X", "POST", f"repos/{repo}/issues/{pr}/comments"],
+                    {"body": body},
+                )
             )
             if not isinstance(response, dict) or not isinstance(
                 response.get("id"), int
@@ -514,7 +609,7 @@ def _post_issue_comment(repo: str, pr: int, marker: str, body: str, *, lifecycle
             if comment_id is None:
                 raise
             replayed = True
-    _verify_issue_comment(repo, comment_id, body)
+    _verify_issue_comment(repo, comment_id, body, pr)
     if _matching_body(read(repo, pr), marker, body) != comment_id:
         _fail("comment idempotency key did not resolve to the posted comment")
     return comment_id, replayed
@@ -679,6 +774,8 @@ def _scope_signals(repo: str, pr: int) -> dict[str, Any]:
     scope, not zero scope, and the largest changesets are the ones that reach
     the caps.
     """
+    if _on_gitlab():
+        return _gitlab_scope_signals(repo, pr)
     pull = _json_output(["api", f"repos/{repo}/pulls/{pr}"])
     if not isinstance(pull, dict):
         _fail("GitHub returned malformed pull-request metadata")
@@ -730,6 +827,37 @@ def _scope_signals(repo: str, pr: int) -> dict[str, Any]:
             _fail("GitHub returned malformed PR files")
         if row.get("status") != "removed" and not row.get("patch") and additions + deletions > 0:
             missing.append(name)
+    return {"behaviour_commits": behaviour, "missing_patch_files": sorted(missing)}
+
+
+def _gitlab_scope_signals(repo: str, pr: int) -> dict[str, Any]:
+    """The same counts from a GitLab MR; the helper refuses a truncated read."""
+    inputs = _ledger_json(["mr-scope-inputs", "--repo", repo, "--pr", str(pr)])
+    commits = inputs.get("commits") if isinstance(inputs, dict) else None
+    files = inputs.get("files") if isinstance(inputs, dict) else None
+    if not isinstance(commits, list) or not isinstance(files, list):
+        _fail("GitLab returned malformed scope inputs")
+    behaviour = 0
+    for row in commits:
+        if (
+            not isinstance(row, dict)
+            or type(row.get("parents")) is not int
+            or not isinstance(row.get("headline"), str)
+        ):
+            _fail("GitLab returned malformed MR commits")
+        if row["parents"] == 1 and BEHAVIOUR_COMMIT_RE.match(row["headline"]):
+            behaviour += 1
+    missing: list[str] = []
+    for row in files:
+        if (
+            not isinstance(row, dict)
+            or not isinstance(row.get("path"), str)
+            or not isinstance(row.get("deleted"), bool)
+            or not isinstance(row.get("patch"), bool)
+        ):
+            _fail("GitLab returned malformed MR files")
+        if not row["deleted"] and not row["patch"]:
+            missing.append(row["path"])
     return {"behaviour_commits": behaviour, "missing_patch_files": sorted(missing)}
 
 
@@ -828,7 +956,7 @@ def _transition_run(args: argparse.Namespace) -> None:
         if existing:
             if existing[0]["binding"] != binding:
                 _fail("transition replay binding changed")
-            _verify_issue_comment(args.repo, existing[0]["commentId"], body)
+            _verify_issue_comment(args.repo, existing[0]["commentId"], body, args.pr)
             _verify_live_head(args.repo, args.pr, args.head)
             if _lifecycle(args.repo, args.pr) != state:
                 _fail("lifecycle changed while reconciling transition")
@@ -1404,8 +1532,29 @@ def _handoff_digest(
     return _canonical_digest(payload)
 
 
-def _verify_issue_comment(repo: str, comment_id: int, expected_body: str) -> None:
-    response = _json_output(["api", f"repos/{repo}/issues/comments/{comment_id}"])
+def _post_gitlab_note(repo: str, pr: int, body: str) -> Any:
+    """Post a general MR note through the ledger helper, which refuses quick actions."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="activeloom-note-") as scratch:
+        path = Path(scratch) / "body.md"
+        path.write_text(body, encoding="utf-8")
+        return _ledger_json(
+            ["mr-post-note", "--repo", repo, "--pr", str(pr), "--body-file", str(path)]
+        )
+
+
+def _verify_issue_comment(
+    repo: str, comment_id: int, expected_body: str, pr: int | None = None
+) -> None:
+    if _on_gitlab():
+        if pr is None:
+            _fail("verifying a GitLab note needs its merge request")
+        response = _ledger_json(
+            ["mr-note", "--repo", repo, "--pr", str(pr), "--comment-id", str(comment_id)]
+        )
+    else:
+        response = _json_output(["api", f"repos/{repo}/issues/comments/{comment_id}"])
     if (
         not isinstance(response, dict)
         or response.get("body") != expected_body
