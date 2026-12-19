@@ -164,6 +164,21 @@ def test_horch_skill_lists_exactly_the_helper_reasons() -> None:
         pytest.fail(f"{reason} is not listed under {kind}")
 
 
+def test_horch_skill_states_each_reasons_target_types() -> None:
+    skill = (ROOT / "prompts/skills/horch/SKILL.md").read_text()
+    section = skill[skill.index("## Waiting ledger"):skill.index("## Problems")]
+    line = next(line for line in section.splitlines() if line.startswith("- **Target types.**"))
+    stated: dict[str, set[str]] = {}
+    for clause in line.split("these: ", 1)[1].rstrip(".").split("; "):
+        types_part, reasons_part = clause.split(" for ", 1)
+        types = (set(wt.TARGET_TYPES) if types_part == "any of the three"
+                 else set(re.findall(r"`([a-z]+)`", types_part)))
+        for reason in re.findall(r"`([a-z]+(?:-[a-z]+)*)`", reasons_part):
+            assert reason not in stated, reason
+            stated[reason] = types
+    assert stated == {reason: set(targets) for reason, (_, targets, _) in wt.REASONS.items()}
+
+
 # --- writes -----------------------------------------------------------------------
 
 
