@@ -813,8 +813,11 @@ function contentSkeleton(
           // A header on its own line belongs to the node that owns a value on
           // the lines above (`run:` then `  |`), past any lines holding only
           // that node's properties; its body may sit at the header's column.
+          // A header at or left of its owner would widen the body over the
+          // owner's siblings, so it keeps the review route.
           if (YAML_OWN_LINE_BLOCK_SCALAR.test(code)) {
-            scalarIndent = Math.min(ownerColumn, indent - 1);
+            if (indent <= ownerColumn) unsupportedQuotes = true;
+            scalarIndent = ownerColumn;
             return raw;
           }
         }

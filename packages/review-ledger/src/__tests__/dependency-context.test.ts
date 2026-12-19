@@ -103,6 +103,24 @@ const cases: [string, string, string, string, boolean][] = [
     '@v5',
     false,
   ],
+  // An own-line header at its owner's column must not turn the owner's
+  // siblings into body, which would hide a quoted scalar opened on one.
+  ...['      - run:\n', '      - name: t\n        run:\n'].map(
+    (owner): [string, string, string, string, boolean] => [
+      '.github/workflows/ci.yml',
+      `jobs:\n  a:\n    steps:\n${owner}        |\n          echo\n        env: "x\n      - uses: a/b@v1\n          y"\n`,
+      '@v1',
+      '@v2',
+      false,
+    ],
+  ),
+  [
+    'docker-compose.yml',
+    'services:\n  web:\n    command:\n    |\n      echo\n    environment: "x\n  db:\n    image: nginx:1.25\n      y"\n',
+    '1.25',
+    '1.27',
+    false,
+  ],
   ...['image', 'uses'].map((key): [string, string, string, string, boolean] => [
     '.github/workflows/ci.yml',
     `jobs:\n  build:\n    env:\n      ${key}: example/policy:1\n    steps:\n      - uses: actions/checkout@v4\n      - run: echo "$${key}"\n`,

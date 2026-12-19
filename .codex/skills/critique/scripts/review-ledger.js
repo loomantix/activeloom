@@ -20015,7 +20015,8 @@ function contentSkeleton(path, name, content) {
           return raw;
         }
         if (YAML_OWN_LINE_BLOCK_SCALAR.test(code2)) {
-          scalarIndent = Math.min(ownerColumn, indent - 1);
+          if (indent <= ownerColumn) unsupportedQuotes = true;
+          scalarIndent = ownerColumn;
           return raw;
         }
       }
