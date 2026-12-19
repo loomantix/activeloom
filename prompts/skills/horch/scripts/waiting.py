@@ -135,7 +135,8 @@ SESSION_RE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 HOST_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,252}")
 LABEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.:/-]{0,49}")
 ID_RE = re.compile(r"[0-9a-f]{32}")
-TS_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+TS_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", re.ASCII)
+TS_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 UNSAFE_TEXT_RE = re.compile(r"://|\s{2}|[`$;|&<>\\]")
 
 
@@ -148,7 +149,7 @@ class Refused(Exception):
 
 
 def now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(timezone.utc).strftime(TS_FORMAT)
 
 
 def _match(value: Any, field: str, pattern: re.Pattern[str], *, optional: bool = True) -> str | None:
@@ -165,6 +166,14 @@ def item_id(identity: dict[str, Any]) -> str:
 
 
 # --- validation -------------------------------------------------------------------
+
+
+def _timestamp(value: Any, field: str) -> datetime:
+    _match(value, field, TS_RE, optional=False)
+    try:
+        return datetime.strptime(value, TS_FORMAT).replace(tzinfo=timezone.utc)
+    except ValueError:
+        raise WaitingError(f"invalid {field}") from None
 
 
 def validate_item(item: Any, repo: str, workspace: str) -> dict[str, Any]:
@@ -195,7 +204,7 @@ def validate_item(item: Any, repo: str, workspace: str) -> dict[str, Any]:
     if label is not None and (reason != "grill-signoff" or UNSAFE_TEXT_RE.search(label)):
         raise WaitingError("invalid hold_label")
     for field in ("since", "seen"):
-        _match(item[field], field, TS_RE, optional=False)
+        _timestamp(item[field], field)
     if item["seen"] < item["since"]:
         raise WaitingError("seen precedes since")
     if item["id"] != item_id({**item, "repo": repo, "workspace": workspace}):
@@ -219,7 +228,7 @@ def validate_ledger(ledger: Any) -> dict[str, Any]:
         _match(owner["pane_id"], "owner pane_id", PANE_RE, optional=False)
         _match(owner["agent"], "owner agent", AGENT_RE, optional=False)
         _match(owner["session"], "owner session", SESSION_RE)
-    _match(ledger["updated"], "updated", TS_RE, optional=False)
+    _timestamp(ledger["updated"], "updated")
     items = ledger["items"]
     if not isinstance(items, list) or len(items) > MAX_ITEMS:
         raise WaitingError("invalid items")
@@ -342,6 +351,8 @@ class Ledger:
                 json.dump(ledger, handle, sort_keys=True, indent=1)
                 handle.write("\n")
                 handle.flush()
+                if os.fstat(handle.fileno()).st_size > MAX_LEDGER_BYTES:
+                    raise WaitingError("ledger too large")
                 os.fsync(handle.fileno())
             os.replace(tmp, self.path)
             _fsync_dir(self.dir)
@@ -377,22 +388,34 @@ def herdr_agents() -> list[dict[str, Any]] | None:
     return agents if isinstance(agents, list) else None
 
 
-def pane_matches(agents: list[dict[str, Any]], pane_id: str, agent: str, workspace_id: str | None,
-                 session: str | None = None) -> bool:
-    """True only when the live pane still carries the recorded agent name, workspace and session."""
-    for entry in agents:
-        if not isinstance(entry, dict) or entry.get("pane_id") != pane_id:
-            continue
-        if entry.get("name") != agent:
-            return False
-        if workspace_id is not None and entry.get("workspace_id") != workspace_id:
-            return False
-        if session is not None:
-            live = entry.get("agent_session")
-            if not isinstance(live, dict) or live.get("value") != session:
-                return False
-        return True
-    return False
+def pane_state(agents: list[dict[str, Any]], pane_id: str, agent: str, workspace_id: str | None,
+               session: str | None = None) -> str:
+    """An incomplete listing cannot establish that a pane was recycled."""
+    if any(not isinstance(row, dict) or not isinstance(row.get("pane_id"), str) or not row["pane_id"]
+           for row in agents):
+        return "unknown"
+    matches = [row for row in agents if row["pane_id"] == pane_id]
+    if not matches:
+        return "absent"
+    if len(matches) != 1:
+        return "unknown"
+    entry = matches[0]
+    if "name" not in entry or (entry["name"] is not None and not isinstance(entry["name"], str)):
+        return "unknown"
+    if entry["name"] != agent:
+        return "absent"
+    if workspace_id is not None:
+        if not isinstance(entry.get("workspace_id"), str) or not entry["workspace_id"]:
+            return "unknown"
+        if entry["workspace_id"] != workspace_id:
+            return "absent"
+    if session is not None:
+        live = entry.get("agent_session")
+        if not isinstance(live, dict) or not isinstance(live.get("value"), str) or not live["value"]:
+            return "unknown"
+        if live["value"] != session:
+            return "absent"
+    return "live"
 
 
 def pane_exists(agents: list[dict[str, Any]], pane_id: str) -> bool:
@@ -406,8 +429,7 @@ def owner_state(ledger: dict[str, Any], agents: list[dict[str, Any]] | None) -> 
         return "none"
     if agents is None:
         return "unknown"
-    live = pane_matches(agents, owner["pane_id"], owner["agent"], ledger["workspace_id"], owner["session"])
-    return "live" if live else "absent"
+    return pane_state(agents, owner["pane_id"], owner["agent"], ledger["workspace_id"], owner["session"])
 
 
 def report_badge(pane_id: str, count: int) -> str:
@@ -575,21 +597,28 @@ def scan(root: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Every workspace ledger under the cache root, and the ones that could not be used."""
     workspaces: list[dict[str, Any]] = []
     degraded: list[dict[str, Any]] = []
-    try:
-        repos = sorted(root.iterdir())
-    except FileNotFoundError:
-        return workspaces, degraded
-    for repo_dir in repos:
+    def children(directory: Path) -> list[Path]:
+        try:
+            if directory != root and not stat.S_ISDIR(directory.lstat().st_mode):
+                return []
+            return sorted(directory.iterdir())
+        except (FileNotFoundError, NotADirectoryError):
+            return []
+        except OSError as error:
+            degraded.append({"path": str(directory.relative_to(root)), "reason": f"read error {error.errno}"})
+            return []
+
+    for repo_dir in children(root):
         horch = repo_dir / "horch"
-        if horch.is_symlink() or not horch.is_dir():
-            continue
-        for state_dir in sorted(horch.iterdir()):
+        for state_dir in children(horch):
             path = state_dir / LEDGER
             where = f"{repo_dir.name}/horch/{state_dir.name}"
-            if state_dir.is_symlink() or not state_dir.is_dir() or not (path.exists() or path.is_symlink()):
-                continue
             try:
+                if not stat.S_ISDIR(state_dir.lstat().st_mode):
+                    continue
                 ledger = read_ledger(path)
+            except FileNotFoundError:
+                continue
             except WaitingError as error:
                 degraded.append({"path": where, "reason": str(error)})
                 continue
@@ -616,9 +645,9 @@ def _gh_query(repo: str, targets: list[tuple[str, int]]) -> dict[str, Any] | Non
         if kind == "pr":
             parts.append(f"p{number}: pullRequest(number: {number}) {{ state title headRefOid }}")
         else:
+            fields = "state title labels(first: 100) { nodes { name } pageInfo { hasNextPage } }"
             parts.append(f"i{number}: issueOrPullRequest(number: {number}) {{ "
-                         "... on Issue { state title labels(first: 100) { nodes { name } } } "
-                         "... on PullRequest { state title labels(first: 100) { nodes { name } } } }")
+                         f"... on Issue {{ {fields} }} ... on PullRequest {{ {fields} }} }}")
     query = "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { " + " ".join(parts) + " } }"
     binary = shutil.which("gh")
     if binary is None:
@@ -660,11 +689,16 @@ def classify(item: dict[str, Any], live: dict[str, Any] | None) -> str:
     if item["reason"] == "grill-signoff":
         if item["hold_label"] is None:
             return "uncertain"
-        labels = live.get("labels", {}).get("nodes") if isinstance(live.get("labels"), dict) else None
-        if not isinstance(labels, list):
+        labels = live.get("labels")
+        if not isinstance(labels, dict) or not isinstance(labels.get("nodes"), list):
             return "uncertain"
-        names = {label.get("name") for label in labels if isinstance(label, dict)}
-        return "open" if item["hold_label"] in names else "resolved"
+        names = [node.get("name") if isinstance(node, dict) else None for node in labels["nodes"]]
+        if item["hold_label"] in names:
+            return "open"
+        page = labels.get("pageInfo")
+        if not isinstance(page, dict) or page.get("hasNextPage") is not False:
+            return "uncertain"
+        return "resolved" if all(isinstance(name, str) and name for name in names) else "uncertain"
     if state in {"MERGED", "CLOSED"}:
         return "open" if item["reason"] in SURVIVE_CLOSE else "resolved"
     if state == "OPEN":
@@ -680,7 +714,7 @@ def _safe_title(value: Any) -> str | None:
 
 
 def _age(stamp: str, at: float) -> str:
-    then = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+    then = _timestamp(stamp, "timestamp").timestamp()
     seconds = max(0, int(at - then))
     for unit, size in (("d", 86400), ("h", 3600), ("m", 60)):
         if seconds >= size:
@@ -750,6 +784,8 @@ def render(inbox: dict[str, Any]) -> str:
     if inbox["herdr"] != "ok":
         lines.append("!! herdr unavailable: orchestrator liveness and focus are unverified")
     for workspace in inbox["workspaces"]:
+        if workspace["owner"] == "unknown" and inbox["herdr"] == "ok":
+            lines.append(f"!! orchestrator unverified: {workspace['repo']} ({workspace['workspace']})")
         if workspace["owner"] == "absent":
             lines.append(f"!! orchestrator not running: {workspace['repo']} ({workspace['workspace']}); "
                          "coverage incomplete, items may be stale")
@@ -799,7 +835,7 @@ def cmd_focus(args: argparse.Namespace) -> int:
             if ledger["owner"]:
                 candidates.append((ledger["owner"]["pane_id"], ledger["owner"]["agent"], ledger["owner"]["session"]))
             for pane, agent, session in candidates:
-                if agents is not None and pane_matches(agents, pane, agent, ledger["workspace_id"], session):
+                if agents is not None and pane_state(agents, pane, agent, ledger["workspace_id"], session) == "live":
                     binary = shutil.which("herdr")
                     if binary is None:
                         break

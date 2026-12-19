@@ -193,6 +193,18 @@ def test_ledger_and_files_are_private(env: Env) -> None:
     assert env.state().stat().st_mode & 0o077 == 0
 
 
+def test_oversize_write_preserves_readable_ledger(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = out(env.raise_item(*MERGE))
+    path = env.state() / "waiting.json"
+    before = path.read_bytes()
+    monkeypatch.setattr(wt, "MAX_LEDGER_BYTES", len(before))
+    assert env.raise_item(*MERGE).returncode == 0
+    assert env.raise_item(*MERGE, "--occurrence", "another").returncode == 2
+    assert [item["id"] for item in env.listed()["items"]] == [first["id"]]
+    assert not list(env.state().glob(".waiting-*.json"))
+    assert out(env.writer("resolve", "--id", first["id"]))["status"] == "resolved"
+
+
 def test_resolve_removes_exactly_one_id(env: Env) -> None:
     keep = out(env.raise_item(*MERGE, "--run-id", "run-1"))["id"]
     drop = out(env.raise_item(*MERGE))["id"]
@@ -344,6 +356,23 @@ def test_adopt_by_the_same_owner_resyncs(env: Env) -> None:
     assert adopted == {"badge": "set", "count": 1, "items": [raised["id"]], "status": "already-owner"}
 
 
+def test_incomplete_owner_identity_cannot_authorize_clear_or_adopt(env: Env) -> None:
+    env.raise_item(*MERGE, owner=[*OWNER, "--owner-session", "original"])
+    path = env.state() / "waiting.json"
+    before = path.read_bytes()
+    row = {"pane_id": "w9:p1", "name": "demo-horch", "workspace_id": WS_ID}
+    for partial in (row, {"pane_id": "w9:p1"}, {}):
+        env.set_agents([partial])
+        assert env.listed()["workspaces"][0]["owner"] == "unknown"
+        assert env.run("clear", "--repo", REPO, "--workspace", "demo").returncode == 3
+        assert env.writer("adopt", owner=OTHER).returncode == 3
+        assert path.read_bytes() == before
+    env.set_agents([{**row, "agent_session": {"value": "original"}}])
+    assert env.listed()["workspaces"][0]["owner"] == "live"
+    env.set_agents([{**row, "agent_session": {"value": "replacement"}}])
+    assert out(env.writer("adopt", owner=OTHER))["status"] == "adopted"
+
+
 # --- badge ------------------------------------------------------------------------
 
 
@@ -406,6 +435,37 @@ def test_list_isolates_bad_ledgers(env: Env, tmp_path: Path) -> None:
     assert "UNREADABLE LEDGER" in env.run("list").stdout
 
 
+def test_unreadable_directory_does_not_hide_other_repos(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    env.raise_item(*MERGE)
+    denied = env.state(repo="other/repo").parent
+    denied.mkdir(parents=True)
+    original = Path.iterdir
+
+    def iterdir(path: Path) -> Any:
+        if path == denied:
+            raise PermissionError(13, "denied")
+        return original(path)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    inbox = env.listed()
+    assert [item["repo"] for item in inbox["items"]] == [REPO]
+    assert inbox["degraded_workspaces"] == [{"path": "other__repo/horch", "reason": "read error 13"}]
+
+
+@pytest.mark.parametrize("field", ["since", "seen", "updated"])
+def test_bad_calendar_date_only_degrades_its_workspace(env: Env, field: str) -> None:
+    env.raise_item(*MERGE)
+    env.raise_item(*MERGE, workspace="broken")
+    path = env.state("broken") / "waiting.json"
+    data = json.loads(path.read_text())
+    record = data if field == "updated" else data["items"][0]
+    record[field] = "2026-02-30T00:00:00Z" if field == "since" else "9999-02-30T00:00:00Z"
+    path.write_text(json.dumps(data))
+    inbox = env.listed()
+    assert [item["workspace"] for item in inbox["items"]] == ["demo"]
+    assert inbox["degraded_workspaces"][0]["reason"] == f"invalid {field}"
+
+
 def test_list_flags_an_orchestrator_that_is_not_running(env: Env) -> None:
     env.raise_item(*MERGE)
     env.set_agents([])
@@ -430,7 +490,7 @@ def test_refresh_hides_only_verified_resolutions(env: Env) -> None:
         "p7": {"state": "MERGED", "title": "Ship it\x1b[2J", "headRefOid": HEAD},
         "p9": {"state": "OPEN", "title": "CI", "headRefOid": "c" * 40},
         "i4": {"state": "CLOSED", "title": "Held", "labels": {"nodes": [{"name": "agent: hold"}]}},
-        "i5": {"state": "OPEN", "title": "Released", "labels": {"nodes": []}},
+        "i5": {"state": "OPEN", "title": "Released", "labels": {"nodes": [], "pageInfo": {"hasNextPage": False}}},
     }))
     inbox = env.listed("--refresh")
     assert inbox["hidden_resolved"] == 2
@@ -442,6 +502,20 @@ def test_refresh_hides_only_verified_resolutions(env: Env) -> None:
     assert "\x1b" not in rows[("post-ship-failed", 7)]["title"]
     assert "title" not in (env.state() / "waiting.json").read_text()
     assert "2 hidden (resolved upstream)" in env.run("list", "--refresh").stdout
+
+
+@pytest.mark.parametrize("labels", [
+    {"nodes": [], "pageInfo": {"hasNextPage": True}},
+    {"nodes": []},
+    {"nodes": [None], "pageInfo": {"hasNextPage": False}},
+])
+def test_incomplete_labels_cannot_settle_signoff(env: Env, labels: dict[str, Any]) -> None:
+    env.raise_item("--kind", "signoff", "--reason", "grill-signoff", "--target-type", "issue",
+                   "--target", "4", "--hold-label", "agent: hold")
+    env.gh_reply.write_text(json.dumps({"i4": {"state": "OPEN", "labels": labels}}))
+    inbox = env.listed("--refresh")
+    assert inbox["hidden_resolved"] == 0
+    assert inbox["items"][0]["status"] == "uncertain"
 
 
 def test_refresh_keeps_everything_visible_when_gh_fails(env: Env) -> None:
