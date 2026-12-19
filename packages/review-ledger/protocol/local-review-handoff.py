@@ -142,7 +142,7 @@ def _ledger_json(args: list[str]) -> Any:
     )
     if result.returncode != 0:
         detail = result.stderr.strip() or "no diagnostic returned"
-        _fail(f"GitLab operation failed: {detail}")
+        _fail(f"ledger helper command failed: {detail}")
     try:
         return json.loads(result.stdout)
     except json.JSONDecodeError as error:
@@ -300,7 +300,7 @@ def _current_actor() -> str:
         else:
             actor = _run_gh(["api", "user", "--jq", ".login"]).strip()
         if not actor:
-            _fail("could not resolve the authenticated GitHub actor")
+            _fail("could not resolve the authenticated forge actor")
         CURRENT_ACTOR = actor
     return CURRENT_ACTOR
 
