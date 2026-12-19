@@ -1,0 +1,205 @@
+'use strict';
+
+/**
+ * Forge configuration and remote detection (ADR 0022): cli/lib/detect.js
+ * against the contract shared with scripts/sync-engine.py.
+ */
+
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+
+const REPO_ROOT = path.resolve(__dirname, '..', '..');
+const detectLib = require(path.join(REPO_ROOT, 'cli', 'lib', 'detect.js'));
+const initLib = require(path.join(REPO_ROOT, 'cli', 'lib', 'init.js'));
+const CASES = JSON.parse(
+  fs.readFileSync(
+    path.join(REPO_ROOT, 'tests', 'fixtures', 'forge-config-cases.json'),
+    'utf8',
+  ),
+);
+
+test('forge constants match the shared contract', () => {
+  assert.deepStrictEqual(
+    { ...detectLib.FORGE_DEFAULT_HOSTS },
+    CASES.default_hosts,
+  );
+  const caps = Object.fromEntries(
+    Object.entries(detectLib.FORGE_CAPABILITIES).map(([forge, list]) => [
+      forge,
+      [...list].sort(),
+    ]),
+  );
+  assert.deepStrictEqual(caps, CASES.capabilities);
+});
+
+for (const c of CASES.config_cases) {
+  test(`forge config contract: ${c.name}`, () => {
+    const errors = detectLib.validateForgeConfig(c.config);
+    assert.strictEqual(errors.length, c.errors.length, errors.join('\n'));
+    errors.forEach((message, i) =>
+      assert.ok(message.includes(c.errors[i]), message),
+    );
+  });
+}
+
+for (const c of CASES.remote_cases) {
+  test(`remote detection contract: ${c.name}`, () => {
+    const got = detectLib.detectForge(c.remote, c.config);
+    assert.deepStrictEqual(
+      {
+        forge: got.forge,
+        host: got.host,
+        projectPath: got.projectPath,
+        source: got.source,
+      },
+      c.expect,
+    );
+  });
+}
+
+const tempDirs = [];
+test.after(() => {
+  for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+function tempRepo(remote, config) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'activeloom-forge-'));
+  tempDirs.push(dir);
+  execFileSync('git', ['init', '-q'], { cwd: dir });
+  if (remote)
+    execFileSync('git', ['remote', 'add', 'origin', remote], { cwd: dir });
+  if (config !== undefined) {
+    fs.writeFileSync(path.join(dir, '.activeloom-config.yml'), config);
+  }
+  return dir;
+}
+
+test('readForgeConfig reads scalars, quoted hosts and both list forms', () => {
+  const flow = tempRepo(
+    null,
+    'harnesses: [claude]\nforge: gitlab   # self-managed\nforge_host: \'git.example.com:8443\'\nforge_capabilities: [scoped_labels, "required_approvals"]\n',
+  );
+  assert.deepStrictEqual(detectLib.readForgeConfig(flow), {
+    values: {
+      forge: 'gitlab',
+      forge_host: 'git.example.com:8443',
+      forge_capabilities: ['scoped_labels', 'required_approvals'],
+    },
+    errors: [],
+  });
+
+  const block = tempRepo(
+    null,
+    'forge: gitlab\nforge_capabilities:\n  - scoped_labels\n  - pull_mirroring\nskip_targets: []\n',
+  );
+  assert.deepStrictEqual(detectLib.readForgeConfig(block).values, {
+    forge: 'gitlab',
+    forge_capabilities: ['scoped_labels', 'pull_mirroring'],
+  });
+
+  const nested = tempRepo(null, 'harnesses:\n  claude:\n    forge: gitlab\n');
+  assert.deepStrictEqual(detectLib.readForgeConfig(nested), {
+    values: {},
+    errors: [],
+  });
+
+  const nullCaps = tempRepo(null, 'forge: gitlab\nforge_capabilities:\n');
+  assert.deepStrictEqual(detectLib.readForgeConfig(nullCaps).errors.length, 1);
+});
+
+test('detectGit reports forge facts for SSH, HTTPS and custom-host remotes', () => {
+  const ssh = detectLib.detectGit(
+    tempRepo('git@gitlab.com:example/dogfood.git'),
+  );
+  assert.strictEqual(ssh.forge, 'gitlab');
+  assert.strictEqual(ssh.forgeHost, 'gitlab.com');
+  assert.strictEqual(ssh.projectPath, 'example/dogfood');
+  assert.strictEqual(ssh.forgeSource, 'remote');
+  assert.strictEqual(ssh.slug, null);
+
+  const https = detectLib.detectGit(
+    tempRepo('https://github.com/example/widget.git'),
+  );
+  assert.strictEqual(https.forge, 'github');
+  assert.strictEqual(https.slug, 'example/widget');
+
+  const unknown = detectLib.detectGit(
+    tempRepo('git@git.example.com:example/dogfood.git'),
+  );
+  assert.strictEqual(unknown.forge, null);
+
+  const custom = detectLib.detectGit(
+    tempRepo(
+      'ssh://git@git.example.com:2222/example/team/dogfood.git',
+      'harnesses: [claude]\nforge: gitlab\nforge_host: git.example.com\n',
+    ),
+  );
+  assert.strictEqual(custom.forge, 'gitlab');
+  assert.strictEqual(custom.forgeHost, 'git.example.com');
+  assert.strictEqual(custom.projectPath, 'example/team/dogfood');
+  assert.strictEqual(custom.forgeSource, 'config');
+  assert.deepStrictEqual(custom.forgeConfigErrors, []);
+});
+
+test('detectGit fails closed on an invalid forge config', () => {
+  const git = detectLib.detectGit(
+    tempRepo(
+      'git@gitlab.com:example/dogfood.git',
+      'forge: gitlab\nforge_capabilities: [merge_trains]\n',
+    ),
+  );
+  assert.strictEqual(git.forge, null);
+  assert.strictEqual(git.forgeConfigErrors.length, 1);
+  assert.match(git.forgeConfigErrors[0], /has no merge_trains/);
+});
+
+test('renderForgeBlock writes nothing for GitHub and the free tier for GitLab', () => {
+  assert.strictEqual(
+    initLib.renderForgeBlock({ forge: 'github', forgeHost: 'github.com' }),
+    '',
+  );
+  assert.strictEqual(
+    initLib.renderForgeBlock({ forge: null, forgeHost: null }),
+    '',
+  );
+  const gitlab = initLib.renderForgeBlock({
+    forge: 'gitlab',
+    forgeHost: 'gitlab.com',
+  });
+  assert.match(gitlab, /^forge: gitlab$/m);
+  assert.match(gitlab, /^forge_capabilities: \[\]$/m);
+  assert.doesNotMatch(gitlab, /forge_host/);
+  const custom = initLib.renderForgeBlock({
+    forge: 'gitlab',
+    forgeHost: 'git.example.com',
+  });
+  assert.match(custom, /^forge_host: 'git\.example\.com'$/m);
+});
+
+test('renderConfig names a GitLab project from its path and records the forge', () => {
+  const body = initLib.renderConfig({
+    harnesses: ['claude'],
+    facts: {
+      repoDir: '/tmp/checkout',
+      ecosystems: [],
+      packageManager: null,
+      scripts: { test: null, lint: null, format: null },
+      git: {
+        slug: null,
+        forge: 'gitlab',
+        forgeHost: 'gitlab.com',
+        projectPath: 'example/team/dogfood',
+      },
+    },
+  });
+  assert.match(body, /PROJECT_NAME: 'dogfood'/);
+  assert.match(
+    body,
+    /^harnesses: \[claude\]\n\n# The forge hosting this repo/m,
+  );
+  assert.match(body, /^forge: gitlab$/m);
+});

@@ -255,9 +255,18 @@ skip_targets: []
 # Optional: metrics publish by default. Set emit: off to opt out.
 telemetry:
   emit: on
+
+# Optional: the forge. Omit for GitHub; `init` writes it for a GitLab remote.
+# forge_host is for a custom or self-managed host. forge_capabilities lists
+# paid-tier features to gate on; empty is the free tier.
+forge: gitlab
+forge_host: gitlab.example.com
+forge_capabilities: []
 ```
 
 Substitution is plain `<<KEY>>` find-and-replace — no template engine. Multi-line values use YAML block scalars (`|`). All keys must match `[A-Z][A-Z0-9_]*`.
+
+`forge_host` and a non-empty `forge_capabilities` need an explicit `forge`, and each capability must be one the forge knows (GitLab: `required_approvals`, `code_owner_approval`, `project_access_tokens`, `scoped_labels`, `pull_mirroring`, `external_status_checks`). Nothing turns a paid capability on by detection; see [ADR 0022](decisions/0022-gitlab-forge-abstraction.md).
 
 `skip_targets`, `allowed_destinations`, `allow_sensitive_writes`, and `substitutions` may also be set per harness under a `harnesses:` mapping — see [`docs/sync.md`](sync.md#how-the-two-levels-compose) for how the two levels compose, which is not the same rule for every key.
 

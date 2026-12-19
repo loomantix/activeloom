@@ -42,6 +42,320 @@ const HARNESSES = Object.freeze([
 ]);
 
 /**
+ * Forge configuration (ADR 0022). Mirrors `FORGE_DEFAULT_HOSTS`,
+ * `FORGE_CAPABILITIES` and `forge_config_errors` in scripts/sync-engine.py,
+ * which stays the authoritative validator; both are held to
+ * tests/fixtures/forge-config-cases.json.
+ */
+const FORGE_DEFAULT_HOSTS = Object.freeze({
+  github: 'github.com',
+  gitlab: 'gitlab.com',
+});
+
+/** Paid-tier capabilities a consumer may opt into, per forge. */
+const FORGE_CAPABILITIES = Object.freeze({
+  github: Object.freeze([]),
+  gitlab: Object.freeze([
+    'code_owner_approval',
+    'external_status_checks',
+    'project_access_tokens',
+    'pull_mirroring',
+    'required_approvals',
+    'scoped_labels',
+  ]),
+});
+
+const FORGE_HOST_RE =
+  /^(?=.{1,253}(?::|$))[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*(?::[0-9]{1,5})?$/;
+
+const FORGE_KEYS = Object.freeze(['forge', 'forge_host', 'forge_capabilities']);
+
+/**
+ * Validate the forge keys of a parsed config. Same rules and messages as the
+ * sync engine's `forge_config_errors`.
+ *
+ * @param {Record<string, unknown>} config
+ * @returns {string[]} one message per problem; empty when absent or valid
+ */
+function validateForgeConfig(config) {
+  const errors = [];
+  const has = (key) => Object.prototype.hasOwnProperty.call(config, key);
+  const known = Object.keys(FORGE_DEFAULT_HOSTS).sort();
+  let forge = null;
+  if (has('forge')) {
+    if (
+      Object.prototype.hasOwnProperty.call(FORGE_DEFAULT_HOSTS, config.forge)
+    ) {
+      forge = config.forge;
+    } else {
+      errors.push(
+        `\`forge\` must be one of ${known.join(', ')}, got ${JSON.stringify(config.forge)}`,
+      );
+    }
+  } else {
+    const dependants = has('forge_host') ? ['forge_host'] : [];
+    const caps = config.forge_capabilities;
+    if (
+      caps !== undefined &&
+      caps !== null &&
+      !(Array.isArray(caps) && caps.length === 0)
+    ) {
+      dependants.push('forge_capabilities');
+    }
+    if (dependants.length > 0) {
+      errors.push(
+        `\`${dependants.join('` and `')}\` ${dependants.length === 1 ? 'needs' : 'need'} ` +
+          `an explicit \`forge:\` (one of: ${known.join(', ')})`,
+      );
+    }
+  }
+
+  if (has('forge_host')) {
+    const host = config.forge_host;
+    let valid = typeof host === 'string' && FORGE_HOST_RE.test(host);
+    if (valid && host.includes(':')) {
+      const port = Number(host.slice(host.lastIndexOf(':') + 1));
+      valid = port >= 1 && port <= 65535;
+    }
+    if (!valid) {
+      errors.push(
+        '`forge_host` must be a lowercase host name with an optional port, ' +
+          `such as \`gitlab.example.com\`, got ${JSON.stringify(host)}`,
+      );
+    }
+  }
+
+  if (has('forge_capabilities')) {
+    const raw = config.forge_capabilities;
+    if (raw === null || raw === undefined) {
+      errors.push(
+        '`forge_capabilities:` is present but null. Use `[]` for the free tier, or remove the key',
+      );
+    } else if (
+      !Array.isArray(raw) ||
+      !raw.every((item) => typeof item === 'string')
+    ) {
+      errors.push('`forge_capabilities` must be a list of strings');
+    } else {
+      const duplicates = [
+        ...new Set(raw.filter((item, i) => raw.indexOf(item) !== i)),
+      ].sort();
+      if (duplicates.length > 0) {
+        errors.push(
+          `\`forge_capabilities\` lists ${duplicates.join(', ')} more than once`,
+        );
+      }
+      if (forge !== null) {
+        const allowed = FORGE_CAPABILITIES[forge];
+        const unknown = [
+          ...new Set(raw.filter((item) => !allowed.includes(item))),
+        ].sort();
+        if (unknown.length > 0) {
+          errors.push(
+            `\`forge_capabilities\` has no ${unknown.join(', ')} for \`forge: ${forge}\` ` +
+              `(known: ${[...allowed].sort().join(', ') || 'none'})`,
+          );
+        }
+      }
+    }
+  }
+  return errors;
+}
+
+/**
+ * Parse one plain YAML scalar as the sync engine's safe loader would for the
+ * shapes the forge keys take: null, a bare or quoted string, or a flow list.
+ *
+ * @param {string} text  the value after `key:`, comment not yet removed
+ * @returns {unknown}
+ */
+function parseYamlScalar(text) {
+  let value = text.trim();
+  if (value.startsWith("'")) {
+    const end = value.indexOf("'", 1);
+    return end > 0 ? value.slice(1, end) : value;
+  }
+  if (value.startsWith('"')) {
+    const end = value.indexOf('"', 1);
+    return end > 0 ? value.slice(1, end) : value;
+  }
+  value = value.replace(/\s+#.*$/, '').trim();
+  if (value === '' || value === '~' || value === 'null') return null;
+  if (value.startsWith('[') && value.endsWith(']')) {
+    const inner = value.slice(1, -1).trim();
+    return inner === ''
+      ? []
+      : inner.split(',').map((item) => parseYamlScalar(item));
+  }
+  return value;
+}
+
+/**
+ * Read the forge keys from `.activeloom-config.yml` without a YAML library.
+ *
+ * Only top-level `forge`, `forge_host` and `forge_capabilities` are read, in
+ * the shapes the reference documents (scalars, a flow list, or a block list).
+ * Anything else stays as the raw string so validation rejects it. The sync
+ * engine re-validates the whole file with a real YAML parser.
+ *
+ * @param {string} repoDir
+ * @returns {{values: Record<string, unknown>, errors: string[]}}
+ */
+function readForgeConfig(repoDir) {
+  let text;
+  try {
+    text = fs.readFileSync(
+      path.join(repoDir, '.activeloom-config.yml'),
+      'utf8',
+    );
+  } catch {
+    return { values: {}, errors: [] };
+  }
+  const lines = text.split(/\r?\n/);
+  /** @type {Record<string, unknown>} */
+  const values = {};
+  for (let i = 0; i < lines.length; i += 1) {
+    const m = /^(forge|forge_host|forge_capabilities):(?:\s(.*))?$/.exec(
+      lines[i],
+    );
+    if (!m) continue;
+    let value = parseYamlScalar(m[2] ?? '');
+    if (m[1] === 'forge_capabilities' && value === null) {
+      const items = [];
+      while (i + 1 < lines.length && /^\s+-(?:\s|$)/.test(lines[i + 1])) {
+        i += 1;
+        items.push(parseYamlScalar(lines[i].replace(/^\s+-/, '')));
+      }
+      if (items.length > 0) value = items;
+    }
+    values[m[1]] = value;
+  }
+  return { values, errors: validateForgeConfig(values) };
+}
+
+/**
+ * Split a git remote URL into host and repository path.
+ *
+ * Accepts `ssh://`, `git+ssh://`, `git://`, `http(s)://` URLs and the
+ * scp-like `user@host:path` form. The port in an SSH URL is the SSH port,
+ * not the web port, so forge matching compares host names only.
+ *
+ * @param {string | null | undefined} remote
+ * @returns {{host: string, path: string} | null}
+ */
+function parseRemoteUrl(remote) {
+  if (typeof remote !== 'string') return null;
+  const text = remote.trim();
+  let host;
+  let rest;
+  const url =
+    /^(?:ssh|git\+ssh|ssh\+git|git|https?):\/\/(?:[^@/]*@)?([^/:@\s]+)(?::\d+)?\/(.+)$/i.exec(
+      text,
+    );
+  if (url) {
+    [, host, rest] = url;
+  } else {
+    // scp-like syntax needs the `user@` part, so a local `dir:file` path
+    // is never read as a remote.
+    const scp = /^[^@/:\s]+@([^/:@\s]+):(.+)$/.exec(text);
+    if (!scp) return null;
+    [, host, rest] = scp;
+  }
+  const repoPath = rest
+    .replace(/^\/+/, '')
+    .replace(/\/+$/, '')
+    .replace(/\.git$/, '');
+  const segments = repoPath.split('/');
+  if (
+    segments.length < 2 ||
+    segments.some((s) => s === '' || s === '.' || s === '..' || /\s/.test(s))
+  ) {
+    return null;
+  }
+  return { host: host.toLowerCase(), path: repoPath };
+}
+
+/** @param {string} host @returns {string} */
+function hostName(host) {
+  return host.replace(/:\d+$/, '');
+}
+
+/**
+ * Decide the forge for a repository from its config and origin remote.
+ *
+ * An explicit `forge:` wins; `forge_host` (or the forge's default host) then
+ * says which remote host is that forge. Without `forge:`, only the default
+ * hosts are recognised: any other host is reported as unknown rather than
+ * guessed from its name.
+ *
+ * @param {string | null} remote
+ * @param {{forge?: unknown, forge_host?: unknown}} [config] validated values
+ * @returns {{forge: string | null, host: string | null, projectPath: string | null,
+ *   source: 'config' | 'remote' | null, remoteMatches: boolean}}
+ */
+function detectForge(remote, config = {}) {
+  const parsed = parseRemoteUrl(remote);
+  const configured = typeof config.forge === 'string' ? config.forge : null;
+  if (configured) {
+    const host =
+      typeof config.forge_host === 'string'
+        ? config.forge_host
+        : FORGE_DEFAULT_HOSTS[configured];
+    const remoteMatches =
+      parsed !== null && hostName(parsed.host) === hostName(host);
+    return {
+      forge: configured,
+      host,
+      projectPath: remoteMatches
+        ? projectPathFor(configured, parsed.path)
+        : null,
+      source: 'config',
+      remoteMatches,
+    };
+  }
+  if (!parsed) {
+    return {
+      forge: null,
+      host: null,
+      projectPath: null,
+      source: null,
+      remoteMatches: false,
+    };
+  }
+  for (const [forge, host] of Object.entries(FORGE_DEFAULT_HOSTS)) {
+    if (parsed.host === host) {
+      return {
+        forge,
+        host,
+        projectPath: projectPathFor(forge, parsed.path),
+        source: 'remote',
+        remoteMatches: true,
+      };
+    }
+  }
+  return {
+    forge: null,
+    host: parsed.host,
+    projectPath: null,
+    source: null,
+    remoteMatches: false,
+  };
+}
+
+/**
+ * GitHub repositories are exactly `owner/repo`; GitLab projects may sit in
+ * nested groups (`group/subgroup/project`).
+ *
+ * @param {string} forge
+ * @param {string} repoPath
+ * @returns {string | null}
+ */
+function projectPathFor(forge, repoPath) {
+  if (forge === 'github' && repoPath.split('/').length !== 2) return null;
+  return repoPath;
+}
+
+/**
  * Run a command and return trimmed stdout, or null on error or empty output.
  *
  * @param {string} file
@@ -190,7 +504,7 @@ function detectScripts(repoDir) {
 }
 
 /**
- * Detect git and GitHub repository facts from origin remote and HEAD.
+ * Detect git and forge repository facts from origin remote, config and HEAD.
  *
  * @param {string} repoDir
  */
@@ -202,21 +516,32 @@ function detectGit(repoDir) {
       inRepo: false,
       remote: null,
       slug: null,
+      forge: null,
+      forgeHost: null,
+      projectPath: null,
+      forgeSource: null,
+      forgeConfigErrors: [],
       defaultBranch: null,
       ghAuthenticated: false,
     };
   }
 
   const remote = tryExec('git', ['remote', 'get-url', 'origin'], repoDir);
-  let slug = null;
-  if (remote) {
-    // Match SSH or HTTPS origin URLs for github.com repositories.
-    const m =
-      /^(?:git@github\.com:|(?:ssh|https?):\/\/(?:[^@/]*@)?github\.com\/)([^/]+)\/(.+?)(?:\.git)?$/.exec(
-        remote,
-      );
-    if (m) slug = `${m[1]}/${m[2]}`;
-  }
+  // `slug` stays the github.com `owner/repo`: tiers 2 and 3 install GitHub
+  // Actions workflows and key off it. The forge fields describe any forge.
+  const forgeConfig = readForgeConfig(repoDir);
+  const fromRemote = detectForge(remote);
+  const slug = fromRemote.forge === 'github' ? fromRemote.projectPath : null;
+  const forge =
+    forgeConfig.errors.length > 0
+      ? {
+          forge: null,
+          host: null,
+          projectPath: null,
+          source: null,
+          remoteMatches: false,
+        }
+      : detectForge(remote, forgeConfig.values);
 
   // Use remote HEAD rather than local branch for repository default.
   const originHead = tryExec(
@@ -232,6 +557,11 @@ function detectGit(repoDir) {
     inRepo: true,
     remote,
     slug,
+    forge: forge.forge,
+    forgeHost: forge.host,
+    projectPath: forge.projectPath,
+    forgeSource: forge.source,
+    forgeConfigErrors: forgeConfig.errors,
     defaultBranch,
     ghAuthenticated: tryExec('gh', ['auth', 'status']) !== null,
   };
@@ -326,6 +656,12 @@ module.exports = {
   detectEcosystems,
   detectScripts,
   detectGit,
+  detectForge,
+  parseRemoteUrl,
+  readForgeConfig,
+  validateForgeConfig,
   onPath,
   HARNESSES,
+  FORGE_DEFAULT_HOSTS,
+  FORGE_CAPABILITIES,
 };

@@ -236,6 +236,13 @@ function printDetect(facts) {
   ui.info(ui.bold('  repository'));
   ui.info(`    git repo       ${facts.git.inRepo}`);
   ui.info(`    slug           ${facts.git.slug ?? ui.dim('none')}`);
+  ui.info(
+    `    forge          ${facts.git.forge ? `${facts.git.forge} (${facts.git.forgeHost}, from ${facts.git.forgeSource})` : ui.dim('unknown')}`,
+  );
+  ui.info(`    project path   ${facts.git.projectPath ?? ui.dim('none')}`);
+  for (const error of facts.git.forgeConfigErrors ?? []) {
+    ui.warn(`    config: ${error}`);
+  }
   ui.info(`    default branch ${facts.git.defaultBranch ?? ui.dim('unknown')}`);
   ui.info(`    gh authed      ${facts.git.ghAuthenticated}`);
   ui.info(`    workflows dir  ${facts.hasWorkflows}`);

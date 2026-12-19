@@ -692,3 +692,68 @@ def test_every_harness_skill_file_has_a_sync_target() -> None:
     assert sorted(skill_files - covered - UNSYNCED_SKILL_FILES.keys()) == []
     # An exclusion for a file that is now synced, or gone, is stale.
     assert sorted(UNSYNCED_SKILL_FILES.keys() - (skill_files - covered)) == []
+
+
+FORGE_CASES = json.loads(
+    (Path(__file__).parent / "fixtures" / "forge-config-cases.json").read_text()
+)
+
+
+def test_forge_constants_match_the_shared_contract(sync_engine: ModuleType) -> None:
+    assert sync_engine.FORGE_DEFAULT_HOSTS == FORGE_CASES["default_hosts"]
+    assert {
+        forge: sorted(caps) for forge, caps in sync_engine.FORGE_CAPABILITIES.items()
+    } == FORGE_CASES["capabilities"]
+
+
+@pytest.mark.parametrize(
+    "case", FORGE_CASES["config_cases"], ids=lambda case: case["name"]
+)
+def test_forge_config_contract(sync_engine: ModuleType, case: dict[str, Any]) -> None:
+    errors = sync_engine.forge_config_errors(case["config"])
+    assert len(errors) == len(case["errors"]), errors
+    for message, fragment in zip(errors, case["errors"]):
+        assert fragment in message
+
+
+def test_forge_keys_are_accepted_by_a_sync(
+    sync_engine: ModuleType,
+    upstream: Path,
+    consumer: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _manifest(upstream)
+    _write(
+        consumer / CANONICAL,
+        {
+            "harnesses": ["claude"],
+            "allowed_destinations": ["**"],
+            "forge": "gitlab",
+            "forge_host": "git.example.com",
+            "forge_capabilities": [],
+        },
+    )
+    assert _run(sync_engine, upstream, consumer, monkeypatch) == 0
+
+
+def test_invalid_forge_keys_refuse_the_sync(
+    sync_engine: ModuleType,
+    upstream: Path,
+    consumer: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _manifest(upstream)
+    _write(
+        consumer / CANONICAL,
+        {
+            "harnesses": ["claude"],
+            "allowed_destinations": ["**"],
+            "forge": "github",
+            "forge_capabilities": ["scoped_labels"],
+        },
+    )
+    assert _run(sync_engine, upstream, consumer, monkeypatch) == 1
+    err = capsys.readouterr().err
+    assert "`forge_capabilities` has no scoped_labels for `forge: github`" in err
+    assert not (consumer / ".claude/skills/a/SKILL.md").exists()
