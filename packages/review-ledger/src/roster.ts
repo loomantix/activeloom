@@ -15,7 +15,7 @@ import {
   findMatchingBody,
   getIssueComments,
   getPostedCommentId,
-  jsonOutput,
+  postIssueComment,
   readLifecycle,
   verifyHead,
   verifyIssueComment,
@@ -437,15 +437,7 @@ export function postRoster(params: PostRosterParams): PostRosterResult {
   } else {
     created = true;
     try {
-      const response = jsonOutput(
-        [
-          'api',
-          '-X',
-          'POST',
-          `repos/${params.repo}/issues/${params.pr}/comments`,
-        ],
-        { body },
-      );
+      const response = postIssueComment(params.repo, params.pr, body);
       commentId = getPostedCommentId(response);
     } catch (error) {
       if (error instanceof LedgerError) {
@@ -477,7 +469,7 @@ export function postRoster(params: PostRosterParams): PostRosterResult {
       replayed = replayed || !reconciled.usedPostedComment;
       created = reconciled.usedPostedComment;
     }
-    verifyIssueComment(params.repo, commentId, body);
+    verifyIssueComment(params.repo, commentId, body, undefined, params.pr);
     const roster = resolveRoster(getIssueComments(params.repo, params.pr));
     if (roster.commentId !== commentId) {
       fail('could not verify the effective local-review roster after posting');

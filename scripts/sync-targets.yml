@@ -48,6 +48,8 @@
 # to remove the destination from the consumer (and prune empty parent
 # directories) — use this to retire a previously-synced file across all
 # consumers. `mode` (e.g. `"0755"`) sets the destination permissions.
+# `forge_sources: {gitlab: <path>}` copies that file instead of `source` for a
+# consumer whose config sets `forge: gitlab` (see `docs/sync.md`).
 #
 # Adding a new file to the sync surface = add an entry to the right set.
 # Consumers that don't want a particular file can opt out via `skip_targets`
@@ -89,8 +91,12 @@ harnesses:
         destination: .claude/skills/refactorpass/SKILL.md
         substitutions: []
 
+      # Rendered per forge (ADR 0022); a `forge: gitlab` consumer receives
+      # the GitLab variant at the same destination.
       - source: .claude/skills/critique/SKILL.md
         destination: .claude/skills/critique/SKILL.md
+        forge_sources:
+          gitlab: .claude/forges/gitlab/skills/critique/SKILL.md
         substitutions: []
 
       # The ledger is a build artifact of `packages/review-ledger`, vendored
@@ -791,8 +797,12 @@ harnesses:
         destination: .codex/skills/refactorpass/SKILL.md
         substitutions: []
 
+      # Rendered per forge (ADR 0022); a `forge: gitlab` consumer receives
+      # the GitLab variant at the same destination.
       - source: .codex/skills/critique/SKILL.md
         destination: .codex/skills/critique/SKILL.md
+        forge_sources:
+          gitlab: .codex/forges/gitlab/skills/critique/SKILL.md
         substitutions: []
 
       # The ledger is a build artifact of `packages/review-ledger`, vendored
@@ -1444,8 +1454,12 @@ harnesses:
         destination: .agents/skills/refactorpass/SKILL.md
         substitutions: []
 
+      # Rendered per forge (ADR 0022); a `forge: gitlab` consumer receives
+      # the GitLab variant at the same destination.
       - source: .agents/skills/critique/SKILL.md
         destination: .agents/skills/critique/SKILL.md
+        forge_sources:
+          gitlab: .agents/forges/gitlab/skills/critique/SKILL.md
         substitutions: []
 
       # The ledger is a build artifact of `packages/review-ledger`, vendored

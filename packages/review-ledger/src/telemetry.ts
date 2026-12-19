@@ -23,12 +23,14 @@ import {
   assertActor,
   assertLiveActor,
   deleteIssueComment,
-  getIssueComments,
   getGitHubRunner,
+  getIssueComments,
   getPostedCommentId,
   jsonOutput,
+  postIssueComment,
   verifyIssueComment,
 } from './github.js';
+import { onGitLab } from './forges/config.js';
 import {
   activeMetricsStore,
   metricsStores,
@@ -797,18 +799,10 @@ function commentSink(
       }
 
       assertLiveActor(actor);
-      const response = jsonOutput(
-        [
-          'api',
-          '-X',
-          'POST',
-          `repos/${target.repo}/issues/${target.pr}/comments`,
-        ],
-        { body },
-      );
+      const response = postIssueComment(target.repo, target.pr, body);
       const commentId = getPostedCommentId(response);
       try {
-        verifyIssueComment(target.repo, commentId, body, actor);
+        verifyIssueComment(target.repo, commentId, body, actor, target.pr);
       } catch (error) {
         try {
           deleteIssueComment(target.repo, target.pr, commentId);
@@ -1014,6 +1008,9 @@ export function enrichTelemetryDuration(params: {
       payload['durationSeconds'] = params.durationSeconds;
       validateTelemetryRecord(payload);
       const body = `${prefix}\n\n\`\`\`json\n${JSON.stringify(payload, null, 2)}\n\`\`\``;
+      if (onGitLab()) {
+        fail('telemetry duration enrichment is not available on GitLab yet');
+      }
       verifyIssueComment(params.repo, commentId, original, actor);
       assertLiveActor(actor);
       jsonOutput(

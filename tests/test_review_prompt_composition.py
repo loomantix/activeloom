@@ -27,6 +27,8 @@ def composed(
         f".{engine}/skills/critique/SKILL.md" for engine in ("claude", "codex")
     )
     monkeypatch.setattr(render_prompts, "COMPOSED_DOCUMENTS", outputs)
+    # Forge variants have their own tests below; keep these single-forge.
+    monkeypatch.setattr(render_prompts, "FORGE_VARIANT_DOCUMENTS", frozenset())
     harness.write_profiles(
         {
             engine: f"root: .{engine}\nvalues:\n  ENGINE: {engine}\n"
@@ -226,3 +228,80 @@ def test_retiring_a_document_preserves_its_siblings(
     render_prompts._publish_outputs(out, current, previous, profiles, [])
     assert not (composed.root / retired).exists()
     assert sibling.read_text() == "keep\n"
+
+
+@pytest.fixture
+def forged(
+    composed: Harness, render_prompts: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> Harness:
+    variants = frozenset({".claude/skills/critique/SKILL.md"})
+    monkeypatch.setattr(render_prompts, "FORGE_VARIANT_DOCUMENTS", variants)
+    monkeypatch.setattr(
+        render_prompts,
+        "FORGE_VARIANT_DESTINATIONS",
+        frozenset({".claude/forges/gitlab/skills/critique/SKILL.md"}),
+    )
+    write(
+        composed.root,
+        "prompts/review/claude/skills/critique/SKILL.md.hbs",
+        "# claude\n\n{{> review/gate}}\n\n{{> forge/critique}}\nclaude instructions.\n",
+    )
+    write(composed.root, "prompts/partials/forge/github/critique.hbs", "")
+    write(
+        composed.root,
+        "prompts/partials/forge/gitlab/critique.hbs",
+        "On GitLab for <<ENGINE>>.\n\n",
+    )
+    return composed
+
+
+def test_forge_variant_renders_per_forge(forged: Harness) -> None:
+    output, written = forged.render()
+    assert Path(".claude/forges/gitlab/skills/critique/SKILL.md") in written
+    assert (output / ".claude/skills/critique/SKILL.md").read_text() == (
+        "# claude\n\nPolicy for claude.\n\nclaude instructions.\n"
+    )
+    assert (output / ".claude/forges/gitlab/skills/critique/SKILL.md").read_text() == (
+        "# claude\n\nPolicy for claude.\n\nOn GitLab for claude.\n\nclaude instructions.\n"
+    )
+    assert not (output / ".codex/forges").exists()
+
+
+def test_forges_must_supply_the_same_partials(forged: Harness) -> None:
+    (forged.root / "prompts/partials/forge/gitlab/critique.hbs").unlink()
+    with pytest.raises(ValueError, match="forge partials differ"):
+        forged.render()
+
+
+def test_forge_partial_outside_a_forge_directory_fails(forged: Harness) -> None:
+    write(forged.root, "prompts/partials/forge/critique.hbs", "")
+    with pytest.raises(ValueError, match="forge partial must be"):
+        forged.render()
+
+
+def test_only_forge_variant_templates_may_include_forge_prose(forged: Harness) -> None:
+    write(
+        forged.root,
+        "prompts/review/codex/skills/critique/SKILL.md.hbs",
+        "# codex\n\n{{> forge/critique}}\ncodex.\n",
+    )
+    with pytest.raises(ValueError, match="not a forge-variant document"):
+        forged.render()
+
+
+def test_shared_partials_may_not_include_forge_prose(forged: Harness) -> None:
+    write(forged.root, "prompts/partials/review/gate.hbs", "{{> forge/critique}}\n")
+    with pytest.raises(ValueError, match="only a forge-variant template"):
+        forged.render()
+
+
+def test_real_forge_variants_are_composed_and_synced(render_prompts: ModuleType) -> None:
+    assert render_prompts.FORGE_VARIANT_DOCUMENTS <= render_prompts.COMPOSED_DOCUMENTS
+    root = Path(__file__).resolve().parent.parent
+    for document in render_prompts.FORGE_VARIANT_DOCUMENTS:
+        default = (root / document).read_text(encoding="utf-8")
+        variant_path = render_prompts.forge_variant_destination(document, "gitlab")
+        variant = (root / variant_path).read_text(encoding="utf-8")
+        assert "GitLab" not in default
+        assert "## GitLab merge requests" in variant
+        assert variant.splitlines()[:4] == default.splitlines()[:4]

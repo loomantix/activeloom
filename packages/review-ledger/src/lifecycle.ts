@@ -1,4 +1,5 @@
 import { fail } from './errors.js';
+import { loginPattern } from './forges/config.js';
 import { sha256Text } from './hash.js';
 import { reviewRuns, type ReviewRun } from './runs.js';
 
@@ -6,7 +7,6 @@ const TRANSITION = '<!-- local-review-transition:v1 ';
 const OWNER = /^<!-- local-review-owner-transition:v1 id=([0-9a-f]{64}) -->\n/;
 const END =
   /^<!-- local-review-run-end:v1 id=([0-9a-f]{64}) outcome=(converged|exhausted|aborted) head=([0-9a-f]{40}) -->/;
-const LOGIN = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:\[bot\])?$/;
 
 /** The user's transition approval never authorizes a new review budget. */
 export interface OwnerTransition {
@@ -95,9 +95,9 @@ export function parseTransition(value: unknown): OwnerTransition {
     typeof row['run_id'] !== 'string' ||
     !/^[0-9a-f]{64}$/.test(row['run_id']) ||
     typeof row['from_actor'] !== 'string' ||
-    !LOGIN.test(row['from_actor']) ||
+    !loginPattern().test(row['from_actor']) ||
     typeof row['to_actor'] !== 'string' ||
-    !LOGIN.test(row['to_actor']) ||
+    !loginPattern().test(row['to_actor']) ||
     row['from_actor'] === row['to_actor']
   )
     fail('invalid transition identity');
@@ -145,7 +145,7 @@ function identity(row: Record<string, unknown>): {
       : null;
   if (
     typeof login !== 'string' ||
-    !LOGIN.test(login) ||
+    !loginPattern().test(login) ||
     !Number.isSafeInteger(row['id']) ||
     Number(row['id']) < 1 ||
     typeof row['body'] !== 'string' ||

@@ -68,6 +68,12 @@ class Target(TypedDict, total=False):
     consumer customization on subsequent syncs. Mutually exclusive with
     `delete`.
 
+    `forge_sources` on a copy target maps a non-default forge to the upstream
+    file to copy instead of `source` when the consumer's config names that
+    forge (ADR 0022: prompts render per forge, so a consumer carries one
+    forge's prose). `source` stays the GitHub file and the name `skip_targets`
+    matches.
+
     The schema is documented here for readers; the engine still validates
     each field at runtime since YAML provides no type guarantees.
     """
@@ -79,6 +85,7 @@ class Target(TypedDict, total=False):
     mode: str | int
     delete: bool
     create_if_missing: bool
+    forge_sources: dict[str, str]
 
 
 class HarnessConfig(TypedDict, total=False):
@@ -1669,6 +1676,7 @@ def main() -> int:
     if resolved is None:
         return 1
     config_doc, config_path, config_sources = resolved
+    consumer_forge = config_doc.get("forge")
     # Protect selectable config paths to prevent upstream manifests from overriding config.
     selectable_config_paths = frozenset({
         *config_sources,
@@ -1860,6 +1868,30 @@ def main() -> int:
                     sys.stderr.write(f"  ❌ invalid `mode` ({e}): {target!r}\n")
                     return 1
 
+            forge_sources_raw = target.get("forge_sources")
+            if forge_sources_raw is not None:
+                if (
+                    delete_flag
+                    or not isinstance(forge_sources_raw, dict)
+                    or not forge_sources_raw
+                    or any(
+                        not isinstance(forge, str)
+                        or forge not in FORGE_DEFAULT_HOSTS
+                        or forge == "github"
+                        or not isinstance(path, str)
+                        or not path
+                        or path in (".", "..")
+                        or not path.isprintable()
+                        for forge, path in forge_sources_raw.items()
+                    )
+                ):
+                    sys.stderr.write(
+                        f"  ❌ `forge_sources` must map a non-default forge "
+                        f"({', '.join(sorted(set(FORGE_DEFAULT_HOSTS) - {'github'}))}) "
+                        f"to a source path, on a copy target only: {target!r}\n"
+                    )
+                    return 1
+
             if (source_rel and source_rel in scope.skip) or dest_rel in scope.skip:
                 label = source_rel or dest_rel
                 print(f"  ⏭️  skip {label} (opted out via {config_path.name})")
@@ -1975,6 +2007,8 @@ def main() -> int:
                     f"source-resolve with `source` unset: {target!r}\n"
                 )
                 return 1
+            if isinstance(forge_sources_raw, dict) and consumer_forge in forge_sources_raw:
+                source_rel = forge_sources_raw[consumer_forge]
             source_path = resolve_under(upstream_repo, source_rel)
             if source_path is None:
                 sys.stderr.write(f"  ❌ source escapes upstream repo: {source_rel}\n")

@@ -757,3 +757,101 @@ def test_invalid_forge_keys_refuse_the_sync(
     err = capsys.readouterr().err
     assert "`forge_capabilities` has no scoped_labels for `forge: github`" in err
     assert not (consumer / ".claude/skills/a/SKILL.md").exists()
+
+
+def _forge_manifest(upstream: Path, forge_sources: object) -> None:
+    (upstream / "gitlab-src.md").parent.mkdir(parents=True, exist_ok=True)
+    (upstream / "gitlab-src.md").write_text("gitlab variant\n")
+    _manifest(
+        upstream,
+        harnesses={
+            "claude": _harness(
+                ".claude",
+                [
+                    _copy(
+                        "claude-src.md",
+                        ".claude/skills/a/SKILL.md",
+                        forge_sources=forge_sources,
+                    )
+                ],
+            )
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("forge", "expected"),
+    [(None, "claude-src.md\n"), ("github", "claude-src.md\n"), ("gitlab", "gitlab variant\n")],
+)
+def test_forge_sources_select_the_consumer_forge_variant(
+    sync_engine: ModuleType,
+    upstream: Path,
+    consumer: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    forge: str | None,
+    expected: str,
+) -> None:
+    _forge_manifest(upstream, {"gitlab": "gitlab-src.md"})
+    config: dict[str, Any] = {"harnesses": ["claude"], "allowed_destinations": ["**"]}
+    if forge is not None:
+        config["forge"] = forge
+    _write(consumer / CANONICAL, config)
+
+    assert _run(sync_engine, upstream, consumer, monkeypatch) == 0
+    assert (consumer / ".claude/skills/a/SKILL.md").read_text() == expected
+
+
+def test_skip_targets_match_the_default_source_of_a_forge_variant(
+    sync_engine: ModuleType,
+    upstream: Path,
+    consumer: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _forge_manifest(upstream, {"gitlab": "gitlab-src.md"})
+    _write(
+        consumer / CANONICAL,
+        {
+            "harnesses": ["claude"],
+            "allowed_destinations": ["**"],
+            "forge": "gitlab",
+            "skip_targets": ["claude-src.md"],
+        },
+    )
+
+    assert _run(sync_engine, upstream, consumer, monkeypatch) == 0
+    assert not (consumer / ".claude/skills/a/SKILL.md").exists()
+
+
+@pytest.mark.parametrize(
+    "forge_sources",
+    [{"github": "gitlab-src.md"}, {"bitbucket": "gitlab-src.md"}, {"gitlab": ""}, [], {}],
+)
+def test_forge_sources_reject_malformed_maps(
+    sync_engine: ModuleType,
+    upstream: Path,
+    consumer: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    forge_sources: object,
+) -> None:
+    _forge_manifest(upstream, forge_sources)
+    _write(consumer / CANONICAL, {"harnesses": ["claude"], "allowed_destinations": ["**"]})
+
+    assert _run(sync_engine, upstream, consumer, monkeypatch) == 1
+    assert "`forge_sources`" in capsys.readouterr().err
+
+
+def test_manifest_forge_sources_exist_and_mirror_their_default_source() -> None:
+    manifest = yaml.safe_load(
+        (Path(__file__).resolve().parent.parent / "scripts/sync-targets.yml").read_text()
+    )
+    root = Path(__file__).resolve().parent.parent
+    found = 0
+    for harness in manifest["harnesses"].values():
+        for target in harness["targets"]:
+            for forge, source in (target.get("forge_sources") or {}).items():
+                found += 1
+                assert (root / source).is_file(), source
+                root_dir, rest = target["source"].split("/", 1)
+                assert source == f"{root_dir}/forges/{forge}/{rest}"
+    assert found >= 3

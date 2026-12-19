@@ -28,17 +28,19 @@ import {
   deleteIssueComment,
   findMatchingAttestation,
   findMatchingBody,
+  findRootThread,
   getGitHubRunner,
   getIssueComments,
   getPostedCommentId,
   getPrFiles,
   getReviewComments,
   getThreadState,
-  jsonOutput,
   loadAllowedHeads,
   loadHistoricalCommentIds,
+  postInlineComment,
+  postIssueComment,
   postReviewComment,
-  findRootThread,
+  postReviewReply,
   reviewThreads,
   rowsHaveHistoricalMarkers,
   setThreadState,
@@ -1565,12 +1567,16 @@ export function postFinding(params: PostFindingParams): PostFindingResult {
       payload['line'] = params.line;
       payload['side'] = params.side ?? 'RIGHT';
     }
-    const response = jsonOutput(
-      ['api', '-X', 'POST', `repos/${params.repo}/pulls/${params.pr}/comments`],
-      payload,
-    );
+    const response = postInlineComment(params.repo, params.pr, {
+      body,
+      commitId: params.head,
+      path: params.path,
+      line: params.line,
+      side: params.side ?? 'RIGHT',
+      fileLevel: params.fileLevel,
+    });
     commentId = getPostedCommentId(response);
-    verifyComment(params.repo, commentId, body);
+    verifyComment(params.repo, commentId, body, undefined, params.pr);
     verifyHead(params.repo, params.pr, params.head);
   }
 
@@ -2071,17 +2077,14 @@ export function reply(params: ReplyParams): {
     }
   }
   assertLiveActor(actor);
-  const response = jsonOutput(
-    [
-      'api',
-      '-X',
-      'POST',
-      `repos/${params.repo}/pulls/${params.pr}/comments/${params.commentId}/replies`,
-    ],
-    { body },
+  const response = postReviewReply(
+    params.repo,
+    params.pr,
+    params.commentId,
+    body,
   );
   const commentId = getPostedCommentId(response);
-  verifyComment(params.repo, commentId, body, actor);
+  verifyComment(params.repo, commentId, body, actor, params.pr);
   verifyHead(params.repo, params.pr, params.head);
   assertLiveActor(actor);
   return { comment_id: commentId, verified: true };
@@ -2100,12 +2103,9 @@ export function postPrComment(params: PostPrCommentParams): {
     params.body,
   );
   verifyHead(params.repo, params.pr, params.head);
-  const response = jsonOutput(
-    ['api', '-X', 'POST', `repos/${params.repo}/issues/${params.pr}/comments`],
-    { body },
-  );
+  const response = postIssueComment(params.repo, params.pr, body);
   const commentId = getPostedCommentId(response);
-  verifyIssueComment(params.repo, commentId, body);
+  verifyIssueComment(params.repo, commentId, body, undefined, params.pr);
   verifyHead(params.repo, params.pr, params.head);
   return { comment_id: commentId, verified: true };
 }
@@ -2177,15 +2177,7 @@ export function attest(params: AttestParams): AttestResult {
 
   if (existing === null) {
     try {
-      const response = jsonOutput(
-        [
-          'api',
-          '-X',
-          'POST',
-          `repos/${params.repo}/issues/${params.pr}/comments`,
-        ],
-        { body },
-      );
+      const response = postIssueComment(params.repo, params.pr, body);
       commentId = getPostedCommentId(response);
     } catch (error) {
       if (error instanceof LedgerError) {
@@ -2215,7 +2207,7 @@ export function attest(params: AttestParams): AttestResult {
   // An attestation that fails its own read-back must not survive: the marker is
   // what later rounds read to decide whether this round happened.
   try {
-    verifyIssueComment(params.repo, commentId, body);
+    verifyIssueComment(params.repo, commentId, body, undefined, params.pr);
     if (
       reviewRuns(getIssueComments(params.repo, params.pr)).at(-1)?.id !==
       run?.id

@@ -23,6 +23,7 @@ import {
   TOKEN_RE,
 } from './constants.js';
 import { fail } from './errors.js';
+import { onGitLab } from './forges/config.js';
 import {
   UsageError,
   commandHelp,
@@ -103,6 +104,7 @@ import {
   getAllIssueComments,
   getGitHubRunner,
   getReviewComments,
+  headPipeline,
   loadReviewThreads,
   readLifecycle,
   resetGitHubRunner,
@@ -760,6 +762,18 @@ function runCliCommand(argv: string[]): number | Promise<number> {
       if (!args.repo || args.pr === undefined)
         failUsage('lifecycle-state requires --repo and --pr');
       writeSortedJson(readLifecycle(args.repo, args.pr));
+      break;
+    }
+    case 'head-pipeline': {
+      if (!args.repo || args.pr === undefined || !args.head)
+        failUsage('head-pipeline requires --repo, --pr, and --head');
+      const pipeline = headPipeline(args.repo, args.pr);
+      if (pipeline.sha !== null && pipeline.sha !== args.head) {
+        fail(
+          `head pipeline ran on ${pipeline.sha}, not the reviewed head ${args.head}`,
+        );
+      }
+      writeSortedJson({ ...pipeline, head: args.head });
       break;
     }
     case 'preflight-fix': {
@@ -1907,14 +1921,18 @@ function helpRequest(argv: readonly string[]): string | undefined {
 
 function dispatchCli(argv: string[]): number | Promise<number> {
   resetGitHubRunner();
-  setGitHubRunner(
-    new SilentRunner(
-      getGitHubRunner() as DefaultGitHubRunner,
-      scopeFromArgv(
-        argv.slice(0, argv.includes('--') ? argv.indexOf('--') : argv.length),
-      ),
+  const silent = new SilentRunner(
+    getGitHubRunner() as DefaultGitHubRunner,
+    scopeFromArgv(
+      argv.slice(0, argv.includes('--') ? argv.indexOf('--') : argv.length),
     ),
   );
+  setGitHubRunner(silent);
+  // GitLab operations do not pass through the silent runner, so a silent
+  // review there would write to the merge request.
+  if (onGitLab() && silent.silentRequested()) {
+    fail('silent mode is not available on GitLab yet; run this review loud');
+  }
   if (argv[0] === 'local-gh') return localGh(argv);
   if (
     ![

@@ -58,6 +58,11 @@ const COMMANDS: Record<string, CommandUsage> = {
     summary: 'Print the PR-wide review-run lifecycle.',
     synopsis: SCOPE,
   },
+  'head-pipeline': {
+    summary:
+      'Print the CI pipeline (or check rollup) state at the exact reviewed head.',
+    synopsis: `${SCOPE} --head ${SHA}`,
+  },
   'preflight-anchor': {
     summary: 'Check that a finding can anchor on the PR diff.',
     synopsis: `${SCOPE} --head ${SHA} --path <file> (--line <n> | --file-level) [--side <${oneOf(SUPPORTED_SIDES)}>]`,

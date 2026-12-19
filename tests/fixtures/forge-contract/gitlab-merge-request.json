@@ -1,0 +1,217 @@
+{
+  "_comment": "GitLab merge request contract (ADR 0022), recorded shapes with placeholder project and hosts. Requests are keyed 'METHOD endpoint'; list endpoints carry their page query. Shared by the TypeScript adapter tests and, later, the Python forge module.",
+  "project": "example/dogfood",
+  "iid": 7,
+  "user": "review-bot",
+  "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "base": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "start": "cccccccccccccccccccccccccccccccccccccccc",
+  "custom_host": "gitlab.example.com",
+  "responses": {
+    "GET user": { "id": 9, "username": "review-bot" },
+    "GET projects/example%2Fdogfood/merge_requests/7": {
+      "iid": 7,
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "draft": true,
+      "state": "opened",
+      "diff_refs": {
+        "base_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "start_sha": "cccccccccccccccccccccccccccccccccccccccc",
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "head_pipeline": {
+        "id": 55,
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "status": "running"
+      }
+    },
+    "GET projects/example%2Fdogfood/merge_requests/7/diffs?per_page=100&page=1": [
+      {
+        "old_path": "src/app.ts",
+        "new_path": "src/app.ts",
+        "diff": "@@ -10,4 +10,5 @@ export function run() {\n   const a = 1;\n-  const b = 2;\n+  const b = 3;\n+  const c = 4;\n   return a;\n }\n"
+      },
+      {
+        "old_path": "src/old-name.ts",
+        "new_path": "src/new-name.ts",
+        "diff": ""
+      }
+    ],
+    "GET projects/example%2Fdogfood/pipelines/55/jobs?per_page=100&page=1": [
+      { "name": "test", "status": "success" },
+      { "name": "lint", "status": "running" }
+    ],
+    "GET projects/example%2Fdogfood/merge_requests/7/notes/101": {
+      "id": 101,
+      "body": "<!-- local-review-tier:v1 tier=lean triggers=none head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -->",
+      "system": false,
+      "internal": false,
+      "author": { "username": "review-bot" },
+      "created_at": "2026-12-19T10:00:00Z",
+      "updated_at": "2026-12-19T10:00:00Z"
+    },
+    "POST graphql": {
+      "data": {
+        "project": {
+          "fullPath": "example/dogfood",
+          "mergeRequest": {
+            "iid": "7",
+            "discussions": {
+              "pageInfo": { "hasNextPage": false, "endCursor": null },
+              "nodes": [
+                {
+                  "id": "gid://gitlab/Discussion/1111111111111111111111111111111111111111",
+                  "resolvable": false,
+                  "resolved": false,
+                  "notes": {
+                    "pageInfo": { "hasNextPage": false },
+                    "nodes": [
+                      {
+                        "id": "gid://gitlab/Note/101",
+                        "body": "<!-- local-review-tier:v1 tier=lean triggers=none head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -->",
+                        "system": false,
+                        "internal": false,
+                        "createdAt": "2026-12-19T10:00:00Z",
+                        "updatedAt": "2026-12-19T10:00:00Z",
+                        "lastEditedAt": "2026-12-19T10:00:00Z",
+                        "author": { "username": "review-bot" },
+                        "lastEditedBy": null,
+                        "position": null
+                      }
+                    ]
+                  }
+                },
+                {
+                  "id": "gid://gitlab/Discussion/2222222222222222222222222222222222222222",
+                  "resolvable": true,
+                  "resolved": true,
+                  "notes": {
+                    "pageInfo": { "hasNextPage": false },
+                    "nodes": [
+                      {
+                        "id": "gid://gitlab/DiffNote/102",
+                        "body": "<!-- local-review-finding:v3 engine=claude round=1 head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa fingerprint=f1 occurrence=1 -->\nNull check is missing.",
+                        "system": false,
+                        "internal": false,
+                        "createdAt": "2026-12-19T10:00:00Z",
+                        "updatedAt": "2026-12-19T11:00:00Z",
+                        "lastEditedAt": "2026-12-19T11:00:00Z",
+                        "author": { "username": "review-bot" },
+                        "lastEditedBy": null,
+                        "position": {
+                          "positionType": "text",
+                          "filePath": "src/app.ts",
+                          "newPath": "src/app.ts",
+                          "oldPath": "src/app.ts",
+                          "newLine": 12,
+                          "oldLine": null,
+                          "diffRefs": {
+                            "baseSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                            "startSha": "cccccccccccccccccccccccccccccccccccccccc",
+                            "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                          }
+                        }
+                      },
+                      {
+                        "id": "gid://gitlab/DiscussionNote/103",
+                        "body": "Fixed in the next commit.",
+                        "system": false,
+                        "internal": false,
+                        "createdAt": "2026-12-19T10:00:00Z",
+                        "updatedAt": "2026-12-19T10:00:00Z",
+                        "lastEditedAt": "2026-12-19T10:00:00Z",
+                        "author": { "username": "review-bot" },
+                        "lastEditedBy": null,
+                        "position": {
+                          "positionType": "text",
+                          "filePath": "src/app.ts",
+                          "newPath": "src/app.ts",
+                          "oldPath": "src/app.ts",
+                          "newLine": 12,
+                          "oldLine": null,
+                          "diffRefs": {
+                            "baseSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                            "startSha": "cccccccccccccccccccccccccccccccccccccccc",
+                            "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                          }
+                        }
+                      },
+                      {
+                        "id": "gid://gitlab/Note/104",
+                        "body": "resolved all threads",
+                        "system": true,
+                        "internal": false,
+                        "createdAt": "2026-12-19T10:00:00Z",
+                        "updatedAt": "2026-12-19T10:00:00Z",
+                        "lastEditedAt": "2026-12-19T10:00:00Z",
+                        "author": { "username": "review-bot" },
+                        "lastEditedBy": null,
+                        "position": null
+                      }
+                    ]
+                  }
+                },
+                {
+                  "id": "gid://gitlab/Discussion/3333333333333333333333333333333333333333",
+                  "resolvable": false,
+                  "resolved": false,
+                  "notes": {
+                    "pageInfo": { "hasNextPage": false },
+                    "nodes": [
+                      {
+                        "id": "gid://gitlab/Note/105",
+                        "body": "internal triage note",
+                        "system": false,
+                        "internal": true,
+                        "createdAt": "2026-12-19T10:00:00Z",
+                        "updatedAt": "2026-12-19T10:00:00Z",
+                        "lastEditedAt": "2026-12-19T10:00:00Z",
+                        "author": { "username": "review-bot" },
+                        "lastEditedBy": null,
+                        "position": null
+                      }
+                    ]
+                  }
+                },
+                {
+                  "id": "gid://gitlab/Discussion/4444444444444444444444444444444444444444",
+                  "resolvable": false,
+                  "resolved": false,
+                  "notes": {
+                    "pageInfo": { "hasNextPage": false },
+                    "nodes": [
+                      {
+                        "id": "gid://gitlab/Note/106",
+                        "body": "Looks fine to me.",
+                        "system": false,
+                        "internal": false,
+                        "createdAt": "2026-12-19T10:00:00Z",
+                        "updatedAt": "2026-12-19T10:00:00Z",
+                        "lastEditedAt": "2026-12-19T12:00:00Z",
+                        "author": { "username": "another-user" },
+                        "lastEditedBy": { "username": "another-user" },
+                        "position": null
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  },
+  "notes": {
+    "general_ids": [101],
+    "inline_ids": [102, 103],
+    "excluded_ids": [104, 105],
+    "other_author_ids": [106]
+  },
+  "threads": { "resolved": "2222222222222222222222222222222222222222" },
+  "edited_marker": {
+    "discussion_index": 1,
+    "note_index": 0,
+    "edited_by": "review-bot"
+  }
+}

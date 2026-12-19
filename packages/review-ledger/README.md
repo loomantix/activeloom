@@ -625,6 +625,33 @@ review-ledger verify-ledger --repo owner/repo --pr 123 --head <sha> \
   --expected-threads-sha256 "$(sha256sum ./threads.json | cut -d' ' -f1)"
 ```
 
+### GitLab merge requests
+
+The ledger reaches GitLab through `glab api` when the repository's
+`.activeloom-config.yml` sets `forge: gitlab` (with `forge_host` for a custom or
+self-managed host), or when `origin` is on the default GitLab host. Any other
+repository keeps the GitHub behaviour. `--repo` is the project path
+(`group[/subgroup]/project`) and `--pr` the merge request IID.
+
+The GitLab adapter (`src/forges/gitlab.ts`) covers the operations `/critique`
+Lean uses: merge request view, notes, diff discussions positioned from
+`diff_refs`, replies, resolve, the head pipeline, and the authenticated user.
+Discussions are read through GraphQL, because only `lastEditedBy` separates an
+edited note from a resolved one. System and internal notes are never returned,
+and a read fails when one of the authenticated user's marker notes was edited.
+Silent mode, the metrics store, telemetry export and duration enrichment fail
+closed on GitLab for now.
+
+Read the CI state at the exact reviewed head on either forge:
+
+```bash
+node review-ledger.js head-pipeline --repo <repo> --pr <n> --head <sha>
+```
+
+It prints the forge-neutral status (`success`, `failed`, `pending`, `canceled`,
+`skipped`, or `none`) with each job, and fails when the pipeline ran on another
+commit.
+
 ### Trust model
 
 Three inputs are assertions the ledger checks, never values it takes on trust:

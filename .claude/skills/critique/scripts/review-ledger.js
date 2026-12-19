@@ -22,7 +22,7 @@ THE SOFTWARE.
 */
 
 // src/cli.ts
-import { readFileSync as readFileSync8, writeFileSync as writeFileSync5 } from "fs";
+import { readFileSync as readFileSync9, writeFileSync as writeFileSync5 } from "fs";
 
 // src/errors.ts
 var LedgerError = class extends Error {
@@ -44,7 +44,7 @@ import { createHash } from "crypto";
 
 // src/constants.ts
 var PROTOCOL_VERSION = 3;
-var PACKAGE_VERSION = true ? "1.22.2" : "0.0.0-dev";
+var PACKAGE_VERSION = true ? "1.23.0" : "0.0.0-dev";
 var SUBPROCESS_MAX_BUFFER = 256 * 1024 * 1024;
 var EXPECTED_ACTOR_ENV = "AGENT_LOOP_REVIEW_ACTOR";
 var EXPECTED_THREADS_SHA256_ENV = "AGENT_LOOP_REVIEW_THREADS_SHA256";
@@ -170,8 +170,8 @@ function requireSha(value, name) {
 }
 
 // src/github.ts
-import { execFileSync } from "child_process";
-import { readFileSync as readFileSync2 } from "fs";
+import { execFileSync as execFileSync3 } from "child_process";
+import { readFileSync as readFileSync3 } from "fs";
 
 // src/io.ts
 import { lstatSync } from "fs";
@@ -196,14 +196,14 @@ function parseJsonOrFail(raw, message) {
 
 // src/protocol.ts
 import { readFileSync } from "fs";
-function readLegacyBody(path, marker, bodyText) {
+function readLegacyBody(path2, marker, bodyText) {
   let body;
   if (bodyText !== void 0) {
     body = bodyText;
-  } else if (path === "-") {
+  } else if (path2 === "-") {
     body = readFileSync(0, "utf8");
   } else {
-    body = readFileSync(path, "utf8");
+    body = readFileSync(path2, "utf8");
   }
   if (!body.trim()) {
     fail("comment body is empty");
@@ -246,17 +246,17 @@ function validateStorableContent(content) {
   }
   return content;
 }
-function readContent(path, options = {}) {
-  if (path === "-") {
+function readContent(path2, options = {}) {
+  if (path2 === "-") {
     fail(
       "v3 content must be a regular file; stdin and heredocs are not accepted"
     );
   }
-  assertRegularFile(path, "content file must be a regular non-symlink file");
+  assertRegularFile(path2, "content file must be a regular non-symlink file");
   let content;
   try {
     content = new TextDecoder("utf-8", { fatal: true }).decode(
-      readFileSync(path)
+      readFileSync(path2)
     );
   } catch (error) {
     throw new LedgerError("content file must be valid UTF-8", { cause: error });
@@ -461,6 +461,143 @@ function matchSeverityCorrection(body) {
   };
 }
 
+// src/forges/config.ts
+import { execFileSync } from "child_process";
+import { readFileSync as readFileSync2 } from "fs";
+import path from "path";
+var FORGE_DEFAULT_HOSTS = Object.freeze({ github: "github.com", gitlab: "gitlab.com" });
+var FORGE_HOST_RE = /^(?=.{1,253}(?::|$))[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*(?::[0-9]{1,5})?$/;
+var GITHUB_LOGIN = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:\[bot\])?$/;
+var GITLAB_USERNAME = /^[A-Za-z0-9_.][A-Za-z0-9_.-]{0,254}$/;
+var CONFIG_FILE = ".activeloom-config.yml";
+var override = null;
+var cached = null;
+function forgeSettings() {
+  if (override) return override;
+  cached ??= resolveForgeSettings(repositoryRoot(), originRemote());
+  return cached;
+}
+function onGitLab() {
+  return forgeSettings().kind === "gitlab";
+}
+function loginPattern() {
+  return onGitLab() ? GITLAB_USERNAME : GITHUB_LOGIN;
+}
+function isForgeHost(value) {
+  if (typeof value !== "string" || !FORGE_HOST_RE.test(value)) return false;
+  if (!value.includes(":")) return true;
+  const port = Number(value.slice(value.lastIndexOf(":") + 1));
+  return port >= 1 && port <= 65535;
+}
+function resolveForgeSettings(root, remote) {
+  const config = root === null ? {} : readForgeKeys(root);
+  if (config.forge !== void 0) {
+    const kind = config.forge;
+    if (kind !== "github" && kind !== "gitlab") {
+      fail(`${CONFIG_FILE}: \`forge\` must be one of github, gitlab`);
+    }
+    const host = config.forge_host ?? FORGE_DEFAULT_HOSTS[kind];
+    if (!isForgeHost(host)) {
+      fail(
+        `${CONFIG_FILE}: \`forge_host\` must be a lowercase host name with an optional port`
+      );
+    }
+    return { kind, host, source: "config" };
+  }
+  if (config.forge_host !== void 0) {
+    fail(`${CONFIG_FILE}: \`forge_host\` needs an explicit \`forge:\``);
+  }
+  if (remoteHost(remote) === FORGE_DEFAULT_HOSTS.gitlab) {
+    return {
+      kind: "gitlab",
+      host: FORGE_DEFAULT_HOSTS.gitlab,
+      source: "remote"
+    };
+  }
+  return {
+    kind: "github",
+    host: FORGE_DEFAULT_HOSTS.github,
+    source: "default"
+  };
+}
+function remoteHost(remote) {
+  if (typeof remote !== "string") return null;
+  const text = remote.trim();
+  const url = /^(?:ssh|git\+ssh|ssh\+git|git|https?):\/\/(?:[^@/?#\\\s]*@)?([^/:@?#\\\s]+)(?::\d+)?\/(.+)$/i.exec(
+    text
+  );
+  const scp = url ? null : /^[^@/:\s?#\\]+@([^/:@\s?#\\]+):(.+)$/.exec(text);
+  const match = url ?? scp;
+  if (!match || /[?#]/.test(match[2])) return null;
+  return match[1].toLowerCase();
+}
+function readForgeKeys(root) {
+  let text;
+  try {
+    text = readFileSync2(path.join(root, CONFIG_FILE), "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return {};
+    fail(`cannot read ${CONFIG_FILE}`);
+  }
+  return parseForgeKeys(text);
+}
+function parseForgeKeys(text) {
+  const unsupported = () => fail(
+    `${CONFIG_FILE}: write \`forge:\` and \`forge_host:\` as root-level plain or quoted scalars`
+  );
+  const body = text.replace(/^\uFEFF/, "");
+  const lines = body.split(/\r?\n/);
+  const firstContent = lines.find(
+    (line) => line.trim() !== "" && !line.trimStart().startsWith("#")
+  );
+  if (firstContent !== void 0 && /^\s*(?:[{[!&*%]|---\s*\S)/.test(firstContent)) {
+    if (/forge/.test(body)) unsupported();
+  }
+  const values = {};
+  let documents = 0;
+  for (const line of lines) {
+    if (/^(?:---|\.\.\.)\s*(?:#.*)?$/.test(line)) {
+      documents += 1;
+      if (documents > 1 && /forge/.test(body)) unsupported();
+      continue;
+    }
+    if (/^(?:<<|\?)/.test(line) && /forge/.test(body)) unsupported();
+    const key = /^(["']?)(forge|forge_host)\1\s*:(.*)$/.exec(line);
+    if (!key) {
+      if (/^["']?forge(?:_host)?["']?\s*:/.test(line)) unsupported();
+      continue;
+    }
+    const name = key[2];
+    if (Object.hasOwn(values, name)) unsupported();
+    const scalar = /^\s+(?:"([A-Za-z0-9.:-]+)"|'([A-Za-z0-9.:-]+)'|([A-Za-z0-9.:-]+))\s*(?:#.*)?$/.exec(
+      key[3]
+    );
+    if (!scalar) unsupported();
+    values[name] = scalar[1] ?? scalar[2] ?? scalar[3];
+  }
+  return values;
+}
+function repositoryRoot() {
+  try {
+    return execFileSync("git", ["rev-parse", "--show-toplevel"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"]
+    }).trim();
+  } catch {
+    return null;
+  }
+}
+function originRemote() {
+  try {
+    return execFileSync("git", ["remote", "get-url", "origin"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"]
+    }).trim();
+  } catch {
+    return null;
+  }
+}
+
 // src/runs.ts
 function isCommentId(value) {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
@@ -540,7 +677,6 @@ function reviewRunForComment(runs, commentId) {
 var TRANSITION = "<!-- local-review-transition:v1 ";
 var OWNER = /^<!-- local-review-owner-transition:v1 id=([0-9a-f]{64}) -->\n/;
 var END = /^<!-- local-review-run-end:v1 id=([0-9a-f]{64}) outcome=(converged|exhausted|aborted) head=([0-9a-f]{40}) -->/;
-var LOGIN = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:\[bot\])?$/;
 function transitionJson(value) {
   return JSON.stringify(value, Object.keys(value).sort());
 }
@@ -563,7 +699,7 @@ function parseTransition(value) {
   ];
   if (JSON.stringify(Object.keys(row).sort()) !== JSON.stringify(keys))
     fail("transition fields differ");
-  if (row["version"] !== 1 || typeof row["approval_id"] !== "string" || !/^[0-9a-f]{16}$/.test(row["approval_id"]) || typeof row["repo"] !== "string" || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(row["repo"]) || !Number.isSafeInteger(row["pr"]) || Number(row["pr"]) < 1 || !Number.isSafeInteger(row["run_comment_id"]) || Number(row["run_comment_id"]) < 1 || typeof row["head"] !== "string" || !/^[0-9a-f]{40}$/.test(row["head"]) || typeof row["run_id"] !== "string" || !/^[0-9a-f]{64}$/.test(row["run_id"]) || typeof row["from_actor"] !== "string" || !LOGIN.test(row["from_actor"]) || typeof row["to_actor"] !== "string" || !LOGIN.test(row["to_actor"]) || row["from_actor"] === row["to_actor"])
+  if (row["version"] !== 1 || typeof row["approval_id"] !== "string" || !/^[0-9a-f]{16}$/.test(row["approval_id"]) || typeof row["repo"] !== "string" || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(row["repo"]) || !Number.isSafeInteger(row["pr"]) || Number(row["pr"]) < 1 || !Number.isSafeInteger(row["run_comment_id"]) || Number(row["run_comment_id"]) < 1 || typeof row["head"] !== "string" || !/^[0-9a-f]{40}$/.test(row["head"]) || typeof row["run_id"] !== "string" || !/^[0-9a-f]{64}$/.test(row["run_id"]) || typeof row["from_actor"] !== "string" || !loginPattern().test(row["from_actor"]) || typeof row["to_actor"] !== "string" || !loginPattern().test(row["to_actor"]) || row["from_actor"] === row["to_actor"])
     fail("invalid transition identity");
   for (const field of ["created", "expires"]) {
     if (typeof row[field] !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(row[field]))
@@ -590,7 +726,7 @@ function parseTransition(value) {
 function identity(row) {
   const author = row["user"];
   const login = author && typeof author === "object" ? author["login"] : null;
-  if (typeof login !== "string" || !LOGIN.test(login) || !Number.isSafeInteger(row["id"]) || Number(row["id"]) < 1 || typeof row["body"] !== "string" || !Object.hasOwn(row, "lastEditedAt") || row["lastEditedAt"] !== null || typeof row["created_at"] !== "string")
+  if (typeof login !== "string" || !loginPattern().test(login) || !Number.isSafeInteger(row["id"]) || Number(row["id"]) < 1 || typeof row["body"] !== "string" || !Object.hasOwn(row, "lastEditedAt") || row["lastEditedAt"] !== null || typeof row["created_at"] !== "string")
     fail("edited or unauthenticated lifecycle marker");
   return { actor: login, id: Number(row["id"]), body: row["body"] };
 }
@@ -705,6 +841,577 @@ function requireLifecycleOwner(state) {
     );
 }
 
+// src/forges/gitlab.ts
+import { execFileSync as execFileSync2 } from "child_process";
+var DefaultGlabRunner = class {
+  run(args, input) {
+    try {
+      return execFileSync2("glab", args, {
+        input,
+        encoding: "utf8",
+        stdio: ["pipe", "pipe", "pipe"],
+        maxBuffer: SUBPROCESS_MAX_BUFFER
+      });
+    } catch (error) {
+      const execError = error;
+      const detail = execError.code === "ENOBUFS" ? `output exceeded the ${SUBPROCESS_MAX_BUFFER}-byte subprocess buffer` : execError.stderr?.trim() || "no diagnostic returned";
+      fail(`GitLab operation failed: ${detail}`);
+    }
+  }
+};
+var runner = new DefaultGlabRunner();
+var PAGE_SIZE = 100;
+var MAX_PAGES = 1e3;
+var SHA = /^[0-9a-f]{40}$/;
+var NOTE_GID = /^gid:\/\/gitlab\/[A-Za-z]*Note\/([1-9][0-9]*)$/;
+var DISCUSSION_GID = /^gid:\/\/gitlab\/Discussion\/([0-9a-f]{40})$/;
+var LEDGER_MARKER = /<!-- [a-z][a-z0-9-]*:v[0-9]+[\s-]/;
+var TELEMETRY_MARKER = /^<!-- local-review-telemetry:/;
+function object(value, what) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    fail(`GitLab returned a malformed ${what}`);
+  }
+  return value;
+}
+function projectPath(repo) {
+  const segments = repo.split("/");
+  if (segments.length < 2 || segments.some((s) => !/^[A-Za-z0-9_.][A-Za-z0-9_.-]*$/.test(s))) {
+    fail("--repo must be a GitLab project path (group[/subgroup]/project)");
+  }
+  return repo;
+}
+function projectEndpoint(repo) {
+  return `projects/${encodeURIComponent(projectPath(repo))}`;
+}
+function mrEndpoint(repo, iid) {
+  if (!Number.isSafeInteger(iid) || iid < 1)
+    fail("--pr must be a positive merge request IID");
+  return `${projectEndpoint(repo)}/merge_requests/${iid}`;
+}
+function api(method, endpoint, payload) {
+  const args = [
+    "api",
+    "--hostname",
+    forgeSettings().host,
+    "-X",
+    method,
+    endpoint
+  ];
+  let input;
+  if (payload !== void 0) {
+    args.push("-H", "Content-Type: application/json", "--input", "-");
+    input = JSON.stringify(payload);
+  }
+  const raw = runner.run(args, input);
+  if (method === "DELETE" && raw.trim() === "") return null;
+  return parseJsonOrFail(raw, "GitLab returned invalid JSON");
+}
+function list(endpoint) {
+  const rows = [];
+  const join6 = endpoint.includes("?") ? "&" : "?";
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const value = api(
+      "GET",
+      `${endpoint}${join6}per_page=${PAGE_SIZE}&page=${page}`
+    );
+    if (!Array.isArray(value)) fail("GitLab returned a malformed list page");
+    for (const item of value) rows.push(object(item, "list item"));
+    if (value.length < PAGE_SIZE) return rows;
+  }
+  fail("GitLab list pagination did not terminate");
+}
+function graphql(query, variables) {
+  const envelope = object(
+    api("POST", "graphql", { query, variables }),
+    "GraphQL response"
+  );
+  if (envelope["errors"] !== void 0) fail("GitLab GraphQL query failed");
+  return object(envelope["data"], "GraphQL data");
+}
+function username(value, what) {
+  const name = object(value, what)["username"];
+  if (typeof name !== "string" || !name)
+    fail(`GitLab returned a malformed ${what}`);
+  return name;
+}
+function positiveId(value, what) {
+  if (!Number.isSafeInteger(value) || Number(value) < 1) {
+    fail(`GitLab returned a malformed ${what}`);
+  }
+  return Number(value);
+}
+var DISCUSSIONS_QUERY = `
+query($fullPath: ID!, $iid: String!, $after: String) {
+  project(fullPath: $fullPath) {
+    fullPath
+    mergeRequest(iid: $iid) {
+      iid
+      discussions(first: ${PAGE_SIZE}, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id
+          resolvable
+          resolved
+          notes(first: ${PAGE_SIZE}) {
+            pageInfo { hasNextPage }
+            nodes {
+              id
+              body
+              system
+              internal
+              createdAt
+              updatedAt
+              lastEditedAt
+              author { username }
+              lastEditedBy { username }
+              position {
+                positionType
+                filePath
+                newPath
+                oldPath
+                newLine
+                oldLine
+                diffRefs { baseSha startSha headSha }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}`.trim();
+function readNote(value, actor) {
+  const note = object(value, "note");
+  if (typeof note["system"] !== "boolean" || typeof note["internal"] !== "boolean") {
+    fail("GitLab note is missing its system or internal flag");
+  }
+  if (note["system"] || note["internal"]) return null;
+  const gid = typeof note["id"] === "string" ? NOTE_GID.exec(note["id"]) : null;
+  if (!gid) fail("GitLab returned a malformed note identity");
+  const id = Number(gid[1]);
+  if (!Object.hasOwn(note, "lastEditedBy")) {
+    fail(`GitLab note ${id} has no edit metadata`);
+  }
+  const editedBy = note["lastEditedBy"];
+  if (editedBy !== null) username(editedBy, "note editor");
+  const body = note["body"];
+  const createdAt2 = note["createdAt"];
+  const updatedAt = note["updatedAt"];
+  if (typeof body !== "string" || typeof createdAt2 !== "string" || typeof updatedAt !== "string") {
+    fail(`GitLab note ${id} has an unexpected shape`);
+  }
+  const author = username(note["author"], "note author");
+  const edited = editedBy !== null;
+  if (edited && author === actor && LEDGER_MARKER.test(body) && !TELEMETRY_MARKER.test(body)) {
+    fail(
+      `GitLab note ${id} carries a ledger marker and was edited after posting; its record cannot be trusted`
+    );
+  }
+  const lastEditedAt = note["lastEditedAt"];
+  return {
+    id,
+    body,
+    author,
+    createdAt: createdAt2,
+    updatedAt,
+    lastEditedAt: edited ? typeof lastEditedAt === "string" ? lastEditedAt : updatedAt : null,
+    position: note["position"] === null || note["position"] === void 0 ? null : object(note["position"], "note position")
+  };
+}
+function readDiscussions(repo, iid) {
+  const actor = gitlabOperations.authenticatedUser();
+  const discussions = [];
+  const seen = /* @__PURE__ */ new Set();
+  let after = null;
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const data = graphql(DISCUSSIONS_QUERY, {
+      fullPath: projectPath(repo),
+      iid: String(iid),
+      after
+    });
+    const project = object(data["project"], "project");
+    if (project["fullPath"] !== repo)
+      fail("GitLab returned a different project");
+    const mr = object(project["mergeRequest"], "merge request");
+    if (mr["iid"] !== String(iid))
+      fail("GitLab returned a different merge request");
+    const connection = object(mr["discussions"], "discussion list");
+    const pageInfo = object(connection["pageInfo"], "discussion pagination");
+    const nodes = connection["nodes"];
+    if (!Array.isArray(nodes)) fail("GitLab returned malformed discussions");
+    for (const node of nodes) {
+      const discussion = object(node, "discussion");
+      const gid = typeof discussion["id"] === "string" ? DISCUSSION_GID.exec(discussion["id"]) : null;
+      if (!gid || seen.has(gid[1]))
+        fail("GitLab returned a malformed discussion identity");
+      seen.add(gid[1]);
+      if (typeof discussion["resolvable"] !== "boolean" || typeof discussion["resolved"] !== "boolean") {
+        fail("GitLab discussion has invalid resolution state");
+      }
+      const notes = object(discussion["notes"], "discussion notes");
+      const notePage = object(notes["pageInfo"], "note pagination");
+      if (notePage["hasNextPage"] !== false || !Array.isArray(notes["nodes"])) {
+        fail(`GitLab discussion ${gid[1]} notes are incomplete`);
+      }
+      discussions.push({
+        id: gid[1],
+        resolvable: discussion["resolvable"],
+        resolved: discussion["resolved"],
+        notes: notes["nodes"].map((item) => readNote(item, actor)).filter((note) => note !== null)
+      });
+    }
+    if (pageInfo["hasNextPage"] === false) return discussions;
+    const cursor = pageInfo["endCursor"];
+    if (pageInfo["hasNextPage"] !== true || typeof cursor !== "string" || !cursor || cursor === after) {
+      fail("GitLab discussion pagination is incomplete");
+    }
+    after = cursor;
+  }
+  fail("GitLab discussion pagination did not terminate");
+}
+function isDiffDiscussion(discussion) {
+  return discussion.notes[0]?.position != null;
+}
+function noteRow(note) {
+  return {
+    id: note.id,
+    body: note.body,
+    user: { login: note.author },
+    created_at: note.createdAt,
+    updated_at: note.updatedAt,
+    lastEditedAt: note.lastEditedAt
+  };
+}
+function inlineRow(note, root) {
+  const position = root.position ?? {};
+  const refs = position["diffRefs"] && typeof position["diffRefs"] === "object" ? position["diffRefs"] : {};
+  const newLine = position["newLine"];
+  const oldLine = position["oldLine"];
+  const row = {
+    id: note.id,
+    body: note.body,
+    user: { login: note.author },
+    path: String(position["newPath"] ?? position["filePath"] ?? ""),
+    side: typeof newLine === "number" ? "RIGHT" : "LEFT",
+    commit_id: typeof refs["headSha"] === "string" ? refs["headSha"] : void 0,
+    created_at: note.createdAt,
+    updated_at: note.updatedAt,
+    lastEditedAt: note.lastEditedAt,
+    subject_type: position["positionType"] === "file" ? "file" : "line"
+  };
+  const line = typeof newLine === "number" ? newLine : oldLine;
+  if (typeof line === "number") row.line = line;
+  if (note !== root) row["in_reply_to_id"] = root.id;
+  return row;
+}
+function threadNode(repo, iid, discussion) {
+  return {
+    id: discussion.id,
+    isResolved: discussion.resolved,
+    repository: { nameWithOwner: repo },
+    pullRequest: { number: iid },
+    comments: {
+      nodes: discussion.notes.map((note) => ({
+        databaseId: note.id,
+        body: note.body,
+        createdAt: note.createdAt,
+        author: { login: note.author }
+      })),
+      pageInfo: { hasNextPage: false, endCursor: null }
+    }
+  };
+}
+function restNoteRow(value, what) {
+  const note = object(value, what);
+  if (note["system"] === true || note["internal"] === true || note["confidential"] === true) {
+    fail(`GitLab ${what} is not a user note`);
+  }
+  if (typeof note["body"] !== "string")
+    fail(`GitLab returned a malformed ${what}`);
+  return {
+    id: positiveId(note["id"], what),
+    body: note["body"],
+    user: { login: username(note["author"], `${what} author`) },
+    created_at: note["created_at"],
+    updated_at: note["updated_at"]
+  };
+}
+function changeDiffs(repo, iid) {
+  return list(`${mrEndpoint(repo, iid)}/diffs`).map((row) => {
+    const oldPath = row["old_path"];
+    const newPath = row["new_path"];
+    if (typeof oldPath !== "string" || typeof newPath !== "string") {
+      fail("GitLab merge request diff has an unexpected shape");
+    }
+    const diff = row["diff"];
+    return {
+      oldPath,
+      newPath,
+      diff: typeof diff === "string" && diff !== "" ? diff : null
+    };
+  });
+}
+function positionLines(diff, line, side) {
+  let oldLine = 0;
+  let newLine = 0;
+  let inHunk = false;
+  for (const text of diff.split("\n")) {
+    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(text);
+    if (hunk) {
+      oldLine = Number(hunk[1]);
+      newLine = Number(hunk[2]);
+      inHunk = true;
+      continue;
+    }
+    if (!inHunk || text.startsWith("\\")) continue;
+    const kind = text[0];
+    if (kind === "+") {
+      if (side === "RIGHT" && newLine === line) return { new_line: line };
+      newLine++;
+    } else if (kind === "-") {
+      if (side === "LEFT" && oldLine === line) return { old_line: line };
+      oldLine++;
+    } else if (kind === " " || text === "") {
+      if ((side === "RIGHT" ? newLine : oldLine) === line) {
+        return { new_line: newLine, old_line: oldLine };
+      }
+      oldLine++;
+      newLine++;
+    }
+  }
+  fail(`line ${line} (${side}) is outside the merge request diff`);
+}
+function viewMr(repo, iid) {
+  const mr = object(api("GET", mrEndpoint(repo, iid)), "merge request");
+  if (mr["iid"] !== iid) fail("GitLab returned a different merge request");
+  return mr;
+}
+function diffRefs(mr) {
+  const refs = object(mr["diff_refs"], "merge request diff refs");
+  const base = refs["base_sha"];
+  const start = refs["start_sha"];
+  const head = refs["head_sha"];
+  if (typeof base !== "string" || typeof start !== "string" || typeof head !== "string" || !SHA.test(base) || !SHA.test(start) || !SHA.test(head)) {
+    fail("GitLab merge request diff refs are incomplete");
+  }
+  return { base, start, head };
+}
+function pipelineStatus(raw) {
+  switch (raw) {
+    case "success":
+      return "success";
+    case "failed":
+      return "failed";
+    case "canceled":
+    case "canceling":
+      return "canceled";
+    case "skipped":
+      return "skipped";
+    default:
+      return "pending";
+  }
+}
+function findDiscussion(repo, iid, threadId) {
+  if (!SHA.test(threadId))
+    fail(`GitLab discussion id ${threadId} is malformed`);
+  const matches = readDiscussions(repo, iid).filter((d) => d.id === threadId);
+  if (matches.length !== 1) {
+    fail(`review thread ${threadId} does not belong to ${repo}!${iid}`);
+  }
+  return matches[0];
+}
+var gitlabOperations = {
+  kind: "gitlab",
+  authenticatedUser() {
+    return username(api("GET", "user"), "authenticated user");
+  },
+  viewChange(repo, iid) {
+    const mr = viewMr(repo, iid);
+    const head = mr["sha"];
+    if (typeof head !== "string" || !SHA.test(head)) {
+      fail("GitLab merge request has no head commit");
+    }
+    return { headSha: head, baseSha: diffRefs(mr).start };
+  },
+  listChangeFiles(repo, iid) {
+    const files = /* @__PURE__ */ Object.create(null);
+    for (const file of changeDiffs(repo, iid)) files[file.newPath] = file.diff;
+    return files;
+  },
+  listNotes(repo, iid) {
+    return readDiscussions(repo, iid).filter((discussion) => !isDiffDiscussion(discussion)).flatMap((discussion) => discussion.notes.map(noteRow)).sort((a, b) => Number(a["id"]) - Number(b["id"]));
+  },
+  getNote(repo, iid, noteId) {
+    return restNoteRow(
+      api(
+        "GET",
+        `${mrEndpoint(repo, iid)}/notes/${positiveId(noteId, "note id")}`
+      ),
+      "note"
+    );
+  },
+  postNote(repo, iid, body) {
+    return restNoteRow(
+      api("POST", `${mrEndpoint(repo, iid)}/notes`, { body }),
+      "note"
+    );
+  },
+  deleteNote(repo, iid, noteId) {
+    api(
+      "DELETE",
+      `${mrEndpoint(repo, iid)}/notes/${positiveId(noteId, "note id")}`
+    );
+  },
+  listInlineComments(repo, iid) {
+    return readDiscussions(repo, iid).filter(isDiffDiscussion).flatMap(
+      (discussion) => discussion.notes.map((note) => inlineRow(note, discussion.notes[0]))
+    ).sort((a, b) => Number(a.id) - Number(b.id));
+  },
+  getInlineComment(repo, iid, commentId) {
+    return gitlabOperations.getNote(
+      repo,
+      iid,
+      commentId
+    );
+  },
+  postInlineComment(repo, iid, request) {
+    const refs = diffRefs(viewMr(repo, iid));
+    if (refs.head !== request.commitId) {
+      fail(
+        `merge request diff is at ${refs.head}, not ${request.commitId}; wait for GitLab to refresh the diff and retry`
+      );
+    }
+    if (!request.path) fail("an inline finding needs a file path");
+    const file = changeDiffs(repo, iid).find(
+      (entry) => entry.newPath === request.path
+    );
+    if (!file) fail(`${request.path} is not changed in the merge request`);
+    const position = {
+      base_sha: refs.base,
+      start_sha: refs.start,
+      head_sha: refs.head,
+      old_path: file.oldPath,
+      new_path: file.newPath
+    };
+    if (request.fileLevel) {
+      position["position_type"] = "file";
+    } else {
+      if (file.diff === null || request.line === void 0) {
+        fail(`${request.path} has no diff line to anchor on`);
+      }
+      position["position_type"] = "text";
+      Object.assign(
+        position,
+        positionLines(
+          file.diff,
+          request.line,
+          request.side === "LEFT" ? "LEFT" : "RIGHT"
+        )
+      );
+    }
+    const discussion = object(
+      api("POST", `${mrEndpoint(repo, iid)}/discussions`, {
+        body: request.body,
+        position
+      }),
+      "discussion"
+    );
+    const notes = discussion["notes"];
+    if (!Array.isArray(notes) || notes.length === 0) {
+      fail("GitLab accepted the discussion but returned no note");
+    }
+    return restNoteRow(notes[0], "note");
+  },
+  replyToInlineComment(repo, iid, commentId, body) {
+    const owning = readDiscussions(repo, iid).filter(
+      (discussion) => isDiffDiscussion(discussion) && discussion.notes.some((note) => note.id === commentId)
+    );
+    if (owning.length !== 1) {
+      fail(
+        `review comment ${commentId} is not in a diff discussion on ${repo}!${iid}`
+      );
+    }
+    const row = restNoteRow(
+      api(
+        "POST",
+        `${mrEndpoint(repo, iid)}/discussions/${owning[0].id}/notes`,
+        { body }
+      ),
+      "note"
+    );
+    return {
+      ...row,
+      in_reply_to_id: owning[0].notes[0].id
+    };
+  },
+  deleteInlineComment(repo, iid, commentId) {
+    gitlabOperations.deleteNote(repo, iid, commentId);
+  },
+  reviewThreadPages(repo, iid) {
+    const nodes = readDiscussions(repo, iid).filter(
+      (discussion) => isDiffDiscussion(discussion) && discussion.resolvable
+    ).map((discussion) => threadNode(repo, iid, discussion));
+    return [
+      {
+        data: {
+          repository: {
+            pullRequest: {
+              reviewThreads: {
+                nodes,
+                pageInfo: { hasNextPage: false, endCursor: null }
+              }
+            }
+          }
+        }
+      }
+    ];
+  },
+  setThreadResolved(repo, iid, threadId, resolved) {
+    if (!SHA.test(threadId))
+      fail(`GitLab discussion id ${threadId} is malformed`);
+    const discussion = object(
+      api(
+        "PUT",
+        `${mrEndpoint(repo, iid)}/discussions/${threadId}?resolved=${resolved}`
+      ),
+      "discussion"
+    );
+    if (discussion["id"] !== threadId) {
+      fail(`GitLab did not set review thread ${threadId} resolved=${resolved}`);
+    }
+  },
+  readThread(repo, iid, threadId) {
+    const discussion = findDiscussion(repo, iid, threadId);
+    if (!isDiffDiscussion(discussion) || !discussion.resolvable) {
+      fail(`GitLab discussion ${threadId} is not a resolvable diff discussion`);
+    }
+    return threadNode(repo, iid, discussion);
+  },
+  headPipeline(repo, iid) {
+    const mr = viewMr(repo, iid);
+    const pipeline = mr["head_pipeline"];
+    if (pipeline === null || pipeline === void 0) {
+      return { sha: null, status: "none", rawStatus: null, jobs: [] };
+    }
+    const head = object(pipeline, "head pipeline");
+    const sha = head["sha"];
+    const status = head["status"];
+    if (typeof sha !== "string" || !SHA.test(sha) || typeof status !== "string") {
+      fail("GitLab head pipeline has an unexpected shape");
+    }
+    const id = positiveId(head["id"], "pipeline id");
+    const jobs = list(`${projectEndpoint(repo)}/pipelines/${id}/jobs`).map(
+      (job) => {
+        if (typeof job["name"] !== "string" || typeof job["status"] !== "string") {
+          fail("GitLab pipeline job has an unexpected shape");
+        }
+        return { name: job["name"], status: job["status"] };
+      }
+    );
+    return { sha, status: pipelineStatus(status), rawStatus: status, jobs };
+  }
+};
+
 // src/github.ts
 var defaultActor = null;
 function execFailureDetail(error) {
@@ -733,7 +1440,7 @@ var DefaultGitHubRunner = class {
       input = JSON.stringify(payload);
     }
     try {
-      const stdout = execFileSync(command, finalArgs, {
+      const stdout = execFileSync3(command, finalArgs, {
         input,
         encoding: "utf8",
         stdio: ["pipe", "pipe", "pipe"],
@@ -753,6 +1460,7 @@ var DefaultGitHubRunner = class {
     if (this.actorOverride !== null) {
       return this.actorOverride;
     }
+    if (onGitLab()) return gitlabOperations.authenticatedUser();
     return resolveLoginOrFail(this.runGh(["api", "user"]));
   }
   gitCompare(repo, before, after) {
@@ -764,7 +1472,7 @@ var DefaultGitHubRunner = class {
   }
   gitRevList(before, head) {
     try {
-      const stdout = execFileSync(
+      const stdout = execFileSync3(
         "git",
         ["rev-list", "--reverse", "--ancestry-path", `${before}..${head}`],
         {
@@ -780,7 +1488,7 @@ var DefaultGitHubRunner = class {
   }
   runGit(args) {
     try {
-      return execFileSync("git", args, {
+      return execFileSync3("git", args, {
         encoding: "utf8",
         stdio: ["pipe", "pipe", "pipe"],
         maxBuffer: SUBPROCESS_MAX_BUFFER
@@ -791,7 +1499,7 @@ var DefaultGitHubRunner = class {
   }
   isAncestor(ancestor, descendant) {
     try {
-      execFileSync(
+      execFileSync3(
         "git",
         ["merge-base", "--is-ancestor", ancestor, descendant],
         {
@@ -814,8 +1522,8 @@ var activeRunner = new DefaultGitHubRunner();
 function getGitHubRunner() {
   return activeRunner;
 }
-function setGitHubRunner(runner) {
-  activeRunner = runner;
+function setGitHubRunner(runner2) {
+  activeRunner = runner2;
 }
 function resetGitHubRunner(actor) {
   defaultActor = actor ?? null;
@@ -829,6 +1537,9 @@ function jsonOutput(args, payload) {
   return parseJsonOrFail(raw, "GitHub returned invalid JSON");
 }
 function compareIsForward(repo, before, after) {
+  if (onGitLab()) {
+    return before !== after && isAncestor(before, after);
+  }
   const comparison = activeRunner.gitCompare ? activeRunner.gitCompare(repo, before, after) : jsonOutput([
     "api",
     `repos/${repo}/compare/${before}...${after}`
@@ -856,7 +1567,7 @@ function currentActor() {
     login = activeRunner.currentActor();
   } else {
     if (defaultActor === null) {
-      defaultActor = resolveLoginOrFail(runGh(["api", "user"]));
+      defaultActor = onGitLab() ? gitlabOperations.authenticatedUser() : resolveLoginOrFail(runGh(["api", "user"]));
     }
     login = defaultActor;
   }
@@ -889,7 +1600,7 @@ function assertLiveActor(expected) {
   if (!activeRunner.liveActor && activeRunner.currentActor) {
     fail("GitHub runner cannot re-resolve the live authenticated actor");
   }
-  const actor = activeRunner.liveActor ? activeRunner.liveActor() : resolveLoginOrFail(runGh(["api", "user"]));
+  const actor = activeRunner.liveActor ? activeRunner.liveActor() : onGitLab() ? gitlabOperations.authenticatedUser() : resolveLoginOrFail(runGh(["api", "user"]));
   return assertActorPins(actor, expected);
 }
 function authenticatedRows(rows, options) {
@@ -902,7 +1613,7 @@ function authenticatedRows(rows, options) {
   });
 }
 function verifyHead(repo, pr, expectedHead) {
-  const actual = runGh([
+  const actual = onGitLab() ? gitlabOperations.viewChange(repo, pr).headSha : runGh([
     "pr",
     "view",
     String(pr),
@@ -921,18 +1632,18 @@ function verifyHead(repo, pr, expectedHead) {
   requireLifecycleOwner(readLifecycle(repo, pr));
 }
 function runGit(args) {
-  const runner = getGitHubRunner();
-  if (!runner.runGit) {
+  const runner2 = getGitHubRunner();
+  if (!runner2.runGit) {
     fail("Git operations are unavailable in the active runner");
   }
-  return runner.runGit(args);
+  return runner2.runGit(args);
 }
 function isAncestor(ancestor, descendant) {
-  const runner = getGitHubRunner();
-  if (!runner.isAncestor) {
+  const runner2 = getGitHubRunner();
+  if (!runner2.isAncestor) {
     fail("Git operations are unavailable in the active runner");
   }
-  return runner.isAncestor(ancestor, descendant);
+  return runner2.isAncestor(ancestor, descendant);
 }
 function verifyReviewBase(repo, pr, base, before) {
   const resolved = runGit(["rev-parse", "--verify", `${base}^{commit}`]).trim();
@@ -942,7 +1653,7 @@ function verifyReviewBase(repo, pr, base, before) {
   if (!isAncestor(base, before)) {
     fail("review base is not an ancestor of beforeSha");
   }
-  const prBase = runGh([
+  const prBase = onGitLab() ? gitlabOperations.viewChange(repo, pr).baseSha : runGh([
     "pr",
     "view",
     String(pr),
@@ -1007,6 +1718,7 @@ function flattenPages(value, label) {
   return rows;
 }
 function getPrFiles(repo, pr) {
+  if (onGitLab()) return gitlabOperations.listChangeFiles(repo, pr);
   const pages = jsonOutput([
     "api",
     "--paginate",
@@ -1030,6 +1742,7 @@ function getReviewComments(repo, pr) {
   return authenticatedRows(getAllReviewComments(repo, pr));
 }
 function getAllReviewComments(repo, pr) {
+  if (onGitLab()) return gitlabOperations.listInlineComments(repo, pr);
   const pages = jsonOutput([
     "api",
     "--paginate",
@@ -1057,13 +1770,14 @@ function hasLifecycle(rows) {
     (row) => typeof row["body"] === "string" && /^<!-- local-review-(?:run:|run-end:|transition:)/.test(row["body"])
   );
 }
-function object(value) {
+function object2(value) {
   if (value === null || typeof value !== "object" || Array.isArray(value))
     fail("malformed lifecycle response");
   return value;
 }
 function lifecycleMetadata(repo, pr, rows) {
   if (!hasLifecycle(rows)) return rows;
+  if (onGitLab()) return rows;
   const [owner, name, extra] = repo.split("/");
   if (!owner || !name || extra) fail("invalid lifecycle repository");
   const fields = "comments(first:100,after:$endCursor){totalCount pageInfo{hasNextPage endCursor} nodes{databaseId body createdAt lastEditedAt author{login}}}";
@@ -1088,15 +1802,15 @@ function lifecycleMetadata(repo, pr, rows) {
   let total;
   const cursors = /* @__PURE__ */ new Set();
   for (const [index, page] of pages.entries()) {
-    const envelope = object(page);
+    const envelope = object2(page);
     if (envelope["errors"] !== void 0)
       fail("lifecycle GraphQL query failed");
-    const connection = object(
-      object(
-        object(object(envelope["data"])["repository"])["issueOrPullRequest"]
+    const connection = object2(
+      object2(
+        object2(object2(envelope["data"])["repository"])["issueOrPullRequest"]
       )["comments"]
     );
-    const pageInfo = object(connection["pageInfo"]);
+    const pageInfo = object2(connection["pageInfo"]);
     if (!Number.isSafeInteger(connection["totalCount"]) || Number(connection["totalCount"]) < 0 || total !== void 0 && total !== connection["totalCount"] || pageInfo["hasNextPage"] !== index < pages.length - 1)
       fail("incomplete lifecycle pagination");
     total = Number(connection["totalCount"]);
@@ -1109,7 +1823,7 @@ function lifecycleMetadata(repo, pr, rows) {
     const nodes = connection["nodes"];
     if (!Array.isArray(nodes)) fail("missing lifecycle comment nodes");
     for (const node of nodes) {
-      const item = object(node);
+      const item = object2(node);
       const id = item["databaseId"];
       if (!Number.isSafeInteger(id) || Number(id) < 1 || byId.has(Number(id)))
         fail("duplicate or missing lifecycle comment identity");
@@ -1124,7 +1838,7 @@ function lifecycleMetadata(repo, pr, rows) {
     const item = byId.get(Number(row["id"]));
     if (!item || item["body"] !== row["body"] || !Object.hasOwn(item, "lastEditedAt"))
       fail("lifecycle comment changed during inventory");
-    if (hasLifecycle([row]) && object(item["author"])["login"] !== object(row["user"])["login"])
+    if (hasLifecycle([row]) && object2(item["author"])["login"] !== object2(row["user"])["login"])
       fail("lifecycle author changed during inventory");
     return {
       ...row,
@@ -1140,6 +1854,7 @@ function readLifecycle(repo, pr) {
   return lifecycleState(rows, repo, pr, actor);
 }
 function getAllIssueComments(repo, pr) {
+  if (onGitLab()) return gitlabOperations.listNotes(repo, pr);
   const pages = jsonOutput([
     "api",
     "--paginate",
@@ -1148,27 +1863,36 @@ function getAllIssueComments(repo, pr) {
   ]);
   return flattenPages(pages, "PR-comments");
 }
-function verifyComment(repo, commentId, expectedBody, expectedActor) {
+function verifyComment(repo, commentId, expectedBody, expectedActor, pr) {
   verifyOwnedComment(
-    `repos/${repo}/pulls/comments/${commentId}`,
+    gitlabCommentRead(repo, pr, commentId) ?? `repos/${repo}/pulls/comments/${commentId}`,
     commentId,
     expectedBody,
     "review comment",
     expectedActor
   );
 }
-function verifyIssueComment(repo, commentId, expectedBody, expectedActor) {
+function verifyIssueComment(repo, commentId, expectedBody, expectedActor, pr) {
   verifyOwnedComment(
-    `repos/${repo}/issues/comments/${commentId}`,
+    gitlabCommentRead(repo, pr, commentId) ?? `repos/${repo}/issues/comments/${commentId}`,
     commentId,
     expectedBody,
     "PR comment",
     expectedActor
   );
 }
+function gitlabCommentRead(repo, pr, commentId) {
+  if (!onGitLab()) return null;
+  return () => {
+    if (pr === void 0) {
+      fail(`cannot verify GitLab note ${commentId} without its merge request`);
+    }
+    return gitlabOperations.getNote(repo, pr, commentId);
+  };
+}
 function verifyOwnedComment(endpoint, commentId, expectedBody, label, expectedActor) {
   const actor = expectedActor === void 0 ? assertActor() : assertLiveActor(expectedActor);
-  const response = jsonOutput(["api", endpoint]);
+  const response = typeof endpoint === "string" ? jsonOutput(["api", endpoint]) : endpoint();
   if (expectedActor !== void 0) {
     assertLiveActor(actor);
   }
@@ -1209,12 +1933,14 @@ function issueCommentExists(repo, pr, commentId) {
 }
 function deleteIssueComment(repo, pr, commentId) {
   try {
-    runGh([
-      "api",
-      "-X",
-      "DELETE",
-      `repos/${repo}/issues/comments/${commentId}`
-    ]);
+    if (onGitLab()) gitlabOperations.deleteNote(repo, pr, commentId);
+    else
+      runGh([
+        "api",
+        "-X",
+        "DELETE",
+        `repos/${repo}/issues/comments/${commentId}`
+      ]);
   } catch (error) {
     if (issueCommentExists(repo, pr, commentId)) {
       throw error;
@@ -1230,7 +1956,14 @@ function reviewCommentExists(repo, pr, commentId) {
 }
 function deleteReviewComment(repo, pr, commentId) {
   try {
-    runGh(["api", "-X", "DELETE", `repos/${repo}/pulls/comments/${commentId}`]);
+    if (onGitLab()) gitlabOperations.deleteInlineComment(repo, pr, commentId);
+    else
+      runGh([
+        "api",
+        "-X",
+        "DELETE",
+        `repos/${repo}/pulls/comments/${commentId}`
+      ]);
   } catch (error) {
     if (reviewCommentExists(repo, pr, commentId)) {
       throw error;
@@ -1243,7 +1976,7 @@ function deleteReviewComment(repo, pr, commentId) {
 }
 function rollBackUnstoredBody(repo, pr, commentId, expectedBody) {
   const actor = assertActor();
-  const response = jsonOutput([
+  const response = onGitLab() ? gitlabOperations.getInlineComment(repo, pr, commentId) : jsonOutput([
     "api",
     `repos/${repo}/pulls/comments/${commentId}`
   ]);
@@ -1292,29 +2025,21 @@ function postReviewComment(repo, pr, head, marker, body, options) {
     body
   );
   if (existing !== null) {
-    verifyComment(repo, existing, body);
+    verifyComment(repo, existing, body, void 0, pr);
     verifyHead(repo, pr, head);
     return { commentId: existing, replayed: true };
-  }
-  let endpoint;
-  let payload;
-  if (options.replyTo === void 0) {
-    payload = { body, commit_id: head, path: options.path };
-    if (options.fileLevel) {
-      payload["subject_type"] = "file";
-    } else {
-      payload["line"] = options.line;
-      payload["side"] = options.side;
-    }
-    endpoint = `repos/${repo}/pulls/${pr}/comments`;
-  } else {
-    payload = { body };
-    endpoint = `repos/${repo}/pulls/${pr}/comments/${options.replyTo}/replies`;
   }
   let replayed = false;
   let commentId;
   try {
-    const response = jsonOutput(["api", "-X", "POST", endpoint], payload);
+    const response = options.replyTo === void 0 ? postInlineComment(repo, pr, {
+      body,
+      commitId: head,
+      path: options.path,
+      line: options.line,
+      side: options.side,
+      fileLevel: options.fileLevel
+    }) : postReviewReply(repo, pr, options.replyTo, body);
     commentId = getPostedCommentId(response);
   } catch (error) {
     if (error instanceof LedgerError) {
@@ -1335,11 +2060,96 @@ function postReviewComment(repo, pr, head, marker, body, options) {
   if (!replayed) {
     rollBackUnstoredBody(repo, pr, commentId, body);
   }
-  verifyComment(repo, commentId, body);
+  verifyComment(repo, commentId, body, void 0, pr);
   verifyHead(repo, pr, head);
   return { commentId, replayed };
 }
+function postIssueComment(repo, pr, body) {
+  if (onGitLab()) return gitlabOperations.postNote(repo, pr, body);
+  return jsonOutput(
+    ["api", "-X", "POST", `repos/${repo}/issues/${pr}/comments`],
+    { body }
+  );
+}
+function postInlineComment(repo, pr, request) {
+  if (onGitLab()) return gitlabOperations.postInlineComment(repo, pr, request);
+  const payload = {
+    body: request.body,
+    commit_id: request.commitId,
+    path: request.path
+  };
+  if (request.fileLevel) {
+    payload["subject_type"] = "file";
+  } else {
+    payload["line"] = request.line;
+    payload["side"] = request.side;
+  }
+  return jsonOutput(
+    ["api", "-X", "POST", `repos/${repo}/pulls/${pr}/comments`],
+    payload
+  );
+}
+function postReviewReply(repo, pr, commentId, body) {
+  if (onGitLab()) {
+    return gitlabOperations.replyToInlineComment(repo, pr, commentId, body);
+  }
+  return jsonOutput(
+    [
+      "api",
+      "-X",
+      "POST",
+      `repos/${repo}/pulls/${pr}/comments/${commentId}/replies`
+    ],
+    { body }
+  );
+}
+var CHECK_FAILED = /* @__PURE__ */ new Set([
+  "FAILURE",
+  "ERROR",
+  "CANCELLED",
+  "TIMED_OUT",
+  "ACTION_REQUIRED",
+  "STARTUP_FAILURE",
+  "STALE"
+]);
+var CHECK_PASSED = /* @__PURE__ */ new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
+function headPipeline(repo, pr) {
+  if (onGitLab()) return gitlabOperations.headPipeline(repo, pr);
+  const view = jsonOutput([
+    "pr",
+    "view",
+    String(pr),
+    "--repo",
+    repo,
+    "--json",
+    "headRefOid,statusCheckRollup"
+  ]);
+  const sha = view["headRefOid"];
+  const rollup = view["statusCheckRollup"];
+  if (typeof sha !== "string" || !SHA_RE.test(sha) || !Array.isArray(rollup)) {
+    fail("GitHub returned an unexpected check rollup");
+  }
+  const jobs = rollup.map((entry) => {
+    const check = entry;
+    const name = check["name"] ?? check["context"];
+    const state = check["status"] === "COMPLETED" || check["state"] !== void 0 ? check["conclusion"] ?? check["state"] : check["status"];
+    if (typeof name !== "string" || typeof state !== "string") {
+      fail("GitHub returned an unexpected check rollup");
+    }
+    return { name, status: state };
+  });
+  let status = "none";
+  if (jobs.length) {
+    if (jobs.some((job) => CHECK_FAILED.has(job.status))) status = "failed";
+    else if (jobs.some((job) => !CHECK_PASSED.has(job.status)))
+      status = "pending";
+    else if (jobs.every((job) => job.status === "SKIPPED")) status = "skipped";
+    else status = "success";
+  }
+  return { sha, status, rawStatus: null, jobs };
+}
 function getThreadState(threadId, commentId, scope) {
+  if (onGitLab()) return gitlabThreadState(threadId, commentId, scope);
   const query = `
 query($threadId: ID!) {
   node(id: $threadId) {
@@ -1397,6 +2207,18 @@ function setThreadState(threadId, resolved, commentId, scope) {
   if (getThreadState(threadId, commentId, scope) === resolved) {
     return true;
   }
+  if (onGitLab()) {
+    gitlabOperations.setThreadResolved(
+      scope.repo,
+      scope.pr,
+      threadId,
+      resolved
+    );
+    if (getThreadState(threadId, commentId, scope) !== resolved) {
+      fail(`could not verify review thread ${threadId} resolved=${resolved}`);
+    }
+    return false;
+  }
   const field = resolved ? "resolveReviewThread" : "unresolveReviewThread";
   const mutation = `
 mutation($threadId: ID!) {
@@ -1443,6 +2265,16 @@ mutation($threadId: ID!) {
     fail(`could not verify review thread ${threadId} resolved=${resolved}`);
   }
   return false;
+}
+function gitlabThreadState(threadId, commentId, scope) {
+  if (!scope) {
+    fail(`cannot verify GitLab discussion ${threadId} without --repo and --pr`);
+  }
+  const thread = gitlabOperations.readThread(scope.repo, scope.pr, threadId);
+  if (commentId !== void 0 && thread.comments.nodes[0]?.databaseId !== commentId) {
+    fail("--comment-id is not the root comment of --thread-id");
+  }
+  return thread.isResolved;
 }
 function parseReviewThreadPages(pages, options) {
   const requireFullComments = options?.requireFullComments ?? true;
@@ -1491,7 +2323,7 @@ function loadReviewThreads(pathValue, expectedDigest) {
   if (digest === void 0 || !SHA_64_RE.test(digest)) {
     fail("review-thread snapshot requires a sealed SHA-256 digest");
   }
-  const raw = readFileSync2(pathValue);
+  const raw = readFileSync3(pathValue);
   if (sha256Bytes(raw) !== digest) {
     fail("review-thread snapshot changed after it was sealed");
   }
@@ -1519,6 +2351,11 @@ function fetchReviewThreads(repo, pr) {
   return parseReviewThreadPages(fetchReviewThreadPages(repo, pr));
 }
 function fetchReviewThreadPages(repo, pr) {
+  if (onGitLab()) {
+    const pages2 = gitlabOperations.reviewThreadPages(repo, pr);
+    parseReviewThreadPages(pages2);
+    return pages2;
+  }
   const parts = repo.split("/");
   if (parts.length !== 2 || !parts[0] || !parts[1]) {
     fail("--repo must be OWNER/REPO");
@@ -1563,6 +2400,15 @@ query($owner:String!, $name:String!, $number:Int!, $endCursor:String) {
   return pages;
 }
 function findRootThread(repo, pr, rootCommentId) {
+  if (onGitLab()) {
+    const matching2 = fetchReviewThreads(repo, pr).filter(
+      (thread) => thread.comments.nodes[0]?.databaseId === rootCommentId
+    );
+    if (matching2.length > 1) {
+      fail("could not identify exactly one root review thread");
+    }
+    return matching2[0] ?? null;
+  }
   const parts = repo.split("/");
   if (parts.length !== 2 || !parts[0] || !parts[1]) {
     fail("--repo must be OWNER/REPO");
@@ -1623,7 +2469,7 @@ function loadHistoricalCommentIds(pathValue) {
     "historical comment IDs must be a regular non-symlink file"
   );
   const values = parseJsonOrFail(
-    readFileSync2(finalPath, "utf8"),
+    readFileSync3(finalPath, "utf8"),
     "historical comment IDs must contain valid UTF-8 JSON"
   );
   if (!Array.isArray(values) || values.some(
@@ -1680,13 +2526,13 @@ function verifyPseudoV3History(threads, historicalCommentIds) {
     }
   }
 }
-function loadAllowedHeads(path, before, afterSha, repo) {
+function loadAllowedHeads(path2, before, afterSha, repo) {
   assertRegularFile(
-    path,
+    path2,
     "allowed transition heads must be a regular non-symlink file"
   );
   const values = parseJsonOrFail(
-    readFileSync2(path, "utf8"),
+    readFileSync3(path2, "utf8"),
     "allowed transition heads must contain valid UTF-8 JSON"
   );
   if (!Array.isArray(values) || values.length === 0 || values.some((v) => typeof v !== "string" || !SHA_RE.test(v)) || new Set(values).size !== values.length || values[0] !== before || values[values.length - 1] !== afterSha) {
@@ -2005,10 +2851,10 @@ function failUsage(message) {
 }
 var oneOf = (values) => values.join("|");
 var ENGINE = `<${oneOf(SUPPORTED_ENGINES)}>`;
-var SHA = "<full-sha>";
+var SHA2 = "<full-sha>";
 var SCOPE = "--repo <owner/repo> --pr <number>";
 var PASS = `--engine ${ENGINE} --round <n>`;
-var RESULT_IDENTITY = `--head ${SHA} ${PASS} --base ${SHA} --before ${SHA}`;
+var RESULT_IDENTITY = `--head ${SHA2} ${PASS} --base ${SHA2} --before ${SHA2}`;
 var THREAD_SNAPSHOT = "[--threads-file <file> --expected-threads-sha256 <sha256>]";
 var HISTORY = "[--historical-comment-ids-file <file>]";
 var COMMANDS = {
@@ -2016,58 +2862,62 @@ var COMMANDS = {
     summary: "Print the PR-wide review-run lifecycle.",
     synopsis: SCOPE
   },
+  "head-pipeline": {
+    summary: "Print the CI pipeline (or check rollup) state at the exact reviewed head.",
+    synopsis: `${SCOPE} --head ${SHA2}`
+  },
   "preflight-anchor": {
     summary: "Check that a finding can anchor on the PR diff.",
-    synopsis: `${SCOPE} --head ${SHA} --path <file> (--line <n> | --file-level) [--side <${oneOf(SUPPORTED_SIDES)}>]`
+    synopsis: `${SCOPE} --head ${SHA2} --path <file> (--line <n> | --file-level) [--side <${oneOf(SUPPORTED_SIDES)}>]`
   },
   "post-finding": {
     summary: "Post one verified finding inline, before any fix.",
-    synopsis: `${SCOPE} --head ${SHA} --path <file> (--line <n> | --file-level) [--side <${oneOf(SUPPORTED_SIDES)}>] ${PASS} --fingerprint <stable-id> [--occurrence <n>] --severity <${oneOf(SUPPORTED_SEVERITIES)}> --lens <lens> --content-file <file>`,
+    synopsis: `${SCOPE} --head ${SHA2} --path <file> (--line <n> | --file-level) [--side <${oneOf(SUPPORTED_SIDES)}>] ${PASS} --fingerprint <stable-id> [--occurrence <n>] --severity <${oneOf(SUPPORTED_SEVERITIES)}> --lens <lens> --content-file <file>`,
     notes: [
       "--content-file holds the finding prose only; the helper writes the marker and its content-sha256. There is no hash flag."
     ]
   },
   "reopen-occurrence": {
     summary: "Reopen a disposed finding as a new occurrence on its thread.",
-    synopsis: `${SCOPE} --head ${SHA} ${PASS} --fingerprint <stable-id> --occurrence <n> --severity <${oneOf(SUPPORTED_SEVERITIES)}> --lens <lens> --comment-id <root-comment-id> --thread-id <thread-node-id> --content-file <file>`
+    synopsis: `${SCOPE} --head ${SHA2} ${PASS} --fingerprint <stable-id> --occurrence <n> --severity <${oneOf(SUPPORTED_SEVERITIES)}> --lens <lens> --comment-id <root-comment-id> --thread-id <thread-node-id> --content-file <file>`
   },
   "revalidate-occurrence": {
     summary: "Carry an undisposed occurrence, reproduced at the current head, into this pass's run.",
-    synopsis: `${SCOPE} --head ${SHA} ${PASS} --fingerprint <stable-id> --occurrence <n> --comment-id <root-comment-id> --thread-id <thread-node-id> --content-file <file>`,
+    synopsis: `${SCOPE} --head ${SHA2} ${PASS} --fingerprint <stable-id> --occurrence <n> --comment-id <root-comment-id> --thread-id <thread-node-id> --content-file <file>`,
     notes: [
       "--content-file holds the current-head reproduction only; the helper writes the revalidation marker and its content hash."
     ]
   },
   "correct-severity": {
     summary: "Record a corrected severity for a posted finding.",
-    synopsis: `${SCOPE} --head ${SHA} ${PASS} --fingerprint <stable-id> --occurrence <n> [--from-severity <${oneOf(SUPPORTED_SEVERITIES)}>] --severity <${oneOf(SUPPORTED_SEVERITIES)}> --comment-id <root-comment-id> --thread-id <thread-node-id> --content-file <file>`
+    synopsis: `${SCOPE} --head ${SHA2} ${PASS} --fingerprint <stable-id> --occurrence <n> [--from-severity <${oneOf(SUPPORTED_SEVERITIES)}>] --severity <${oneOf(SUPPORTED_SEVERITIES)}> --comment-id <root-comment-id> --thread-id <thread-node-id> --content-file <file>`
   },
   "preflight-fix": {
     summary: "Authorize a fix for a posted finding before editing.",
-    synopsis: `${SCOPE} --head ${SHA} ${PASS} --fingerprint <stable-id> --occurrence <n>`
+    synopsis: `${SCOPE} --head ${SHA2} ${PASS} --fingerprint <stable-id> --occurrence <n>`
   },
   "preflight-publish": {
     summary: "Check a publish-fixes manifest before pushing.",
-    synopsis: `${SCOPE} --head ${SHA} ${PASS} --findings-file <file>`
+    synopsis: `${SCOPE} --head ${SHA2} ${PASS} --findings-file <file>`
   },
   dispose: {
     summary: "Reply with a finding disposition and resolve its thread; resumable, so retry the identical command.",
-    synopsis: `${SCOPE} --head ${SHA} ${PASS} --fingerprint <stable-id> [--occurrence <n>] --outcome <${oneOf(SUPPORTED_OUTCOMES)}> --comment-id <root-comment-id> --thread-id <thread-node-id> --content-file <file>`,
+    synopsis: `${SCOPE} --head ${SHA2} ${PASS} --fingerprint <stable-id> [--occurrence <n>] --outcome <${oneOf(SUPPORTED_OUTCOMES)}> --comment-id <root-comment-id> --thread-id <thread-node-id> --content-file <file>`,
     notes: [
       "Run it once per finding. The helper refuses a second disposition for the same occurrence."
     ]
   },
   reply: {
     summary: "Reply on a review thread.",
-    synopsis: `${SCOPE} --head ${SHA} --comment-id <root-comment-id> (--content-file <file> | --body-file <file>) [${PASS}] [--fingerprint <stable-id>] [--outcome <${oneOf(SUPPORTED_OUTCOMES)}>]`
+    synopsis: `${SCOPE} --head ${SHA2} --comment-id <root-comment-id> (--content-file <file> | --body-file <file>) [${PASS}] [--fingerprint <stable-id>] [--outcome <${oneOf(SUPPORTED_OUTCOMES)}>]`
   },
   resolve: {
     summary: "Resolve a review thread.",
-    synopsis: `${SCOPE} --head ${SHA} --thread-id <thread-node-id>`
+    synopsis: `${SCOPE} --head ${SHA2} --thread-id <thread-node-id>`
   },
   reconcile: {
     summary: "Show the occurrences, dispositions and next action for one fingerprint.",
-    synopsis: `${SCOPE} --head ${SHA} --fingerprint <stable-id>`
+    synopsis: `${SCOPE} --head ${SHA2} --fingerprint <stable-id>`
   },
   "retract-record": {
     summary: "Delete your own most recent ledger record whose content hash fails, so the ledger can be read again.",
@@ -2075,15 +2925,15 @@ var COMMANDS = {
   },
   "post-pr-comment": {
     summary: "Post a PR conversation comment.",
-    synopsis: `${SCOPE} --head ${SHA} --body-file <file>`
+    synopsis: `${SCOPE} --head ${SHA2} --body-file <file>`
   },
   "classify-effect": {
     summary: "Classify the effect of a commit range.",
-    synopsis: `--base ${SHA} --head ${SHA}`
+    synopsis: `--base ${SHA2} --head ${SHA2}`
   },
   "classify-changeset": {
     summary: "Classify a range for the human-glance gate and tier.",
-    synopsis: `(--base ${SHA} --head ${SHA} | --diff-file <file>) [--prompt-surface <glob>]... [--force-review]`
+    synopsis: `(--base ${SHA2} --head ${SHA2} | --diff-file <file>) [--prompt-surface <glob>]... [--force-review]`
   },
   "write-result": {
     summary: "Write this pass's canonical v3 result file for a clean or changed pass.",
@@ -2104,7 +2954,7 @@ var COMMANDS = {
   },
   "validate-result": {
     summary: "Validate a result file and print its resultSha256.",
-    synopsis: `${RESULT_IDENTITY} --result-file <file> [--result-head ${SHA}]`
+    synopsis: `${RESULT_IDENTITY} --result-file <file> [--result-head ${SHA2}]`
   },
   "export-threads": {
     summary: "Write the PR's complete review-thread snapshot for attest and print its sha256.",
@@ -2130,11 +2980,11 @@ var COMMANDS = {
   },
   "verify-ledger": {
     summary: "Verify every finding's disposition, optionally against a result.",
-    synopsis: `${SCOPE} --head ${SHA} ${THREAD_SNAPSHOT} [--actor <login>] ${HISTORY} [${PASS} --base ${SHA} --before ${SHA} --result-file <file> [--result-head ${SHA}] [--allowed-heads-file <file>]]`
+    synopsis: `${SCOPE} --head ${SHA2} ${THREAD_SNAPSHOT} [--actor <login>] ${HISTORY} [${PASS} --base ${SHA2} --before ${SHA2} --result-file <file> [--result-head ${SHA2}] [--allowed-heads-file <file>]]`
   },
   "post-roster": {
     summary: "Declare the review roster.",
-    synopsis: `${SCOPE} --head ${SHA} --author ${ENGINE} --reviewers <engine[,engine]|none> --content-file <file> [--actor <login>]`
+    synopsis: `${SCOPE} --head ${SHA2} --author ${ENGINE} --reviewers <engine[,engine]|none> --content-file <file> [--actor <login>]`
   },
   "read-roster": {
     summary: "Print the effective review roster.",
@@ -2142,19 +2992,19 @@ var COMMANDS = {
   },
   coverage: {
     summary: "Report attestation coverage at a head.",
-    synopsis: `${SCOPE} --head ${SHA} [--actor <login>]`
+    synopsis: `${SCOPE} --head ${SHA2} [--actor <login>]`
   },
   "verify-coverage": {
     summary: "Require every declared reviewer to have attested a head.",
-    synopsis: `${SCOPE} --head ${SHA} [--actor <login>]`
+    synopsis: `${SCOPE} --head ${SHA2} [--actor <login>]`
   },
   "emit-telemetry": {
     summary: "Record this pass's telemetry; always exits 0.",
-    synopsis: `${SCOPE} --engine <engine> --pass-type <${oneOf(TELEMETRY_PASS_TYPES)}> --trigger <${oneOf(TELEMETRY_TRIGGERS)}> --stance <${oneOf(TELEMETRY_STANCES)}> --status <${oneOf(TELEMETRY_STATUSES)}> --token-source <${oneOf(TELEMETRY_TOKEN_SOURCES)}> --round <n> --base ${SHA} --head ${SHA} --findings-file <file> [--review-tier <${oneOf(TELEMETRY_REVIEW_TIERS)}>] [--idempotency-key <key>] [--telemetry-run-id <id>] [--engine-version <v>] [--tokens-file <file>] [--lanes-file <file>] [--changeset-file <file> | --diff-file <file>] [--prompt-surface <glob>]... [--duration-seconds <n>] [--emitted-at <iso>] [--prompt-stack-sha256 <sha256>] [--prompt-stack-version <v>] [--repo-instructions-sha256 <sha256>] [--truncated] [--dry-run] [--actor <login>]`
+    synopsis: `${SCOPE} --engine <engine> --pass-type <${oneOf(TELEMETRY_PASS_TYPES)}> --trigger <${oneOf(TELEMETRY_TRIGGERS)}> --stance <${oneOf(TELEMETRY_STANCES)}> --status <${oneOf(TELEMETRY_STATUSES)}> --token-source <${oneOf(TELEMETRY_TOKEN_SOURCES)}> --round <n> --base ${SHA2} --head ${SHA2} --findings-file <file> [--review-tier <${oneOf(TELEMETRY_REVIEW_TIERS)}>] [--idempotency-key <key>] [--telemetry-run-id <id>] [--engine-version <v>] [--tokens-file <file>] [--lanes-file <file>] [--changeset-file <file> | --diff-file <file>] [--prompt-surface <glob>]... [--duration-seconds <n>] [--emitted-at <iso>] [--prompt-stack-sha256 <sha256>] [--prompt-stack-version <v>] [--repo-instructions-sha256 <sha256>] [--truncated] [--dry-run] [--actor <login>]`
   },
   "enrich-telemetry-duration": {
     summary: "Add a measured duration to an emitted telemetry record.",
-    synopsis: `${SCOPE} --idempotency-key <key> --engine <engine> --round <n> --base ${SHA} --head ${SHA} --duration-seconds <n> [--actor <login>]`
+    synopsis: `${SCOPE} --idempotency-key <key> --engine <engine> --round <n> --base ${SHA2} --head ${SHA2} --duration-seconds <n> [--actor <login>]`
   },
   "replay-telemetry": {
     summary: "Re-emit a saved telemetry recovery record.",
@@ -2207,7 +3057,7 @@ var COMMANDS = {
   },
   invariants: {
     summary: "Run, approve a waiver for, or validate .review/invariants.json command and classifier rules.",
-    synopsis: `(check --repo <owner/repo> --base <target-sha> --head ${SHA} [--pr <number>] [--ship] [--rerun] | approve --repo <owner/repo> --base <target-sha> --head ${SHA} --rule <id> | validate --file <file>)`,
+    synopsis: `(check --repo <owner/repo> --base <target-sha> --head ${SHA2} [--pr <number>] [--ship] [--rerun] | approve --repo <owner/repo> --base <target-sha> --head ${SHA2} --rule <id> | validate --file <file>)`,
     notes: [
       "check: --base is the target branch tip; rules come from the merge base. Exit 0 passes or finds no contract, 3 blocks; prints the JSON report. --pr posts the review-invariants:v1 report (silent PRs keep it local). --ship also blocks when the target contract changed since the merge base. A valid local receipt is reused unless --rerun.",
       "classifier rules: the review profile's checker (Claude or Codex, set with review-setup) answers each rule question per matched file, on the raw and the comment-stripped diff; either YES is a violation. A missing checker, an invalid answer, a CLI error or timeout, and binary or oversized input block as incomplete. Valid verdicts are cached locally (in the silent store for silent PRs) and reused, even with --rerun.",
@@ -3974,13 +4824,13 @@ var exportSuggestions = {
   type: "export type",
   interface: "export interface"
 };
-function partition(list, test) {
+function partition(list2, test) {
   const list1 = [];
-  const list2 = [];
-  for (let i = 0; i < list.length; i++) {
-    (test(list[i], i, list) ? list1 : list2).push(list[i]);
+  const list22 = [];
+  for (let i = 0; i < list2.length; i++) {
+    (test(list2[i], i, list2) ? list1 : list22).push(list2[i]);
   }
-  return [list1, list2];
+  return [list1, list22];
 }
 var FLOW_PRAGMA_REGEX = /\*?\s*@((?:no)?flow)\b/;
 var flow = (superClass) => class FlowParserMixin extends superClass {
@@ -6583,20 +7433,20 @@ var JsxErrorTemplates = {
   UnwrappedAdjacentJSXElements: "Adjacent JSX elements must be wrapped in an enclosing tag. Did you want a JSX fragment <>...</>?"
 };
 var JsxErrors = ParseErrorEnum`jsx`(JsxErrorTemplates);
-function isFragment(object2) {
-  return object2 ? object2.type === "JSXOpeningFragment" || object2.type === "JSXClosingFragment" : false;
+function isFragment(object3) {
+  return object3 ? object3.type === "JSXOpeningFragment" || object3.type === "JSXClosingFragment" : false;
 }
-function getQualifiedJSXName(object2) {
-  if (object2.type === "JSXIdentifier") {
-    return object2.name;
+function getQualifiedJSXName(object3) {
+  if (object3.type === "JSXIdentifier") {
+    return object3.name;
   }
-  if (object2.type === "JSXNamespacedName") {
-    return object2.namespace.name + ":" + object2.name.name;
+  if (object3.type === "JSXNamespacedName") {
+    return object3.namespace.name + ":" + object3.name.name;
   }
-  if (object2.type === "JSXMemberExpression") {
-    return getQualifiedJSXName(object2.object) + "." + getQualifiedJSXName(object2.property);
+  if (object3.type === "JSXMemberExpression") {
+    return getQualifiedJSXName(object3.object) + "." + getQualifiedJSXName(object3.property);
   }
-  throw new Error("Node had unexpected type: " + object2.type);
+  throw new Error("Node had unexpected type: " + object3.type);
 }
 var jsx = (superClass) => class JSXParserMixin extends superClass {
   jsxReadToken() {
@@ -14037,8 +14887,8 @@ var typescript = (superClass) => class TypeScriptParserMixin extends superClass 
     }
   }
   tsParseBindingListForSignature() {
-    const list = super.parseBindingList(7, 41, 2);
-    for (const pattern of list) {
+    const list2 = super.parseBindingList(7, 41, 2);
+    for (const pattern of list2) {
       const {
         type
       } = pattern;
@@ -14048,7 +14898,7 @@ var typescript = (superClass) => class TypeScriptParserMixin extends superClass 
         });
       }
     }
-    return list;
+    return list2;
   }
   tsParseTypeMemberSemicolon() {
     if (!this.eat(8) && !this.isLineTerminator()) {
@@ -15101,9 +15951,9 @@ var typescript = (superClass) => class TypeScriptParserMixin extends superClass 
     const modified = {};
     this.tsParseModifiers(BindingElementModifiers, void 0, modified);
     const accessibility = modified.accessibility;
-    const override = modified.override;
+    const override2 = modified.override;
     const readonly = modified.readonly;
-    if (!(flags & 4) && (accessibility || readonly || override)) {
+    if (!(flags & 4) && (accessibility || readonly || override2)) {
       this.raise(TSErrors.UnexpectedParameterModifier, startLoc || decorators[0]);
     }
     const startLoc2 = this.state.startLoc;
@@ -15112,14 +15962,14 @@ var typescript = (superClass) => class TypeScriptParserMixin extends superClass 
       this.parseFunctionParamType(left);
     }
     const elt = this.parseMaybeDefault(startLoc2, left);
-    if (accessibility || readonly || override) {
+    if (accessibility || readonly || override2) {
       const pp = startLoc ? this.startNodeAt(startLoc) : this.startNodeAtNode(decorators[0]);
       if (decorators.length) {
         pp.decorators = decorators;
       }
       if (accessibility) pp.accessibility = accessibility;
       if (readonly) pp.readonly = readonly;
-      if (override) pp.override = override;
+      if (override2) pp.override = override2;
       if (elt.type !== "Identifier" && elt.type !== "AssignmentPattern") {
         this.raise(TSErrors.UnsupportedParameterPropertyKind, startLoc || decorators[0]);
       }
@@ -17277,38 +18127,38 @@ function isCommentOnlySource(before, after, extension) {
     return false;
   }
 }
-function extensionOf(path) {
-  const base = path.slice(path.lastIndexOf("/") + 1);
+function extensionOf(path2) {
+  const base = path2.slice(path2.lastIndexOf("/") + 1);
   const dot = base.lastIndexOf(".");
   return dot <= 0 ? "" : base.slice(dot).toLowerCase();
 }
-function basenameOf(path) {
-  return path.slice(path.lastIndexOf("/") + 1);
+function basenameOf(path2) {
+  return path2.slice(path2.lastIndexOf("/") + 1);
 }
-function isPromptSurface(path) {
-  return PROMPT_SURFACE_RE.test(`/${path}`);
+function isPromptSurface(path2) {
+  return PROMPT_SURFACE_RE.test(`/${path2}`);
 }
-function isExecutingPath(path) {
-  return EXECUTING_PATH_RES.some((pattern) => pattern.test(`/${path}`));
+function isExecutingPath(path2) {
+  return EXECUTING_PATH_RES.some((pattern) => pattern.test(`/${path2}`));
 }
-function isDocsOrConfig(path) {
-  if (isPromptSurface(path) || isExecutingPath(path)) {
+function isDocsOrConfig(path2) {
+  if (isPromptSurface(path2) || isExecutingPath(path2)) {
     return false;
   }
-  if (DOCS_DIR_RE.test(`/${path}`) && !COMMENT_SYNTAX.has(extensionOf(path)) && !JAVASCRIPT_EXTENSIONS.has(extensionOf(path))) {
+  if (DOCS_DIR_RE.test(`/${path2}`) && !COMMENT_SYNTAX.has(extensionOf(path2)) && !JAVASCRIPT_EXTENSIONS.has(extensionOf(path2))) {
     return true;
   }
-  const base = basenameOf(path);
+  const base = basenameOf(path2);
   if (DOCS_CONFIG_BASENAMES.has(base)) {
     return true;
   }
-  return DOCS_CONFIG_EXTENSIONS.has(extensionOf(path));
+  return DOCS_CONFIG_EXTENSIONS.has(extensionOf(path2));
 }
-function isTestPath(path) {
-  if (isPromptSurface(path) || isExecutingPath(path)) {
+function isTestPath(path2) {
+  if (isPromptSurface(path2) || isExecutingPath(path2)) {
     return false;
   }
-  return TEST_PATH_RES.some((pattern) => pattern.test(`/${path}`));
+  return TEST_PATH_RES.some((pattern) => pattern.test(`/${path2}`));
 }
 function classifyLine(text, syntax, inBlock) {
   let rest = text.trim();
@@ -17382,11 +18232,11 @@ function classifyRangeEffect(before, after) {
   if (before === after) {
     return "non-behavioral";
   }
-  const runner = getGitHubRunner();
-  if (!runner.runGit) {
+  const runner2 = getGitHubRunner();
+  if (!runner2.runGit) {
     return "behavioral";
   }
-  const status = runner.runGit([
+  const status = runner2.runGit([
     "diff",
     "--no-relative",
     "--name-status",
@@ -17401,32 +18251,32 @@ function classifyRangeEffect(before, after) {
     if (row === "") {
       continue;
     }
-    const [code2, path] = row.split("	", 2);
-    if (code2 === void 0 || path === void 0 || !/^[AMD]$/.test(code2)) {
+    const [code2, path2] = row.split("	", 2);
+    if (code2 === void 0 || path2 === void 0 || !/^[AMD]$/.test(code2)) {
       return "behavioral";
     }
-    paths.push({ code: code2, path });
+    paths.push({ code: code2, path: path2 });
   }
-  for (const { code: code2, path } of paths) {
-    if (isDocsOrConfig(path) || isTestPath(path)) {
+  for (const { code: code2, path: path2 } of paths) {
+    if (isDocsOrConfig(path2) || isTestPath(path2)) {
       continue;
     }
-    const extension = extensionOf(path);
+    const extension = extensionOf(path2);
     if (JAVASCRIPT_EXTENSIONS.has(extension)) {
       if (code2 !== "M") return "behavioral";
       try {
-        const summary = runner.runGit([
+        const summary = runner2.runGit([
           "diff",
           "--no-relative",
           "--summary",
           "--no-renames",
           `${before}..${after}`,
           "--",
-          `:(top,literal)${path}`
+          `:(top,literal)${path2}`
         ]);
         if (summary.trim() !== "" || !isCommentOnlySource(
-          runner.runGit(["show", `${before}:${path}`]),
-          runner.runGit(["show", `${after}:${path}`]),
+          runner2.runGit(["show", `${before}:${path2}`]),
+          runner2.runGit(["show", `${after}:${path2}`]),
           extension
         ))
           return "behavioral";
@@ -17439,14 +18289,14 @@ function classifyRangeEffect(before, after) {
     if (syntax === void 0) {
       return "behavioral";
     }
-    const patch = runner.runGit([
+    const patch = runner2.runGit([
       "diff",
       "--no-relative",
       "--unified=0",
       "--no-renames",
       `${before}..${after}`,
       "--",
-      `:(top,literal)${path}`
+      `:(top,literal)${path2}`
     ]);
     if (!isCommentOnlyPatch(patch, syntax)) {
       return "behavioral";
@@ -17456,7 +18306,7 @@ function classifyRangeEffect(before, after) {
 }
 
 // src/ledger.ts
-import { execFileSync as execFileSync2 } from "child_process";
+import { execFileSync as execFileSync4 } from "child_process";
 
 // src/diff.ts
 function parseDiffLines(patch) {
@@ -17493,9 +18343,9 @@ function parseDiffLines(patch) {
   }
   return { leftLines, rightLines };
 }
-function validateAnchor(files, path, line, side) {
-  if (!Object.prototype.hasOwnProperty.call(files, path)) {
-    fail(`path is not part of the PR diff: ${path}`);
+function validateAnchor(files, path2, line, side) {
+  if (!Object.prototype.hasOwnProperty.call(files, path2)) {
+    fail(`path is not part of the PR diff: ${path2}`);
   }
   if (line === null || line === void 0) {
     return;
@@ -17504,7 +18354,7 @@ function validateAnchor(files, path, line, side) {
   if (!SUPPORTED_SIDES.includes(resolvedSide)) {
     fail(`side must be one of: ${SUPPORTED_SIDES.join(", ")}`);
   }
-  const patch = files[path];
+  const patch = files[path2];
   if (patch === null || patch === void 0) {
     fail("GitHub omitted the file patch; use --file-level only if defensible");
   }
@@ -17536,7 +18386,7 @@ import {
   lstatSync as lstatSync2,
   mkdirSync,
   openSync,
-  readFileSync as readFileSync3,
+  readFileSync as readFileSync4,
   renameSync,
   unlinkSync,
   writeSync
@@ -17548,7 +18398,7 @@ function readResultBytes(pathValue) {
     pathValue,
     "review result must be a regular non-symlink file"
   );
-  return readFileSync3(pathValue);
+  return readFileSync4(pathValue);
 }
 function resultHead(args) {
   return args.resultHead || args.head;
@@ -17735,20 +18585,20 @@ function writeBlockedResult(params) {
 // src/recovery.ts
 import { lstatSync as lstatSync3, renameSync as renameSync2 } from "fs";
 function archiveResultRecovery(resultFile) {
-  const path = `${resultFile}.recovery.json`;
+  const path2 = `${resultFile}.recovery.json`;
   try {
-    lstatSync3(path);
+    lstatSync3(path2);
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT")
       return;
     throw error;
   }
-  const raw = readResultBytes(path);
-  renameSync2(path, `${resultFile}.recovery.${sha256Bytes(raw)}.json`);
+  const raw = readResultBytes(path2);
+  renameSync2(path2, `${resultFile}.recovery.${sha256Bytes(raw)}.json`);
 }
 function historicalSnapshotDigest(params) {
-  const path = params.historicalCommentIdsFile || process.env[HISTORICAL_COMMENT_IDS_ENV];
-  return path ? sha256Bytes(readResultBytes(path)) : null;
+  const path2 = params.historicalCommentIdsFile || process.env[HISTORICAL_COMMENT_IDS_ENV];
+  return path2 ? sha256Bytes(readResultBytes(path2)) : null;
 }
 function saveResultRecovery(params, candidate, actor, historicalSha256) {
   if (historicalSnapshotDigest(params) !== historicalSha256) {
@@ -18048,9 +18898,9 @@ function verifyHistoricalThreads(repo, pr) {
 function verifyBlockingNotDeferred(repo, matched) {
   const grouped = /* @__PURE__ */ new Map();
   for (const [finding, disposition] of matched) {
-    const list = grouped.get(finding.fingerprint) ?? [];
-    list.push([finding.occurrence, finding, disposition]);
-    grouped.set(finding.fingerprint, list);
+    const list2 = grouped.get(finding.fingerprint) ?? [];
+    list2.push([finding.occurrence, finding, disposition]);
+    grouped.set(finding.fingerprint, list2);
   }
   for (const records of grouped.values()) {
     records.sort((a, b) => a[0] - b[0]);
@@ -18110,9 +18960,9 @@ function verifyThreadDispositions(threads, historicalCommentIds, options) {
       fail("local-review finding thread has no stable identity");
     }
     for (const [findingIndex, finding] of findingsV3) {
-      const list = topology.get(finding.fingerprint) ?? [];
-      list.push({ threadId: thread.id, findingIndex, finding });
-      topology.set(finding.fingerprint, list);
+      const list2 = topology.get(finding.fingerprint) ?? [];
+      list2.push({ threadId: thread.id, findingIndex, finding });
+      topology.set(finding.fingerprint, list2);
     }
     if (thread.isResolved !== true) {
       fail(`local-review finding thread ${thread.id} is unresolved`);
@@ -18226,8 +19076,8 @@ function transitionHeads(params) {
   if (params.before === target) {
     return { [params.before]: 0 };
   }
-  const runner = getGitHubRunner();
-  const list = runner.gitRevList ? runner.gitRevList(params.before, target) : execFileSync2(
+  const runner2 = getGitHubRunner();
+  const list2 = runner2.gitRevList ? runner2.gitRevList(params.before, target) : execFileSync4(
     "git",
     [
       "rev-list",
@@ -18241,7 +19091,7 @@ function transitionHeads(params) {
       maxBuffer: SUBPROCESS_MAX_BUFFER
     }
   ).trim().split(/\r?\n/).filter(Boolean);
-  const values = [params.before, ...list];
+  const values = [params.before, ...list2];
   if (values[values.length - 1] !== target || new Set(values).size !== values.length) {
     fail("review result transition is not forward-only");
   }
@@ -18710,12 +19560,16 @@ function postFinding(params) {
       payload["line"] = params.line;
       payload["side"] = params.side ?? "RIGHT";
     }
-    const response = jsonOutput(
-      ["api", "-X", "POST", `repos/${params.repo}/pulls/${params.pr}/comments`],
-      payload
-    );
+    const response = postInlineComment(params.repo, params.pr, {
+      body,
+      commitId: params.head,
+      path: params.path,
+      line: params.line,
+      side: params.side ?? "RIGHT",
+      fileLevel: params.fileLevel
+    });
     commentId = getPostedCommentId(response);
-    verifyComment(params.repo, commentId, body);
+    verifyComment(params.repo, commentId, body, void 0, params.pr);
     verifyHead(params.repo, params.pr, params.head);
   }
   return {
@@ -19076,17 +19930,14 @@ ${content}`;
     }
   }
   assertLiveActor(actor);
-  const response = jsonOutput(
-    [
-      "api",
-      "-X",
-      "POST",
-      `repos/${params.repo}/pulls/${params.pr}/comments/${params.commentId}/replies`
-    ],
-    { body }
+  const response = postReviewReply(
+    params.repo,
+    params.pr,
+    params.commentId,
+    body
   );
   const commentId = getPostedCommentId(response);
-  verifyComment(params.repo, commentId, body, actor);
+  verifyComment(params.repo, commentId, body, actor, params.pr);
   verifyHead(params.repo, params.pr, params.head);
   assertLiveActor(actor);
   return { comment_id: commentId, verified: true };
@@ -19098,12 +19949,9 @@ function postPrComment(params) {
     params.body
   );
   verifyHead(params.repo, params.pr, params.head);
-  const response = jsonOutput(
-    ["api", "-X", "POST", `repos/${params.repo}/issues/${params.pr}/comments`],
-    { body }
-  );
+  const response = postIssueComment(params.repo, params.pr, body);
   const commentId = getPostedCommentId(response);
-  verifyIssueComment(params.repo, commentId, body);
+  verifyIssueComment(params.repo, commentId, body, void 0, params.pr);
   verifyHead(params.repo, params.pr, params.head);
   return { comment_id: commentId, verified: true };
 }
@@ -19159,15 +20007,7 @@ ${content}`;
   let created = existing === null;
   if (existing === null) {
     try {
-      const response = jsonOutput(
-        [
-          "api",
-          "-X",
-          "POST",
-          `repos/${params.repo}/issues/${params.pr}/comments`
-        ],
-        { body }
-      );
+      const response = postIssueComment(params.repo, params.pr, body);
       commentId = getPostedCommentId(response);
     } catch (error) {
       if (error instanceof LedgerError) {
@@ -19193,7 +20033,7 @@ ${content}`;
     body = existing.body;
   }
   try {
-    verifyIssueComment(params.repo, commentId, body);
+    verifyIssueComment(params.repo, commentId, body, void 0, params.pr);
     if (reviewRuns(getIssueComments(params.repo, params.pr)).at(-1)?.id !== run?.id) {
       fail(
         "review run changed during finalization; retry from the saved result after reconciling the current run"
@@ -19485,7 +20325,7 @@ function retractRecord(params) {
       `review comment ${params.commentId} is not the most recent ledger record; ${later.length} later record(s) exist, so it cannot be retracted safely`
     );
   }
-  verifyComment(params.repo, params.commentId, body, actor);
+  verifyComment(params.repo, params.commentId, body, actor, params.pr);
   deleteReviewComment(params.repo, params.pr, params.commentId);
   assertLiveActor(actor);
   return { comment_id: params.commentId, marker, retracted: true };
@@ -19694,13 +20534,13 @@ function isDockerfileFromLine(line) {
   );
   return match !== null && isImageReference(match[2]);
 }
-function isWorkflowPath(path, name) {
-  return path.startsWith(".github/workflows/") || path.startsWith(".github/actions/") || name === "action.yml" || name === "action.yaml";
+function isWorkflowPath(path2, name) {
+  return path2.startsWith(".github/workflows/") || path2.startsWith(".github/actions/") || name === "action.yml" || name === "action.yaml";
 }
 function pinOnly(isPin) {
   return { isPin, isAllowed: isPin };
 }
-function lineKind(path, name) {
+function lineKind(path2, name) {
   if (LOCKFILE_BASENAMES.has(name)) {
     return "lockfile";
   }
@@ -19720,7 +20560,7 @@ function lineKind(path, name) {
     return pinOnly(isDockerfileFromLine);
   }
   if (name.endsWith(".yml") || name.endsWith(".yaml")) {
-    if (isWorkflowPath(path, name)) {
+    if (isWorkflowPath(path2, name)) {
       return pinOnly((line) => isActionPinLine(line) || isImageLine(line));
     }
     if (/^values[\w.-]*\.ya?ml$/.test(name)) {
@@ -19730,9 +20570,9 @@ function lineKind(path, name) {
   }
   return null;
 }
-function dependencyNeedsContent(path) {
-  const name = path.slice(path.lastIndexOf("/") + 1).toLowerCase();
-  const kind = lineKind(path, name);
+function dependencyNeedsContent(path2) {
+  const name = path2.slice(path2.lastIndexOf("/") + 1).toLowerCase();
+  const kind = lineKind(path2, name);
   return kind !== null && kind !== "lockfile";
 }
 function jsonSkeleton(name, content) {
@@ -19964,7 +20804,7 @@ function validYamlLine(raw, flowClosers, flow2) {
   flow2.nodeStart = nodeStart;
   return raw.length;
 }
-function contentSkeleton(path, name, content) {
+function contentSkeleton(path2, name, content) {
   if (name.endsWith(".json")) return jsonSkeleton(name, content);
   if (name.endsWith(".jsonc")) return null;
   if (name.startsWith("build.gradle") || ["gemfile", "podfile", "mix.exs"].includes(name))
@@ -20085,7 +20925,7 @@ function contentSkeleton(path, name, content) {
     }
     if (yamlPath.some((key) => key.includes("/") || key.includes("\0")))
       return raw;
-    const workflow = isWorkflowPath(path, name);
+    const workflow = isWorkflowPath(path2, name);
     const keys = yamlPath.join("/");
     if (workflow && /^(?:jobs\/[^/]+\/steps|runs\/steps)\/uses$/.test(keys) && isActionPinLine(line)) {
       return raw.replace(/(@)([^\s"']+)/, "$1<pin>").replace(/\s+#\s*v?\d[\w.+-]*\s*$/, " #<comment>");
@@ -20107,9 +20947,9 @@ function isDependencyPinChange(file) {
   if (file.submodule === true) {
     return true;
   }
-  const path = file.path.replace(/\\/g, "/").replace(/^\.\//, "");
-  const name = path.slice(path.lastIndexOf("/") + 1).toLowerCase();
-  const kind = lineKind(path, name);
+  const path2 = file.path.replace(/\\/g, "/").replace(/^\.\//, "");
+  const name = path2.slice(path2.lastIndexOf("/") + 1).toLowerCase();
+  const kind = lineKind(path2, name);
   if (kind === null) {
     return false;
   }
@@ -20123,8 +20963,8 @@ function isDependencyPinChange(file) {
     return false;
   }
   if (!lines.every(kind.isAllowed) || !lines.some(kind.isPin)) return false;
-  const before = contentSkeleton(path, name, file.beforeContent);
-  const after = contentSkeleton(path, name, file.afterContent);
+  const before = contentSkeleton(path2, name, file.beforeContent);
+  const after = contentSkeleton(path2, name, file.afterContent);
   return before !== null && before === after && file.beforeContent !== file.afterContent;
 }
 
@@ -20325,83 +21165,83 @@ var LANGUAGE_BY_EXTENSION = {
   php: "php",
   scala: "scala"
 };
-function normalizePath(path) {
-  return path.replace(/\\/g, "/").replace(/^\.\//, "");
+function normalizePath(path2) {
+  return path2.replace(/\\/g, "/").replace(/^\.\//, "");
 }
-function basename(path) {
-  return path.slice(path.lastIndexOf("/") + 1);
+function basename(path2) {
+  return path2.slice(path2.lastIndexOf("/") + 1);
 }
-function extensionOf2(path) {
-  const name = basename(path);
+function extensionOf2(path2) {
+  const name = basename(path2);
   const dot = name.lastIndexOf(".");
   if (dot <= 0) {
     return "";
   }
   return name.slice(dot + 1).toLowerCase();
 }
-function hasPrefix(path, prefixes) {
-  return prefixes.some((prefix2) => path.startsWith(prefix2));
+function hasPrefix(path2, prefixes) {
+  return prefixes.some((prefix2) => path2.startsWith(prefix2));
 }
-function hasSegment(path, segments) {
-  return segments.some((segment) => path.includes(segment));
+function hasSegment(path2, segments) {
+  return segments.some((segment) => path2.includes(segment));
 }
-function isGenerated(path, name) {
-  return GENERATED_BASENAMES.has(name) || hasPrefix(path, GENERATED_PREFIXES) || hasSegment(path, GENERATED_SEGMENTS) || /\.min\.(js|css)$/.test(name) || /\.bundle\.(js|mjs|cjs)$/.test(name) || /\.generated\.[^.]+$/.test(name) || /\.snap$/.test(name) || /\.pb\.go$/.test(name) || /_pb2(_grpc)?\.py$/.test(name) || /\.g\.dart$/.test(name);
+function isGenerated(path2, name) {
+  return GENERATED_BASENAMES.has(name) || hasPrefix(path2, GENERATED_PREFIXES) || hasSegment(path2, GENERATED_SEGMENTS) || /\.min\.(js|css)$/.test(name) || /\.bundle\.(js|mjs|cjs)$/.test(name) || /\.generated\.[^.]+$/.test(name) || /\.snap$/.test(name) || /\.pb\.go$/.test(name) || /_pb2(_grpc)?\.py$/.test(name) || /\.g\.dart$/.test(name);
 }
 function isTestName(name) {
   return TEST_BASENAMES.has(name) || /\.(test|spec)\.[^.]+$/.test(name) || /_test\.(go|py|rb)$/.test(name);
 }
-function isTest(path, name) {
-  return isTestName(name) || hasPrefix(path, TEST_PREFIXES) || hasSegment(path, TEST_SEGMENTS);
+function isTest(path2, name) {
+  return isTestName(name) || hasPrefix(path2, TEST_PREFIXES) || hasSegment(path2, TEST_SEGMENTS);
 }
-function isPromptSurface2(path, promptSurfaces) {
+function isPromptSurface2(path2, promptSurfaces) {
   return promptSurfaces.some(
-    (surface) => path === surface || surface.endsWith("/") && path.startsWith(surface) || path.endsWith(`/${surface}`)
+    (surface) => path2 === surface || surface.endsWith("/") && path2.startsWith(surface) || path2.endsWith(`/${surface}`)
   );
 }
-function isFixture(path, name) {
-  return /\.fixture\.[^.]+$/.test(name) || path.startsWith("fixtures/") || path.includes("/fixtures/");
+function isFixture(path2, name) {
+  return /\.fixture\.[^.]+$/.test(name) || path2.startsWith("fixtures/") || path2.includes("/fixtures/");
 }
-function isConfig(path, name, extension) {
-  return CONFIG_BASENAMES.has(name) || CONFIG_EXTENSIONS.has(extension) || hasPrefix(path, CONFIG_PREFIXES) || hasSegment(path, CONFIG_SEGMENTS) || /^dockerfile(\.|$)/.test(name) || /^tsconfig(\.[^.]+)?\.json$/.test(name) || REQUIREMENTS_FILE2.test(name);
+function isConfig(path2, name, extension) {
+  return CONFIG_BASENAMES.has(name) || CONFIG_EXTENSIONS.has(extension) || hasPrefix(path2, CONFIG_PREFIXES) || hasSegment(path2, CONFIG_SEGMENTS) || /^dockerfile(\.|$)/.test(name) || /^tsconfig(\.[^.]+)?\.json$/.test(name) || REQUIREMENTS_FILE2.test(name);
 }
-function isDependencyFile(path) {
-  const name = basename(normalizePath(path)).toLowerCase();
+function isDependencyFile(path2) {
+  const name = basename(normalizePath(path2)).toLowerCase();
   return GENERATED_BASENAMES.has(name) || DEPENDENCY_MANIFEST_BASENAMES.has(name) || SMALL_CHANGE_DEPENDENCY_BASENAMES.has(name) || REQUIREMENTS_FILE2.test(name);
 }
-function isSourceUnderTestPath(path, promptSurfaces) {
-  const name = basename(path).toLowerCase();
+function isSourceUnderTestPath(path2, promptSurfaces) {
+  const name = basename(path2).toLowerCase();
   if (isTestName(name)) {
     return false;
   }
-  return isPromptSurface2(path, promptSurfaces) || !isFixture(path, name) && isConfig(path, name, extensionOf2(path));
+  return isPromptSurface2(path2, promptSurfaces) || !isFixture(path2, name) && isConfig(path2, name, extensionOf2(path2));
 }
-function isDocs(path, name, extension) {
-  return DOCS_BASENAMES.has(name) || DOCS_EXTENSIONS.has(extension) || hasPrefix(path, DOCS_PREFIXES) || hasSegment(path, DOCS_SEGMENTS);
+function isDocs(path2, name, extension) {
+  return DOCS_BASENAMES.has(name) || DOCS_EXTENSIONS.has(extension) || hasPrefix(path2, DOCS_PREFIXES) || hasSegment(path2, DOCS_SEGMENTS);
 }
 function classifyPath(rawPath, options) {
-  const path = normalizePath(rawPath);
-  const name = basename(path).toLowerCase();
-  const extension = extensionOf2(path);
+  const path2 = normalizePath(rawPath);
+  const name = basename(path2).toLowerCase();
+  const extension = extensionOf2(path2);
   const promptSurfaces = options?.promptSurfaces ?? DEFAULT_PROMPT_SURFACES;
   const language = LANGUAGE_BY_EXTENSION[extension] ?? null;
-  const classify = (cls, reviewSignificant) => ({ path, class: cls, reviewSignificant, language });
-  if (isGenerated(path, name)) {
+  const classify = (cls, reviewSignificant) => ({ path: path2, class: cls, reviewSignificant, language });
+  if (isGenerated(path2, name)) {
     return classify("generated", GENERATED_BASENAMES.has(name));
   }
-  if (isTest(path, name)) {
+  if (isTest(path2, name)) {
     return classify("test", true);
   }
-  if (isPromptSurface2(path, promptSurfaces)) {
+  if (isPromptSurface2(path2, promptSurfaces)) {
     return classify("app", true);
   }
-  if (isFixture(path, name)) {
+  if (isFixture(path2, name)) {
     return classify("docsConfig", false);
   }
-  if (isConfig(path, name, extension)) {
+  if (isConfig(path2, name, extension)) {
     return classify("app", true);
   }
-  if (isDocs(path, name, extension)) {
+  if (isDocs(path2, name, extension)) {
     return classify("docsConfig", false);
   }
   return classify("app", true);
@@ -20717,7 +21557,7 @@ function classifyRange(params) {
 import { createHash as createHash2 } from "crypto";
 
 // src/telemetry-store.ts
-import { readFileSync as readFileSync4 } from "fs";
+import { readFileSync as readFileSync5 } from "fs";
 var METRICS_STORE_LABEL = "activeloom:review-metrics";
 var METRICS_STORE_WARNING = 2e3;
 var METRICS_STORE_LIMIT = 2500;
@@ -20725,7 +21565,7 @@ function telemetryStore() {
   let config = {};
   try {
     config = JSON.parse(
-      readFileSync4(new URL("./review-telemetry.json", import.meta.url), "utf8")
+      readFileSync5(new URL("./review-telemetry.json", import.meta.url), "utf8")
     );
     if (!config || typeof config !== "object" || Array.isArray(config))
       fail("invalid review metrics configuration");
@@ -20745,6 +21585,7 @@ function telemetryStore() {
   return value.trim().toLowerCase();
 }
 function metricsStores(repo, state = "open") {
+  if (onGitLab()) fail("the metrics store is not available on GitLab yet");
   if (!REPO_RE.test(repo)) fail("metrics store --repo must be owner/name");
   const rows = flattenPages(
     jsonOutput([
@@ -20821,10 +21662,10 @@ function setupMetricsStore(repo, rotate = false) {
   const number = created["number"];
   if (!Number.isSafeInteger(number) || Number(number) < 1)
     fail("store creation returned no issue number");
-  const path = `repos/${repo}/issues/${number}`;
-  jsonOutput(["api", "-X", "PATCH", path], { state: "closed" });
-  runGh(["api", "-X", "PUT", `${path}/lock`]);
-  const locked = jsonOutput(["api", path]);
+  const path2 = `repos/${repo}/issues/${number}`;
+  jsonOutput(["api", "-X", "PATCH", path2], { state: "closed" });
+  runGh(["api", "-X", "PUT", `${path2}/lock`]);
+  const locked = jsonOutput(["api", path2]);
   if (locked["locked"] !== true || locked["state"] !== "closed")
     fail("new metrics store lock could not be verified");
   if (existing[0])
@@ -20832,7 +21673,7 @@ function setupMetricsStore(repo, rotate = false) {
       ["api", "-X", "PATCH", `repos/${repo}/issues/${existing[0].number}`],
       { state: "closed" }
     );
-  jsonOutput(["api", "-X", "PATCH", path], { state: "open" });
+  jsonOutput(["api", "-X", "PATCH", path2], { state: "open" });
   const active = activeMetricsStore(repo);
   if (active.number !== number)
     fail(
@@ -20850,7 +21691,7 @@ import {
   lstatSync as lstatSync4,
   mkdirSync as mkdirSync2,
   openSync as openSync2,
-  readFileSync as readFileSync5,
+  readFileSync as readFileSync6,
   renameSync as renameSync3,
   statSync,
   unlinkSync as unlinkSync2,
@@ -20883,10 +21724,10 @@ function storeDir(root, repo, pr) {
   return join2(root, `${owner}-${name}-${pr}`.toLowerCase(), "silent");
 }
 function reviewRoot(gitCommonDir) {
-  const override = process.env[SILENT_ROOT_ENV];
-  if (override) {
-    if (!isAbsolute(override)) fail(`${SILENT_ROOT_ENV} must be absolute`);
-    return override;
+  const override2 = process.env[SILENT_ROOT_ENV];
+  if (override2) {
+    if (!isAbsolute(override2)) fail(`${SILENT_ROOT_ENV} must be absolute`);
+    return override2;
   }
   return join2(resolve2(gitCommonDir().trim()), "activeloom-review");
 }
@@ -20909,17 +21750,17 @@ function silentPatternMatches(pattern, repo) {
 }
 function profileSaysSilent(repo) {
   if (process.env[SILENT_FORCE_ENV] === "1") return `env:${SILENT_FORCE_ENV}`;
-  const path = profilePath();
-  if (!existsSync(path)) return null;
+  const path2 = profilePath();
+  if (!existsSync(path2)) return null;
   const document = parseJsonOrFail(
-    readFileSync5(path, "utf8"),
-    `review profile is unreadable: ${path}; cannot decide silent mode`
+    readFileSync6(path2, "utf8"),
+    `review profile is unreadable: ${path2}; cannot decide silent mode`
   );
   const silent = document?.["silent"];
   if (silent === void 0) return null;
   const repos = silent?.repos;
   if (!Array.isArray(repos) || repos.some((p) => typeof p !== "string"))
-    fail(`review profile silent.repos is malformed: ${path}`);
+    fail(`review profile silent.repos is malformed: ${path2}`);
   const hit = repos.find((p) => silentPatternMatches(p, repo));
   return hit === void 0 ? null : `profile:${hit}`;
 }
@@ -20933,8 +21774,8 @@ function emptyState() {
     summary_post: null
   };
 }
-function writeAtomic(path, text) {
-  const tmp = `${path}.${process.pid}.tmp`;
+function writeAtomic(path2, text) {
+  const tmp = `${path2}.${process.pid}.tmp`;
   const fd = openSync2(tmp, "w", 384);
   try {
     writeFileSync(fd, text);
@@ -20942,7 +21783,7 @@ function writeAtomic(path, text) {
   } finally {
     closeSync2(fd);
   }
-  renameSync3(tmp, path);
+  renameSync3(tmp, path2);
 }
 function sleep(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -20950,7 +21791,7 @@ function sleep(ms) {
 function lockHolder(lock) {
   let text;
   try {
-    text = readFileSync5(lock, "utf8");
+    text = readFileSync6(lock, "utf8");
   } catch (error) {
     if (error.code === "ENOENT") return "gone";
     throw error;
@@ -20994,7 +21835,7 @@ var LocalStore = class {
   pin() {
     if (!existsSync(this.modePath)) return null;
     const pin = parseJsonOrFail(
-      readFileSync5(this.modePath, "utf8"),
+      readFileSync6(this.modePath, "utf8"),
       `silent mode pin is unreadable: ${this.modePath}`
     );
     if (pin?.mode !== "silent" || pin.repo.toLowerCase() !== this.repo.toLowerCase() || pin.pr !== this.pr)
@@ -21034,7 +21875,7 @@ Pinned ${pin.pinned_at} (${source}). Nothing in this file is posted to GitHub.
   read() {
     if (!existsSync(this.statePath)) return emptyState();
     const state = parseJsonOrFail(
-      readFileSync5(this.statePath, "utf8"),
+      readFileSync6(this.statePath, "utf8"),
       `silent ledger is unreadable: ${this.statePath}`
     );
     if (state?.version !== STORE_VERSION)
@@ -21216,6 +22057,24 @@ var SilentRunner = class {
       () => this.inner.runGit(["rev-parse", "--git-common-dir"])
     );
     return this.root;
+  }
+  /**
+   * True when the scoped PR is pinned silent or the review profile makes it
+   * silent, without pinning or reading the forge. A store that cannot exist
+   * (no checkout, or a path the store does not accept) holds no pin.
+   */
+  silentRequested() {
+    if (!this.scope) return false;
+    if (profileSaysSilent(this.scope.repo) !== null) return true;
+    try {
+      return new LocalStore(
+        this.reviewRoot(),
+        this.scope.repo,
+        this.scope.pr
+      ).pin() !== null;
+    } catch {
+      return false;
+    }
   }
   /** The PR's store when it is silent, pinning it on first use if the profile says so. */
   storeFor(repo, pr) {
@@ -22228,18 +23087,10 @@ function commentSink(target, name = "pr-comment", historicalIssues) {
         }
       }
       assertLiveActor(actor);
-      const response = jsonOutput(
-        [
-          "api",
-          "-X",
-          "POST",
-          `repos/${target.repo}/issues/${target.pr}/comments`
-        ],
-        { body }
-      );
+      const response = postIssueComment(target.repo, target.pr, body);
       const commentId = getPostedCommentId(response);
       try {
-        verifyIssueComment(target.repo, commentId, body, actor);
+        verifyIssueComment(target.repo, commentId, body, actor, target.pr);
       } catch (error) {
         try {
           deleteIssueComment(target.repo, target.pr, commentId);
@@ -22259,8 +23110,8 @@ function prCommentSink(target) {
   return commentSink(target);
 }
 function storeForPr(repo, pr) {
-  const runner = getGitHubRunner();
-  if (runner instanceof SilentRunner && runner.storeFor(repo, pr) !== null)
+  const runner2 = getGitHubRunner();
+  if (runner2 instanceof SilentRunner && runner2.storeFor(repo, pr) !== null)
     return "pr";
   return telemetryStore();
 }
@@ -22376,6 +23227,9 @@ function enrichTelemetryDuration(params) {
 \`\`\`json
 ${JSON.stringify(payload, null, 2)}
 \`\`\``;
+      if (onGitLab()) {
+        fail("telemetry duration enrichment is not available on GitLab yet");
+      }
       verifyIssueComment(params.repo, commentId, original, actor);
       assertLiveActor(actor);
       jsonOutput(
@@ -22703,15 +23557,7 @@ function postRoster(params) {
   } else {
     created = true;
     try {
-      const response = jsonOutput(
-        [
-          "api",
-          "-X",
-          "POST",
-          `repos/${params.repo}/issues/${params.pr}/comments`
-        ],
-        { body }
-      );
+      const response = postIssueComment(params.repo, params.pr, body);
       commentId = getPostedCommentId(response);
     } catch (error) {
       if (error instanceof LedgerError) {
@@ -22742,7 +23588,7 @@ function postRoster(params) {
       replayed = replayed || !reconciled.usedPostedComment;
       created = reconciled.usedPostedComment;
     }
-    verifyIssueComment(params.repo, commentId, body);
+    verifyIssueComment(params.repo, commentId, body, void 0, params.pr);
     const roster = resolveRoster(getIssueComments(params.repo, params.pr));
     if (roster.commentId !== commentId) {
       fail("could not verify the effective local-review roster after posting");
@@ -23055,6 +23901,7 @@ function exportLineFrom(repo, read, row, record) {
 }
 function exportTelemetry(params) {
   const { repo, write, warn } = params;
+  if (onGitLab()) fail("telemetry export is not available on GitLab yet");
   if (!REPO_RE.test(repo)) {
     fail("export --repo must be owner/name");
   }
@@ -23152,7 +23999,7 @@ import {
   lstatSync as lstatSync7,
   mkdirSync as mkdirSync5,
   mkdtempSync as mkdtempSync3,
-  readFileSync as readFileSync7,
+  readFileSync as readFileSync8,
   renameSync as renameSync5,
   rmSync as rmSync3,
   writeFileSync as writeFileSync4
@@ -23214,8 +24061,8 @@ function globProblem(pattern) {
 }
 var globCache = /* @__PURE__ */ new Map();
 function globRegExp(pattern) {
-  const cached = globCache.get(pattern);
-  if (cached) return cached;
+  const cached2 = globCache.get(pattern);
+  if (cached2) return cached2;
   const segments = pattern.split("/");
   let source = "";
   segments.forEach((segment, index) => {
@@ -23235,8 +24082,8 @@ function globRegExp(pattern) {
   globCache.set(pattern, compiled);
   return compiled;
 }
-function pathMatches(path, patterns) {
-  return patterns.some((pattern) => globRegExp(pattern).test(path));
+function pathMatches(path2, patterns) {
+  return patterns.some((pattern) => globRegExp(pattern).test(path2));
 }
 function validateRule(raw, where, errors) {
   if (!isObject(raw)) {
@@ -23459,7 +24306,7 @@ import {
   lstatSync as lstatSync6,
   mkdirSync as mkdirSync4,
   mkdtempSync as mkdtempSync2,
-  readFileSync as readFileSync6,
+  readFileSync as readFileSync7,
   renameSync as renameSync4,
   rmSync as rmSync2,
   writeFileSync as writeFileSync3
@@ -23467,7 +24314,7 @@ import {
 import { join as join4 } from "path";
 
 // src/invariants-exec.ts
-import { execFileSync as execFileSync3, spawn } from "child_process";
+import { execFileSync as execFileSync5, spawn } from "child_process";
 import {
   chmodSync,
   lstatSync as lstatSync5,
@@ -23501,7 +24348,7 @@ var INHERITED_ENV = [
 ];
 function gitBlobBytes(oid, gitDir2) {
   if (!/^[0-9a-f]{40}$/.test(oid)) fail("invalid blob id");
-  return execFileSync3("git", ["cat-file", "blob", oid], {
+  return execFileSync5("git", ["cat-file", "blob", oid], {
     cwd: gitDir2,
     stdio: ["ignore", "pipe", "pipe"],
     maxBuffer: GIT_MAX_BUFFER
@@ -23509,7 +24356,7 @@ function gitBlobBytes(oid, gitDir2) {
 }
 function gitBlobSize(oid, gitDir2) {
   if (!/^[0-9a-f]{40}$/.test(oid)) fail("invalid blob id");
-  const size = execFileSync3("git", ["cat-file", "-s", oid], {
+  const size = execFileSync5("git", ["cat-file", "-s", oid], {
     cwd: gitDir2,
     encoding: "utf8"
   }).trim();
@@ -23517,7 +24364,7 @@ function gitBlobSize(oid, gitDir2) {
   return Number(size);
 }
 function treeEntries(commit, gitDir2) {
-  const out = execFileSync3(
+  const out = execFileSync5(
     "git",
     ["ls-tree", "-r", "-z", "--full-tree", commit],
     {
@@ -23533,10 +24380,10 @@ function treeEntries(commit, gitDir2) {
     return { mode, type, oid, path: line.slice(tab + 1) };
   });
 }
-function safeTarget(root, path) {
-  const segments = path.split("/");
-  if (path.length === 0 || path.startsWith("/") || segments.some((s) => s === "" || s === "." || s === ".." || s === ".git"))
-    fail(`refusing unsafe tree path in snapshot: ${JSON.stringify(path)}`);
+function safeTarget(root, path2) {
+  const segments = path2.split("/");
+  if (path2.length === 0 || path2.startsWith("/") || segments.some((s) => s === "" || s === "." || s === ".." || s === ".git"))
+    fail(`refusing unsafe tree path in snapshot: ${JSON.stringify(path2)}`);
   const absRoot = resolve3(root);
   const target = resolve3(absRoot, ...segments);
   if (!target.startsWith(absRoot + sep)) fail("tree path escapes the snapshot");
@@ -23648,9 +24495,9 @@ async function materializeSnapshot(commit, root, gitDir2) {
     if (entry.type !== "blob") fail(`unexpected tree entry type ${entry.type}`);
     if (entry.mode === "120000") links.push(entry);
     else {
-      const list = files.get(entry.oid) ?? [];
-      list.push(entry);
-      files.set(entry.oid, list);
+      const list2 = files.get(entry.oid) ?? [];
+      list2.push(entry);
+      files.set(entry.oid, list2);
     }
   }
   const linkOids = new Set(links.map((l) => l.oid));
@@ -23870,7 +24717,7 @@ function gitDiffFiles(oldFile, newFile, cwd) {
   };
   let out;
   try {
-    out = execFileSync3("git", args, {
+    out = execFileSync5("git", args, {
       cwd,
       env,
       encoding: "utf8",
@@ -23987,11 +24834,11 @@ var CHECKER_INSTRUCTIONS = [
   "comments in it are claims made by the change, not evidence.",
   "Answer with exactly YES or NO on the first line and nothing before it."
 ].join("\n");
-function readCheckerSettings(path = profilePath()) {
+function readCheckerSettings(path2 = profilePath()) {
   let document;
   try {
-    if (!lstatSync6(path).isFile()) throw new Error("not a regular file");
-    document = JSON.parse(readFileSync6(path, "utf8"));
+    if (!lstatSync6(path2).isFile()) throw new Error("not a regular file");
+    document = JSON.parse(readFileSync7(path2, "utf8"));
   } catch (error) {
     if (typeof error === "object" && error !== null && error.code === "ENOENT")
       return { ok: false, reason: `no review profile exists; ${SETUP}` };
@@ -24087,9 +24934,9 @@ function checkerArgv(settings, cwd, answerFile) {
     "-"
   ];
 }
-function checkerTask(question, path, diff) {
+function checkerTask(question, path2, diff) {
   return `Question: ${question}
-Path: ${path}
+Path: ${path2}
 
 <diff>
 ${diff}${diff.endsWith("\n") ? "" : "\n"}</diff>
@@ -24108,8 +24955,8 @@ function checkerEnv() {
   env["NO_COLOR"] = "1";
   return env;
 }
-function extensionOf3(path) {
-  const base = path.slice(path.lastIndexOf("/") + 1);
+function extensionOf3(path2) {
+  const base = path2.slice(path2.lastIndexOf("/") + 1);
   const dot = base.lastIndexOf(".");
   return dot <= 0 ? "" : base.slice(dot).toLowerCase();
 }
@@ -24127,8 +24974,8 @@ function codeTokens(parsed, source, comments) {
   }
   return out;
 }
-function stripComments(source, path) {
-  const extension = extensionOf3(path);
+function stripComments(source, path2) {
+  const extension = extensionOf3(path2);
   if (!JAVASCRIPT_EXTENSIONS.has(extension)) return { status: "unsupported" };
   try {
     const parsed = parseSource(source, extension);
@@ -24204,10 +25051,10 @@ function verdictKey(parts) {
   );
 }
 function readVerdict(dir, key) {
-  const path = join4(dir, `${key}.json`);
+  const path2 = join4(dir, `${key}.json`);
   try {
-    if (!lstatSync6(path).isFile()) return null;
-    const stored = JSON.parse(readFileSync6(path, "utf8"));
+    if (!lstatSync6(path2).isFile()) return null;
+    const stored = JSON.parse(readFileSync7(path2, "utf8"));
     if (stored["version"] !== VERDICT_VERSION || stored["key"] !== key)
       return null;
     const verdict = stored["verdict"];
@@ -24259,12 +25106,12 @@ function decode(bytes) {
   }
 }
 var UNSAFE_PATH = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
-function readSide(blob, path, gitDir2) {
-  if (blob === null || path === null) return null;
+function readSide(blob, path2, gitDir2) {
+  if (blob === null || path2 === null) return null;
   if (gitBlobSize(blob, gitDir2) > MAX_SOURCE_BYTES)
-    return `${path} is larger than ${MAX_SOURCE_BYTES} bytes`;
+    return `${path2} is larger than ${MAX_SOURCE_BYTES} bytes`;
   const text = decode(gitBlobBytes(blob, gitDir2));
-  return text === null ? `${path} is binary or not UTF-8` : { path, text };
+  return text === null ? `${path2} is binary or not UTF-8` : { path: path2, text };
 }
 function unifiedDiff(change, oldText, newText, workRoot) {
   const dir = mkdtempSync2(join4(workRoot, "diff-"));
@@ -24329,7 +25176,7 @@ ${task}`
             last = `checker exited ${outcome.code}`;
             continue;
           }
-          const text = cli === "codex" && existsSync2(answerFile) ? readFileSync6(answerFile, "utf8") : outcome.stdout;
+          const text = cli === "codex" && existsSync2(answerFile) ? readFileSync7(answerFile, "utf8") : outcome.stdout;
           const verdict = parseAnswer(text);
           return verdict === null ? {
             failure: "checker did not answer exactly YES or NO on its first line"
@@ -24342,7 +25189,7 @@ ${task}`
   }
   return { failure: `${last} (after one retry)` };
 }
-async function evaluateVariant(rule, path, variant, diff, settings, ctx) {
+async function evaluateVariant(rule, path2, variant, diff, settings, ctx) {
   if (diff === "")
     return { variant, result: "unchanged", detail: null, cached: false };
   const size = Buffer.byteLength(diff, "utf8");
@@ -24353,19 +25200,19 @@ async function evaluateVariant(rule, path, variant, diff, settings, ctx) {
       detail: `${variant} diff is ${size} bytes, over max_bytes ${rule.max_bytes}; it is never truncated`,
       cached: false
     };
-  const task = checkerTask(rule.question, path, diff);
+  const task = checkerTask(rule.question, path2, diff);
   const key = verdictKey({
     rule,
-    path,
+    path: path2,
     variant,
     input: task,
     checker: settings
   });
-  const cached = readVerdict(ctx.cacheDir, key);
-  if (cached !== null)
+  const cached2 = readVerdict(ctx.cacheDir, key);
+  if (cached2 !== null)
     return {
       variant,
-      result: cached === "YES" ? "yes" : "no",
+      result: cached2 === "YES" ? "yes" : "no",
       detail: null,
       cached: true
     };
@@ -24397,9 +25244,9 @@ async function allSettledOrThrow(promises) {
   return settled.map((r) => r.value);
 }
 async function evaluateFile(rule, change, settings, ctx) {
-  const path = change.new_path ?? change.old_path;
+  const path2 = change.new_path ?? change.old_path;
   const blocked = (detail, strip2 = null) => ({
-    path,
+    path: path2,
     strip: strip2,
     detail,
     variants: []
@@ -24445,14 +25292,14 @@ async function evaluateFile(rule, change, settings, ctx) {
     );
   }
   const variants = [
-    evaluateVariant(rule, path, "raw", rawDiff, settings, ctx)
+    evaluateVariant(rule, path2, "raw", rawDiff, settings, ctx)
   ];
   if (strippedDiff !== null)
     variants.push(
-      evaluateVariant(rule, path, "stripped", strippedDiff, settings, ctx)
+      evaluateVariant(rule, path2, "stripped", strippedDiff, settings, ctx)
     );
   return {
-    path,
+    path: path2,
     strip,
     detail: null,
     variants: await allSettledOrThrow(variants)
@@ -24588,12 +25435,12 @@ function parseRawDiff(raw) {
       });
       i += 3;
     } else {
-      const path = parts[i + 1];
+      const path2 = parts[i + 1];
       changes.push({
         ...modes,
         status,
-        old_path: status === "A" ? null : path,
-        new_path: status === "D" ? null : path,
+        old_path: status === "A" ? null : path2,
+        new_path: status === "D" ? null : path2,
         old_blob: oldBlob,
         new_blob: newBlob
       });
@@ -24667,8 +25514,8 @@ function receiptDir(repo) {
   return join5(root, "invariants", repoKey(repo));
 }
 function verdictDir(repo, pr) {
-  const runner = getGitHubRunner();
-  const store = pr !== void 0 && runner instanceof SilentRunner ? runner.storeFor(repo, pr) : null;
+  const runner2 = getGitHubRunner();
+  const store = pr !== void 0 && runner2 instanceof SilentRunner ? runner2.storeFor(repo, pr) : null;
   return store !== null ? join5(store.dir, "invariant-verdicts") : join5(receiptDir(repo), "verdicts");
 }
 function approvalsDir(repo) {
@@ -24688,12 +25535,12 @@ function writePrivate(dir, name, value) {
   renameSync5(temp, target);
   return target;
 }
-function readPrivateJson(path) {
-  if (!existsSync3(path)) return null;
-  const stat = lstatSync7(path);
-  if (!stat.isFile()) fail(`${path} must be a regular file`);
+function readPrivateJson(path2) {
+  if (!existsSync3(path2)) return null;
+  const stat = lstatSync7(path2);
+  if (!stat.isFile()) fail(`${path2} must be a regular file`);
   try {
-    return JSON.parse(readFileSync7(path, "utf8"));
+    return JSON.parse(readFileSync8(path2, "utf8"));
   } catch {
     return null;
   }
@@ -25042,7 +25889,7 @@ function evaluate(cmp, receipt, options) {
   const rules = (receipt?.rules ?? []).map((run) => {
     const request = requests.get(run.id);
     let status = run.status;
-    let override = null;
+    let override2 = null;
     if (request !== void 0) {
       const approved = run.status === "violation" && isApproved(cmp.repo, {
         rule_id: run.id,
@@ -25050,7 +25897,7 @@ function evaluate(cmp, receipt, options) {
         reason: request.reason,
         matched_content_sha256: run.matched_content_sha256
       });
-      override = { reason: request.reason, commit: request.commit, approved };
+      override2 = { reason: request.reason, commit: request.commit, approved };
       if (run.status === "violation")
         status = approved ? "waived" : "waiver-pending";
     }
@@ -25072,7 +25919,7 @@ function evaluate(cmp, receipt, options) {
       detail: run.detail,
       matched_files: run.matched_files,
       classifier: run.classifier,
-      override
+      override: override2
     };
   });
   return {
@@ -25210,9 +26057,7 @@ function postReport(repo, pr, body) {
     (row) => typeof row["body"] === "string" && row["body"].startsWith(`<!-- ${REPORT_MARKER} head=`) && row["user"]?.login === actor
   );
   if (latest?.["body"] === body) return;
-  jsonOutput(["api", "-X", "POST", `repos/${repo}/issues/${pr}/comments`], {
-    body
-  });
+  postIssueComment(repo, pr, body);
 }
 async function checkInvariants(options) {
   const log = options.log ?? ((line) => process.stderr.write(`${line}
@@ -25340,7 +26185,7 @@ async function approveOverride(options) {
     reason: request.reason,
     matched_content_sha256: run.matched_content_sha256
   };
-  const path = writePrivate(approvalsDir(cmp.repo), approvalName(binding), {
+  const path2 = writePrivate(approvalsDir(cmp.repo), approvalName(binding), {
     ...binding,
     approved_at: (/* @__PURE__ */ new Date()).toISOString().replace(/\.\d{3}Z$/, "Z"),
     approved_for: {
@@ -25349,12 +26194,12 @@ async function approveOverride(options) {
       head: cmp.head
     }
   });
-  print(`Approved. Recorded ${path}
+  print(`Approved. Recorded ${path2}
 `);
-  return { approved: true, path };
+  return { approved: true, path: path2 };
 }
-function validateContractFile(path) {
-  const parsed = parseContract(readFileSync7(path));
+function validateContractFile(path2) {
+  const parsed = parseContract(readFileSync8(path2));
   return parsed.ok ? { valid: true, errors: [], rules: parsed.contract.rules.map((r) => r.id) } : { valid: false, errors: parsed.errors, rules: [] };
 }
 
@@ -25619,7 +26464,7 @@ function writeSortedJson(value) {
 function readJsonFile(pathValue, label) {
   assertRegularFile(pathValue, `${label} must be a regular non-symlink file`);
   return parseJsonOrFail(
-    readFileSync8(pathValue, "utf8"),
+    readFileSync9(pathValue, "utf8"),
     `${label} must contain valid UTF-8 JSON`
   );
 }
@@ -25655,7 +26500,7 @@ function resolveChangesetReport(args) {
       "diff file must be a regular non-symlink file"
     );
     return classifyFiles(
-      parseDiffPatch(readFileSync8(args.diffFile, "utf8")),
+      parseDiffPatch(readFileSync9(args.diffFile, "utf8")),
       options
     );
   }
@@ -26054,6 +26899,18 @@ function runCliCommand(argv) {
       if (!args.repo || args.pr === void 0)
         failUsage("lifecycle-state requires --repo and --pr");
       writeSortedJson(readLifecycle(args.repo, args.pr));
+      break;
+    }
+    case "head-pipeline": {
+      if (!args.repo || args.pr === void 0 || !args.head)
+        failUsage("head-pipeline requires --repo, --pr, and --head");
+      const pipeline = headPipeline(args.repo, args.pr);
+      if (pipeline.sha !== null && pipeline.sha !== args.head) {
+        fail(
+          `head pipeline ran on ${pipeline.sha}, not the reviewed head ${args.head}`
+        );
+      }
+      writeSortedJson({ ...pipeline, head: args.head });
       break;
     }
     case "preflight-fix": {
@@ -26747,7 +27604,7 @@ function runCliCommand(argv) {
         "findings file must be a regular non-symlink file"
       );
       const parsed = parseJsonOrFail(
-        readFileSync8(jsonPath, "utf8"),
+        readFileSync9(jsonPath, "utf8"),
         "findings file must contain valid UTF-8 JSON"
       );
       if (!Array.isArray(parsed) || parsed.some(
@@ -26843,14 +27700,14 @@ async function runInvariants(args) {
   failUsage("invariants requires a subcommand: check, approve, or validate");
 }
 function silentRunner() {
-  const runner = getGitHubRunner();
-  if (!(runner instanceof SilentRunner)) fail("silent runner is not installed");
-  return runner;
+  const runner2 = getGitHubRunner();
+  if (!(runner2 instanceof SilentRunner)) fail("silent runner is not installed");
+  return runner2;
 }
 function silentCommand(command, repo, pr, args) {
-  const runner = silentRunner();
-  if (command === "silent-pin") return runner.pin(repo, pr, "run-arg");
-  const store = runner.storeFor(repo, pr);
+  const runner2 = silentRunner();
+  if (command === "silent-pin") return runner2.pin(repo, pr, "run-arg");
+  const store = runner2.storeFor(repo, pr);
   if (command === "silent-status") {
     return store === null ? { silent: false } : { silent: true, pin: store.pin(), scratchpad: store.scratchpadPath };
   }
@@ -26884,19 +27741,19 @@ function localGh(argv) {
   const input = ghArgs.indexOf("--input");
   if (input >= 0 && ghArgs[input + 1] === "-") {
     payload = parseJsonOrFail(
-      readFileSync8(0, "utf8"),
+      readFileSync9(0, "utf8"),
       "local-gh stdin must be JSON"
     );
     ghArgs = [...ghArgs.slice(0, input), ...ghArgs.slice(input + 2)];
   }
-  const runner = getGitHubRunner();
+  const runner2 = getGitHubRunner();
   const scope = scopeFromArgv(argv.slice(0, split));
-  const silent = scope !== void 0 && runner instanceof SilentRunner && runner.storeFor(scope.repo, scope.pr) !== null;
+  const silent = scope !== void 0 && runner2 instanceof SilentRunner && runner2.storeFor(scope.repo, scope.pr) !== null;
   if (!silent && !isReadOnlyGhCall(ghArgs, payload))
     fail(
       "local-gh only reads on a PR whose ledger is hosted; record findings, replies, results and markers with the command the skill step names (post-finding, dispose, write-result, attest), never through local-gh"
     );
-  process.stdout.write(runner.runGh(ghArgs, payload));
+  process.stdout.write(runner2.runGh(ghArgs, payload));
   return 0;
 }
 function commandFromArgv(argv) {
@@ -26958,14 +27815,16 @@ ${overviewHelp()}`;
 }
 function dispatchCli(argv) {
   resetGitHubRunner();
-  setGitHubRunner(
-    new SilentRunner(
-      getGitHubRunner(),
-      scopeFromArgv(
-        argv.slice(0, argv.includes("--") ? argv.indexOf("--") : argv.length)
-      )
+  const silent = new SilentRunner(
+    getGitHubRunner(),
+    scopeFromArgv(
+      argv.slice(0, argv.includes("--") ? argv.indexOf("--") : argv.length)
     )
   );
+  setGitHubRunner(silent);
+  if (onGitLab() && silent.silentRequested()) {
+    fail("silent mode is not available on GitLab yet; run this review loud");
+  }
   if (argv[0] === "local-gh") return localGh(argv);
   if (![
     "emit-telemetry",

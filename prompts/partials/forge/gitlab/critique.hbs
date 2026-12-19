@@ -1,0 +1,30 @@
+## GitLab merge requests
+
+This repository is on GitLab. Read the rest of this skill with these mappings:
+
+- A pull request (PR) is a merge request (MR), written `!N`; issues stay `#N`.
+  Pass the MR IID as `--pr` and the full project path
+  (`group[/subgroup]/project`) as `--repo`.
+- A review thread is a resolvable diff discussion, and a PR conversation comment
+  is an MR note. System and internal notes are never ledger evidence.
+- The ledger finds the forge from `forge:` and `forge_host:` in
+  `.activeloom-config.yml` and reaches GitLab through `glab api`. Confirm
+  `glab auth status` (with `--hostname` for a custom `forge_host`) before the
+  first ledger command. Never write a ledger record through the GitLab API or
+  web UI directly.
+- Never edit a note that carries a ledger marker. GitLab records every body
+  edit, and the ledger refuses to read an MR on which one of your marker notes
+  was edited. Correct a record with the ledger's own commands. Resolving a
+  discussion is not an edit, so a resolved finding stays valid.
+- Inline findings anchor on the MR's current diff. When `post-finding` reports
+  that the MR diff is not at the head, wait for GitLab to refresh the diff after
+  the push and retry the same anchor.
+- A suggestion is a ` ```suggestion ` block, as on GitHub; GitLab applies it to
+  the anchored line.
+- Read CI at the reviewed head with
+  `node <<SKILLS_ROOT>>/critique/scripts/review-ledger.js head-pipeline --repo <path> --pr <iid> --head <sha>`.
+  It refuses a pipeline that ran on another commit.
+- Silent mode is not available on GitLab, and the ledger refuses it. Run the
+  review loud.
+- File an urgent follow-up as a GitLab issue.
+

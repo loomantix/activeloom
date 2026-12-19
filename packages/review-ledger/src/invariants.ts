@@ -27,7 +27,7 @@ import {
   currentActor,
   getAllIssueComments,
   getGitHubRunner,
-  jsonOutput,
+  postIssueComment,
   runGit,
 } from './github.js';
 import { sha256Text } from './hash.js';
@@ -1128,9 +1128,7 @@ function postReport(repo: string, pr: number, body: string): void {
       (row['user'] as { login?: string } | undefined)?.login === actor,
   );
   if (latest?.['body'] === body) return;
-  jsonOutput(['api', '-X', 'POST', `repos/${repo}/issues/${pr}/comments`], {
-    body,
-  });
+  postIssueComment(repo, pr, body);
 }
 
 // --- commands ----------------------------------------------------------------
