@@ -792,33 +792,490 @@ export const gitlabOperations: ForgeOperations = {
   },
 
   headPipeline(repo: string, iid: number): HeadPipeline {
-    const mr = viewMr(repo, iid);
-    const pipeline = mr['head_pipeline'];
-    if (pipeline === null || pipeline === undefined) {
-      return { sha: null, status: 'none', rawStatus: null, jobs: [] };
+    return readPipeline(repo, viewMr(repo, iid));
+  },
+};
+
+function readPipeline(repo: string, mr: Json): HeadPipeline {
+  const pipeline = mr['head_pipeline'];
+  if (pipeline === null || pipeline === undefined) {
+    return { sha: null, status: 'none', rawStatus: null, jobs: [] };
+  }
+  const head = object(pipeline, 'head pipeline');
+  const sha = head['sha'];
+  const status = head['status'];
+  if (
+    typeof sha !== 'string' ||
+    !SHA_RE.test(sha) ||
+    typeof status !== 'string'
+  ) {
+    fail('GitLab head pipeline has an unexpected shape');
+  }
+  const id = positiveId(head['id'], 'pipeline id');
+  const jobs = list(`${projectEndpoint(repo)}/pipelines/${id}/jobs`).map(
+    (job) => {
+      if (
+        typeof job['name'] !== 'string' ||
+        typeof job['status'] !== 'string'
+      ) {
+        fail('GitLab pipeline job has an unexpected shape');
+      }
+      return { name: job['name'], status: job['status'] };
+    },
+  );
+  return { sha, status: pipelineStatus(status), rawStatus: status, jobs };
+}
+
+/** Bind the jobs and merge status to the same pipeline, including same-SHA reruns. */
+export function pipelineSnapshot(repo: string, iid: number, head: string) {
+  const before = viewMr(repo, iid);
+  const pipeline = readPipeline(repo, before);
+  const after = viewMr(repo, iid);
+  const mr = mergeRequestFrom(after);
+  if (mr.head !== head || before['sha'] !== head) {
+    fail('MR head mismatch while reading the pipeline');
+  }
+  const identity = (row: Json) => {
+    if (row['head_pipeline'] == null) return null;
+    const p = object(row['head_pipeline'], 'head pipeline');
+    return JSON.stringify([p['id'], p['sha'], p['status']]);
+  };
+  if (identity(before) !== identity(after)) {
+    fail('GitLab head pipeline changed while reading jobs; check again');
+  }
+  return { mr, pipeline };
+}
+
+/*
+ * Merge request lifecycle operations `hreview` Lean needs on GitLab: state,
+ * draft/ready transitions, label history, scope inputs and the exact-head
+ * pipeline gate. They have no GitHub counterpart in the ledger, because the
+ * GitHub chain reads that state through `gh` directly.
+ */
+
+/** Forge-neutral state of a merge request, in the GitHub vocabulary. */
+export interface MergeRequestState {
+  iid: number;
+  state: 'OPEN' | 'CLOSED' | 'MERGED' | 'LOCKED';
+  draft: boolean;
+  title: string;
+  description: string | null;
+  changesCount: string | null;
+  head: string;
+  /** Tip of the target branch the diff is compared against, or null. */
+  base: string | null;
+  headRef: string;
+  baseRef: string;
+  author: string;
+  labels: string[];
+  /** True when the source branch lives in another project (a fork). */
+  crossProject: boolean;
+  /** GitLab's `detailed_merge_status`, for diagnostics and merge gates. */
+  mergeStatus: string | null;
+}
+
+const MR_STATES: Record<string, MergeRequestState['state']> = {
+  opened: 'OPEN',
+  closed: 'CLOSED',
+  merged: 'MERGED',
+  locked: 'LOCKED',
+};
+
+function stringList(value: unknown, what: string): string[] {
+  if (!Array.isArray(value) || value.some((item) => typeof item !== 'string')) {
+    fail(`GitLab returned malformed ${what}`);
+  }
+  return value as string[];
+}
+
+function mergeRequestFrom(mr: Json): MergeRequestState {
+  const state = MR_STATES[String(mr['state'])];
+  const head = mr['sha'];
+  const title = mr['title'];
+  const description = mr['description'];
+  const count = mr['changes_count'];
+  const headRef = mr['source_branch'];
+  const baseRef = mr['target_branch'];
+  if (
+    state === undefined ||
+    typeof mr['draft'] !== 'boolean' ||
+    typeof title !== 'string' ||
+    (description !== null && typeof description !== 'string') ||
+    typeof head !== 'string' ||
+    !SHA_RE.test(head) ||
+    typeof headRef !== 'string' ||
+    !headRef ||
+    typeof baseRef !== 'string' ||
+    !baseRef
+  ) {
+    fail('GitLab merge request has an unexpected shape');
+  }
+  const mergeStatus = mr['detailed_merge_status'];
+  const sourceProject = positiveId(
+    mr['source_project_id'],
+    'source project id',
+  );
+  const targetProject = positiveId(
+    mr['target_project_id'],
+    'target project id',
+  );
+  return {
+    iid: Number(mr['iid']),
+    state,
+    draft: mr['draft'],
+    title,
+    description,
+    changesCount: typeof count === 'string' ? count : null,
+    head,
+    base:
+      mr['diff_refs'] === null || mr['diff_refs'] === undefined
+        ? null
+        : diffRefs(mr).start,
+    headRef,
+    baseRef,
+    author: username(mr['author'], 'merge request author'),
+    labels: stringList(mr['labels'] ?? [], 'merge request labels'),
+    crossProject: sourceProject !== targetProject,
+    mergeStatus: typeof mergeStatus === 'string' ? mergeStatus : null,
+  };
+}
+
+/** Read a merge request's state. */
+export function mergeRequestState(
+  repo: string,
+  iid: number,
+): MergeRequestState {
+  return mergeRequestFrom(viewMr(repo, iid));
+}
+
+/**
+ * GitLab derives `draft` from the title: a leading `Draft:`, `[Draft]` or
+ * `(Draft)`, case-insensitive. `glab mr update --draft/--ready` rewrites the
+ * title the same way.
+ */
+const DRAFT_PREFIX = /^\s*(?:\[draft\]|\(draft\)|draft:)\s*/i;
+
+/** The title GitLab reads as the requested draft state. */
+export function draftTitle(title: string, draft: boolean): string {
+  let bare = title;
+  while (DRAFT_PREFIX.test(bare)) bare = bare.replace(DRAFT_PREFIX, '');
+  return draft ? `Draft: ${bare}` : bare;
+}
+
+function putTitle(repo: string, iid: number, title: string): void {
+  object(api('PUT', mrEndpoint(repo, iid), { title }), 'merge request');
+}
+
+/**
+ * Mark an open merge request draft or ready at the exact head.
+ *
+ * The flip is read back: GitLab must report the requested `draft` value and
+ * the same head. A ready flip whose head moved meanwhile is put back to draft
+ * before failing, so a new head never sits ready without review.
+ */
+export function setMergeRequestDraft(
+  repo: string,
+  iid: number,
+  head: string,
+  draft: boolean,
+): MergeRequestState & { changed: boolean } {
+  const before = mergeRequestState(repo, iid);
+  if (before.state !== 'OPEN') {
+    fail(`merge request !${iid} is ${before.state}, not open`);
+  }
+  if (before.head !== head) {
+    fail(`MR head mismatch: expected ${head}, found ${before.head}`);
+  }
+  if (before.draft === draft) return { ...before, changed: false };
+  const title = draftTitle(before.title, draft);
+  if (!title.trim()) {
+    fail(
+      'the merge request title is only a draft prefix; give it a title first',
+    );
+  }
+  putTitle(repo, iid, title);
+  const after = mergeRequestState(repo, iid);
+  if (after.head !== head) {
+    if (!draft) {
+      putTitle(repo, iid, draftTitle(after.title, true));
+      if (!mergeRequestState(repo, iid).draft) {
+        fail('MR head moved and GitLab could not confirm draft restoration');
+      }
     }
-    const head = object(pipeline, 'head pipeline');
-    const sha = head['sha'];
-    const status = head['status'];
+    fail(
+      `MR head moved to ${after.head} during the ${draft ? 'draft' : 'ready'} flip` +
+        (draft ? '' : '; it was put back to draft'),
+    );
+  }
+  if (after.draft !== draft) {
+    fail(
+      `GitLab did not record the merge request as ${draft ? 'draft' : 'ready'}`,
+    );
+  }
+  return { ...after, changed: true };
+}
+
+/** One label change, oldest first. */
+export interface LabelEvent {
+  id: number;
+  label: string;
+  action: 'add' | 'remove';
+  createdAt: string;
+  user: string;
+}
+
+/** The complete label history of a merge request. */
+export interface LabelHistory {
+  events: LabelEvent[];
+  /** Labels the MR carries now. */
+  current: string[];
+  /** Every label the MR carries now or carried at any time. */
+  everApplied: string[];
+}
+
+/**
+ * Read every `resource_label_events` page and prove the history complete.
+ *
+ * The history is incomplete, and the read fails, when an event names a label
+ * that was since deleted (GitLab returns `label: null`), when pages overlap,
+ * or when replaying the events does not yield the labels the merge request
+ * carries now (a label applied before events were recorded, or by an import).
+ * A caller deciding from history must not decide from part of it.
+ */
+export function labelHistory(repo: string, iid: number): LabelHistory {
+  const rows = list(`${mrEndpoint(repo, iid)}/resource_label_events`);
+  const seen = new Set<number>();
+  const events = rows.map((row): LabelEvent => {
+    const id = positiveId(row['id'], 'label event id');
+    if (seen.has(id))
+      fail('GitLab label event pages overlap; history is incomplete');
+    seen.add(id);
+    const action = row['action'];
+    if (action !== 'add' && action !== 'remove') {
+      fail('GitLab label event has an unexpected action');
+    }
+    if (row['label'] === null || row['label'] === undefined) {
+      fail(
+        'a GitLab label event refers to a deleted label; the label history is incomplete',
+      );
+    }
+    const name = object(row['label'], 'label event label')['name'];
+    const createdAt = row['created_at'];
+    if (typeof name !== 'string' || !name || typeof createdAt !== 'string') {
+      fail('GitLab label event has an unexpected shape');
+    }
+    return {
+      id,
+      label: name,
+      action,
+      createdAt,
+      user: username(row['user'], 'label event user'),
+    };
+  });
+  events.sort((a, b) => a.id - b.id);
+  const replayed = new Set<string>();
+  const everApplied = new Set<string>();
+  for (const event of events) {
+    if (replayed.has(event.label) === (event.action === 'add')) {
+      fail('GitLab label history is incomplete: inconsistent label transition');
+    }
+    if (event.action === 'add') {
+      replayed.add(event.label);
+      everApplied.add(event.label);
+    } else {
+      replayed.delete(event.label);
+    }
+  }
+  // Read the labels after the events, so a label added meanwhile is caught.
+  const current = mergeRequestState(repo, iid).labels;
+  const unexplained = [
+    ...current.filter((label) => !replayed.has(label)),
+    ...[...replayed].filter((label) => !current.includes(label)),
+  ];
+  if (unexplained.length) {
+    fail(
+      `GitLab label history does not account for the current labels (${unexplained.sort().join(', ')}); history is incomplete`,
+    );
+  }
+  for (const label of current) everApplied.add(label);
+  return {
+    events,
+    current: [...current].sort(),
+    everApplied: [...everApplied].sort(),
+  };
+}
+
+/** What the run controller's scope checkpoint counts, read in full. */
+export interface ScopeInputs {
+  commits: Array<{ sha: string; parents: number; headline: string }>;
+  files: Array<{
+    path: string;
+    previousPath?: string;
+    deleted: boolean;
+    patch: boolean;
+  }>;
+}
+
+/**
+ * Commits and changed files of a merge request, refusing a truncated read.
+ *
+ * A file without a patch is one GitLab collapsed or found too large, so a
+ * finding cannot anchor to its lines. GitLab caps `changes_count` at a
+ * display value such as `1000+`; a capped count is unknown scope.
+ */
+export function scopeInputs(repo: string, iid: number): ScopeInputs {
+  const mr = viewMr(repo, iid);
+  const count = mr['changes_count'];
+  if (typeof count !== 'string' || !/^(0|[1-9][0-9]*)$/.test(count)) {
+    fail(
+      'could not read the whole merge request for the scope checkpoint: GitLab reported an incomplete changed-file count',
+    );
+  }
+  const commits = list(`${mrEndpoint(repo, iid)}/commits`).map((row) => {
+    const sha = row['id'];
+    const parents = row['parent_ids'];
+    const title = row['title'];
     if (
       typeof sha !== 'string' ||
       !SHA_RE.test(sha) ||
-      typeof status !== 'string'
+      !Array.isArray(parents) ||
+      typeof title !== 'string'
     ) {
-      fail('GitLab head pipeline has an unexpected shape');
+      fail('GitLab returned malformed merge request commits');
     }
-    const id = positiveId(head['id'], 'pipeline id');
-    const jobs = list(`${projectEndpoint(repo)}/pipelines/${id}/jobs`).map(
-      (job) => {
-        if (
-          typeof job['name'] !== 'string' ||
-          typeof job['status'] !== 'string'
-        ) {
-          fail('GitLab pipeline job has an unexpected shape');
-        }
-        return { name: job['name'], status: job['status'] };
-      },
+    return { sha, parents: parents.length, headline: title };
+  });
+  const files = list(`${mrEndpoint(repo, iid)}/diffs`).map((row) => {
+    const path = row['new_path'];
+    if (typeof path !== 'string' || typeof row['deleted_file'] !== 'boolean') {
+      fail('GitLab merge request diff has an unexpected shape');
+    }
+    const truncated = row['too_large'] === true || row['collapsed'] === true;
+    const diff = row['diff'];
+    const old = row['old_path'];
+    if (row['renamed_file'] === true && (typeof old !== 'string' || !old)) {
+      fail('GitLab rename lacks its original path');
+    }
+    return {
+      path,
+      ...(typeof old === 'string' && old !== path ? { previousPath: old } : {}),
+      deleted: row['deleted_file'],
+      patch: !truncated && typeof diff === 'string' && diff !== '',
+    };
+  });
+  if (files.length !== Number(count)) {
+    fail(
+      `could not read the whole merge request for the scope checkpoint: GitLab reported ${count} changed files but returned ${files.length}`,
     );
-    return { sha, status: pipelineStatus(status), rawStatus: status, jobs };
-  },
-};
+  }
+  return { commits, files };
+}
+
+/** Project merge settings that decide what a passing pipeline is. */
+export interface PipelinePolicy {
+  /** "Pipelines must succeed". */
+  pipelineMustSucceed: boolean;
+  /** "Skipped pipelines are considered successful". */
+  skippedPasses: boolean;
+}
+
+export function pipelinePolicy(repo: string): PipelinePolicy {
+  const project = object(api('GET', projectEndpoint(repo)), 'project');
+  const mustSucceed = project['only_allow_merge_if_pipeline_succeeds'];
+  const skipped = project['allow_merge_on_skipped_pipeline'];
+  if (typeof mustSucceed !== 'boolean') {
+    fail('GitLab project merge settings are unreadable');
+  }
+  return { pipelineMustSucceed: mustSucceed, skippedPasses: skipped === true };
+}
+
+/** Outcome of the exact-head pipeline gate. */
+export type PipelineVerdict = 'green' | 'red' | 'pending' | 'stale' | 'none';
+
+const JOB_RUNNING = new Set([
+  'created',
+  'waiting_for_resource',
+  'preparing',
+  'waiting_for_callback',
+  'pending',
+  'running',
+  'scheduled',
+]);
+
+/**
+ * Decide the gate from the head pipeline. Pure, so every status is tested.
+ *
+ * - no pipeline at all is `none`, and a pipeline on another commit `stale`:
+ *   neither is a passing pipeline;
+ * - with `jobs`, only those jobs decide, and each must appear exactly once and
+ *   succeed (a required job that was skipped or needs a manual action is red);
+ * - otherwise the pipeline status decides: a skipped pipeline passes only
+ *   when the project counts skipped pipelines as successful, and a pipeline
+ *   waiting on a manual action is red, because no wait will finish it.
+ */
+export function evaluatePipelineGate(
+  pipeline: HeadPipeline,
+  head: string,
+  options: { skippedPasses: boolean; jobs?: readonly string[] },
+): { verdict: PipelineVerdict; reason: string } {
+  if (pipeline.sha === null) {
+    return { verdict: 'none', reason: 'the merge request has no pipeline' };
+  }
+  if (pipeline.sha !== head) {
+    return {
+      verdict: 'stale',
+      reason: `the head pipeline ran on ${pipeline.sha}, not ${head}`,
+    };
+  }
+  const required = options.jobs ?? [];
+  if (required.length) {
+    let pending = false;
+    for (const name of required) {
+      const matches = pipeline.jobs.filter((job) => job.name === name);
+      if (matches.length !== 1) {
+        return {
+          verdict: 'red',
+          reason: matches.length
+            ? `required job ${name} appears ${matches.length} times in the head pipeline`
+            : `required job ${name} is not in the head pipeline`,
+        };
+      }
+      const status = matches[0]!.status;
+      if (status === 'success') continue;
+      if (JOB_RUNNING.has(status)) {
+        pending = true;
+        continue;
+      }
+      return { verdict: 'red', reason: `required job ${name} is ${status}` };
+    }
+    return pending
+      ? { verdict: 'pending', reason: 'required jobs are still running' }
+      : { verdict: 'green', reason: 'every required job succeeded' };
+  }
+  switch (pipeline.status) {
+    case 'success':
+      return { verdict: 'green', reason: 'the head pipeline succeeded' };
+    case 'skipped':
+      return options.skippedPasses
+        ? {
+            verdict: 'green',
+            reason:
+              'the head pipeline was skipped, which the project counts as success',
+          }
+        : { verdict: 'red', reason: 'the head pipeline was skipped' };
+    case 'pending':
+      return pipeline.rawStatus === 'manual'
+        ? {
+            verdict: 'red',
+            reason: 'the head pipeline waits for a manual action',
+          }
+        : { verdict: 'pending', reason: 'the head pipeline is still running' };
+    case 'none':
+      return { verdict: 'none', reason: 'the merge request has no pipeline' };
+    default:
+      return {
+        verdict: 'red',
+        reason: `the head pipeline is ${pipeline.rawStatus ?? pipeline.status}`,
+      };
+  }
+}

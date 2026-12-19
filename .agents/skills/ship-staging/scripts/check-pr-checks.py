@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Read-only CI gate for a staging PR, including repositories without required checks."""
+"""Read-only CI gate for a staging PR, including repositories without required checks.
+
+On a GitLab repository the gate reads the merge request's head pipeline at the
+exact head through the review ledger's `pipeline-gate`, and the PR is a merge
+request (`--pr` its IID, `--repo` its project path).
+"""
 
 from __future__ import annotations
 
@@ -7,12 +12,55 @@ import argparse
 import json
 import subprocess
 import sys
+from pathlib import Path
+from typing import Any
+
+LEDGER = Path(__file__).resolve().parents[2] / "critique/scripts/review-ledger.js"
 
 
 def gh(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["gh", *args], capture_output=True, text=True, timeout=60, check=False,
     )
+
+
+def ledger(*args: str) -> Any:
+    result = subprocess.run(
+        ["node", str(LEDGER), *args], capture_output=True, text=True, timeout=120, check=False,
+    )
+    if result.returncode:
+        raise ValueError(result.stderr.strip() or "review ledger command failed")
+    return json.loads(result.stdout)
+
+
+def on_gitlab() -> bool:
+    """Ask the review ledger, which owns forge resolution, when it is installed."""
+    if not LEDGER.is_file():
+        return False
+    forge = ledger("forge")
+    if not isinstance(forge, dict) or forge.get("kind") not in ("github", "gitlab"):
+        raise ValueError("Could not resolve the repository forge")
+    return forge["kind"] == "gitlab"
+
+
+def verify_gitlab(repo: str, pr: str, head: str, jobs: list[str]) -> dict[str, object]:
+    """Exact-head pipeline gate and mergeability for a GitLab merge request."""
+    args = ["pipeline-gate", "--repo", repo, "--pr", pr, "--head", head]
+    for job in jobs:
+        args += ["--job", job]
+    gate = ledger(*args)
+    if not isinstance(gate, dict) or not isinstance(gate.get("verdict"), str):
+        raise ValueError("Invalid pipeline gate response")
+    verdict, reason = gate["verdict"], gate.get("reason", "")
+    if verdict == "pending":
+        raise ValueError("Checks are still pending")
+    if verdict in ("stale", "none"):
+        raise ValueError(f"No CI evidence at the head: {reason}")
+    if verdict != "green":
+        raise ValueError(f"Checks are not acceptable for merge: {reason}")
+    if gate.get("mergeStatus") != "mergeable":
+        raise ValueError(f"MR is not mergeable: {gate.get('mergeStatus')}")
+    return {"head": head, "verdict": verdict, "merge_status": "mergeable"}
 
 
 def pr_identity(repo: str, pr: str) -> dict[str, str]:
@@ -81,9 +129,18 @@ def main() -> int:
     parser.add_argument("--repo", required=True)
     parser.add_argument("--pr", required=True)
     parser.add_argument("--head", required=True)
+    parser.add_argument(
+        "--job", action="append", default=[],
+        help="GitLab only: a job that alone decides the gate (repeatable)",
+    )
     args = parser.parse_args()
     try:
-        result = verify(args.repo, args.pr, args.head)
+        if on_gitlab():
+            result = verify_gitlab(args.repo, args.pr, args.head, args.job)
+        elif args.job:
+            raise ValueError("--job applies only to GitLab merge requests")
+        else:
+            result = verify(args.repo, args.pr, args.head)
     except (ValueError, OSError, subprocess.TimeoutExpired) as error:
         print(f"CI gate refused: {error}", file=sys.stderr)
         return 1
