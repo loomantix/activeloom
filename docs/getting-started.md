@@ -19,7 +19,7 @@ git clone https://github.com/loomantix/activeloom.git
 node activeloom/cli/bin/activeloom.js tiers
 ```
 
-Requirements: Node 18.17+; Python 3.9+ with PyYAML for `init`; network access to fetch upstream content. Installation does not supply an agent client, model access, GitHub authentication, or the additional tools a skill needs to run.
+Requirements: Node 18.17+; Python 3.9+ with PyYAML for `init` and for `add` and `detect` to read an existing configuration; network access to fetch upstream content. Installation does not supply an agent client, model access, GitHub authentication, or the additional tools a skill needs to run.
 
 ## Choose an adoption tier
 
@@ -401,7 +401,7 @@ This installs for the Antigravity CLI (`agy`). The Antigravity app and IDE read 
 ## Troubleshooting
 
 - **`no tag sync-v2 in loomantix/activeloom`** — check repository access and whether the selected upstream has that tag. Choose another verified ref only if you intend to install its content; `main` selects development content.
-- **`python3 cannot import PyYAML`** — the sync engine needs it: `python3 -m pip install pyyaml`. Only `init` needs Python; `add` does not.
+- **`python3 cannot import PyYAML`** — the sync engine needs it: `python3 -m pip install pyyaml`. `add` works without Python when there is no `.activeloom-config.yml` to read.
 - **`refusing to sync a tree into itself`** — you ran `init` from inside an activeloom checkout. Run it from the repository that should receive the files.
 - **Sync workflow fails with missing placeholder errors** — a required substitution is missing from `.activeloom-config.yml`. The log names which; the `onboard` skill fills them.
 - **Sync workflow fails with "could not read Username for github.com"** — the upstream is private, so you need Tier 3 and an `UPSTREAM_READ_TOKEN`.

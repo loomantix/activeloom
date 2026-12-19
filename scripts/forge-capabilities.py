@@ -51,6 +51,11 @@ FORGE_CAPABILITIES: Final[dict[str, frozenset[str]]] = {
     }),
 }
 
+FORGE_HOST_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?=.{1,253}(?::|$))[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    r"(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*(?::[0-9]{1,5})?"
+)
+
 AVAILABLE: Final = "available"
 UNAVAILABLE: Final = "unavailable"
 UNPROVEN: Final = "unproven"
@@ -208,7 +213,7 @@ class GitLabProber:
                 UNAVAILABLE,
                 f"GET {path} returned {response.status} (plan or token permission)",
             )
-        return self._by_plan(capability, f"GET {path} returned {response.status}")
+        return Probe(capability, UNPROVEN, f"GET {path} returned {response.status}")
 
     def probe(self, capability: str) -> Probe:
         probes: dict[str, Callable[[], Probe]] = {
@@ -344,7 +349,9 @@ def resolve_forge(doc: dict[str, object]) -> tuple[str, str, list[str]]:
     if len(set(caps)) != len(caps):
         raise ConfigError("`forge_capabilities` lists a capability more than once")
     raw_forge = doc.get("forge")
-    if raw_forge is None:
+    if "forge" not in doc:
+        if "forge_host" in doc:
+            raise ConfigError("`forge_host` needs an explicit `forge:`")
         if caps:
             raise ConfigError("`forge_capabilities` needs an explicit `forge:`")
         return "github", FORGE_DEFAULT_HOSTS["github"], []
@@ -355,8 +362,10 @@ def resolve_forge(doc: dict[str, object]) -> tuple[str, str, list[str]]:
     if unknown:
         raise ConfigError(f"`forge_capabilities` has no {', '.join(unknown)} for `forge: {forge}`")
     host = doc.get("forge_host", FORGE_DEFAULT_HOSTS[forge])
-    if not isinstance(host, str) or not host:
+    if not isinstance(host, str) or not FORGE_HOST_RE.fullmatch(host):
         raise ConfigError("`forge_host` must be a host name")
+    if ":" in host and not 1 <= int(host.rpartition(":")[2]) <= 65535:
+        raise ConfigError("`forge_host` port must be between 1 and 65535")
     return forge, host, list(caps)
 
 

@@ -335,6 +335,12 @@ function installSupportFiles(upstreamDir, harness, homeDir, dryRun, force) {
  * @returns {Promise<number>} process exit code
  */
 async function add({ skills, upstreamDir, facts, harnesses, dryRun, force }) {
+  if (facts.git?.forgeConfigErrors?.length) {
+    for (const error of facts.git.forgeConfigErrors) {
+      ui.fail(`invalid forge configuration: ${error}`);
+    }
+    return 1;
+  }
   const interactive = Boolean(process.stdin.isTTY);
   const chosen = await askHarnesses(
     chooseHarnesses(facts, harnesses, { interactive }),

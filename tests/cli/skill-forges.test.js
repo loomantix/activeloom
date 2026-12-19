@@ -10,6 +10,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { execFileSync, spawnSync } = require('node:child_process');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const addLib = require(path.join(REPO_ROOT, 'cli', 'lib', 'add.js'));
@@ -227,6 +228,40 @@ test('add lists only the skills that run on the repository forge', async (t) => 
   } finally {
     fs.rmSync(upstream, { recursive: true, force: true });
   }
+});
+
+test('add CLI honors configured GitLab without an origin', (t) => {
+  const repo = tmp('activeloom-consumer-');
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q', repo]);
+  const config = path.join(repo, '.activeloom-config.yml');
+  const run = (...extra) =>
+    spawnSync(
+      process.execPath,
+      [
+        path.join(REPO_ROOT, 'cli/bin/activeloom.js'),
+        'add',
+        'copilot-review',
+        '--upstream-dir',
+        REPO_ROOT,
+        '--harness',
+        'claude',
+        '--dry-run',
+        ...extra,
+      ],
+      { cwd: repo, encoding: 'utf8', env: { ...process.env, HOME: repo } },
+    );
+  const plain = run('--python', path.join(repo, 'missing-python'));
+  assert.strictEqual(plain.status, 0, plain.stderr);
+  assert.match(plain.stdout, /would install copilot-review/);
+  fs.writeFileSync(config, 'forge: gitlab\n');
+  const gitlab = run();
+  assert.strictEqual(gitlab.status, 1);
+  assert.match(gitlab.stdout + gitlab.stderr, /repository is on gitlab/);
+  fs.writeFileSync(config, 'forge: invalid\n');
+  const invalid = run();
+  assert.strictEqual(invalid.status, 1);
+  assert.match(invalid.stderr, /invalid forge configuration/);
 });
 
 /** A consumer git checkout and an upstream that syncs one GitHub-only skill. */

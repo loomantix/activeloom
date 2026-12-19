@@ -76,7 +76,7 @@ npx activeloom add diagnosing-bugs --harness codex --dry-run
 
 The first command prints the adoption tiers, the second lists the skills available for a harness, and the last previews a personal installation. Remove `--dry-run` to install it. Choose `claude`, `codex`, or `gemini` explicitly to avoid relying on machine detection. `add` also installs supporting harness files; it does more than copy one `SKILL.md`.
 
-The CLI requires Node 18.17 or later; `init` also requires Python 3.9 or later with PyYAML. The npm package contains only the installer. It downloads skill content from this repository when it runs, so it needs network access. To run the CLI from a clone instead, use `node cli/bin/activeloom.js` in place of `npx activeloom`. Running a skill has additional requirements described in that skill, such as an authenticated agent client and GitHub CLI for PR operations.
+The CLI requires Node 18.17 or later; Python 3.9 or later with PyYAML is required for `init` and for `add` and `detect` to read an existing configuration. The npm package contains only the installer. It downloads skill content from this repository when it runs, so it needs network access. To run the CLI from a clone instead, use `node cli/bin/activeloom.js` in place of `npx activeloom`. Running a skill has additional requirements described in that skill, such as an authenticated agent client and GitHub CLI for PR operations.
 
 For repository setup, run the CLI against the **consumer repository**, not the ActiveLoom checkout. The [full walkthrough](docs/getting-started.md) provides commands and explains the four adoption tiers:
 

@@ -157,19 +157,6 @@ def test_unknown_plan_proves_nothing(fc: ModuleType) -> None:
     assert result.failures[0].status == fc.UNPROVEN
 
 
-def test_premium_plan_does_not_prove_an_ultimate_capability(fc: ModuleType) -> None:
-    api = FakeApi(
-        fc,
-        responses(
-            "scoped_labels",
-            **{"projects/example%2Fdogfood/external_status_checks": {"status": 500}},
-        ),
-    )
-    result = fc.preflight("gitlab", ["external_status_checks"], prober(fc, api))
-    assert result.failures[0].status == fc.UNAVAILABLE
-    assert "premium" in result.failures[0].evidence
-
-
 def test_required_approvals_without_an_mr_uses_the_plan(fc: ModuleType) -> None:
     on = fc.preflight(
         "gitlab", ["required_approvals"], prober(fc, FakeApi(fc, responses("scoped_labels")), mr=None)
@@ -193,15 +180,23 @@ def test_denied_read_is_final_even_on_a_paid_plan(fc: ModuleType) -> None:
     assert result.failures[0].status == fc.UNAVAILABLE
 
 
-def test_unreadable_response_falls_back_to_the_plan(fc: ModuleType) -> None:
-    api = FakeApi(
-        fc,
-        responses(
-            "scoped_labels",
-            **{"projects/example%2Fdogfood/mirror/pull": {"status": None}},
-        ),
-    )
-    assert fc.preflight("gitlab", ["pull_mirroring"], prober(fc, api)).ok
+@pytest.mark.parametrize("status", [None, 404, 429, 503])
+@pytest.mark.parametrize(
+    ("capability", "endpoint"),
+    [("pull_mirroring", "mirror/pull"), ("external_status_checks", "external_status_checks")],
+)
+def test_failed_direct_read_stays_unproven_on_ultimate(
+    fc: ModuleType, capability: str, endpoint: str, status: int | None
+) -> None:
+    data = responses()
+    data["namespaces/42"] = {"status": 200, "body": {"plan": "ultimate"}}
+    data[f"projects/example%2Fdogfood/{endpoint}"] = {"status": status}
+    api = FakeApi(fc, data)
+    result = fc.preflight("gitlab", ["scoped_labels", capability], prober(fc, api))
+    assert not result.ok
+    assert result.enabled == []
+    assert result.failures[0].status == fc.UNPROVEN
+    assert result.failures[0].capability == capability
 
 
 def test_probes_only_read(fc: ModuleType) -> None:
@@ -335,6 +330,7 @@ def test_main_refuses_an_origin_on_another_host(fc: ModuleType, tmp_path: Path, 
         {"forge": "gitlab", "forge_capabilities": None},
         {"forge": "gitlab", "forge_capabilities": ["scoped_labels", "scoped_labels"]},
         {"forge": "bitbucket"},
+        {"forge": None},
     ],
 )
 def test_main_refuses_invalid_config(fc: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str], config: dict[str, Any]) -> None:
@@ -342,3 +338,13 @@ def test_main_refuses_invalid_config(fc: ModuleType, tmp_path: Path, capsys: pyt
     code, out = _main(fc, ["--repo-dir", str(repo), "--project", "example/dogfood"], None, capsys)
     assert code == fc.EXIT_CONFIG
     assert out["error"]
+
+
+def test_config_contract_matches_sync(fc: ModuleType) -> None:
+    fixture = Path(__file__).parent / "fixtures" / "forge-config-cases.json"
+    for case in json.loads(fixture.read_text())["config_cases"]:
+        if case["errors"]:
+            with pytest.raises(fc.ConfigError):
+                fc.resolve_forge(case["config"])
+        else:
+            fc.resolve_forge(case["config"])
