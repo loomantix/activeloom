@@ -78,7 +78,7 @@ available for current license`; `relates_to` succeeds. Text
     `github.com` and `gitlab.com`; no other code may hard-code
     `gitlab.com`.
   - `forge_capabilities`: a list of paid capabilities, empty by default.
-    It requires `forge`, and each entry must be known for that forge
+    A non-empty list requires `forge`, and each entry must be known for that forge
     (GitLab: `required_approvals`, `code_owner_approval`,
     `project_access_tokens`, `scoped_labels`, `pull_mirroring`,
     `external_status_checks`; GitHub: none yet).

@@ -234,11 +234,18 @@ function yamlScalar(value) {
  * @returns {string}
  */
 function renderForgeBlock(git) {
-  if (!git.forge || git.forge === 'github') return '';
+  if (
+    !git ||
+    typeof git.forge !== 'string' ||
+    !Object.prototype.hasOwnProperty.call(FORGE_DEFAULT_HOSTS, git.forge) ||
+    git.forge === 'github'
+  ) {
+    return '';
+  }
   const lines = [
     '',
-    `# The forge hosting this repo, detected from the origin remote. Paid-tier`,
-    `# capabilities are opt-in: an empty list is the free tier.`,
+    `# The forge hosting this repo. Paid-tier capabilities are opt-in: an`,
+    `# empty list is the free tier.`,
     `forge: ${git.forge}`,
   ];
   if (git.forgeHost && git.forgeHost !== FORGE_DEFAULT_HOSTS[git.forge]) {
@@ -534,11 +541,22 @@ async function init(args) {
     return 1;
   }
 
+  if (facts.git.forgeConfigErrors && facts.git.forgeConfigErrors.length > 0) {
+    for (const error of facts.git.forgeConfigErrors) {
+      ui.fail(`invalid forge configuration: ${error}`);
+    }
+    return 1;
+  }
+
   // Tiers 2 and 3 require a GitHub origin remote.
   if (tier.n >= 2 && !facts.git.slug) {
+    const forgeSubject =
+      facts.git.forgeSource === 'remote'
+        ? `\`origin\` is on ${facts.git.forge}`
+        : `this repository is configured for ${facts.git.forge}`;
     ui.fail(
       facts.git.forge && facts.git.forge !== 'github'
-        ? `\`origin\` is on ${facts.git.forge} — tiers 2 and 3 install a GitHub Actions workflow, and ${facts.git.forge} sync automation is not available yet.`
+        ? `${forgeSubject} — tiers 2 and 3 install a GitHub Actions workflow, and ${facts.git.forge} sync automation is not available yet.`
         : 'no GitHub `origin` remote — tiers 2 and 3 install a GitHub Actions workflow.',
     );
     ui.info(

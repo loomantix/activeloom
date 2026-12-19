@@ -195,9 +195,11 @@ function parseYamlScalar(text) {
   if (value === '' || value === '~' || value === 'null') return null;
   if (value.startsWith('[') && value.endsWith(']')) {
     const inner = value.slice(1, -1).trim();
-    return inner === ''
-      ? []
-      : inner.split(',').map((item) => parseYamlScalar(item));
+    if (inner === '') return [];
+    const trimmed = /[^,\s]\s*,$/.test(inner)
+      ? inner.slice(0, -1).trimEnd()
+      : inner;
+    return trimmed.split(',').map((item) => parseYamlScalar(item));
   }
   return value;
 }
@@ -246,16 +248,30 @@ function readForgeConfig(repoDir) {
     let value = empty ? null : parseYamlScalar(raw);
     if (key === 'forge_capabilities' && empty) {
       const items = [];
+      let invalidBlock = false;
       while (i + 1 < lines.length) {
-        const next = lines[i + 1].trim();
+        const rawNext = lines[i + 1];
+        const next = rawNext.trim();
         if (next && !next.startsWith('#')) {
           // YAML also allows sequence dashes aligned with the parent key.
-          if (!/^-(?:\s|$)/.test(next)) break;
-          items.push(parseYamlScalar(next.slice(1)));
+          if (/^-(?:\s|$)/.test(next)) {
+            if (!invalidBlock) items.push(parseYamlScalar(next.slice(1)));
+          } else if (/^[ \t]/.test(rawNext)) {
+            // Indented non-sequence content (e.g. a continuation or mapping)
+            // cannot be a valid capability list; fail closed instead of
+            // validating a truncated prefix.
+            invalidBlock = true;
+          } else {
+            break;
+          }
         }
         i += 1;
       }
-      if (items.length > 0) value = items;
+      if (invalidBlock) {
+        value = 'invalid-block';
+      } else if (items.length > 0) {
+        value = items;
+      }
     }
     values[key] = value;
   }
@@ -278,7 +294,7 @@ function parseRemoteUrl(remote) {
   let host;
   let rest;
   const url =
-    /^(?:ssh|git\+ssh|ssh\+git|git|https?):\/\/(?:[^@/]*@)?([^/:@\s]+)(?::\d+)?\/(.+)$/i.exec(
+    /^(?:ssh|git\+ssh|ssh\+git|git|https?):\/\/(?:[^@/?#\\\s]*@)?([^/:@?#\\\s]+)(?::\d+)?\/(.+)$/i.exec(
       text,
     );
   if (url) {
@@ -286,10 +302,11 @@ function parseRemoteUrl(remote) {
   } else {
     // scp-like syntax needs the `user@` part, so a local `dir:file` path
     // is never read as a remote.
-    const scp = /^[^@/:\s]+@([^/:@\s]+):(.+)$/.exec(text);
+    const scp = /^[^@/:\s?#\\]+@([^/:@\s?#\\]+):(.+)$/.exec(text);
     if (!scp) return null;
     [, host, rest] = scp;
   }
+  if (/[?#]/.test(rest)) return null;
   const repoPath = rest
     .replace(/^\/+/, '')
     .replace(/\/+$/, '')
@@ -324,11 +341,28 @@ function hostName(host) {
  */
 function detectForge(remote, config = {}) {
   const parsed = parseRemoteUrl(remote);
-  const configured = typeof config.forge === 'string' ? config.forge : null;
-  if (configured) {
+  const cfg = config && typeof config === 'object' ? config : {};
+  const hasForge =
+    Object.prototype.hasOwnProperty.call(cfg, 'forge') &&
+    cfg.forge !== undefined &&
+    cfg.forge !== null;
+  if (hasForge) {
+    if (
+      typeof cfg.forge !== 'string' ||
+      !Object.prototype.hasOwnProperty.call(FORGE_DEFAULT_HOSTS, cfg.forge)
+    ) {
+      return {
+        forge: null,
+        host: null,
+        projectPath: null,
+        source: null,
+        remoteMatches: false,
+      };
+    }
+    const configured = cfg.forge;
     const host =
-      typeof config.forge_host === 'string'
-        ? config.forge_host
+      typeof cfg.forge_host === 'string'
+        ? cfg.forge_host
         : FORGE_DEFAULT_HOSTS[configured];
     const remoteMatches =
       parsed !== null && hostName(parsed.host) === hostName(host);
@@ -557,10 +591,9 @@ function detectGit(repoDir) {
 
   const remote = tryExec('git', ['remote', 'get-url', 'origin'], repoDir);
   // `slug` stays the github.com `owner/repo`: tiers 2 and 3 install GitHub
-  // Actions workflows and key off it. The forge fields describe any forge.
+  // Actions workflows and key off it. Derive it from the resolved forge so an
+  // explicit non-GitHub config or an invalid forge config fails closed.
   const forgeConfig = readForgeConfig(repoDir);
-  const fromRemote = detectForge(remote);
-  const slug = fromRemote.forge === 'github' ? fromRemote.projectPath : null;
   const forge =
     forgeConfig.errors.length > 0
       ? {
@@ -571,6 +604,10 @@ function detectGit(repoDir) {
           remoteMatches: false,
         }
       : detectForge(remote, forgeConfig.values);
+  const slug =
+    forge.forge === 'github' && forge.host === FORGE_DEFAULT_HOSTS.github
+      ? forge.projectPath
+      : null;
 
   // Use remote HEAD rather than local branch for repository default.
   const originHead = tryExec(

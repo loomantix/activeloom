@@ -264,3 +264,95 @@ test('renderConfig names a GitLab project from its path and records the forge', 
   );
   assert.match(body, /^forge: gitlab$/m);
 });
+
+test('detectGit fails closed on slug when forge config overrides or errors', () => {
+  const overridden = detectLib.detectGit(
+    tempRepo(
+      'git@github.com:example/widget.git',
+      'forge: gitlab\nforge_host: git.example.com\n',
+    ),
+  );
+  assert.strictEqual(overridden.forge, 'gitlab');
+  assert.strictEqual(overridden.slug, null);
+
+  const invalid = detectLib.detectGit(
+    tempRepo(
+      'git@github.com:example/widget.git',
+      'forge: gitlab\nforge_capabilities: [merge_trains]\n',
+    ),
+  );
+  assert.strictEqual(invalid.forge, null);
+  assert.strictEqual(invalid.slug, null);
+  assert.strictEqual(invalid.forgeConfigErrors.length, 1);
+});
+
+test('parseRemoteUrl rejects host-spoofing and query/fragment paths', () => {
+  for (const remote of [
+    'https://attacker.example?@gitlab.com/group/project.git',
+    'https://attacker.example#@github.com/owner/repo.git',
+    'https://attacker.example\\@github.com/owner/repo.git',
+    'https://gitlab.com/group/project.git?private_token=secret',
+    'https://gitlab.com/group/project.git#fragment',
+    'git@gitlab.com:group/project.git?token=secret',
+  ]) {
+    assert.strictEqual(detectLib.parseRemoteUrl(remote), null, remote);
+  }
+});
+
+test('readForgeConfig fails closed on indented block lines and accepts trailing comma', () => {
+  const trailing = tempRepo(
+    null,
+    'forge: gitlab\nforge_capabilities: [scoped_labels,]\n',
+  );
+  assert.deepStrictEqual(detectLib.readForgeConfig(trailing), {
+    values: { forge: 'gitlab', forge_capabilities: ['scoped_labels'] },
+    errors: [],
+  });
+
+  const continuation = tempRepo(
+    null,
+    'forge: gitlab\nforge_capabilities:\n  - scoped_labels\n    unexpected\n',
+  );
+  const contRes = detectLib.readForgeConfig(continuation);
+  assert.strictEqual(contRes.errors.length, 1);
+  assert.match(contRes.errors[0], /must be a list of strings/);
+
+  const mapping = tempRepo(
+    null,
+    'forge: gitlab\nforge_capabilities:\n  scoped_labels: true\n',
+  );
+  const mapRes = detectLib.readForgeConfig(mapping);
+  assert.strictEqual(mapRes.errors.length, 1);
+  assert.match(mapRes.errors[0], /must be a list of strings/);
+});
+
+test('detectForge and renderForgeBlock fail closed on unknown or prototype forge keys', () => {
+  const empty = {
+    forge: null,
+    host: null,
+    projectPath: null,
+    source: null,
+    remoteMatches: false,
+  };
+  assert.deepStrictEqual(
+    detectLib.detectForge('git@gitlab.com:a/b.git', { forge: 'bitbucket' }),
+    empty,
+  );
+  assert.deepStrictEqual(
+    detectLib.detectForge('git@gitlab.com:a/b.git', { forge: 'toString' }),
+    empty,
+  );
+  assert.deepStrictEqual(
+    detectLib.detectForge('git@gitlab.com:a/b.git', null),
+    {
+      forge: 'gitlab',
+      host: 'gitlab.com',
+      projectPath: 'a/b',
+      source: 'remote',
+      remoteMatches: true,
+    },
+  );
+  assert.strictEqual(initLib.renderForgeBlock(null), '');
+  assert.strictEqual(initLib.renderForgeBlock({ forge: 'toString' }), '');
+  assert.strictEqual(initLib.renderForgeBlock({ forge: 'bitbucket' }), '');
+});
