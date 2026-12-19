@@ -19977,6 +19977,10 @@ function contentSkeleton(path, name, content) {
   let mavenArtifact = false;
   const yaml = /\.ya?ml$/.test(name);
   if (yaml && /\r(?!\n)|[\u0085\u2028\u2029]/.test(content)) return null;
+  if (yaml && /[\v\f\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\ufeff]/.test(
+    content.replace(/^\uFEFF/, "")
+  ))
+    return null;
   let scalarIndent;
   let ownerColumn = -1;
   let unsupportedQuotes = false;

@@ -741,6 +741,16 @@ function contentSkeleton(
   // PS; reject them up front so comment-only and block-scalar lines cannot
   // hide a line break before `validYamlLine` runs.
   if (yaml && /\r(?!\n)|[\u0085\u2028\u2029]/.test(content)) return null;
+  // YAML separates tokens only with a space or a tab, but the scan's `\s` and
+  // `trimStart()` also treat other Unicode whitespace as separation; a key,
+  // anchor or indent holding one would be misread, so it keeps the review route.
+  if (
+    yaml &&
+    /[\v\f\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\ufeff]/.test(
+      content.replace(/^\uFEFF/, ''),
+    )
+  )
+    return null;
   let scalarIndent: number | undefined;
   // The column of the node that owns a value starting on a later line: the
   // key, or the last `-` / `?` / `:` indicator of a line without one.

@@ -51,6 +51,29 @@ const cases: [string, string, string, string, boolean][] = [
     '1.27',
     false,
   ],
+  // Unicode whitespace other than a space or tab is content to YAML: here it
+  // is part of a key and of an anchor name, not separation.
+  [
+    '.github/workflows/ci.yml',
+    'jobs:\n  a:\n    steps:\n      - \u00a0run: |\n         uses: evil/x@v1\n',
+    '@v1',
+    '@v2',
+    false,
+  ],
+  [
+    '.github/workflows/ci.yml',
+    'jobs:\n  a:\n    steps:\n      - run: ./deploy.sh\n        env: &e\u00a0|\n          REF: "x\n      - uses: a/b@v1\n          y"\n',
+    '@v1',
+    '@v2',
+    false,
+  ],
+  [
+    '.github/workflows/ci.yml',
+    '\ufeffjobs:\n  build:\n    steps:\n      - uses: actions/checkout@v4\n',
+    '@v4',
+    '@v5',
+    true,
+  ],
   // A `--- |` document is one string, even when its body is a workflow.
   [
     '.github/workflows/ci.yml',
