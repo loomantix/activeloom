@@ -19991,13 +19991,13 @@ function contentSkeleton(path, name, content) {
     const line = raw.trim();
     let yamlPath = [];
     if (yaml) {
-      const indent = raw.length - raw.trimStart().length;
+      const yamlLine = lineIndex === 0 ? raw.replace(/^\uFEFF/, "") : raw;
+      const indent = yamlLine.length - yamlLine.trimStart().length;
       if (scalarIndent !== void 0) {
         if (!line || indent > scalarIndent) return raw;
         scalarIndent = void 0;
       }
       if (!line || line.startsWith("#")) return raw;
-      const yamlLine = lineIndex === 0 ? raw.replace(/^\uFEFF/, "") : raw;
       const inFlow = flowClosers.length > 0;
       const codeEnd = validYamlLine(yamlLine, flowClosers, flowState);
       if (codeEnd === null) {
@@ -20021,8 +20021,8 @@ function contentSkeleton(path, name, content) {
       }
       if (indicators || !YAML_PROPERTIES_ONLY.test(node))
         ownerColumn = nodeColumn;
-      const entry = YAML_ENTRY.exec(raw);
-      const entryIndent = indent + (/^\s*((?:-(?:\s+|$))*)/.exec(raw)?.[1]?.length ?? 0);
+      const entry = YAML_ENTRY.exec(yamlLine);
+      const entryIndent = indent + (/^\s*((?:-(?:\s+|$))*)/.exec(yamlLine)?.[1]?.length ?? 0);
       while (yamlParents.length && yamlParents[yamlParents.length - 1].indent >= entryIndent)
         yamlParents.pop();
       if (entry) {

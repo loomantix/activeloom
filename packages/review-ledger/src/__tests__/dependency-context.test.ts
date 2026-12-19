@@ -74,6 +74,27 @@ const cases: [string, string, string, string, boolean][] = [
     '@v5',
     true,
   ],
+  [
+    '.github/workflows/ci.yml',
+    '\ufeffjobs:\n build:\n  steps:\n   - uses: actions/checkout@v4\n',
+    '@v4',
+    '@v5',
+    true,
+  ],
+  [
+    '.github/workflows/ci.yml',
+    '\ufeffname: |\n jobs:\n  build:\n   steps:\n    - uses: actions/checkout@v4\n',
+    '@v4',
+    '@v5',
+    false,
+  ],
+  [
+    '.github/workflows/ci.yml',
+    '\ufeffname:\n  |\n jobs:\n  build:\n   steps:\n    - uses: actions/checkout@v4\n',
+    '@v4',
+    '@v5',
+    false,
+  ],
   // A `--- |` document is one string, even when its body is a workflow.
   [
     '.github/workflows/ci.yml',

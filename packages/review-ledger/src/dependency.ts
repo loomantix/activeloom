@@ -765,7 +765,8 @@ function contentSkeleton(
       const line = raw.trim();
       let yamlPath: string[] = [];
       if (yaml) {
-        const indent = raw.length - raw.trimStart().length;
+        const yamlLine = lineIndex === 0 ? raw.replace(/^\uFEFF/, '') : raw;
+        const indent = yamlLine.length - yamlLine.trimStart().length;
         if (scalarIndent !== undefined) {
           if (!line || indent > scalarIndent) return raw;
           scalarIndent = undefined;
@@ -778,7 +779,6 @@ function contentSkeleton(
         // single-line strings remain supported; block scalar bodies stay
         // literal. An apostrophe in a plain scalar or a trailing comment opens
         // nothing. Only a leading BOM is skipped.
-        const yamlLine = lineIndex === 0 ? raw.replace(/^\uFEFF/, '') : raw;
         const inFlow = flowClosers.length > 0;
         const codeEnd = validYamlLine(yamlLine, flowClosers, flowState);
         if (codeEnd === null) {
@@ -820,9 +820,9 @@ function contentSkeleton(
         }
         if (indicators || !YAML_PROPERTIES_ONLY.test(node))
           ownerColumn = nodeColumn;
-        const entry = YAML_ENTRY.exec(raw);
+        const entry = YAML_ENTRY.exec(yamlLine);
         const entryIndent =
-          indent + (/^\s*((?:-(?:\s+|$))*)/.exec(raw)?.[1]?.length ?? 0);
+          indent + (/^\s*((?:-(?:\s+|$))*)/.exec(yamlLine)?.[1]?.length ?? 0);
         while (
           yamlParents.length &&
           yamlParents[yamlParents.length - 1]!.indent >= entryIndent
