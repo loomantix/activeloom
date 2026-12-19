@@ -153,8 +153,9 @@ The `.agents` agent-loop launcher instead trusts `AGENT_LOOP_TRUSTED_BASE_REF`;
 it has no companion commit pin.
 
 Run `python3 scripts/check-agy-surface.py` with full Git history available.
-It compares the pinned `.agents` ledger with all three installed harness
-ledgers. CI, npm publication, and the distribution regression preflight run
+It compares the pinned `.agents` ledger version and integrity hash with all
+three installed harness ledgers, so a rebuild that keeps the version still
+needs the pin moved. CI, npm publication, and the distribution regression preflight run
 this check; `--ref <commit>` checks the exact proposed release commit.
 
 ## Skill-edit conventions
