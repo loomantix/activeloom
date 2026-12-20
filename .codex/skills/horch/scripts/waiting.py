@@ -26,7 +26,8 @@ Contract:
   tab) or `MANUAL(<code>)`. Evidence is read outside the lock within a
   30-second budget; under the lock each settled item is removed only when its
   revision is unchanged, and leaves a cleared record (identifiers, time and a
-  fixed settle code) for at least 72 hours after horch acknowledges it.
+  fixed settle code). The newest 100 records stay until acknowledged and
+  at least 72 hours old.
   Raising an identity whose cleared record exists reopens it: the original
   `since` returns and no check clears it again. Nothing else is written, and a
   pass that settles nothing leaves the ledger untouched.
@@ -200,7 +201,8 @@ LEGACY_ITEM_FIELDS = frozenset({
     "source", "pane_id", "hold_label", "since", "seen",
 })
 ITEM_FIELDS = LEGACY_ITEM_FIELDS | {"state_change_seq", "revision", "reopened"}
-CLEARED_FIELDS = frozenset({"id", "reason", "target_type", "target", "since", "cleared_at", "code", "reported"})
+REOPEN_FIELDS = LEGACY_ITEM_FIELDS - {"seen"}
+CLEARED_FIELDS = REOPEN_FIELDS | {"cleared_at", "code", "reported"}
 OWNER_FIELDS = frozenset({"pane_id", "agent", "session"})
 LEGACY_HEADER_FIELDS = frozenset({"schema", "host", "repo", "workspace", "workspace_id", "owner", "updated", "items"})
 HEADER_FIELDS = LEGACY_HEADER_FIELDS | {"cleared"}
@@ -274,9 +276,7 @@ def _legacy_revision(item: dict[str, Any]) -> str:
     return hashlib.sha256(f"legacy:{item['id']}:{item['seen']}".encode()).hexdigest()[:32]
 
 
-def validate_item(item: Any, repo: str, workspace: str) -> dict[str, Any]:
-    if not isinstance(item, dict) or set(item) != ITEM_FIELDS:
-        raise WaitingError("item fields differ from the contract")
+def _validate_raise_fields(item: dict[str, Any], repo: str, workspace: str) -> None:
     reason = item["reason"]
     _check_target(reason, item["target_type"], item["target"])
     kind, _, _ = REASONS[reason]
@@ -292,8 +292,16 @@ def validate_item(item: Any, repo: str, workspace: str) -> dict[str, Any]:
     label = _match(item["hold_label"], "hold_label", LABEL_RE)
     if label is not None and (reason != "grill-signoff" or UNSAFE_TEXT_RE.search(label)):
         raise WaitingError("invalid hold_label")
-    for field in ("since", "seen"):
-        _timestamp(item[field], field)
+    _timestamp(item["since"], "since")
+    if item["id"] != item_id({**item, "repo": repo, "workspace": workspace}):
+        raise WaitingError("id does not match identity")
+
+
+def validate_item(item: Any, repo: str, workspace: str) -> dict[str, Any]:
+    if not isinstance(item, dict) or set(item) != ITEM_FIELDS:
+        raise WaitingError("item fields differ from the contract")
+    _validate_raise_fields(item, repo, workspace)
+    _timestamp(item["seen"], "seen")
     if item["seen"] < item["since"]:
         raise WaitingError("seen precedes since")
     seq = item["state_change_seq"]
@@ -304,18 +312,14 @@ def validate_item(item: Any, repo: str, workspace: str) -> dict[str, Any]:
     _match(item["revision"], "revision", ID_RE, optional=False)
     if not isinstance(item["reopened"], bool):
         raise WaitingError("invalid reopened")
-    if item["id"] != item_id({**item, "repo": repo, "workspace": workspace}):
-        raise WaitingError("id does not match identity")
     return item
 
 
-def validate_cleared(record: Any) -> dict[str, Any]:
+def validate_cleared(record: Any, repo: str, workspace: str) -> dict[str, Any]:
     if not isinstance(record, dict) or set(record) != CLEARED_FIELDS:
         raise WaitingError("cleared record fields differ from the contract")
-    _match(record["id"], "cleared id", ID_RE, optional=False)
-    _check_target(record["reason"], record["target_type"], record["target"])
-    for field in ("since", "cleared_at"):
-        _timestamp(record[field], field)
+    _validate_raise_fields(record, repo, workspace)
+    _timestamp(record["cleared_at"], "cleared_at")
     if record["code"] not in SETTLED_CODES:
         raise WaitingError("invalid cleared code")
     if not isinstance(record["reported"], bool):
@@ -373,7 +377,7 @@ def validate_ledger(ledger: Any) -> dict[str, Any]:
         raise WaitingError("invalid cleared")
     cleared_ids: set[str] = set()
     for record in cleared:
-        validate_cleared(record)
+        validate_cleared(record, repo, workspace)  # type: ignore[arg-type]
         if record["id"] in cleared_ids or record["id"] in seen:
             raise WaitingError("duplicate cleared id")
         cleared_ids.add(record["id"])
@@ -921,9 +925,8 @@ def cmd_reconcile(args: argparse.Namespace) -> dict[str, Any]:
                 removed.add(identifier)
                 current["cleared"] = [record for record in current["cleared"] if record["id"] != identifier]
                 current["cleared"].append({
-                    "id": identifier, "reason": item["reason"], "target_type": item["target_type"],
-                    "target": item["target"], "since": item["since"], "cleared_at": stamp,
-                    "code": verdict[1], "reported": False,
+                    **{key: item[key] for key in REOPEN_FIELDS},
+                    "cleared_at": stamp, "code": verdict[1], "reported": False,
                 })
             if removed:
                 current["items"] = [item for item in current["items"] if item["id"] not in removed]
@@ -1497,6 +1500,13 @@ def evaluate(item: dict[str, Any], ev: Evidence) -> Verdict:
                 return _v(SETTLED, "target-closed")
             if live.get("state") != "OPEN":
                 return _v(UNVERIFIABLE, "incomplete-evidence")
+    # Old dependency comments and rule-level approvals cannot settle a wait across a push.
+    if item["reason"] in ("dependency-gaps", "waiver-pending") and item["head"] is not None:
+        head = (live or {}).get("headRefOid")
+        if not isinstance(head, str) or not HEAD_RE.fullmatch(head):
+            return _v(UNVERIFIABLE, "incomplete-evidence")
+        if head != item["head"]:
+            return _v(SUPERSEDED, "head-moved")
     verdict = CHECKS[rule[len("check:"):]](item, live, ev)
     # A moved head never settles a wait: horch re-checks it and re-raises at the new head if it persists.
     if verdict[0] in (OPEN, UNVERIFIABLE) and item["target_type"] == "pr" and item["head"] is not None:

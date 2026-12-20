@@ -270,22 +270,40 @@ def test_automatic_clear_leaves_a_record_and_a_re_raise_reopens_it_for_good(env:
     assert env.listed()["items"][0]["reopened"] is True
 
 
-def test_cleared_records_expire_72_hours_after_acknowledgement_and_cap_at_100(env: Env) -> None:
+def test_list_alone_supplies_the_coordinates_to_reopen_a_wait(env: Env) -> None:
+    identifier = raise_pr(env, "merge-ready", "--run-id", "run-1", "--occurrence", "second",
+                          "--source", "pr7-herder", "--pane", "w9:p3")
+    env.gh_reply.write_text(json.dumps({"p7": pr("MERGED")}))
+    assert reconcile(env)["count"] == 0
+    record = env.listed()["cleared"][0]
+    reopened = out(env.raise_item("--kind", record["kind"], "--reason", record["reason"],
+                                  "--target-type", record["target_type"], "--target", str(record["target"]),
+                                  "--head", record["head"], "--run-id", record["run_id"],
+                                  "--occurrence", record["occurrence"], "--source", record["source"],
+                                  "--pane", record["pane_id"]))
+    assert reopened["status"] == "reopened" and reopened["id"] == identifier
+    assert outcome(reconcile(env), identifier) == ("manual", "reopened")
+
+
+def test_cleared_records_need_ack_and_72_hours_since_clear_and_cap_at_100(env: Env) -> None:
     env.raise_item(*MERGE)
     data = ledger(env)
     stamp = time.strftime(wt.TS_FORMAT, time.gmtime(time.time() - 73 * 3600))
     fresh = time.strftime(wt.TS_FORMAT, time.gmtime())
 
     def record(index: int, at: str) -> dict[str, Any]:
-        return {"id": f"{index:032x}", "reason": "merge-ready", "target_type": "pr", "target": 100 + index,
-                "since": at, "cleared_at": at, "code": "target-closed", "reported": False}
+        fields = {key: data["items"][0][key] for key in wt.REOPEN_FIELDS}
+        fields.update(target=100 + index, since=at)
+        fields["id"] = wt.item_id(dict(fields, repo=data["repo"], workspace=data["workspace"]))
+        return dict(fields, cleared_at=at, code="target-closed", reported=False)
 
     data["cleared"] = [record(1, stamp), record(2, stamp), record(3, fresh)]
     (env.state() / "waiting.json").write_text(json.dumps(data))
-    acked = out(env.writer("ack-cleared", "--id", f"{1:032x}", "--id", f"{3:032x}", "--id", "f" * 32))
-    assert acked["acknowledged"] == [f"{1:032x}", f"{3:032x}"] and acked["absent"] == ["f" * 32]
+    expired, pending, recent = [entry["id"] for entry in data["cleared"]]
+    acked = out(env.writer("ack-cleared", "--id", expired, "--id", recent, "--id", "f" * 32))
+    assert acked["acknowledged"] == sorted([expired, recent]) and acked["absent"] == ["f" * 32]
     env.writer("badge")
-    assert [entry["id"] for entry in ledger(env)["cleared"]] == [f"{2:032x}", f"{3:032x}"]
+    assert [entry["id"] for entry in ledger(env)["cleared"]] == [pending, recent]
     data = ledger(env)
     data["cleared"] = [record(index, stamp) for index in range(100)]
     (env.state() / "waiting.json").write_text(json.dumps(data))
@@ -294,7 +312,7 @@ def test_cleared_records_expire_72_hours_after_acknowledgement_and_cap_at_100(en
     env.gh_reply.write_text(json.dumps({"p7": pr("MERGED")}))
     cleared = {entry["id"] for entry in reconcile(env)["cleared"]}
     assert len(cleared) == 100 and {first, extra} <= cleared
-    assert {f"{0:032x}", f"{1:032x}"}.isdisjoint(cleared) and f"{2:032x}" in cleared
+    assert sorted(entry["id"] for entry in data["cleared"])[2:] == sorted(cleared - {first, extra})
 
 
 # --- checks that read helpers -----------------------------------------------------
@@ -435,6 +453,10 @@ def test_dependency_gaps_settle_on_a_newer_clear_verdict_at_the_head(env: Env) -
     def comment(head: str, verdict: str, at: str) -> dict[str, Any]:
         return {"body": f"<!-- dependency-analysis:v1 head={head} verdict={verdict} -->", "createdAt": at}
 
+    stale_clear = comment(HEAD, "clear", "2099-01-01T00:00:00Z")
+    env.gh_reply.write_text(json.dumps({"p7": pr(head=OTHER, comments={"nodes": [stale_clear]})}))
+    assert outcome(reconcile(env), identifier) == ("superseded", "head-moved")
+    assert env.listed("--refresh")["hidden_resolved"] == 0
     for comments, expected in [
         ([comment(HEAD, "clear", old)], "open"),
         ([comment(OTHER, "clear", since)], "open"),
@@ -480,6 +502,9 @@ def test_waiver_settles_on_a_newer_approval_for_the_rule(env: Env, tmp_path: Pat
     (approvals / "3.json").write_text("{broken")
     assert outcome(reconcile(env), identifier) == ("unverifiable", "incomplete-evidence")
     (approvals / "3.json").write_text(json.dumps({"rule_id": "no-secrets"}))
+    env.gh_reply.write_text(json.dumps({"p7": pr(head=OTHER)}))
+    assert outcome(reconcile(env), identifier) == ("superseded", "head-moved")
+    env.gh_reply.write_text(json.dumps({"p7": pr()}))
     assert outcome(reconcile(env), identifier) == ("resolved", "waiver-approved")
 
 
@@ -699,4 +724,3 @@ def test_list_ignores_another_hosts_panes(env: Env) -> None:
     env.set_agents([HORCH])
     inbox = env.listed("--refresh")
     assert inbox["hidden_resolved"] == 0 and inbox["items"][0]["tab_label"] is None
-
