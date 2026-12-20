@@ -2742,11 +2742,16 @@ def _private_dir(path: Path) -> None:
     path.chmod(0o700)
 
 
-def _transition_target(repo: str, pr: int, head: str, run_comment_id: int) -> Path:
+def _transition_target(repo: str, pr: int, head: str, run_comment_id: int,
+                       supersedes: str | None = None) -> Path:
     _approval_target(repo, pr, head)
     if run_comment_id < 1:
         raise UsageError("--run-comment-id must be positive")
-    return approvals_dir(repo) / f"transition-{pr}-{run_comment_id}-{head}.json"
+    if supersedes is not None and not re.fullmatch(r"[0-9a-f]{64}", supersedes):
+        raise UsageError("--supersedes must be a full transition digest")
+    # A chain can revisit a head. Preserve the original approval for reconciliation.
+    suffix = "" if supersedes is None else f"-{supersedes}"
+    return approvals_dir(repo) / f"transition-{pr}-{run_comment_id}-{head}{suffix}.json"
 
 
 def transition_phrase(pr: int, run_comment_id: int, from_actor: str, to_actor: str, head: str,
@@ -2765,7 +2770,7 @@ def approve_transition(repo: str, pr: int, head: str, run_id: str, run_comment_i
     whose head the PR has since left; the ledger accepts the replacement only
     for that pending transition, its source run and its new owner.
     """
-    target = _transition_target(repo, pr, head, run_comment_id)
+    target = _transition_target(repo, pr, head, run_comment_id, supersedes)
     on_gitlab = False
     try:
         on_gitlab = _review_controller()._on_gitlab()
@@ -2774,8 +2779,6 @@ def approve_transition(repo: str, pr: int, head: str, run_id: str, run_comment_i
     login = r"[A-Za-z0-9_.][A-Za-z0-9_.-]{0,254}" if on_gitlab else r"[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:\[bot\])?"
     if not re.fullmatch(r"[0-9a-f]{64}", run_id) or not all(re.fullmatch(login, value) for value in (from_actor, to_actor)) or from_actor == to_actor:
         raise UsageError("invalid transition run or actors")
-    if supersedes is not None and not re.fullmatch(r"[0-9a-f]{64}", supersedes):
-        raise UsageError("--supersedes must be a full transition digest")
     if not 1 <= ttl_hours <= APPROVAL_MAX_TTL_HOURS:
         raise UsageError("transition TTL out of range")
     expected = transition_phrase(pr, run_comment_id, from_actor, to_actor, head, supersedes)
@@ -2809,7 +2812,7 @@ def _load_transition(target: Path, scope: dict[str, Any], approval_id: str | Non
             raise ApprovalError("unsafe transition approval")
         record = json.loads(target.read_text())
     except (OSError, ValueError) as exc:
-        raise ApprovalError("transition approval unavailable") from exc
+        raise ApprovalError("transition approval unavailable for this scope") from exc
     if (not isinstance(record, dict) or set(record) != {"version", "id", "binding", "intent", "used"} or
         record.get("version") != 1 or not isinstance(record.get("id"), str) or
         not APPROVAL_ID_RE.fullmatch(record["id"]) or
@@ -2842,7 +2845,8 @@ def _load_transition(target: Path, scope: dict[str, Any], approval_id: str | Non
 
 def transition_transaction(scope: dict[str, Any], approval_id: str, operation: Any) -> Any:
     """Reserve once before publication; uncertain or consumed attempts only reconcile."""
-    target = _transition_target(scope["repo"], scope["pr"], scope["head"], scope["run_comment_id"])
+    target = _transition_target(scope["repo"], scope["pr"], scope["head"], scope["run_comment_id"],
+                                scope.get("supersedes"))
     with _approval_lock(target):
         record = _load_transition(target, scope, approval_id)
         binding = record["binding"]

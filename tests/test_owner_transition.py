@@ -210,6 +210,27 @@ def test_superseding_approval_names_what_it_replaces(helpers: tuple[ModuleType, 
     assert json.loads(Path(record["path"]).read_text())["intent"] is None
 
 
+def test_superseding_approval_can_revisit_a_published_head(helpers: tuple[ModuleType, ModuleType]) -> None:
+    _, helper = helpers
+    first = approve(helper)
+    helper.transition_transaction(SCOPE, first["id"], lambda _, reserve: reserve(PENDING))
+    original = Path(first["path"]).read_bytes()
+
+    second = approve_superseding(helper)
+    moved_scope = {**SCOPE, "head": MOVED, "supersedes": PENDING}
+    digest = "e" * 64
+    helper.transition_transaction(moved_scope, second["id"], lambda _, reserve: reserve(digest))
+
+    phrase = f"transition 7 10 old-owner to new-owner at {HEAD} superseding {digest}"
+    third = helper.approve_transition(**SCOPE, ttl_hours=4, confirm=phrase, supersedes=digest)
+    assert third["path"] != first["path"]
+    helper.transition_transaction({**SCOPE, "supersedes": digest}, third["id"], lambda _, reserve: reserve("f" * 64))
+    assert Path(first["path"]).read_bytes() == original
+    assert helper.transition_transaction(SCOPE, first["id"], lambda *_: "existing") == "existing"
+    with pytest.raises(helper.ApprovalError, match="already exists"):
+        helper.approve_transition(**SCOPE, ttl_hours=4, confirm=phrase, supersedes=digest)
+
+
 def _transition_args(record: dict[str, Any], supersedes: str | None) -> argparse.Namespace:
     return argparse.Namespace(**{**SCOPE, "head": MOVED}, approval_id=record["id"], supersedes=supersedes)
 
