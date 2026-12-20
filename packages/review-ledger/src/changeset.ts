@@ -584,7 +584,12 @@ export function classifyFiles(
       classification.reviewSignificant &&
       (!underTestOrFixture || testRunnerImage) &&
       isDependencyPinChange(file);
-    const derivedEntry = derivedEntries.get(classification.path);
+    // Match the raw path: normalizing would let a literal backslash filename
+    // alias a declared path whose real file the CI compare leaves unchanged.
+    const derivedEntry =
+      file.path === classification.path
+        ? derivedEntries.get(file.path)
+        : undefined;
     if (dependencyPin) {
       dependencyPaths.push(classification.path);
     } else if (

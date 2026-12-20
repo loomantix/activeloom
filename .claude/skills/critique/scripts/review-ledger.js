@@ -21942,7 +21942,7 @@ function classifyFiles(files, options) {
     }
     const testRunnerImage = isDockerfileName(name) && !isFixture(classification.path, name);
     const dependencyPin = classification.reviewSignificant && (!underTestOrFixture || testRunnerImage) && isDependencyPinChange(file);
-    const derivedEntry = derivedEntries.get(classification.path);
+    const derivedEntry = file.path === classification.path ? derivedEntries.get(file.path) : void 0;
     if (dependencyPin) {
       dependencyPaths.push(classification.path);
     } else if (derivedEntry !== void 0 && file.metadataChanged !== true && file.submodule !== true && (derivedEntry.commitPin !== true || verifiedPins.has(classification.path))) {

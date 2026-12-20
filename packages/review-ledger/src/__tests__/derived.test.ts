@@ -1,6 +1,13 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -181,6 +188,35 @@ describe('classifyFiles with declared derived artifacts', () => {
     expect(report.derivedPaths).toEqual([]);
   });
 
+  it('does not excuse a backslash filename aliasing a declared path', () => {
+    const report = classifyFiles(
+      [lockfile, changed(BUNDLE.replace(/\//g, '\\'))],
+      options(),
+    );
+    expect(report.dependencyUpdate).toBe(false);
+    expect(report.derivedPaths).toEqual([]);
+  });
+
+  it('falls back to the review route when a declared source is a dependency pin', () => {
+    const sourceIsPin: ClassifyOptions = {
+      derivedArtifacts: {
+        manifest: {
+          version: 1,
+          artifacts: [
+            {
+              ...MANIFEST.artifacts[0]!,
+              sources: [...MANIFEST.artifacts[0]!.sources, lockfile.path],
+            },
+          ],
+        },
+        verifiedPins: [],
+      },
+    };
+    const report = classifyFiles([lockfile, changed(BUNDLE)], sourceIsPin);
+    expect(report.dependencyUpdate).toBe(false);
+    expect(report.derivedPaths).toEqual([]);
+  });
+
   it('does not excuse a derived path reached by a rename or copy', () => {
     const report = classifyFiles(
       [
@@ -337,6 +373,20 @@ describe('classifyRange with a derived-artifact manifest', () => {
     expect(classifyRange({ base, head }).dependencyUpdate).toBe(false);
   });
 
+  it('does not excuse a pin naming a commit outside the head history', () => {
+    const base = repository();
+    git('checkout', '-q', '-b', 'side');
+    const { a: side } = bumpAndPin();
+    git('checkout', '-q', '-');
+    git('checkout', '-q', side, '--', '.');
+    write(PIN_FILE, side + '\n');
+    const head = commit('pin a commit from another branch');
+    expect(
+      git('diff', '--name-only', side, head).split('\n').filter(Boolean),
+    ).toEqual([PIN_FILE]);
+    expect(classifyRange({ base, head }).dependencyUpdate).toBe(false);
+  });
+
   it('does not excuse a pin when later commits follow it', () => {
     const base = repository();
     const { head: pinned } = bumpAndPin();
@@ -407,5 +457,28 @@ describe('classifyRange with a derived-artifact manifest', () => {
     expect(() =>
       classifyRange({ base, head: git('rev-parse', 'HEAD') }),
     ).toThrow(/derived-artifact manifest/);
+  });
+});
+
+describe('the checked-in derived-artifact manifest', () => {
+  // A malformed manifest merges unparsed, because the range that edits it
+  // never applies it, and then fails every later classification.
+  const root = fileURLToPath(new URL('../../../../', import.meta.url));
+
+  it('parses and names only CI job names as checks', () => {
+    const manifest = parseDerivedManifest(
+      readFileSync(join(root, DERIVED_MANIFEST_PATH), 'utf8'),
+    );
+    const jobNames = new Set(
+      [
+        ...readFileSync(
+          join(root, '.github/workflows/ci.yml'),
+          'utf8',
+        ).matchAll(/^ {4}name: (.+)$/gm),
+      ].map((match) => match[1]!.trim()),
+    );
+    for (const entry of manifest.artifacts) {
+      for (const check of entry.checks) expect(jobNames).toContain(check);
+    }
   });
 });
