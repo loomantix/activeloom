@@ -4,7 +4,7 @@
  * Offers the recommended herdr setup (pin-horch plugin plus the
  * `$horch_waiting` sidebar badge) by running the upstream helper. The helper
  * owns the question and every write; it asks on a terminal and skips with a
- * one-line hint when herdr is missing or stdin is not a terminal.
+ * one-line hint when herdr is missing or stdin or stdout is not a terminal.
  */
 
 const fs = require('node:fs');

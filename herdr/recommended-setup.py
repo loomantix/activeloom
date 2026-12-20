@@ -13,7 +13,7 @@ herdr's ``config.toml`` after a timestamped backup, then runs
 ``herdr config check`` and ``herdr server reload-config``.
 
 It skips with a one-line hint, writing nothing, when herdr is not on PATH,
-stdin is not a terminal, or ``--no-herdr-setup`` is given. ``--yes`` is
+stdin or stdout is not a terminal, or ``--no-herdr-setup`` is given. ``--yes`` is
 explicit consent for scripted use; callers must never infer it.
 
 Exit status: 0 when skipped, declined, already set up or set up; 1 when a
@@ -398,7 +398,9 @@ def setup(args: argparse.Namespace, herdr: str) -> int:
     # reinstall over a working plugin and ask again on every run.
     if plugins is None:
         _say(f"herdr: could not list plugins ({list_error}); leaving the plugin alone.")
-    elif prototype and not plugin_done:
+    elif prototype and plugin_done:
+        _say(f"herdr: a {PROTOTYPE_ID} prototype is also installed; remove it with `herdr plugin unlink {PROTOTYPE_ID}`.")
+    elif prototype:
         # Two pinning plugins would sort the same list against each other.
         _say(
             f"herdr: not installing {PLUGIN_ID} while the {PROTOTYPE_ID} prototype is installed; "
@@ -411,7 +413,7 @@ def setup(args: argparse.Namespace, herdr: str) -> int:
         if config_error is not None:
             _say(f"herdr: left {config} unchanged: {config_error}. Add \"{TOKEN}\" to an Agents row by hand ({DOCS}).")
             return 1
-        if plugin_done and not disabled and not args.quiet_when_done:
+        if plugin_done and not prototype and not disabled and not args.quiet_when_done:
             _say("herdr: recommended setup already in place (pin-horch plugin, $horch_waiting badge).")
         return 0
 
@@ -452,8 +454,6 @@ def setup(args: argparse.Namespace, herdr: str) -> int:
         else:
             failed = True
             _say(f"herdr: plugin install failed: {_detail(proc)}")
-    if prototype and plugin_done:
-        _say(f"herdr: a {PROTOTYPE_ID} prototype is also installed; remove it with `herdr plugin unlink {PROTOTYPE_ID}`.")
 
     # 2. Sidebar row.
     wrote_config = False
@@ -522,7 +522,7 @@ def main(argv: list[str] | None = None) -> int:
     if not herdr:
         _say(f"herdr: not installed; the herd skills run on herdr, recommended setup: {DOCS}")
         return 0
-    if not args.yes and not sys.stdin.isatty():
+    if not args.yes and not (sys.stdin.isatty() and sys.stdout.isatty()):
         _say(f"herdr: recommended setup not offered (not a terminal). To set it up: {_later(args)}")
         return 0
     if sys.version_info < (3, 11):

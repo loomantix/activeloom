@@ -191,10 +191,14 @@ def fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return {"exe": str(exe), "config": config, "set_state": set_state, "calls": calls}
 
 
-def run(fake: dict[str, Any], monkeypatch: pytest.MonkeyPatch, *extra: str, answer: str | None = None, tty: bool = True) -> int:
+def run(
+    fake: dict[str, Any], monkeypatch: pytest.MonkeyPatch, *extra: str,
+    answer: str | None = None, tty: bool = True, output_tty: bool = True,
+) -> int:
     stdin = io.StringIO(answer + "\n" if answer is not None else "")
     stdin.isatty = lambda: tty  # type: ignore[method-assign]
     monkeypatch.setattr(sys, "stdin", stdin)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: output_tty)
     return int(rs.main(["--herdr", fake["exe"], "--config", str(fake["config"]), *extra]))
 
 
@@ -246,6 +250,16 @@ def test_non_interactive_skips_without_asking(
     assert fake["calls"]() == []
     out = capsys.readouterr().out
     assert "not a terminal" in out and len(out.strip().splitlines()) == 1
+
+
+def test_redirected_prompt_needs_explicit_consent(
+    fake: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run(fake, monkeypatch, answer="", output_tty=False) == 0
+    assert fake["calls"]() == [] and not fake["config"].exists()
+    assert "not a terminal" in capsys.readouterr().out
+    assert run(fake, monkeypatch, "--yes", tty=False, output_tty=False) == 0
+    assert TOKEN in rows_of(fake["config"].read_text())[0]
 
 
 def test_flag_declines_with_one_line_hint(
@@ -323,6 +337,21 @@ def test_prototype_alone_is_reported_without_asking(
     out = capsys.readouterr().out
     assert "herdr plugin unlink" in out and "Strongly" not in out and "already in place" not in out
     assert mutating(fake["calls"]()) == []
+
+
+@pytest.mark.parametrize("flags", [(), ("--quiet-when-done",)])
+def test_both_plugins_with_badge_warn_without_prompting(
+    fake: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], flags: tuple[str, ...]
+) -> None:
+    fake["set_state"](plugins=[rs.PLUGIN_ID, rs.PROTOTYPE_ID])
+    config: Path = fake["config"]
+    config.parent.mkdir()
+    config.write_text(f'[ui.sidebar.agents]\nrows = [["{TOKEN}"]]\n')
+    assert run(fake, monkeypatch, *flags) == 0
+    out = capsys.readouterr().out
+    assert f"herdr plugin unlink {rs.PROTOTYPE_ID}" in out
+    assert "already in place" not in out and "Strongly" not in out
+    assert not mutating(fake["calls"]())
 
 
 def test_disabled_plugin_is_reported_even_when_quiet(
