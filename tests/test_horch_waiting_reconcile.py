@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import textwrap
 import time
@@ -244,7 +243,7 @@ def test_survivors_and_transitions_are_never_cleared(env: Env) -> None:
     assert len(ledger(env)["items"]) == 4
 
 
-def test_automatic_clear_leaves_a_record_and_a_re_raise_reopens_it_for_good(env: Env) -> None:
+def test_automatic_clear_leaves_a_record_and_a_reopen_restores_it_for_good(env: Env) -> None:
     identifier = raise_pr(env, "merge-ready")
     data = ledger(env)
     data["items"][0]["since"] = data["items"][0]["seen"] = "2026-01-01T00:00:00Z"
@@ -260,7 +259,7 @@ def test_automatic_clear_leaves_a_record_and_a_re_raise_reopens_it_for_good(env:
     assert inbox["cleared"][0]["id"] == identifier
     assert "CLEARED AUTOMATICALLY" in env.run("list").stdout
 
-    reopened = out(env.raise_item(*MERGE))
+    reopened = out(env.raise_item(*MERGE, "--reopen"))
     assert reopened["status"] == "reopened"
     item = ledger(env)["items"][0]
     assert item["reopened"] is True and item["since"] == "2026-01-01T00:00:00Z"
@@ -268,6 +267,24 @@ def test_automatic_clear_leaves_a_record_and_a_re_raise_reopens_it_for_good(env:
     result = reconcile(env)
     assert outcome(result, identifier) == ("manual", "reopened") and result["count"] == 1
     assert env.listed()["items"][0]["reopened"] is True
+
+
+def test_a_wait_that_recurs_after_an_automatic_clear_stays_automatic(env: Env) -> None:
+    identifier = raise_pr(env, "merge-ready")
+    data = ledger(env)
+    data["items"][0]["since"] = data["items"][0]["seen"] = "2026-01-01T00:00:00Z"
+    (env.state() / "waiting.json").write_text(json.dumps(data))
+    env.gh_reply.write_text(json.dumps({"p7": pr("MERGED")}))
+    assert reconcile(env)["count"] == 0
+    again = out(env.raise_item(*MERGE))
+    assert again == {**again, "id": identifier, "status": "raised"}
+    item = ledger(env)["items"][0]
+    assert item["reopened"] is False and item["since"] != "2026-01-01T00:00:00Z"
+    assert ledger(env)["cleared"] == []
+    assert outcome(reconcile(env), identifier) == ("resolved", "target-closed")
+    env.raise_item(*MERGE)
+    assert out(env.raise_item(*MERGE, "--reopen"))["status"] == "updated"
+    assert ledger(env)["items"][0]["reopened"] is True
 
 
 def test_list_alone_supplies_the_coordinates_to_reopen_a_wait(env: Env) -> None:
@@ -280,7 +297,7 @@ def test_list_alone_supplies_the_coordinates_to_reopen_a_wait(env: Env) -> None:
                                   "--target-type", record["target_type"], "--target", str(record["target"]),
                                   "--head", record["head"], "--run-id", record["run_id"],
                                   "--occurrence", record["occurrence"], "--source", record["source"],
-                                  "--pane", record["pane_id"]))
+                                  "--pane", record["pane_id"], "--reopen"))
     assert reopened["status"] == "reopened" and reopened["id"] == identifier
     assert outcome(reconcile(env), identifier) == ("manual", "reopened")
 
@@ -450,8 +467,10 @@ def test_dependency_gaps_settle_on_a_newer_clear_verdict_at_the_head(env: Env) -
     since = ledger(env)["items"][0]["since"]
     old = "2020-01-01T00:00:00Z"
 
-    def comment(head: str, verdict: str, at: str) -> dict[str, Any]:
-        return {"body": f"<!-- dependency-analysis:v1 head={head} verdict={verdict} -->", "createdAt": at}
+    def comment(head: str, verdict: str, at: str, mine: bool = True, edited: str | None = None,
+                prefix: str = "") -> dict[str, Any]:
+        return {"body": f"{prefix}<!-- dependency-analysis:v1 head={head} verdict={verdict} -->\nnotes",
+                "createdAt": at, "viewerDidAuthor": mine, "lastEditedAt": edited}
 
     stale_clear = comment(HEAD, "clear", "2099-01-01T00:00:00Z")
     env.gh_reply.write_text(json.dumps({"p7": pr(head=OTHER, comments={"nodes": [stale_clear]})}))
@@ -461,7 +480,12 @@ def test_dependency_gaps_settle_on_a_newer_clear_verdict_at_the_head(env: Env) -
         ([comment(HEAD, "clear", old)], "open"),
         ([comment(OTHER, "clear", since)], "open"),
         ([comment(HEAD, "clear", since), comment(HEAD, "gaps", "2099-01-01T00:00:00Z")], "open"),
-        ([comment(HEAD, "gaps", since), comment(HEAD, "clear", "2099-01-01T00:00:00Z")], "resolved"),
+        ([comment(HEAD, "gaps", since), comment(HEAD, "clear", "2099-01-01T00:00:00Z", mine=False)], "open"),
+        ([comment(HEAD, "gaps", since), comment(HEAD, "clear", "2099-01-01T00:00:00Z", edited=since)], "open"),
+        ([comment(HEAD, "gaps", since), comment(HEAD, "clear", "2099-01-01T00:00:00Z", prefix="> ")], "open"),
+        ([comment(HEAD, "clear", "2099-01-01T00:00:00Z"), comment(OTHER, "clear", "2099-01-02T00:00:00Z")], "open"),
+        ([comment(HEAD, "gaps", since), comment(HEAD, "clear", "2099-01-01T00:00:00Z"),
+          comment(HEAD, "gaps", "2099-01-02T00:00:00Z", mine=False)], "resolved"),
     ]:
         env.gh_reply.write_text(json.dumps({"p7": pr(comments={"nodes": comments})}))
         assert outcome(reconcile(env), identifier)[0] == expected
@@ -471,41 +495,76 @@ def test_build_failed_settles_when_a_closing_pr_opens_after_the_wait(env: Env) -
     identifier = out(env.raise_item("--kind", "block", "--reason", "build-failed", "--target-type", "issue",
                                     "--target", "4"))["id"]
 
-    def issue(*stamps: str, more: bool = False) -> dict[str, Any]:
+    def issue(*stamps: str, more: bool = False, mine: bool = True, fork: bool = False) -> dict[str, Any]:
+        nodes = [{"createdAt": s, "viewerDidAuthor": mine, "isCrossRepository": fork} for s in stamps]
         return {"i4": {"state": "OPEN", "title": "T", "labels": {"nodes": [], "pageInfo": {"hasNextPage": False}},
-                       "closedByPullRequestsReferences": {"nodes": [{"createdAt": s} for s in stamps],
-                                                          "pageInfo": {"hasNextPage": more}}}}
+                       "closedByPullRequestsReferences": {"nodes": nodes, "pageInfo": {"hasNextPage": more}}}}
 
     env.gh_reply.write_text(json.dumps(issue("2020-01-01T00:00:00Z")))
     assert outcome(reconcile(env), identifier) == ("open", "waiting")
     env.gh_reply.write_text(json.dumps(issue(more=True)))
     assert outcome(reconcile(env), identifier) == ("unverifiable", "incomplete-evidence")
+    env.gh_reply.write_text(json.dumps(issue("2099-01-01T00:00:00Z", mine=False)))
+    assert outcome(reconcile(env), identifier) == ("open", "waiting")
+    env.gh_reply.write_text(json.dumps(issue("2099-01-01T00:00:00Z", fork=True)))
+    assert outcome(reconcile(env), identifier) == ("open", "waiting")
     env.gh_reply.write_text(json.dumps(issue("2099-01-01T00:00:00Z")))
     assert outcome(reconcile(env), identifier) == ("resolved", "pr-opened")
 
 
-def test_waiver_settles_on_a_newer_approval_for_the_rule(env: Env, tmp_path: Path,
-                                                         monkeypatch: pytest.MonkeyPatch) -> None:
+def test_waiver_settles_on_a_newer_approval_for_the_rule_at_the_head(env: Env, tmp_path: Path,
+                                                                     monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     identifier = raise_pr(env, "waiver-pending", "--occurrence", "no-secrets")
+    since = ledger(env)["items"][0]["since"]
     env.gh_reply.write_text(json.dumps({"p7": pr()}))
     assert outcome(reconcile(env), identifier) == ("unverifiable", "incomplete-evidence")
     approvals = tmp_path / "config/activeloom/invariant-approvals" / REPO.replace("/", "__")
     approvals.mkdir(parents=True)
-    other = approvals / "1.json"
-    other.write_text(json.dumps({"rule_id": "other-rule"}))
+
+    def approval(name: str, rule: str = "no-secrets", head: str = HEAD, at: str = since) -> None:
+        (approvals / name).write_text(json.dumps({"rule_id": rule, "approved_at": at,
+                                                  "approved_for": {"target": "main", "merge_base": OTHER,
+                                                                   "head": head}}))
+
+    approval("1.json", rule="other-rule")
     assert outcome(reconcile(env), identifier) == ("open", "waiting")
-    stale = approvals / "2.json"
-    stale.write_text(json.dumps({"rule_id": "no-secrets"}))
-    os.utime(stale, (0, 0))
+    approval("2.json", at="2020-01-01T00:00:00Z")
+    assert outcome(reconcile(env), identifier) == ("open", "waiting")
+    approval("4.json", head=OTHER)  # the same rule approved for another PR's head
+    assert outcome(reconcile(env), identifier) == ("open", "waiting")
+    (approvals / "5.json").write_text(json.dumps({"rule_id": "no-secrets"}))  # no binding: never evidence
     assert outcome(reconcile(env), identifier) == ("open", "waiting")
     (approvals / "3.json").write_text("{broken")
     assert outcome(reconcile(env), identifier) == ("unverifiable", "incomplete-evidence")
-    (approvals / "3.json").write_text(json.dumps({"rule_id": "no-secrets"}))
+    approval("3.json")
     env.gh_reply.write_text(json.dumps({"p7": pr(head=OTHER)}))
     assert outcome(reconcile(env), identifier) == ("superseded", "head-moved")
     env.gh_reply.write_text(json.dumps({"p7": pr()}))
     assert outcome(reconcile(env), identifier) == ("resolved", "waiver-approved")
+    headless = out(env.raise_item("--kind", "review", "--reason", "waiver-pending", "--target-type", "pr",
+                                  "--target", "7", "--occurrence", "no-secrets"))["id"]
+    assert outcome(reconcile(env), headless) == ("unverifiable", "no-head")
+
+
+def test_one_missing_target_fails_only_its_own_items(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    merged = raise_pr(env, "merge-ready")
+    gone = raise_pr(env, "merge-ready", target=8)
+    calls: list[bool] = []
+
+    def gh(args: list[str], timeout: float, *, partial: bool = False) -> str | None:
+        calls.append(partial)
+        return json.dumps({"data": {"repository": {"p7": pr("MERGED"), "p8": None}}, "errors": errors})
+
+    monkeypatch.setattr(wt, "_run_gh", gh)
+    errors: list[dict[str, Any]] = [{"type": "FORBIDDEN", "path": ["repository", "p8"]}]
+    result = reconcile(env)
+    assert outcome(result, merged) == outcome(result, gone) == ("unverifiable", "gh-unavailable")
+    errors = [{"type": "NOT_FOUND", "path": ["repository", "p8"], "message": "Could not resolve"}]
+    result = reconcile(env)
+    assert outcome(result, merged) == ("resolved", "target-closed")
+    assert outcome(result, gone) == ("unverifiable", "gh-unavailable")
+    assert calls and all(calls)
 
 
 def test_failed_github_read_keeps_every_pr_item(env: Env) -> None:

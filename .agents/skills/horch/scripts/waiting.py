@@ -28,8 +28,9 @@ Contract:
   revision is unchanged, and leaves a cleared record (identifiers, time and a
   fixed settle code). The newest 100 records stay until acknowledged and
   at least 72 hours old.
-  Raising an identity whose cleared record exists reopens it: the original
-  `since` returns and no check clears it again. Nothing else is written, and a
+  `raise --reopen` (the user says an automatic clear was wrong) reopens the
+  identity: a cleared record's original `since` returns and no check clears it
+  again. A plain re-raise of a cleared identity is a fresh item. Nothing else is written, and a
   pass that settles nothing leaves the ledger untouched.
 - The file header records the host, repository, workspace label, Herdr
   workspace ID and the owning orchestrator's pane, agent name and optional
@@ -717,16 +718,20 @@ def cmd_raise(args: argparse.Namespace) -> dict[str, Any]:
                 existing.update({"source": item["source"], "pane_id": item["pane_id"],
                                  "hold_label": item["hold_label"], "seen": max(existing["seen"], item["seen"]),
                                  "state_change_seq": baseline if item["pane_id"] is not None else None,
-                                 "revision": item["revision"]})
+                                 "revision": item["revision"], "reopened": existing["reopened"] or args.reopen})
                 return {"id": item["id"], "status": "updated"}
         if len(ledger["items"]) >= MAX_ITEMS:
             raise WaitingError("ledger is full")
         record = next((entry for entry in ledger["cleared"] if entry["id"] == item["id"]), None)
         status = "raised"
         if record is not None:
-            # A wait cleared automatically came back: restore its age and stop checks clearing it again.
             ledger["cleared"].remove(record)
-            item.update({"since": min(record["since"], item["since"]), "reopened": True})
+        if args.reopen:
+            # The user says an automatic clear was wrong: restore its age and stop checks clearing it again.
+            # A plain re-raise is the wait recurring (a rerun failed again), which stays automatic.
+            if record is not None:
+                item["since"] = min(record["since"], item["since"])
+            item["reopened"] = True
             status = "reopened"
         ledger["items"].append(item)
         return {"id": item["id"], "status": status}
@@ -1007,18 +1012,19 @@ def _target_fields(kind: str, number: int, reasons: set[str]) -> str:
             fields.append("commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { "
                           f"pageInfo {{ hasNextPage }} nodes {{ __typename {contexts} }} }} }} }} }} }}")
         if "dependency-gaps" in reasons:
-            fields.append("comments(last: 100) { nodes { body createdAt } }")
+            fields.append("comments(last: 100) { nodes { body createdAt lastEditedAt viewerDidAuthor } }")
         return f"p{number}: pullRequest(number: {number}) {{ {' '.join(fields)} }}"
     shared = "state title labels(first: 100) { nodes { name } pageInfo { hasNextPage } }"
     issue = shared
     if "build-failed" in reasons:
         issue += (" closedByPullRequestsReferences(first: 50, includeClosedPrs: true) "
-                  "{ nodes { createdAt } pageInfo { hasNextPage } }")
+                  "{ nodes { createdAt viewerDidAuthor isCrossRepository } pageInfo { hasNextPage } }")
     return (f"i{number}: issueOrPullRequest(number: {number}) {{ "
             f"... on Issue {{ {issue} }} ... on PullRequest {{ {shared} }} }}")
 
 
-def _run_gh(args: list[str], timeout: float) -> str | None:
+def _run_gh(args: list[str], timeout: float, *, partial: bool = False) -> str | None:
+    """gh's stdout on success. With `partial`, also a failed call's stdout (a GraphQL reply carrying `errors`)."""
     binary = shutil.which("gh")
     if binary is None or timeout <= 0:
         return None
@@ -1026,7 +1032,14 @@ def _run_gh(args: list[str], timeout: float) -> str | None:
         done = subprocess.run([binary, *args], capture_output=True, text=True, timeout=timeout, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
-    return done.stdout if done.returncode == 0 else None
+    return done.stdout if done.returncode == 0 or (partial and done.stdout.strip()) else None
+
+
+def _missing_targets_only(errors: Any) -> bool:
+    """Every GraphQL error is a NOT_FOUND on one target alias: the other targets' data stands."""
+    return isinstance(errors, list) and bool(errors) and all(
+        isinstance(error, dict) and error.get("type") == "NOT_FOUND" and isinstance(error.get("path"), list)
+        and len(error["path"]) == 2 and error["path"][0] == "repository" for error in errors)
 
 
 def _gh_query(repo: str, targets: list[tuple[str, int, set[str]]], timeout: float = GH_TIMEOUT_SECONDS) -> dict[str, Any] | None:
@@ -1034,12 +1047,16 @@ def _gh_query(repo: str, targets: list[tuple[str, int, set[str]]], timeout: floa
     parts = [_target_fields(kind, number, reasons) for kind, number, reasons in targets]
     query = "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { " + " ".join(parts) + " } }"
     stdout = _run_gh(["api", "graphql", "-f", f"query={query}", "-f", f"owner={owner}", "-f", f"name={name}"],
-                     min(GH_TIMEOUT_SECONDS, timeout))
+                     min(GH_TIMEOUT_SECONDS, timeout), partial=True)
     if stdout is None:
         return None
     try:
-        repository = json.loads(stdout)["data"]["repository"]
+        reply = json.loads(stdout)
+        repository = reply["data"]["repository"]
     except (ValueError, KeyError, TypeError):
+        return None
+    # A deleted, transferred or mistyped target fails only its own alias; any other error fails the batch.
+    if "errors" in reply and not _missing_targets_only(reply["errors"]):
         return None
     return repository if isinstance(repository, dict) else None
 
@@ -1166,8 +1183,8 @@ class Evidence:
             self._cache[key] = rows if isinstance(rows, list) and len(rows) < limit else None
         return self._cache[key]  # type: ignore[no-any-return]
 
-    def approvals(self) -> list[tuple[str, float]] | None:
-        """(rule ID, modified time) of each invariant approval for the repository; None if any cannot be read."""
+    def approvals(self) -> list[tuple[str, str | None, str | None]] | None:
+        """(rule ID, approved head, approved_at) of each invariant approval for the repository; None if any cannot be read."""
         key = ("approvals",)
         if key not in self._cache:
             self._cache[key] = _read_approvals(self.repo)
@@ -1181,13 +1198,13 @@ def approvals_dir(repo: str) -> Path:
     return base / "activeloom" / "invariant-approvals" / repo.lower().replace("/", "__")
 
 
-def _read_approvals(repo: str) -> list[tuple[str, float]] | None:
+def _read_approvals(repo: str) -> list[tuple[str, str | None, str | None]] | None:
     directory = approvals_dir(repo)
     try:
         entries = sorted(os.scandir(directory), key=lambda entry: entry.name)
     except OSError:
         return None
-    found: list[tuple[str, float]] = []
+    found: list[tuple[str, str | None, str | None]] = []
     for entry in entries:
         if not entry.name.endswith(".json"):
             continue
@@ -1201,7 +1218,10 @@ def _read_approvals(repo: str) -> list[tuple[str, float]] | None:
             return None
         if not isinstance(record, dict) or not isinstance(record.get("rule_id"), str):
             return None
-        found.append((record["rule_id"], info.st_mtime))
+        target = record.get("approved_for")
+        head = target.get("head") if isinstance(target, dict) and isinstance(target.get("head"), str) else None
+        stamp = record.get("approved_at") if isinstance(record.get("approved_at"), str) else None
+        found.append((record["rule_id"], head, stamp))
     return found
 
 
@@ -1321,14 +1341,17 @@ def _check_transition(item: dict[str, Any], live: dict[str, Any] | None, ev: Evi
 
 
 def _check_waiver(item: dict[str, Any], live: dict[str, Any] | None, ev: Evidence) -> Verdict:
-    """An approval for the waiting rule (raised with the rule ID as `--occurrence`) recorded after the wait began."""
+    """An approval for the waiting rule (raised with the rule ID as `--occurrence`) at the recorded head, made after
+    the wait began. An approval for the same rule on another PR or head says nothing about this one."""
     if item["occurrence"] is None:
         return _v(UNVERIFIABLE, "no-rule")
+    if item["head"] is None:
+        return _v(UNVERIFIABLE, "no-head")
     approvals = ev.approvals()
     if approvals is None:
         return _v(UNVERIFIABLE, "incomplete-evidence")
-    since = _timestamp(item["since"], "since").timestamp()
-    if any(rule == item["occurrence"] and mtime > since for rule, mtime in approvals):
+    if any(rule == item["occurrence"] and head == item["head"] and _after(stamp, item["since"])
+           for rule, head, stamp in approvals):
         return _v(SETTLED, "waiver-approved")
     return _v(OPEN, "waiting")
 
@@ -1443,22 +1466,29 @@ def _check_dependency(item: dict[str, Any], live: dict[str, Any] | None, ev: Evi
         comments = live["comments"]["nodes"]  # type: ignore[index]
     except (KeyError, TypeError):
         return _v(UNVERIFIABLE, "incomplete-evidence")
-    latest: tuple[str, str] | None = None
+    # The workflow's evidence rule: the authenticated actor's latest analysis comment, marker on its first
+    # line, never edited. Another commenter's marker, quoted or not, cannot settle or supersede it.
+    latest: dict[str, Any] | None = None
     for comment in comments if isinstance(comments, list) else []:
-        if not isinstance(comment, dict) or not isinstance(comment.get("body"), str):
+        if not isinstance(comment, dict) or comment.get("viewerDidAuthor") is not True:
             continue
-        for head, verdict in DEPENDENCY_MARKER_RE.findall(comment["body"]):
-            stamp = comment.get("createdAt")
-            if head == item["head"] and isinstance(stamp, str) and TS_RE.fullmatch(stamp):
-                if latest is None or stamp >= latest[0]:
-                    latest = (stamp, verdict)
-    if latest is not None and latest[1] == "clear" and latest[0] >= item["since"]:
+        body, stamp = comment.get("body"), comment.get("createdAt")
+        if not isinstance(body, str) or not isinstance(stamp, str) or not TS_RE.fullmatch(stamp):
+            continue
+        if DEPENDENCY_MARKER_RE.search(body) and (latest is None or stamp >= latest["createdAt"]):
+            latest = comment
+    if latest is None:
+        return _v(OPEN, "waiting")
+    first = latest["body"].split("\n", 1)[0].strip()
+    match = DEPENDENCY_MARKER_RE.fullmatch(first)
+    if ("lastEditedAt" in latest and latest["lastEditedAt"] is None and match is not None
+            and match.group(1) == item["head"] and match.group(2) == "clear" and latest["createdAt"] >= item["since"]):
         return _v(SETTLED, "dependency-clear")
     return _v(OPEN, "waiting")
 
 
 def _check_build(item: dict[str, Any], live: dict[str, Any] | None, ev: Evidence) -> Verdict:
-    """An issue build failure settles when a PR that closes the issue is opened after the wait began."""
+    """An issue build failure settles when the actor opens a PR from this repository that closes the issue."""
     if item["target_type"] == "pr":
         return _v(OPEN, "waiting")
     try:
@@ -1466,7 +1496,8 @@ def _check_build(item: dict[str, Any], live: dict[str, Any] | None, ev: Evidence
         nodes, more = refs["nodes"], refs["pageInfo"]["hasNextPage"]
     except (KeyError, TypeError):
         return _v(UNVERIFIABLE, "incomplete-evidence")
-    if any(_after(node.get("createdAt") if isinstance(node, dict) else None, item["since"]) for node in nodes or []):
+    if any(isinstance(node, dict) and node.get("viewerDidAuthor") is True and node.get("isCrossRepository") is False
+           and _after(node.get("createdAt"), item["since"]) for node in nodes or []):
         return _v(SETTLED, "pr-opened")
     return _v(OPEN, "waiting") if more is False else _v(UNVERIFIABLE, "incomplete-evidence")
 
@@ -1754,6 +1785,8 @@ def _parser() -> argparse.ArgumentParser:
     raised.add_argument("--source", help="agent name of the session the item waits in")
     raised.add_argument("--pane", help="herdr pane ID of that session")
     raised.add_argument("--hold-label", help="grill-signoff only: the repository's hold label")
+    raised.add_argument("--reopen", action="store_true",
+                        help="the user says this wait is not done: restore its age; from then on only horch resolves it")
     resolved = _writer(commands, "resolve", "remove one waiting item (horch only)")
     resolved.add_argument("--id")
     _identity(resolved, required=False)
