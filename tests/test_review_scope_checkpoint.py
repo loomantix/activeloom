@@ -428,11 +428,25 @@ def test_a_decider_without_a_decision_is_refused(
         start(controller, monkeypatch, tmp_path, signals(), "--scope-decided-by", "herder")
 
 
+def test_omitted_decider_preserves_legacy_restart_fingerprint(controller: ModuleType) -> None:
+    argv = [
+        "start-run", "--repo", "example/repo", "--pr", "1", "--head", HEAD,
+        "--base", BASE, "--tier", "deep", "--authorization-file", "authorization.txt",
+        "--restart", "--restart-approval-id", "c" * 16, "--scope-decision", "keep",
+    ]
+    # The transaction fingerprint includes every parsed field except handler.
+    parser = controller._parser()
+    assert "scope_decided_by" not in vars(parser.parse_args(argv))
+    assert vars(parser.parse_args([*argv, "--scope-decided-by", "user"]))["scope_decided_by"] == "user"
+
+
 def approved_start(
     controller: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     record: dict[str, Any],
+    *,
+    stops: tuple[str, ...] = (),
     **scope: Any,
 ) -> SimpleNamespace | None:
     """Run `_start_run`'s approval check against a synthetic approval record."""
@@ -440,6 +454,10 @@ def approved_start(
 
     class Helper:
         ApprovalError = RuntimeError
+
+        @staticmethod
+        def _policy_report() -> dict[str, Any]:
+            return {"stops": stops}
 
         @staticmethod
         def restart_transaction(*args: Any) -> str:
@@ -468,8 +486,22 @@ def test_an_approval_without_a_scope_admits_a_herder_keep(
         scope_decision="keep", scope_decided_by="herder",
     )
     assert started and started.scope_decision == "keep"
+    started.restart_reserve("e" * 64)
     with pytest.raises(controller.HandoffError, match="admits only a herder keep"):
         approved_start(controller, monkeypatch, tmp_path, record, scope_decision="split")
+
+
+@pytest.mark.parametrize("source", ["user-approval", "autonomy-policy"])
+def test_scope_stop_blocks_added_herder_keep_before_reservation(
+    controller: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, source: str
+) -> None:
+    started = approved_start(
+        controller, monkeypatch, tmp_path, {"scope_decision": None, "source": source},
+        stops=("scope-decision",), scope_decision="keep", scope_decided_by="herder",
+    )
+    assert started
+    with pytest.raises(controller.HandoffError, match="scope-decision stop"):
+        started.restart_reserve("e" * 64)
 
 
 def test_a_recorded_scope_binds_the_restart(

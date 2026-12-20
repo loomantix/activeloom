@@ -1049,7 +1049,18 @@ def _start_run(args: argparse.Namespace) -> None:
             and getattr(args, "scope_decided_by", None) == "herder"
         ):
             _fail("the user's restart approval recorded this scope decision, not the herder")
-        args.restart_reserve = reserve
+        def reserve_checked(run_id: str) -> None:
+            # The approval gate sees only the recorded scope. Check an added
+            # keep here so reconciliation of a published run stays read-only.
+            if (
+                recorded is None and decision == "keep"
+                and getattr(args, "scope_decided_by", None) != "user"
+                and "scope-decision" in helper._policy_report()["stops"]
+            ):
+                _fail("scope-decision stop; the user decides this PR's scope")
+            reserve(run_id)
+
+        args.restart_reserve = reserve_checked
         args.restart_intent = record.get("intent")
         args.restart_record = record
         output = io.StringIO()
@@ -2288,6 +2299,8 @@ def _parser() -> argparse.ArgumentParser:
     start.add_argument(
         "--scope-decided-by",
         choices=SCOPE_DECIDERS,
+        # Omitted fields must not change reserved restart fingerprints.
+        default=argparse.SUPPRESS,
         help="record who made the scope decision in the scope marker",
     )
     start.set_defaults(handler=_start_run)
