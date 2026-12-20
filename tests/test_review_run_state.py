@@ -218,6 +218,12 @@ def test_orchestrator_alerts_instead_of_relaying_a_restart(root: str) -> None:
     assert "Do not ask the peer to confirm, retry, or find another route" in ended
     assert "--scope-decision" in ended
     assert "if the user typed `--scope-decision split` (on this or a first run), never call `start-run` on this PR" in ended
+    route = ended.split("if the user typed `--scope-decision split`", 1)[1].split("**A restart approval", 1)[0]
+    before_save = route.split("persist the plan", 1)[0]
+    assert "first or transitioned run" in before_save
+    assert "check-restart" in before_save and "live approval" in before_save
+    assert "proposed partitions" in before_save and "without calling `split-plan`" in before_save
+    assert "Only an ended run" in before_save
     assert "persist the plan as Policy restart step 2 describes but with `--chosen-by user`" in ended
     assert "draws nothing from the automatic budget" in ended
     assert "its reason line saying the user chose split" in ended
