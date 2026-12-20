@@ -782,6 +782,19 @@ def _run_end(rows: list[dict[str, Any]], run_id: str) -> dict[str, Any] | None:
 DERIVED_MANIFEST = ".review/derived-artifacts.json"
 
 
+def _manifest_strings(value: object) -> bool:
+    return (
+        isinstance(value, list) and bool(value)
+        and all(isinstance(item, str) and item for item in value)
+        and len(set(value)) == len(value)
+    )
+
+
+def _manifest_path(path: str, directory: bool = False) -> bool:
+    body = path.removesuffix("/") if directory else path
+    return "\\" not in body and all(part not in ("", ".", "..") for part in body.split("/"))
+
+
 def _declared_derived_paths(base_sha: object) -> set[str]:
     """Paths the base commit's derived-artifact manifest declares.
 
@@ -796,24 +809,45 @@ def _declared_derived_paths(base_sha: object) -> set[str]:
     result = subprocess.run(
         ["git", "show", f"{base_sha}:{DERIVED_MANIFEST}"],
         capture_output=True,
-        text=True,
         check=False,
     )
     if result.returncode != 0:
         return set()
     try:
-        manifest = json.loads(result.stdout)
-    except json.JSONDecodeError:
+        manifest = json.loads(result.stdout.decode("utf-8"))
+    except (ValueError, RecursionError):
         return set()
-    artifacts = manifest.get("artifacts") if isinstance(manifest, dict) else None
-    if manifest.get("version") != 1 or not isinstance(artifacts, list):
+    if not isinstance(manifest, dict) or set(manifest) != {"version", "artifacts"}:
+        return set()
+    artifacts = manifest["artifacts"]
+    if type(manifest["version"]) is not int or manifest["version"] != 1:
+        return set()
+    if not isinstance(artifacts, list) or not artifacts:
         return set()
     paths: set[str] = set()
+    # Keep the exemption as strict as parseDerivedManifest in src/derived.ts.
     for entry in artifacts:
-        listed = entry.get("paths") if isinstance(entry, dict) else None
-        if not isinstance(listed, list) or not all(isinstance(p, str) for p in listed):
+        if (
+            not isinstance(entry, dict)
+            or set(entry) - {"name", "paths", "sources", "checks", "commitPin"}
+            or not isinstance(entry.get("name"), str)
+            or not entry["name"].strip()
+            or not isinstance(entry.get("commitPin", False), bool)
+            or not all(_manifest_strings(entry.get(key)) for key in ("paths", "sources", "checks"))
+        ):
             return set()
-        paths.update(listed)
+        sources = entry["sources"]
+        if any(not _manifest_path(source, directory=True) for source in sources):
+            return set()
+        if any(check.strip() != check for check in entry["checks"]):
+            return set()
+        for path in entry["paths"]:
+            if (
+                not _manifest_path(path) or path == DERIVED_MANIFEST or path in paths
+                or any(path.startswith(s) if s.endswith("/") else path == s for s in sources)
+            ):
+                return set()
+            paths.add(path)
     return paths
 
 
@@ -874,11 +908,14 @@ def _scope_signals(repo: str, pr: int) -> dict[str, Any]:
             "could not read the whole PR for the scope checkpoint: GitHub reported "
             f"{file_total} changed files but returned {len(files)}"
         )
-    names = {row.get("filename") for row in files}
+    manifest_changed = any(
+        DERIVED_MANIFEST in (row.get("filename"), row.get("previous_filename"))
+        for row in files
+    )
     base = pull.get("base")
     derived = (
         set()
-        if DERIVED_MANIFEST in names
+        if manifest_changed
         else _declared_derived_paths(base.get("sha") if isinstance(base, dict) else None)
     )
     missing: list[str] = []

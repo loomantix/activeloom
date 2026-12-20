@@ -646,6 +646,9 @@ def _derived_base(tmp_path: Path, manifest: str) -> str:
         (False, "declared", ["scripts/large.sh"]),
         (True, "declared", ["scripts/large.sh", "vendor-bundle.js"]),
         (False, "malformed", ["scripts/large.sh", "vendor-bundle.js"]),
+        (False, "array", ["scripts/large.sh", "vendor-bundle.js"]),
+        (False, "incomplete", ["scripts/large.sh", "vendor-bundle.js"]),
+        (True, "renamed", ["scripts/large.sh", "vendor-bundle.js"]),
     ],
 )
 def test_signals_leave_out_declared_derived_paths(
@@ -664,8 +667,12 @@ def test_signals_leave_out_declared_derived_paths(
                 "sources": ["src/"], "checks": ["Build"],
             }],
         })
-        if manifest == "declared"
-        else "{not json"
+        if manifest in ("declared", "renamed")
+        else {
+            "malformed": "{not json",
+            "array": "[]",
+            "incomplete": '{"version":1,"artifacts":[{"paths":["vendor-bundle.js"]}]}',
+        }[manifest]
     )
     base_sha = _derived_base(tmp_path, text)
     monkeypatch.chdir(tmp_path / "clone")
@@ -673,7 +680,13 @@ def test_signals_leave_out_declared_derived_paths(
         {"filename": "scripts/large.sh", "status": "modified", "additions": 900, "deletions": 0},
         {"filename": "vendor-bundle.js", "status": "modified", "additions": 900, "deletions": 900},
     ]
-    if manifest_changed:
+    if manifest == "renamed":
+        files.append({
+            "filename": "old.json", "status": "renamed",
+            "previous_filename": ".review/derived-artifacts.json",
+            "additions": 0, "deletions": 0,
+        })
+    elif manifest_changed:
         files.append({
             "filename": ".review/derived-artifacts.json", "status": "modified",
             "additions": 1, "deletions": 1, "patch": "@@",
