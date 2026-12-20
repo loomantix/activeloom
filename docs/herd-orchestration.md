@@ -311,6 +311,8 @@ What you type: `/horch ./push-notes.md` in a fresh session in the workspace you 
 
 Sessions `horch` starts record a completion event (identifiers only) in its state directory when they finish, and `horch` wakes on it instead of waiting for its next 300-second poll. An event grants nothing: `horch` re-reads GitHub, the run state and the pane before acting, acknowledges each event once, and keeps the 300-second poll as a watchdog, so a lost event only delays it.
 
+When `horch` alerts you about something only you can do, it also records it in the workspace's waiting ledger. Run `waiting.py list` in any terminal to see what waits on you across every workspace on the host, without asking an orchestrator. See [Waiting on you](#waiting-on-you-the-cross-workspace-inbox).
+
 It inventories every tab and session in the workspace, checks your instruction file against GitHub, and then:
 
 - starts an `hreview` chain in a new tab for each PR that is ready to review;
@@ -673,6 +675,39 @@ Each execution host needs its own copy of the setup in [Before you start](#befor
 - **An authenticated `gh`** for the repository, plus herdr 0.9.0 or later.
 - **The protected autonomy policy**, if you use [full auto](#full-auto): it is a machine-level install under `/etc/activeloom/` that only you run, with `sudo` (see [Protected autonomy policy](autonomy-policy.md)). Install a policy matching the old host's; without one the host falls back to manual approvals.
 - **Claude settings for auto mode**, if you use it: the [auto-mode check](#claude-settings-for-auto-mode) reads that host's settings.
+
+## Waiting on you: the cross-workspace inbox
+
+Each `horch` keeps a `waiting.json` ledger in its state directory (`~/.cache/activeloom-herd/<owner>__<name>/horch/<workspace label>/`). It lists every action waiting on you: build and session questions, review gates (user passes, human glances, restart, scope and transition approvals, pending waivers, agy gate refusals), merge-ready PRs it cannot ship, grill sign-offs, promotion approvals and manual deploy steps, production-lane approvals, and blocks. Repairs `horch` dispatches by itself are not listed. Only `horch` writes the ledger; standalone `hreview`, `hgrill`, `hpromote`, `hred-team` and `auto-glance` sessions do not appear.
+
+Read it from any terminal on the same host. Listing costs no agent turn and starts no daemon:
+
+```bash
+H=~/.claude/skills/horch/scripts/waiting.py   # or .codex/ or .agents/ skills, wherever horch is installed
+python3 -I $H list              # local files only: instant, works offline
+python3 -I $H list --refresh    # also checks each PR and issue with batched gh reads, and shows titles
+python3 -I $H list --json       # the same, as JSON (with degraded_workspaces)
+python3 -I $H focus --id <id>   # jump to the session the item waits in
+```
+
+`list` groups items under **Decisions**, **Blocked** and **Ready for you**. Each row shows how long it has waited, when `horch` last observed it, and a status: `unchecked` (local state only), `verified` (still waiting, per GitHub), `uncertain`, `head-moved` or `unavailable` (the `gh` check failed). `--refresh` hides only items it can verify as resolved and counts them in an `n hidden (resolved upstream)` line. A merged or closed PR or issue counts as resolving every wait on it except post-ship failures, promotion approvals and manual deploy steps, which stay; so a PR closed without merging also drops its blocks and review gates. A grill sign-off clears when the issue loses its hold label, even if the issue is closed. Titles are fetched for display and never stored.
+
+Banners at the top flag a ledger it cannot read (corrupt, symlinked, unreadable or an unknown version; the other workspaces still show), a workspace whose orchestrator is no longer running (its items may be stale), and an unreachable herdr.
+
+The inbox is read-only. `focus` switches herdr to the item's session, or else its orchestrator, only after `herdr agent list` shows that pane still carries the recorded agent name, workspace and session; otherwise it prints the PR or issue link. Approvals stay in the owning session, which prints the current command for the exact head: the inbox shows no approval commands, sends no replies and dismisses nothing.
+
+**Cleaning up after an orchestrator that is gone.** A new `horch` in the same workspace adopts the ledger once it has confirmed the old one is gone, then reconciles it. To drop a ledger yourself, run `python3 -I $H clear --repo <owner/name> --workspace <label>`. It refuses while the recorded orchestrator is still live, or when herdr cannot confirm it has gone. `clear` cannot read a ledger that `list` reports as unreadable, and neither can `horch`. Delete `waiting.json` from the directory that banner names. The orchestrator recreates it on its next adopt or raise. Waits recorded in the deleted file are not restored, so they reappear only when it alerts about them again.
+
+**Optional Agents-list badge.** `horch` also reports the count on its own pane as the `horch_waiting` metadata token (for example `⏳3`, cleared at zero). Herdr shows a pane token only where your sidebar rows ask for it, so add `$horch_waiting` to an Agents row in Herdr's `config.toml`:
+
+```toml
+[ui.sidebar.agents]
+rows = [["state_icon", "workspace", "tab", "$horch_waiting"], ["agent"]]
+```
+
+Checked on Herdr 0.9.5: the token renders in that row, sits alongside `pin-horch`'s `horch_pin` token without affecting the sort, and is not shown without the config entry. The badge has no expiry, so it can outlast a crashed orchestrator; the `orchestrator not running` banner in `list` covers that case.
+
+**Limits:** one host only (no aggregation across saved SSH machines); GitHub links and checks only; no web dashboard yet (it would build on `list --json`).
 
 ## Optional: keep horch at the top of the Agents list
 
