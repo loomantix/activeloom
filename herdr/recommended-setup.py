@@ -279,17 +279,17 @@ def _detail(proc: subprocess.CompletedProcess[str]) -> str:
     return out[-1] if out else f"exit {proc.returncode}"
 
 
-def installed_plugins(herdr: str) -> dict[str, bool] | None:
-    """Map installed plugin IDs to enabled, or None if herdr cannot say."""
+def installed_plugins(herdr: str) -> tuple[dict[str, bool] | None, str]:
+    """Map installed plugin IDs to enabled, or None and why herdr cannot say."""
     proc = _run([herdr, "plugin", "list", "--json"])
     if proc.returncode != 0:
-        return None
+        return None, _detail(proc)
     try:
         data = json.loads(proc.stdout)
         plugins = data["result"]["plugins"]
-        return {p["plugin_id"]: bool(p.get("enabled", True)) for p in plugins}
-    except (ValueError, KeyError, TypeError):
-        return None
+        return {p["plugin_id"]: bool(p.get("enabled", True)) for p in plugins}, ""
+    except (ValueError, KeyError, TypeError) as exc:
+        return None, f"unreadable plugin list ({exc})"
 
 
 def default_config() -> Path:
@@ -357,7 +357,7 @@ def setup(args: argparse.Namespace, herdr: str) -> int:
     config: Path = args.config
     failed = False
 
-    plugins = installed_plugins(herdr)
+    plugins, list_error = installed_plugins(herdr)
     try:
         config = config.resolve()
         original = _read_config(config)
@@ -367,11 +367,23 @@ def setup(args: argparse.Namespace, herdr: str) -> int:
         new_text, config_error = None, str(exc)
 
     plugin_done = plugins is not None and PLUGIN_ID in plugins
+    prototype = plugins is not None and PROTOTYPE_ID in plugins
     disabled = plugins is not None and plugins.get(PLUGIN_ID) is False
+    # Unknown plugin state is never taken for "not installed": that would
+    # reinstall over a working plugin and ask again on every run.
+    if plugins is None:
+        _say(f"herdr: could not list plugins ({list_error}); leaving the plugin alone.")
+    elif prototype and not plugin_done:
+        # Two pinning plugins would sort the same list against each other.
+        _say(
+            f"herdr: not installing {PLUGIN_ID} while the {PROTOTYPE_ID} prototype is installed; "
+            f"run `herdr plugin unlink {PROTOTYPE_ID}`, then run setup again."
+        )
+    plugin_needed = plugins is not None and not plugin_done and not prototype
     if disabled:
         _say(f"herdr: {PLUGIN_ID} is disabled. To enable pinning, run `herdr plugin enable {PLUGIN_ID}`.")
-    if plugin_done and new_text is None and config_error is None:
-        if not disabled and not args.quiet_when_done:
+    if not plugin_needed and new_text is None and config_error is None:
+        if plugin_done and not disabled and not args.quiet_when_done:
             _say("herdr: recommended setup already in place (pin-horch plugin, $horch_waiting badge).")
         return 0
 
@@ -388,7 +400,7 @@ def setup(args: argparse.Namespace, herdr: str) -> int:
     if plugin_done:
         state = "enabled" if plugins and plugins[PLUGIN_ID] else "installed but disabled"
         _say(f"herdr: {PLUGIN_ID} already {state}.")
-    else:
+    elif plugin_needed:
         if args.ref:
             source = f"{args.repo}/{PLUGIN_SUBDIR}"
             cmd = [herdr, "plugin", "install", source, "--ref", args.ref, "--yes"]
@@ -412,7 +424,7 @@ def setup(args: argparse.Namespace, herdr: str) -> int:
         else:
             failed = True
             _say(f"herdr: plugin install failed: {_detail(proc)}")
-    if plugins is not None and PROTOTYPE_ID in plugins:
+    if prototype and plugin_done:
         _say(f"herdr: a {PROTOTYPE_ID} prototype is also installed; remove it with `herdr plugin unlink {PROTOTYPE_ID}`.")
 
     # 2. Sidebar row.

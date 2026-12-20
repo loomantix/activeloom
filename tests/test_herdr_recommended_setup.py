@@ -258,6 +258,50 @@ def test_plugin_present_only_edits_config(fake: dict[str, Any], monkeypatch: pyt
     assert mutating(fake["calls"]()) == [["config", "check"], ["server", "reload-config"]]
 
 
+def test_unlistable_plugins_are_not_reinstalled_or_asked_about(
+    fake: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake["set_state"](plugins=[rs.PLUGIN_ID], rc={"plugin list": 1})
+    config: Path = fake["config"]
+    config.parent.mkdir(parents=True)
+    config.write_text(f'[ui.sidebar.agents]\nrows = [["tab", "{TOKEN}"]]\n')
+    assert run(fake, monkeypatch, "--quiet-when-done", answer="") == 0
+    out = capsys.readouterr().out
+    assert "could not list plugins" in out and "Strongly" not in out
+    assert mutating(fake["calls"]()) == []
+
+
+def test_unlistable_plugins_still_offer_the_badge(fake: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    fake["set_state"](rc={"plugin list": 1})
+    assert run(fake, monkeypatch, "--ref", "v9.9.9", answer="") == 0
+    assert TOKEN in rows_of(fake["config"].read_text())[0]
+    assert mutating(fake["calls"]()) == [["config", "check"], ["server", "reload-config"]]
+
+
+def test_prototype_blocks_the_install_but_not_the_badge(
+    fake: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake["set_state"](plugins=[rs.PROTOTYPE_ID])
+    assert run(fake, monkeypatch, "--ref", "v9.9.9", answer="") == 0
+    assert TOKEN in rows_of(fake["config"].read_text())[0]
+    assert mutating(fake["calls"]()) == [["config", "check"], ["server", "reload-config"]]
+    out = capsys.readouterr().out
+    assert f"herdr plugin unlink {rs.PROTOTYPE_ID}" in out and "Strongly" in out
+
+
+def test_prototype_alone_is_reported_without_asking(
+    fake: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake["set_state"](plugins=[rs.PROTOTYPE_ID])
+    config: Path = fake["config"]
+    config.parent.mkdir(parents=True)
+    config.write_text(f'[ui.sidebar.agents]\nrows = [["{TOKEN}"]]\n')
+    assert run(fake, monkeypatch, "--quiet-when-done", answer="") == 0
+    out = capsys.readouterr().out
+    assert "herdr plugin unlink" in out and "Strongly" not in out and "already in place" not in out
+    assert mutating(fake["calls"]()) == []
+
+
 def test_disabled_plugin_is_reported_even_when_quiet(
     fake: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -386,10 +430,11 @@ def test_file_mode_preserved(fake: dict[str, Any], monkeypatch: pytest.MonkeyPat
     config: Path = fake["config"]
     config.parent.mkdir(parents=True)
     config.write_text('[ui.sidebar.agents]\nrows = [["tab"]]\n')
-    os.chmod(config, 0o600)
+    # Not 0o600: a temporary file is created with that mode on its own.
+    os.chmod(config, 0o640)
     fake["set_state"](plugins=["activeloom.pin-horch"])
     assert run(fake, monkeypatch, answer="") == 0
-    assert stat.S_IMODE(config.stat().st_mode) == 0o600
+    assert stat.S_IMODE(config.stat().st_mode) == 0o640
 
 
 def test_ref_runs_never_point_at_their_own_temporary_path(
