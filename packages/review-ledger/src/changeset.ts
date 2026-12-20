@@ -513,9 +513,10 @@ function emptyChangeset(): Changeset {
  * with a guess.
  *
  * `smallChange` is a second gate answer beside `skip`, and the two never hold
- * together. It fails closed: a dependency file, a submodule gitlink, or a
- * review-significant file with no line churn (binary, mode-only, pure rename)
- * cannot be sized by its lines and keeps the range out. Comment churn counts
+ * together. It fails closed: a dependency file, a submodule gitlink, the
+ * derived-artifact manifest, or a review-significant file with no line churn
+ * (binary, mode-only, pure rename) cannot be sized by its lines and keeps the
+ * range out. Comment churn counts
  * toward the limit until a lexer can exclude it, which errs toward running the
  * chain. Test churn is deliberately outside the limit, so a caller that
  * reports `smallChangeLines` reports `linesChanged.test` beside it. The
@@ -632,8 +633,15 @@ export function classifyFiles(
     // comment lexer lands it partitions the same total further, which is what
     // `classifierVersion` exists to record.
     const counted = churn - blank;
+    // The derived-artifact manifest decides which files may skip review, so
+    // an edit to it is never glance-sized, whatever its line count.
+    const derivedManifest = [file.path, file.previousPath].some(
+      (path) =>
+        path !== undefined && normalizePath(path) === DERIVED_MANIFEST_PATH,
+    );
     if (
       dependencyPin ||
+      derivedManifest ||
       isDependencyFile(file.path) ||
       file.submodule === true ||
       (classification.reviewSignificant && churn === 0)

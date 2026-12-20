@@ -21966,7 +21966,10 @@ function classifyFiles(files, options) {
       fail(`changed file ${file.path} reports an invalid blank count`);
     }
     const counted = churn - blank;
-    if (dependencyPin || isDependencyFile(file.path) || file.submodule === true || classification.reviewSignificant && churn === 0) {
+    const derivedManifest = [file.path, file.previousPath].some(
+      (path2) => path2 !== void 0 && normalizePath(path2) === DERIVED_MANIFEST_PATH
+    );
+    if (dependencyPin || derivedManifest || isDependencyFile(file.path) || file.submodule === true || classification.reviewSignificant && churn === 0) {
       unsizedFiles += 1;
     }
     if (classification.class === "app" || classification.class === "test" && isSourceUnderTestPath(classification.path, promptSurfaces)) {

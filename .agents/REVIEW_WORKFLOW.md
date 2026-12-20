@@ -284,7 +284,7 @@ Human glance: N docs/config files, no review-significant changes — read the di
 When the output has `"smallChange": true`, the range is review-significant but
 changes fewer than `smallChangeLimit` non-blank lines of application code,
 configuration, or prompt surface, and touches no dependency manifest,
-lockfile, or submodule. Docs and generated lines do not count. Test lines do
+lockfile, submodule, or `.review/derived-artifacts.json`. Docs and generated lines do not count. Test lines do
 not count toward the limit either, so a test-only range is small at any size
 and the line below states them. A person reads a code change that size in
 full, so the default is a recommendation, and the chain runs only when a

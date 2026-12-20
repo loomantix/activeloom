@@ -256,6 +256,25 @@ describe('classifyFiles with declared derived artifacts', () => {
     expect(report.dependencyUpdate).toBe(false);
     expect(report.dependencyPaths).toEqual([lockfile.path]);
   });
+
+  it('never sizes an edit to the manifest as a small change', () => {
+    const edit = { added: 1, deleted: 1 };
+    // The same one-line edit to any other app file is a small change.
+    expect(classifyFiles([changed('scripts/other.py', edit)]).smallChange).toBe(
+      true,
+    );
+    for (const file of [
+      changed(DERIVED_MANIFEST_PATH, edit),
+      changed('.review/other.json', {
+        ...edit,
+        previousPath: DERIVED_MANIFEST_PATH,
+      }),
+    ]) {
+      const report = classifyFiles([file]);
+      expect(report.skip).toBe(false);
+      expect(report.smallChange).toBe(false);
+    }
+  });
 });
 
 describe('parseDiffPatch rename sources', () => {
