@@ -321,6 +321,8 @@ To sign off, tell any session you accept the block; it flips the callout and rem
 
 It touches only the chained issue and its children.
 
+For how much grill results vary when the same issue is grilled more than once, see [Run-to-run variance in grill chains](grill-variance.md).
+
 ### `horch [instruction file]` — workspace orchestrator
 
 What you type: `/horch ./push-notes.md` in a fresh session in the workspace you want orchestrated. The instruction file is yours and stays local: what this push covers, the order of work, PRs to hold back, and decisions you reserve. With no file, `horch` looks for its last handoff and otherwise asks you.
