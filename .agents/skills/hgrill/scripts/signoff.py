@@ -857,7 +857,7 @@ DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\Z")
 
 @dataclass
 class Callout:
-    """The block's first callout: its kind and the lines it spans in the block."""
+    """The callout that opens the block: its kind and the lines it spans in the block."""
 
     kind: str  # "accepted" | "unchecked" | "unknown"
     start: int
@@ -866,9 +866,29 @@ class Callout:
     accepted_on: str | None = None
 
 
+def _first_content_line(lines: list[str]) -> int | None:
+    """Index of the first line that is neither blank nor inside a leading `<!-- ... -->` comment."""
+    i = 0
+    while i < len(lines):
+        stripped = lines[i].strip()
+        if not stripped:
+            i += 1
+        elif stripped.startswith("<!--"):
+            while i < len(lines) and "-->" not in lines[i]:
+                i += 1
+            if i == len(lines):
+                return None
+            if lines[i].split("-->", 1)[1].strip():
+                return None  # content after a comment on the same line is not a template callout
+            i += 1
+        else:
+            return i
+    return None
+
+
 def read_callout(inner: str) -> Callout:
     lines = inner.split("\n")
-    start = next((i for i, line in enumerate(lines) if line.strip()), None)
+    start = _first_content_line(lines)
     if start is None or not lines[start].lstrip().startswith(">"):
         return Callout("unknown", 0, 0, "")
     end = start
@@ -910,7 +930,10 @@ def signoff_state(body: str, labels: list[str], hold_label: str) -> dict[str, An
     if callout.kind == "accepted" and not hold:
         return {**out, "state": "accepted", "repair": None}
     if callout.kind == "unchecked":
-        repair = f"the callout is unchecked but `{hold_label}` is off: re-add the hold, or record the owner's sign-off with `signoff.py record`"
+        repair = (
+            f"the callout is unchecked but `{hold_label}` is off: re-add the hold; only if the owner has accepted this block "
+            "(for example by removing the hold as an older callout told them to), record it with `signoff.py record`"
+        )
     else:
         repair = f"the callout is accepted but `{hold_label}` is still on: finish the sign-off with `signoff.py record`"
     return {**out, "state": "half-recorded", "repair": repair}

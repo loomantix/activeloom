@@ -1047,6 +1047,31 @@ def test_accept_callout_fails_closed_on_a_non_template_callout(callout: str) -> 
         so.accept_callout(f"{so.START}\n{callout}\n\n**Assumptions:**\n1. **x** — a.\n{so.END}\n", "2026-02-03")
 
 
+def with_json_copy(body: str, copy: str = '<!-- hgrill-assumptions:v1 {"schema": "hgrill-assumptions:v1"} -->') -> str:
+    return body.replace(so.START, f"{so.START}\n{copy}\n", 1)
+
+
+@pytest.mark.parametrize(
+    "copy",
+    [
+        '<!-- hgrill-assumptions:v1 {"schema": "hgrill-assumptions:v1"} -->',
+        '<!-- hgrill-assumptions:v1 {"schema":\n "hgrill-assumptions:v1"} -->',
+    ],
+)
+def test_a_leading_json_copy_does_not_hide_the_callout(monkeypatch: pytest.MonkeyPatch, copy: str) -> None:
+    body = with_json_copy(fixture_body(), copy)
+    assert so.signoff_state(body, [HOLD], HOLD)["state"] == "held"
+    gh = FakeGh(body, [HOLD, "needs: grill"])
+    monkeypatch.setattr(so, "run_gh", gh)
+    assert so.record_signoff(REPO, 7, HOLD, "2026-02-03")["state"] == "accepted"
+    assert copy in gh.body and ACCEPTED_CALLOUT in gh.body
+
+
+def test_content_after_a_leading_comment_is_not_a_callout() -> None:
+    body = fixture_body().replace(so.START, f"{so.START}\n<!-- note --> text\n", 1)
+    assert so.signoff_state(body, [HOLD], HOLD)["state"] == "unrecognised"
+
+
 @pytest.mark.parametrize(
     ("body", "labels", "state"),
     [
