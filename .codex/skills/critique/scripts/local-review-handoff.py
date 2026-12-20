@@ -1175,6 +1175,9 @@ def _start_run_checked(args: argparse.Namespace) -> None:
     scope_decision = getattr(args, "scope_decision", None)
     if getattr(args, "scope_decided_by", None) is not None and scope_decision is None:
         _fail("--scope-decided-by requires --scope-decision")
+    if scope_decision == "split" and getattr(args, "scope_decided_by", None) == "herder":
+        # A split creates new runs, so it is the user's; full auto splits via split-plan.
+        _fail("a herder records only keep; a split is the user's, never a start-run")
     max_rounds = TIER_CAPS[args.tier]
     previous_end = (
         None if previous is None else _run_end(rows, cast(str, previous["run_id"]))
@@ -1286,8 +1289,8 @@ def _start_run_checked(args: argparse.Namespace) -> None:
                 f"{len(files)} changed files GitHub returns without a patch"
                 + (f" ({shown})" if files else "")
                 + "; assess whether it bundles changes that should be split, then "
-                "re-run start-run with --scope-decision keep or --scope-decision split "
-                "and --scope-decided-by naming who decided"
+                "re-run start-run with --scope-decision keep and --scope-decided-by "
+                "naming who decided; a split is the user's"
             )
     supersedes = None if previous is None else cast(int, previous["comment_id"])
     restart_record = getattr(args, "restart_record", None)

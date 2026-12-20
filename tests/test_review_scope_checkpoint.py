@@ -432,6 +432,23 @@ def test_a_decider_without_a_decision_is_refused(
         start(controller, monkeypatch, tmp_path, signals(), "--scope-decided-by", "herder")
 
 
+def test_a_herder_split_is_refused_before_publication(
+    controller: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    with pytest.raises(controller.HandoffError, match="a split is the user's"):
+        start(
+            controller, monkeypatch, tmp_path, signals(commits=6),
+            "--scope-decision", "split", "--scope-decided-by", "herder",
+        )
+    record = controller._run_records(
+        start(
+            controller, monkeypatch, tmp_path, signals(commits=6),
+            "--scope-decision", "split", "--scope-decided-by", "user",
+        )
+    )[0]
+    assert "by=user decision=split" in record["content"]
+
+
 def test_omitted_decider_preserves_legacy_restart_fingerprint(controller: ModuleType) -> None:
     argv = [
         "start-run", "--repo", "example/repo", "--pr", "1", "--head", HEAD,
