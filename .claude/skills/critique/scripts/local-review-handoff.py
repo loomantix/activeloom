@@ -49,6 +49,9 @@ TIER_CAPS = {"lean": 2, "deep": 4}
 # changed file GitHub returns without a patch, needs a recorded scope decision.
 SCOPE_BEHAVIOUR_COMMIT_LIMIT = 6
 SCOPE_DECISIONS = ("keep", "split")
+# Who made the decision. A `keep` grants no rounds and no restart, so the
+# herder may decide it; the marker records the decider for later audit.
+SCOPE_DECIDERS = ("user", "herder")
 BEHAVIOUR_COMMIT_RE = re.compile(r"(?:feat|fix|perf)(?:\([^)\n]*\))?!?:")
 HANDOFF_V1_RE = re.compile(
     r"^<!-- local-review-handoff:v1 "
@@ -884,16 +887,22 @@ def _scope_checkpoint_fires(signals: dict[str, Any]) -> bool:
     )
 
 
-def _with_scope_decision(content: str, signals: dict[str, Any], decision: str) -> str:
+def _with_scope_decision(
+    content: str, signals: dict[str, Any], decision: str, decided_by: str | None = None
+) -> str:
     owner = re.match(r"<!-- local-review-owner-transition:v1 id=[0-9a-f]{64} -->\n", content)
     if owner:
-        return owner.group(0) + _with_scope_decision(content[owner.end():], signals, decision)
+        return owner.group(0) + _with_scope_decision(
+            content[owner.end():], signals, decision, decided_by
+        )
     # The engine plan marker must stay first, where the run parser reads it.
+    # `decision=` stays last: replay reads it at the end of the marker.
     marker = (
         "<!-- local-review-scope:v1 "
         f"behaviour-commits={signals['behaviour_commits']} "
         f"missing-patch-files={len(signals['missing_patch_files'])} "
-        f"decision={decision} -->\n\n"
+        + (f"by={decided_by} " if decided_by else "")
+        + f"decision={decision} -->\n\n"
     )
     plan = re.match(r"<!-- local-review-(?:sequence|plan):v1 [^\n]* -->\n\n", content)
     at = plan.end() if plan else 0
@@ -1025,8 +1034,21 @@ def _start_run(args: argparse.Namespace) -> None:
     def operation(record: dict[str, Any], reserve: Any) -> str:
         if record["deep"] and args.tier != "deep":
             _fail("approval requires Deep review")
-        if record["scope_decision"] != getattr(args, "scope_decision", None):
+        decision = getattr(args, "scope_decision", None)
+        recorded = record["scope_decision"]
+        # An approval authorizes the restart; it need not carry the scope.
+        # Without one, the herder may add its own `keep`, which grants nothing.
+        # A recorded decision is the user's and binds the run as recorded.
+        if recorded is not None and recorded != decision:
             _fail("scope decision differs from the restart approval")
+        if recorded is None and decision not in (None, "keep"):
+            _fail("a restart approval admits only a herder keep; split before restarting")
+        if (
+            recorded is not None
+            and record.get("source") != "autonomy-policy"
+            and getattr(args, "scope_decided_by", None) == "herder"
+        ):
+            _fail("the user's restart approval recorded this scope decision, not the herder")
         args.restart_reserve = reserve
         args.restart_intent = record.get("intent")
         args.restart_record = record
@@ -1122,6 +1144,8 @@ def _start_run_checked(args: argparse.Namespace) -> None:
     if transition_id is not None:
         content = f"<!-- local-review-owner-transition:v1 id={transition_id} -->\n" + content
     scope_decision = getattr(args, "scope_decision", None)
+    if getattr(args, "scope_decided_by", None) is not None and scope_decision is None:
+        _fail("--scope-decided-by requires --scope-decision")
     max_rounds = TIER_CAPS[args.tier]
     previous_end = (
         None if previous is None else _run_end(rows, cast(str, previous["run_id"]))
@@ -1206,7 +1230,9 @@ def _start_run_checked(args: argparse.Namespace) -> None:
     scope_signals: dict[str, Any] | None = None
     if scope_decision is not None:
         scope_signals = _scope_signals(args.repo, args.pr)
-        content = _with_scope_decision(content, scope_signals, scope_decision)
+        content = _with_scope_decision(
+            content, scope_signals, scope_decision, getattr(args, "scope_decided_by", None)
+        )
     if previous is not None and not args.restart:
         _fail("a local-review run already exists; an explicit restart is required")
     if previous is not None and previous_end is None and lifecycle["state"] != "transitioned":
@@ -1222,8 +1248,9 @@ def _start_run_checked(args: argparse.Namespace) -> None:
                 f"(checkpoint at {SCOPE_BEHAVIOUR_COMMIT_LIMIT}) and "
                 f"{len(files)} changed files GitHub returns without a patch"
                 + (f" ({shown})" if files else "")
-                + "; decide whether it bundles changes that should be split, then "
-                "re-run start-run with --scope-decision keep or --scope-decision split"
+                + "; assess whether it bundles changes that should be split, then "
+                "re-run start-run with --scope-decision keep or --scope-decision split "
+                "and --scope-decided-by naming who decided"
             )
     supersedes = None if previous is None else cast(int, previous["comment_id"])
     restart_record = getattr(args, "restart_record", None)
@@ -2257,6 +2284,11 @@ def _parser() -> argparse.ArgumentParser:
         "--scope-decision",
         choices=SCOPE_DECISIONS,
         help="record a scope decision; required when the scope checkpoint fires",
+    )
+    start.add_argument(
+        "--scope-decided-by",
+        choices=SCOPE_DECIDERS,
+        help="record who made the scope decision in the scope marker",
     )
     start.set_defaults(handler=_start_run)
 

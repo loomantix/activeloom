@@ -328,7 +328,12 @@ commits, or any patchless file, it refuses until the caller records
 bundles independent changes before round 1 is spent: an over-scoped change
 spends its round budget on fixes whose interactions each new reviewer finds
 again. The decision and both counts are bound into the run content as a
-`local-review-scope:v1` marker. The checkpoint never changes the tier, a
+`local-review-scope:v1` marker, with `--scope-decided-by user|herder`
+recording who decided. A `keep` grants no round and no restart, so a herder
+may decide it after assessing coupling and separability; a `split` creates
+new runs, so it stays the user's, or full auto's under its restart budget. A
+restart approval authorizes the restart only: when it carries no scope
+decision, the herder may add its own `keep`. The checkpoint never changes the tier, a
 reviewer's instructions, or which findings are reported, and replaying an
 existing run is unaffected.
 

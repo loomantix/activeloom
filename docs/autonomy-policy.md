@@ -104,6 +104,8 @@ sudo /etc/activeloom/activeloom-policy set --autonomy manual --network restricte
 
 `--stop` and `--allow` repeat; omitted lists are empty. Allowed stops are `restart`,
 `restart-after-exhausted`, `scope-decision`, and `author`. Unknown stops fail.
+`scope-decision` reserves every scope decision for you, in any mode, including
+the `keep` a herder otherwise records after its own assessment.
 Additional allowlist entries are lowercase DNS hosts, without schemes, paths,
 ports or wildcards. This foundation stores them but enforces no network filter.
 
