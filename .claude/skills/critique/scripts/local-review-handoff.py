@@ -1019,6 +1019,18 @@ def _restart_helper() -> Any:
     return helper
 
 
+def _scope_reserved_for_user(helper: Any) -> bool:
+    """Whether the autonomy policy reserves scope decisions for the user.
+
+    An installed policy whose stops the report could not read counts as
+    reserving them, so an unverifiable install fails closed.
+    """
+    report = helper._policy_report()
+    if report.get("installed") and "configured" not in report:
+        return True
+    return "scope-decision" in report.get("stops", ())
+
+
 def _start_run(args: argparse.Namespace) -> None:
     approval_id = getattr(args, "restart_approval_id", None)
     if approval_id is None:
@@ -1049,13 +1061,19 @@ def _start_run(args: argparse.Namespace) -> None:
             and getattr(args, "scope_decided_by", None) == "herder"
         ):
             _fail("the user's restart approval recorded this scope decision, not the herder")
+        if (
+            record.get("source") == "autonomy-policy"
+            and getattr(args, "scope_decided_by", None) == "user"
+        ):
+            # No user takes part in a policy restart, so no decider is the user.
+            _fail("an autonomy-policy restart carries no user scope decision")
         def reserve_checked(run_id: str) -> None:
             # The approval gate sees only the recorded scope. Check an added
             # keep here so reconciliation of a published run stays read-only.
             if (
                 recorded is None and decision == "keep"
                 and getattr(args, "scope_decided_by", None) != "user"
-                and "scope-decision" in helper._policy_report()["stops"]
+                and _scope_reserved_for_user(helper)
             ):
                 _fail("scope-decision stop; the user decides this PR's scope")
             reserve(run_id)
@@ -1237,6 +1255,14 @@ def _start_run_checked(args: argparse.Namespace) -> None:
 
     if replay_restart:
         _fail("restart successor differs or has ended; refusing another budget")
+    if (
+        scope_decision is not None
+        and getattr(args, "scope_decided_by", None) == "herder"
+        and getattr(args, "restart_reserve", None) is None
+        and _scope_reserved_for_user(_restart_helper())
+    ):
+        # First, typed-restart and transitioned runs; an approval checks at reservation.
+        _fail("scope-decision stop; the user decides this PR's scope")
 
     scope_signals: dict[str, Any] | None = None
     if scope_decision is not None:

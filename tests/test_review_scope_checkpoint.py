@@ -45,6 +45,7 @@ def start(
     signals: dict[str, Any],
     *extra: str,
     rows: list[dict[str, Any]] | None = None,
+    reserved: bool = False,
 ) -> list[dict[str, Any]]:
     authorization = tmp_path / "authorization.txt"
     authorization.write_text("Review the scoped change.")
@@ -52,6 +53,9 @@ def start(
     remote = ControllerRemote.for_controller(controller)
     remote.rows = list(rows or [])
     monkeypatch.setattr(controller, "_scope_signals", lambda *_: signals)
+    # Never read this machine's real autonomy policy.
+    monkeypatch.setattr(controller, "_restart_helper", lambda: None)
+    monkeypatch.setattr(controller, "_scope_reserved_for_user", lambda _helper: reserved)
 
     def post(*args: Any, lifecycle_write: bool = False) -> tuple[int, bool]:
         assert lifecycle_write
@@ -454,14 +458,15 @@ def approved_start(
 
     class Helper:
         ApprovalError = RuntimeError
+        reserved: list[str] = []
 
         @staticmethod
         def _policy_report() -> dict[str, Any]:
-            return {"stops": stops}
+            return {"installed": True, "configured": {}, "stops": list(stops)}
 
         @staticmethod
         def restart_transaction(*args: Any) -> str:
-            return str(args[-1]({"deep": False, **record}, lambda *_: None))
+            return str(args[-1]({"deep": False, **record}, Helper.reserved.append))
 
     monkeypatch.setattr(controller, "_restart_helper", lambda: Helper)
     monkeypatch.setattr(controller, "_start_run_checked", started.append)
@@ -472,7 +477,10 @@ def approved_start(
         restart_approval_id="c" * 16, authorization_file=str(authorization), **scope,
     )
     controller._start_run(args)
-    return started[0] if started else None
+    if not started:
+        return None
+    started[0].reserved = Helper.reserved
+    return started[0]
 
 
 @pytest.mark.parametrize("source", ["user-approval", "autonomy-policy"])
@@ -525,3 +533,73 @@ def test_a_recorded_scope_binds_the_restart(
         controller, monkeypatch, tmp_path, policy,
         scope_decision="keep", scope_decided_by="herder",
     )
+
+
+def test_a_policy_restart_refuses_a_self_asserted_user_decider(
+    controller: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    for recorded in (None, "keep"):
+        with pytest.raises(controller.HandoffError, match="carries no user scope decision"):
+            approved_start(
+                controller, monkeypatch, tmp_path,
+                {"scope_decision": recorded, "source": "autonomy-policy"},
+                stops=("scope-decision",), scope_decision="keep", scope_decided_by="user",
+            )
+
+
+@pytest.mark.parametrize("decider", [{"scope_decided_by": "herder"}, {}])
+def test_scope_stop_blocks_any_keep_the_user_did_not_make(
+    controller: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    decider: dict[str, str],
+) -> None:
+    started = approved_start(
+        controller, monkeypatch, tmp_path, {"scope_decision": None, "source": "user-approval"},
+        stops=("scope-decision",), scope_decision="keep", **decider,
+    )
+    assert started
+    with pytest.raises(controller.HandoffError, match="scope-decision stop"):
+        started.restart_reserve("e" * 64)
+
+
+def test_scope_stop_reserves_the_users_own_keep(
+    controller: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    started = approved_start(
+        controller, monkeypatch, tmp_path, {"scope_decision": None, "source": "user-approval"},
+        stops=("scope-decision",), scope_decision="keep", scope_decided_by="user",
+    )
+    assert started
+    started.restart_reserve("e" * 64)
+    assert started.reserved == ["e" * 64]
+
+
+@pytest.mark.parametrize(
+    ("decider", "refused"),
+    [(["--scope-decided-by", "herder"], True), (["--scope-decided-by", "user"], False), ([], False)],
+)
+def test_scope_stop_on_a_first_run_refuses_only_a_herder_keep(
+    controller: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    decider: list[str], refused: bool,
+) -> None:
+    args = ("--scope-decision", "keep", *decider)
+    if refused:
+        with pytest.raises(controller.HandoffError, match="scope-decision stop"):
+            start(controller, monkeypatch, tmp_path, signals(commits=6), *args, reserved=True)
+    else:
+        assert start(controller, monkeypatch, tmp_path, signals(commits=6), *args, reserved=True)
+
+
+@pytest.mark.parametrize(
+    ("report", "reserved"),
+    [
+        ({"installed": False, "stops": []}, False),
+        ({"installed": True, "stops": []}, True),
+        ({"installed": True, "configured": {}, "stops": []}, False),
+        ({"installed": True, "configured": {}, "stops": ["scope-decision"]}, True),
+    ],
+)
+def test_unreadable_installed_policy_reserves_the_scope(
+    controller: ModuleType, report: dict[str, Any], reserved: bool
+) -> None:
+    helper = SimpleNamespace(_policy_report=lambda: report)
+    assert controller._scope_reserved_for_user(helper) is reserved
