@@ -7,6 +7,7 @@ import io
 import json
 import os
 import stat
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -111,6 +112,28 @@ def test_table_without_rows_gets_rows_line() -> None:
     agents = tomllib.loads(new)["ui"]["sidebar"]["agents"]
     assert agents["foo"] == 1 and TOKEN in agents["rows"][0]
     assert tomllib.loads(new)["other"] == {"x": 2}
+
+
+def test_scanner_ignores_string_comment_brackets_and_stops_at_array_of_tables() -> None:
+    bracket_text = (
+        "[ui.sidebar.agents]\n"
+        'note = """\nrows = [["fake"]]\n"""\n'
+        "rows = [\n"
+        "  # [ comment before first row\n"
+        '  ["state_icon", "[tab]", # ]\n'
+        '   "workspace"],\n'
+        "]\n"
+    )
+    new = rs.add_badge(bracket_text)
+    assert new is not None
+    assert rows_of(new) == [["state_icon", "[tab]", "workspace", TOKEN]]
+
+    aot_text = '[ui.sidebar.agents]\nfoo = 1\n\n[[workspaces]]\nrows = [["other"]]\n'
+    new_aot = rs.add_badge(aot_text)
+    assert new_aot is not None
+    parsed = tomllib.loads(new_aot)
+    assert TOKEN in parsed["ui"]["sidebar"]["agents"]["rows"][0]
+    assert parsed["workspaces"] == [{"rows": [["other"]]}]
 
 
 @pytest.mark.parametrize(
@@ -389,6 +412,8 @@ def test_intervening_edits_survive_setup(
     monkeypatch.setattr(rs, "_run", command)
     assert run(fake, monkeypatch) == 1
     assert config.read_text() == "# edited"
+    if during == "prompt":
+        assert not list(config.parent.glob("*.bak-*"))
 
 
 def test_failed_config_check_restores_backup(fake: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -412,6 +437,36 @@ def test_unsafe_config_left_alone_and_reported(fake: dict[str, Any], monkeypatch
     assert config.read_text() == original
     assert not list(config.parent.glob("*.bak-*"))
     assert "by hand" in capsys.readouterr().out
+
+
+def test_unsafe_config_with_plugin_done_reports_without_prompting(
+    fake: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake["set_state"](plugins=[rs.PLUGIN_ID])
+    config: Path = fake["config"]
+    config.parent.mkdir(parents=True)
+    original = '[ui]\nsidebar.agents.rows = [["tab"]]\n'
+    config.write_text(original)
+
+    def fail_prompt(_question: str) -> str:
+        raise AssertionError("must not prompt when nothing can be applied")
+
+    monkeypatch.setattr("builtins.input", fail_prompt)
+    assert run(fake, monkeypatch) == 1
+    assert config.read_text() == original
+    assert "by hand" in capsys.readouterr().out
+
+
+def test_run_detaches_stdin(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+
+    def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        captured.update(kwargs)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    rs._run(["herdr", "config", "check"])
+    assert captured["stdin"] is subprocess.DEVNULL
 
 
 def test_install_failure_still_edits_config_and_reports(fake: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:

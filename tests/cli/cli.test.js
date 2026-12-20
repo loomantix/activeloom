@@ -1687,3 +1687,81 @@ test('add offers the herdr setup only when a herd skill is present', async (t) =
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('init wires herdrSetup and stays non-fatal on non-zero return', async (t) => {
+  t.mock.method(console, 'log', () => {});
+  t.mock.method(console, 'error', () => {});
+  const repos = [];
+  const makeRepo = () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'activeloom-init-'));
+    repos.push(dir);
+    return dir;
+  };
+  try {
+    let offers = 0;
+    const herdrSetup = () => {
+      offers += 1;
+      return 1;
+    };
+    const prompt = async () => 'n';
+
+    assert.strictEqual(
+      await initLib.init(
+        initArgs(makeRepo(), {
+          harnesses: ['claude'],
+          assumeYes: true,
+          herdrSetup,
+        }),
+      ),
+      0,
+    );
+    assert.strictEqual(offers, 0, '--yes skips herdr setup');
+
+    assert.strictEqual(
+      await initLib.init(
+        initArgs(makeRepo(), {
+          harnesses: ['claude'],
+          assumeYes: false,
+          dryRun: true,
+          prompt,
+          herdrSetup,
+        }),
+      ),
+      0,
+    );
+    assert.strictEqual(offers, 0, 'dry run skips herdr setup');
+
+    assert.strictEqual(
+      await initLib.init(
+        initArgs(makeRepo(), {
+          harnesses: ['claude'],
+          assumeYes: false,
+          noHerdrSetup: true,
+          prompt,
+          herdrSetup,
+        }),
+      ),
+      0,
+    );
+    assert.strictEqual(offers, 0, '--no-herdr-setup skips herdr setup');
+
+    assert.strictEqual(
+      await initLib.init(
+        initArgs(makeRepo(), {
+          harnesses: ['claude'],
+          assumeYes: false,
+          prompt,
+          herdrSetup,
+        }),
+      ),
+      0,
+      'init stays 0 even when herdrSetup returns non-zero',
+    );
+    assert.strictEqual(offers, 1);
+  } finally {
+    t.mock.restoreAll();
+    for (const dir of repos) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});

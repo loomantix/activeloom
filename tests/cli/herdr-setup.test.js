@@ -98,6 +98,29 @@ test('a tree without the helper skips silently', (t) => {
   assert.deepStrictEqual(out, []);
 });
 
+test('spawn error warns and returns null; signal termination returns 1', (t) => {
+  const out = quietly(t);
+  const errored = offerHerdrSetup({
+    upstreamDir: REPO_ROOT,
+    ref: 'local',
+    python: 'python3',
+    spawn: () => ({ error: new Error('spawn python3 ENOENT'), status: null }),
+  });
+  assert.strictEqual(errored, null);
+  assert.match(
+    out.join('\n'),
+    /herdr setup not offered: `python3` could not be run/,
+  );
+
+  const signaled = offerHerdrSetup({
+    upstreamDir: REPO_ROOT,
+    ref: 'local',
+    python: 'python3',
+    spawn: () => ({ status: null, signal: 'SIGTERM' }),
+  });
+  assert.strictEqual(signaled, 1);
+});
+
 test('dry run, --yes and --no-herdr-setup never run the offer', (t) => {
   const out = quietly(t);
   const never = () => assert.fail('must not run');

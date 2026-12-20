@@ -70,19 +70,22 @@ class _Scan:
     headers: list[tuple[int, int, str]]  # (start, end of line, dotted name)
     depth: list[int]  # bracket/brace nesting before each character
     comment: list[bool]  # whether each character is inside a comment
+    string: list[bool]  # whether each character is inside a string literal
 
 
 def _scan(text: str) -> _Scan:
     """Walk ``text`` once, skipping strings and comments.
 
     Records table headers (a ``[`` at depth 0 that starts a line), the
-    nesting depth before every character and which characters are comments,
-    so ``[`` inside strings or multi-line arrays is never taken for structure.
+    nesting depth before every character and which characters are comments
+    or string literals, so ``[`` inside strings or multi-line arrays is
+    never taken for structure.
     """
     n = len(text)
     headers: list[tuple[int, int, str]] = []
     depth = [0] * (n + 1)
     comment = [False] * (n + 1)
+    string = [False] * (n + 1)
     level = 0
     i = 0
     line_start = True
@@ -105,7 +108,7 @@ def _scan(text: str) -> _Scan:
         if ch in "\"'":
             j = _string_end(text, i)
             for k in range(i, j):
-                depth[k] = level
+                depth[k], string[k] = level, True
             i = j
             continue
         if ch == "[" and level == 0 and starts_line:
@@ -119,6 +122,7 @@ def _scan(text: str) -> _Scan:
                     depth[k] = 0
                 i = end
                 continue
+            headers.append((i, end, ""))
         if ch in "[{":
             level += 1
         elif ch in "]}":
@@ -127,7 +131,7 @@ def _scan(text: str) -> _Scan:
                 raise EditError("unbalanced brackets in config.toml")
         i += 1
     depth[n] = level
-    return _Scan(headers, depth, comment)
+    return _Scan(headers, depth, comment, string)
 
 
 def _string_end(text: str, i: int) -> int:
@@ -231,7 +235,7 @@ def _find_rows_array(text: str, scan: _Scan, start: int, end: int) -> int | None
         line_end = text.find("\n", i)
         line_end = end if line_end == -1 or line_end > end else line_end
         match = key.match(text, i, line_end)
-        if match and scan.depth[i] == 0 and not scan.comment[i]:
+        if match and scan.depth[i] == 0 and not scan.comment[i] and not scan.string[i]:
             value = match.end()
             if value < line_end and text[value] == "[":
                 return value
@@ -244,10 +248,14 @@ def _extend_first_row(text: str, scan: _Scan, outer: int, end: int) -> str:
     """Insert the token after the last item of the first inner row."""
     level = scan.depth[outer] + 1  # depth inside the outer array
     j = outer + 1
-    while j < end and not (text[j] == "[" and scan.depth[j] == level):
+    while j < end and not (
+        text[j] == "[" and scan.depth[j] == level and not scan.comment[j] and not scan.string[j]
+    ):
         j += 1
     k = j + 1
-    while k < end and not (text[k] == "]" and scan.depth[k] == level + 1):
+    while k < end and not (
+        text[k] == "]" and scan.depth[k] == level + 1 and not scan.comment[k] and not scan.string[k]
+    ):
         k += 1
     if j >= end or k >= end:
         raise EditError("could not find the first Agents row")
@@ -269,7 +277,15 @@ def _extend_first_row(text: str, scan: _Scan, outer: int, end: int) -> str:
 def _run(cmd: list[str], *, config: Path | None = None) -> subprocess.CompletedProcess[str]:
     env = None if config is None else {**os.environ, "HERDR_CONFIG_PATH": str(config)}
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT, check=False, env=env)
+        return subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=TIMEOUT,
+            check=False,
+            env=env,
+        )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return subprocess.CompletedProcess(cmd, 127, "", str(exc))
 
@@ -342,10 +358,19 @@ def write_config(path: Path, original: bytes | None, new: str) -> Path | None:
             except FileExistsError:
                 backup = path.with_name(f"{path.name}.bak-{stamp}-{n}")
                 n += 1
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(original)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(original)
+        except BaseException:
+            backup.unlink(missing_ok=True)
+            raise
     path.parent.mkdir(parents=True, exist_ok=True)
-    _replace_config(path, original, new.encode("utf-8"), mode)
+    try:
+        _replace_config(path, original, new.encode("utf-8"), mode)
+    except BaseException:
+        if backup is not None:
+            backup.unlink(missing_ok=True)
+        raise
     return backup
 
 
@@ -382,7 +407,10 @@ def setup(args: argparse.Namespace, herdr: str) -> int:
     plugin_needed = plugins is not None and not plugin_done and not prototype
     if disabled:
         _say(f"herdr: {PLUGIN_ID} is disabled. To enable pinning, run `herdr plugin enable {PLUGIN_ID}`.")
-    if not plugin_needed and new_text is None and config_error is None:
+    if not plugin_needed and new_text is None:
+        if config_error is not None:
+            _say(f"herdr: left {config} unchanged: {config_error}. Add \"{TOKEN}\" to an Agents row by hand ({DOCS}).")
+            return 1
         if plugin_done and not disabled and not args.quiet_when_done:
             _say("herdr: recommended setup already in place (pin-horch plugin, $horch_waiting badge).")
         return 0
