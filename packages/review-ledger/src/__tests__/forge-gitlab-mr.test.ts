@@ -465,7 +465,7 @@ function pipeline(
 }
 
 describe('exact-head pipeline gate', () => {
-  const strict = { skippedPasses: false };
+  const strict = { skippedPasses: false, pipelineMustSucceed: true };
 
   it.each([
     ['green', pipeline('success', 'success'), 'green'],
@@ -483,12 +483,14 @@ describe('exact-head pipeline gate', () => {
   it('passes a skipped pipeline only when the project counts it successful', () => {
     expect(
       evaluatePipelineGate(pipeline('skipped', 'skipped'), HEAD, {
+        ...strict,
         skippedPasses: true,
       }).verdict,
     ).toBe('green');
   });
 
   it('decides from the allowlisted jobs only', () => {
+    const optional = { ...strict, pipelineMustSucceed: false };
     const jobs = [
       { name: 'test', status: 'success' },
       { name: 'deploy-preview', status: 'failed' },
@@ -496,15 +498,18 @@ describe('exact-head pipeline gate', () => {
     ];
     const failed = pipeline('failed', 'failed', jobs);
     expect(
-      evaluatePipelineGate(failed, HEAD, { ...strict, jobs: ['test'] }).verdict,
+      evaluatePipelineGate(failed, HEAD, { ...optional, jobs: ['test'] })
+        .verdict,
     ).toBe('green');
     expect(
-      evaluatePipelineGate(failed, HEAD, { ...strict, jobs: ['test', 'lint'] })
-        .verdict,
+      evaluatePipelineGate(failed, HEAD, {
+        ...optional,
+        jobs: ['test', 'lint'],
+      }).verdict,
     ).toBe('pending');
     expect(
       evaluatePipelineGate(failed, HEAD, {
-        ...strict,
+        ...optional,
         jobs: ['test', 'deploy-preview'],
       }),
     ).toEqual({
@@ -605,6 +610,23 @@ describe('exact-head pipeline gate', () => {
       policy: { pipelineMustSucceed: true, skippedPasses: false },
     });
   });
+
+  it.each([
+    [true, 'failed', 'red'],
+    [true, 'running', 'pending'],
+    [false, 'failed', 'green'],
+  ] as const)(
+    'checks successful jobs with pipelineMustSucceed=%s and pipeline status %s',
+    (required, status, verdict) => {
+      mr()['head_pipeline'].status = status;
+      glab.responses[
+        'GET projects/example%2Fdogfood'
+      ].only_allow_merge_if_pipeline_succeeds = required;
+      expect(
+        captureStdout(() => runCli(gate('--job', 'test')))['verdict'],
+      ).toBe(verdict);
+    },
+  );
 
   it('reports a skipped pipeline as green under the project setting', () => {
     mr()['head_pipeline'].status = 'skipped';

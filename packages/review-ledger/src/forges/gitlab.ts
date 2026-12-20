@@ -1229,16 +1229,16 @@ const JOB_RUNNING = new Set([
  *
  * - no pipeline at all is `none`, and a pipeline on another commit `stale`:
  *   neither is a passing pipeline;
- * - with `jobs`, only those jobs decide, and each must appear exactly once and
- *   succeed (a required job that was skipped or needs a manual action is red);
- * - otherwise the pipeline status decides: a skipped pipeline passes only
+ * - with `jobs`, each must appear exactly once and succeed. A project that
+ *   requires pipeline success also checks the overall pipeline status;
+ * - without a job list the pipeline status decides: a skipped pipeline passes only
  *   when the project counts skipped pipelines as successful, and a pipeline
  *   waiting on a manual action is red, because no wait will finish it.
  */
 export function evaluatePipelineGate(
   pipeline: HeadPipeline,
   head: string,
-  options: { skippedPasses: boolean; jobs?: readonly string[] },
+  options: PipelinePolicy & { jobs?: readonly string[] },
 ): { verdict: PipelineVerdict; reason: string } {
   if (pipeline.sha === null) {
     return { verdict: 'none', reason: 'the merge request has no pipeline' };
@@ -1281,10 +1281,21 @@ export function evaluatePipelineGate(
       }
       return { verdict: 'red', reason: `required job ${name} is ${status}` };
     }
+    if (options.pipelineMustSucceed) {
+      const overall = pipelineVerdict(pipeline, options);
+      if (overall.verdict !== 'green') return overall;
+    }
     return pending
       ? { verdict: 'pending', reason: 'required jobs are still running' }
       : { verdict: 'green', reason: 'every required job succeeded' };
   }
+  return pipelineVerdict(pipeline, options);
+}
+
+function pipelineVerdict(
+  pipeline: HeadPipeline,
+  options: PipelinePolicy,
+): { verdict: PipelineVerdict; reason: string } {
   switch (pipeline.status) {
     case 'success':
       return { verdict: 'green', reason: 'the head pipeline succeeded' };

@@ -1733,8 +1733,15 @@ function evaluatePipelineGate(pipeline, head, options) {
       }
       return { verdict: "red", reason: `required job ${name} is ${status}` };
     }
+    if (options.pipelineMustSucceed) {
+      const overall = pipelineVerdict(pipeline, options);
+      if (overall.verdict !== "green") return overall;
+    }
     return pending ? { verdict: "pending", reason: "required jobs are still running" } : { verdict: "green", reason: "every required job succeeded" };
   }
+  return pipelineVerdict(pipeline, options);
+}
+function pipelineVerdict(pipeline, options) {
   switch (pipeline.status) {
     case "success":
       return { verdict: "green", reason: "the head pipeline succeeded" };
@@ -3276,7 +3283,7 @@ var COMMANDS = {
     summary: "GitLab: decide the exact-head pipeline gate (green, red, pending, stale or none).",
     synopsis: `${SCOPE} --head ${SHA} [--job <name>]...`,
     notes: [
-      "Exit 0 whenever the gate was read; act on `verdict`. Only green passes. stale means the head pipeline ran on another commit; none means there is no pipeline. --job limits the decision to those jobs, each of which must run once and succeed.",
+      "Exit 0 whenever the gate was read; act on `verdict`. Only green passes. stale means the head pipeline ran on another commit; none means there is no pipeline. Each --job must run once and succeed. Project requirements for overall pipeline success still apply.",
       "A skipped pipeline is green only when the project counts skipped pipelines as successful. A pipeline waiting on a manual action is red. Fails when the MR head moves during the read."
     ]
   },
@@ -27401,7 +27408,7 @@ function runCliCommand(argv) {
       const policy = pipelinePolicy(args.repo);
       const { mr, pipeline } = pipelineSnapshot(args.repo, args.pr, args.head);
       const decision = evaluatePipelineGate(pipeline, args.head, {
-        skippedPasses: policy.skippedPasses,
+        ...policy,
         jobs: args.jobs
       });
       writeSortedJson({

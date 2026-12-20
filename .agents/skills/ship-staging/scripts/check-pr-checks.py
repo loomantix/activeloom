@@ -158,7 +158,7 @@ def main() -> int:
     parser.add_argument("--head", required=True)
     parser.add_argument(
         "--job", action="append", default=[],
-        help="GitLab only: a job that alone decides the gate (repeatable)",
+        help="GitLab only: require this job alongside any project pipeline requirement (repeatable)",
     )
     args = parser.parse_args()
     try:

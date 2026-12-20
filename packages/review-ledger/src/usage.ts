@@ -119,7 +119,7 @@ const COMMANDS: Record<string, CommandUsage> = {
       'GitLab: decide the exact-head pipeline gate (green, red, pending, stale or none).',
     synopsis: `${SCOPE} --head ${SHA} [--job <name>]...`,
     notes: [
-      'Exit 0 whenever the gate was read; act on `verdict`. Only green passes. stale means the head pipeline ran on another commit; none means there is no pipeline. --job limits the decision to those jobs, each of which must run once and succeed.',
+      'Exit 0 whenever the gate was read; act on `verdict`. Only green passes. stale means the head pipeline ran on another commit; none means there is no pipeline. Each --job must run once and succeed. Project requirements for overall pipeline success still apply.',
       'A skipped pipeline is green only when the project counts skipped pipelines as successful. A pipeline waiting on a manual action is red. Fails when the MR head moves during the read.',
     ],
   },

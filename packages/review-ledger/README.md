@@ -668,8 +668,9 @@ refuses a repository that is not on GitLab:
   as `green`, `red`, `pending`, `stale` (the head pipeline ran on another
   commit) or `none` (no pipeline). Only `green` passes. A skipped pipeline is
   green only when the project counts skipped pipelines as successful; a
-  pipeline waiting on a manual action is red. With `--job`, only those jobs
-  decide, and each must run once and succeed.
+  pipeline waiting on a manual action is red. With `--job`, each named job must
+  run once and succeed. The overall pipeline must also pass when the project
+  requires successful pipelines.
 - `mr-scope-inputs`, `mr-notes`, `mr-note` and `mr-post-note` serve the run
   controller (`local-review-handoff.py`); `forge` and `whoami` work on either
   forge.

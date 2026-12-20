@@ -882,7 +882,7 @@ function runCliCommand(argv: string[]): number | Promise<number> {
       const policy = pipelinePolicy(args.repo);
       const { mr, pipeline } = pipelineSnapshot(args.repo, args.pr, args.head);
       const decision = evaluatePipelineGate(pipeline, args.head, {
-        skippedPasses: policy.skippedPasses,
+        ...policy,
         jobs: args.jobs,
       });
       writeSortedJson({
