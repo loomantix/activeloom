@@ -385,8 +385,12 @@ harnesses:
       # hloop, hpromote, hred-team). The seven move together with the shared herdr
       # reference and the config helper beside hreview, which the others call. The
       # consumer's `.activeloom-herd.json` is consumer-owned and never synced.
+      # Rendered per forge (ADR 0022): a `forge: gitlab` consumer receives
+      # the GitLab variant at the same destination.
       - source: .claude/skills/hreview/SKILL.md
         destination: .claude/skills/hreview/SKILL.md
+        forge_sources:
+          gitlab: .claude/forges/gitlab/skills/hreview/SKILL.md
         substitutions: []
 
       - source: .claude/skills/auto-glance/SKILL.md
@@ -480,8 +484,12 @@ harnesses:
         substitutions: []
         mode: '0644'
 
+      # Rendered per forge (ADR 0022): a `forge: gitlab` consumer receives
+      # the GitLab variant at the same destination.
       - source: .claude/references/herdr.md
         destination: .claude/references/herdr.md
+        forge_sources:
+          gitlab: .claude/forges/gitlab/references/herdr.md
         substitutions: []
 
       - source: .claude/skills/phone-install/SKILL.md
@@ -1033,8 +1041,12 @@ harnesses:
       # hloop, hpromote, hred-team). The seven move together with the shared herdr
       # reference and the config helper beside hreview, which the others call. The
       # consumer's `.activeloom-herd.json` is consumer-owned and never synced.
+      # Rendered per forge (ADR 0022): a `forge: gitlab` consumer receives
+      # the GitLab variant at the same destination.
       - source: .codex/skills/hreview/SKILL.md
         destination: .codex/skills/hreview/SKILL.md
+        forge_sources:
+          gitlab: .codex/forges/gitlab/skills/hreview/SKILL.md
         substitutions: []
 
       - source: .codex/skills/auto-glance/SKILL.md
@@ -1128,8 +1140,12 @@ harnesses:
         substitutions: []
         mode: '0644'
 
+      # Rendered per forge (ADR 0022): a `forge: gitlab` consumer receives
+      # the GitLab variant at the same destination.
       - source: .codex/references/herdr.md
         destination: .codex/references/herdr.md
+        forge_sources:
+          gitlab: .codex/forges/gitlab/references/herdr.md
         substitutions: []
 
       - source: .codex/skills/phone-install/SKILL.md
@@ -1628,8 +1644,12 @@ harnesses:
       # hloop, hpromote, hred-team). The seven move together with the shared herdr
       # reference and the config helper beside hreview, which the others call. The
       # consumer's `.activeloom-herd.json` is consumer-owned and never synced.
+      # Rendered per forge (ADR 0022): a `forge: gitlab` consumer receives
+      # the GitLab variant at the same destination.
       - source: .agents/skills/hreview/SKILL.md
         destination: .agents/skills/hreview/SKILL.md
+        forge_sources:
+          gitlab: .agents/forges/gitlab/skills/hreview/SKILL.md
         substitutions: []
 
       - source: .agents/skills/auto-glance/SKILL.md
@@ -1723,8 +1743,12 @@ harnesses:
         substitutions: []
         mode: '0644'
 
+      # Rendered per forge (ADR 0022): a `forge: gitlab` consumer receives
+      # the GitLab variant at the same destination.
       - source: .agents/references/herdr.md
         destination: .agents/references/herdr.md
+        forge_sources:
+          gitlab: .agents/forges/gitlab/references/herdr.md
         substitutions: []
 
       - source: .agents/skills/phone-install/SKILL.md

@@ -1,5 +1,7 @@
 .agents/REVIEW_WORKFLOW.md
+.agents/forges/gitlab/references/herdr.md
 .agents/forges/gitlab/skills/critique/SKILL.md
+.agents/forges/gitlab/skills/hreview/SKILL.md
 .agents/references/herdr.md
 .agents/references/local-review-ledger.md
 .agents/skills/auto-glance/SKILL.md
@@ -64,7 +66,9 @@
 .agents/skills/simplify-comments/scripts/comment_audit.py
 .agents/skills/simplify-comments/scripts/verify-typescript.cjs
 .claude/REVIEW_WORKFLOW.md
+.claude/forges/gitlab/references/herdr.md
 .claude/forges/gitlab/skills/critique/SKILL.md
+.claude/forges/gitlab/skills/hreview/SKILL.md
 .claude/prompt-stack.json
 .claude/references/herdr.md
 .claude/references/local-review-ledger.md
@@ -130,7 +134,9 @@
 .claude/skills/simplify-comments/scripts/comment_audit.py
 .claude/skills/simplify-comments/scripts/verify-typescript.cjs
 .codex/REVIEW_WORKFLOW.md
+.codex/forges/gitlab/references/herdr.md
 .codex/forges/gitlab/skills/critique/SKILL.md
+.codex/forges/gitlab/skills/hreview/SKILL.md
 .codex/prompt-stack.json
 .codex/references/herdr.md
 .codex/references/local-review-ledger.md

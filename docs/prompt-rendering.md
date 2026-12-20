@@ -138,6 +138,15 @@ To give another composed document a GitLab variant, add it to
 `FORGE_VARIANT_DOCUMENTS`, add its `forge_sources` entry to
 `scripts/sync-targets.yml`, and render.
 
+A rendered skill or vendored document that is not a composed template gets its
+variant from `FORGE_APPENDIX_DOCUMENTS` instead. The renderer appends the
+forge's partial (for example `prompts/partials/forge/gitlab/hreview.hbs`) to the
+default render and writes the result to the same `forges/<forge>/` path. The
+default forge's appendix partial must be empty. A skill's appendix uses that
+skill's profile vocabulary. A vendored document's appendix may hold no
+placeholders, because the document itself is copied verbatim. `hreview`'s
+`SKILL.md` and `references/herdr.md` use this route.
+
 ## Adding a rendered skill
 
 Create `prompts/skills/<name>/SKILL.md` and add whatever per-skill values it

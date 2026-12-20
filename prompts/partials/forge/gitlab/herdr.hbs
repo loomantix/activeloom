@@ -1,0 +1,9 @@
+## GitLab repositories
+
+When the repository's `.activeloom-config.yml` sets `forge: gitlab`, read this page with these mappings. The skill's own GitLab section names the commands it uses.
+
+- A pull request is a merge request (MR), and `<owner/name>#<n>` in a title or notification becomes `<path>!<iid>`. The sessions hold an authenticated `glab` in place of `gh`. A takeover still needs the user's confirmation; a matching GitLab username shows nothing.
+- **Release:** `release --repo $repo --key pr-<n>` reads the MR state through the review ledger, and still exits 7 while the MR is open.
+- **Starting a session:** the worktree's MR must come from this project. `node <skills root>/critique/scripts/review-ledger.js mr-view --repo <path> --pr <iid>` reports `crossProject` false and `head` equal to `git rev-parse HEAD`.
+- **Waiting:** for state only GitLab shows, run the same blocking loop through the ledger's `mr-view` or `pipeline-gate`, every 300 seconds. Never poll a pipeline faster than once a minute.
+- **Blocks:** leave GitLab as it stands, and name the `glab` or ledger command and its output line as the evidence.

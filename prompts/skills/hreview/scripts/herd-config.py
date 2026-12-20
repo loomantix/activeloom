@@ -71,6 +71,7 @@ import importlib.util
 import fcntl
 import hashlib
 from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 import json
 import math
 import os
@@ -1651,8 +1652,60 @@ def _write_atomic(path: Path, value: Any) -> None:
     os.replace(temp, path)
 
 
+_SCRATCH_TREE: ContextVar[Path | None] = ContextVar("_SCRATCH_TREE", default=None)
+
+
+def _scratch_snapshot_dir(tree: Path) -> Path | None:
+    record = _read_json(tree / "snapshots.json")
+    if not isinstance(record, dict):
+        return None
+    for entry in record.values():
+        if isinstance(entry, dict) and isinstance(entry.get("path"), str):
+            candidate = Path(entry["path"])
+            if candidate.is_dir():
+                return candidate
+    return None
+
+
+def _cwd_origin_matches_repo(repo: str) -> bool:
+    try:
+        origin = subprocess.run(
+            ["git", "remote", "get-url", "origin"],
+            capture_output=True, text=True, check=False, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if origin.returncode != 0:
+        return False
+    url = origin.stdout.strip().removesuffix(".git").rstrip("/")
+    return url.lower().endswith(f"/{repo.lower()}") or url.lower().endswith(f":{repo.lower()}")
+
+
 def _github_state(repo: str, pr: int) -> str | None:
-    """OPEN, CLOSED or MERGED from GitHub; None when it cannot be read."""
+    """OPEN, CLOSED or MERGED from the forge; None when it cannot be read."""
+    tree = _SCRATCH_TREE.get()
+    snap = _scratch_snapshot_dir(tree) if tree is not None else None
+    try:
+        controller = _review_controller()
+        if snap is not None:
+            kind = controller._forge_kind_at(snap, timeout=30)
+            if kind == "gitlab":
+                view = controller._ledger_json(
+                    ["mr-view", "--repo", repo, "--pr", str(pr)], cwd=snap, timeout=30,
+                )
+                state = view.get("state") if isinstance(view, dict) else None
+                return state if state in ("OPEN", "CLOSED", "MERGED") else None
+        elif controller._on_gitlab():
+            if tree is not None and not _cwd_origin_matches_repo(repo):
+                return None
+            view = controller._ledger_json(
+                ["mr-view", "--repo", repo, "--pr", str(pr)], timeout=30,
+            )
+            state = view.get("state") if isinstance(view, dict) else None
+            return state if state in ("OPEN", "CLOSED", "MERGED") else None
+    except (OSError, subprocess.SubprocessError, ImportError, ApprovalError, RuntimeError):
+        # The controller refuses with HandoffError, a RuntimeError.
+        return None
     try:
         result = subprocess.run(
             ["gh", "pr", "view", str(pr), "--repo", repo, "--json", "state", "--jq", ".state"],
@@ -1714,7 +1767,11 @@ def check_inactive(repo: str, skill: str, key: str | None, tree: Path, idle_hour
                           "remove its private-*.md files once they are disclosed")
     match = PR_KEY_RE.match(key or "")
     if match:
-        state = _github_state(repo, int(match.group(1)))
+        token = _SCRATCH_TREE.set(tree)
+        try:
+            state = _github_state(repo, int(match.group(1)))
+        finally:
+            _SCRATCH_TREE.reset(token)
         if state is None:
             raise ActiveError("state-unknown", f"could not read the state of {repo}#{match.group(1)}")
         if state == "OPEN":
@@ -2249,7 +2306,10 @@ def _restart_inventory(repo: str, pr: int, head: str | None = None) -> dict[str,
     controller = _review_controller()
     try:
         actor = controller._current_actor()
-        pages = controller._json_output(["api", "--paginate", "--slurp", f"repos/{repo}/issues/{pr}/comments?per_page=100"])
+        if controller._on_gitlab():
+            pages = [controller._ledger_json(["mr-notes", "--repo", repo, "--pr", str(pr)])]
+        else:
+            pages = controller._json_output(["api", "--paginate", "--slurp", f"repos/{repo}/issues/{pr}/comments?per_page=100"])
         rows = controller._flatten_pages(pages)
         if any(type(row.get("id")) is not int or not isinstance(row.get("body"), str)
                or not isinstance(row.get("user"), dict) or not row["user"].get("login") for row in rows):
@@ -2693,7 +2753,12 @@ def approve_transition(repo: str, pr: int, head: str, run_id: str, run_comment_i
                        from_actor: str, to_actor: str, ttl_hours: int, confirm: str) -> dict[str, Any]:
     """Record only a human-approved ownership transition, never restart authority."""
     target = _transition_target(repo, pr, head, run_comment_id)
-    login = r"[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:\[bot\])?"
+    on_gitlab = False
+    try:
+        on_gitlab = _review_controller()._on_gitlab()
+    except (OSError, subprocess.SubprocessError, ImportError, ApprovalError, RuntimeError):
+        on_gitlab = False
+    login = r"[A-Za-z0-9_.][A-Za-z0-9_.-]{0,254}" if on_gitlab else r"[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:\[bot\])?"
     if not re.fullmatch(r"[0-9a-f]{64}", run_id) or not all(re.fullmatch(login, value) for value in (from_actor, to_actor)) or from_actor == to_actor:
         raise UsageError("invalid transition run or actors")
     if not 1 <= ttl_hours <= APPROVAL_MAX_TTL_HOURS:
@@ -2952,14 +3017,44 @@ def _changed_paths(info: Any, rows: list[Any]) -> list[str] | None:
     return sorted(set(names) | set(previous))
 
 
-def _live_pr_scope(repo: str, pr: int) -> tuple[str, list[str], str]:
-    """The open PR's live head, complete changed-file list and base branch, read from GitHub."""
-    info, rows = _github_read(lambda controller: (
-        controller._json_output(["api", f"repos/{repo}/pulls/{pr}"]),
-        controller._flatten_pages(
+def _split_info(controller: Any, repo: str, pr: int) -> dict[str, Any]:
+    """Normalize the MR fields used by the split lineage and replacement checks."""
+    if not controller._on_gitlab():
+        return controller._json_output(["api", f"repos/{repo}/pulls/{pr}"])
+    view = controller._ledger_json(["mr-view", "--repo", repo, "--pr", str(pr)])
+    if (not isinstance(view, dict) or view.get("iid") != pr or "description" not in view
+            or view.get("state") not in ("OPEN", "MERGED", "CLOSED", "LOCKED")):
+        raise SplitError("incomplete GitLab merge request for split checks")
+    count = view.get("changesCount")
+    return {
+        "number": pr, "body": view["description"], "draft": view.get("draft"),
+        "state": "open" if view["state"] == "OPEN" else "closed",
+        "merged": view["state"] == "MERGED",
+        "head": {"ref": view.get("headRef"), "sha": view.get("head"),
+                 "repo": {"full_name": repo if view.get("crossProject") is False else None}},
+        "base": {"ref": view.get("baseRef"), "repo": {"full_name": repo}},
+        "changed_files": int(count) if isinstance(count, str) and count.isdecimal() else None,
+    }
+
+
+def _split_files(controller: Any, repo: str, pr: int) -> list[Any]:
+    if not controller._on_gitlab():
+        return controller._flatten_pages(
             controller._json_output(["api", "--paginate", "--slurp", f"repos/{repo}/pulls/{pr}/files?per_page=100"]),
             "PR-file",
-        ),
+        )
+    scope = controller._ledger_json(["mr-scope-inputs", "--repo", repo, "--pr", str(pr)])
+    files = scope.get("files") if isinstance(scope, dict) else None
+    if not isinstance(files, list) or not all(isinstance(row, dict) for row in files):
+        raise SplitError("incomplete GitLab file list for split checks")
+    return [{"filename": row.get("path"), "previous_filename": row.get("previousPath"),
+             "status": "renamed" if "previousPath" in row else "modified"} for row in files]
+
+
+def _live_pr_scope(repo: str, pr: int) -> tuple[str, list[str], str]:
+    """The open change's live head, complete changed-file list and base branch."""
+    info, rows = _github_read(lambda controller: (
+        _split_info(controller, repo, pr), _split_files(controller, repo, pr),
     ), f"{repo}#{pr}")
     head = (info.get("head") or {}).get("sha") if isinstance(info, dict) else None
     base = (info.get("base") or {}).get("ref") if isinstance(info, dict) else None
@@ -3003,7 +3098,7 @@ def _refuse_unrecorded_lineage(repo: str, pr: int, records: list[dict[str, Any]]
     on another machine. Treating it as an ordinary PR would give it a fresh
     budget, let it be split again and drop its original's findings.
     """
-    info = _github_read(lambda controller: controller._json_output(["api", f"repos/{repo}/pulls/{pr}"]),
+    info = _github_read(lambda controller: _split_info(controller, repo, pr),
                         f"{repo}#{pr}")
     if not isinstance(info, dict) or info.get("number") != pr:
         raise SplitError(f"GitHub returned no PR {repo}#{pr}; cannot confirm its split lineage")
@@ -3247,7 +3342,7 @@ def _verify_replacement_pr(repo: str, number: int, branch: str, base: str, *,
     as a test its own review added, are reviewed there and do not block. With
     `marker`, its body must carry that split marker and no other.
     """
-    info = _github_read(lambda controller: controller._json_output(["api", f"repos/{repo}/pulls/{number}"]),
+    info = _github_read(lambda controller: _split_info(controller, repo, number),
                         f"{repo}#{number}")
     if not isinstance(info, dict) or info.get("number") != number:
         raise SplitError(f"GitHub returned no PR {repo}#{number}")
@@ -3269,10 +3364,7 @@ def _verify_replacement_pr(repo: str, number: int, branch: str, base: str, *,
             raise SplitError(f"replacement {repo}#{number}'s body must carry exactly this split marker: {marker}")
     if paths is None:
         return
-    rows = _github_read(lambda controller: controller._flatten_pages(
-        controller._json_output(["api", "--paginate", "--slurp", f"repos/{repo}/pulls/{number}/files?per_page=100"]),
-        "PR-file",
-    ), f"{repo}#{number} files")
+    rows = _github_read(lambda controller: _split_files(controller, repo, number), f"{repo}#{number} files")
     changed = _changed_paths(info, rows)
     if changed is None:
         raise SplitError(f"replacement {repo}#{number}: GitHub returned an incomplete file list")

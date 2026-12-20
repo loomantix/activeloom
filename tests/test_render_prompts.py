@@ -229,6 +229,7 @@ class Harness:
         # Tests that need vendored documents declare them via vendor_document.
         monkeypatch.setattr(render_prompts, "VENDORED_DOCUMENTS", {})
         monkeypatch.setattr(render_prompts, "COMPOSED_DOCUMENTS", frozenset())
+        monkeypatch.setattr(render_prompts, "FORGE_APPENDIX_DOCUMENTS", {})
 
     def vendor_document(self, source: str, root_relative: str, text: str) -> Path:
         """Declare one vendored document and write its source into the fake repo."""
