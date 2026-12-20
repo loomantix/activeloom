@@ -3130,7 +3130,7 @@ Run \`review-ledger ${command} --help\` for details; use only the flags it lists
 Run \`review-ledger <subcommand> --help\` for its flags.`;
 }
 
-// ../../node_modules/.pnpm/@babel+parser@8.1.5/node_modules/@babel/parser/lib/index.js
+// ../../node_modules/.pnpm/@babel+parser@8.1.8/node_modules/@babel/parser/lib/index.js
 var Position = class {
   constructor(line, col, index) {
     this.line = void 0;
@@ -4747,3209 +4747,6 @@ var FlowScopeHandler = class extends ScopeHandler {
     }
   }
 };
-var reservedTypes = /* @__PURE__ */ new Set(["_", "any", "bool", "boolean", "empty", "extends", "false", "interface", "mixed", "null", "number", "static", "string", "true", "typeof", "void"]);
-var FlowErrorTemplates = {
-  AmbiguousConditionalArrow: "Ambiguous expression: wrap the arrow functions in parentheses to disambiguate.",
-  AmbiguousDeclareModuleKind: "Found both `declare module.exports` and `declare export` in the same module. Modules can only have 1 since they are either an ES module or they are a CommonJS module.",
-  AssignReservedType: ({
-    reservedType
-  }) => `Cannot overwrite reserved type ${reservedType}.`,
-  DeclareClassElement: "The `declare` modifier can only appear on class fields.",
-  DeclareClassFieldInitializer: "Initializers are not allowed in fields with the `declare` modifier.",
-  DuplicateDeclareModuleExports: "Duplicate `declare module.exports` statement.",
-  EnumBooleanMemberNotInitialized: ({
-    memberName,
-    enumName
-  }) => `Boolean enum members need to be initialized. Use either \`${memberName} = true,\` or \`${memberName} = false,\` in enum \`${enumName}\`.`,
-  EnumDuplicateMemberName: ({
-    memberName,
-    enumName
-  }) => `Enum member names need to be unique, but the name \`${memberName}\` has already been used before in enum \`${enumName}\`.`,
-  EnumInconsistentMemberValues: ({
-    enumName
-  }) => `Enum \`${enumName}\` has inconsistent member initializers. Either use no initializers, or consistently use literals (either booleans, numbers, or strings) for all member initializers.`,
-  EnumInvalidExplicitType: ({
-    invalidEnumType,
-    enumName
-  }) => `Enum type \`${invalidEnumType}\` is not valid. Use one of \`boolean\`, \`number\`, \`string\`, or \`symbol\` in enum \`${enumName}\`.`,
-  EnumInvalidExplicitTypeUnknownSupplied: ({
-    enumName
-  }) => `Supplied enum type is not valid. Use one of \`boolean\`, \`number\`, \`string\`, or \`symbol\` in enum \`${enumName}\`.`,
-  EnumInvalidMemberInitializerPrimaryType: ({
-    enumName,
-    memberName,
-    explicitType
-  }) => `Enum \`${enumName}\` has type \`${explicitType}\`, so the initializer of \`${memberName}\` needs to be a ${explicitType} literal.`,
-  EnumInvalidMemberInitializerSymbolType: ({
-    enumName,
-    memberName
-  }) => `Symbol enum members cannot be initialized. Use \`${memberName},\` in enum \`${enumName}\`.`,
-  EnumInvalidMemberInitializerUnknownType: ({
-    enumName,
-    memberName
-  }) => `The enum member initializer for \`${memberName}\` needs to be a literal (either a boolean, number, or string) in enum \`${enumName}\`.`,
-  EnumInvalidMemberName: ({
-    enumName,
-    memberName,
-    suggestion
-  }) => `Enum member names cannot start with lowercase 'a' through 'z'. Instead of using \`${memberName}\`, consider using \`${suggestion}\`, in enum \`${enumName}\`.`,
-  EnumNumberMemberNotInitialized: ({
-    enumName,
-    memberName
-  }) => `Number enum members need to be initialized, e.g. \`${memberName} = 1\` in enum \`${enumName}\`.`,
-  EnumStringMemberInconsistentlyInitialized: ({
-    enumName
-  }) => `String enum members need to consistently either all use initializers, or use no initializers, in enum \`${enumName}\`.`,
-  GetterMayNotHaveThisParam: "A getter cannot have a `this` parameter.",
-  ImportTypeShorthandOnlyInPureImport: "The `type` and `typeof` keywords on named imports can only be used on regular `import` statements. It cannot be used with `import type` or `import typeof` statements.",
-  InexactInsideExact: "Explicit inexact syntax cannot appear inside an explicit exact object type.",
-  InexactInsideNonObject: "Explicit inexact syntax cannot appear in class or interface definitions.",
-  InexactVariance: "Explicit inexact syntax cannot have variance.",
-  InvalidNonTypeImportInDeclareModule: "Imports within a `declare module` body must always be `import type` or `import typeof`.",
-  MissingTypeParamDefault: "Type parameter declaration needs a default, since a preceding type parameter declaration has a default.",
-  NestedDeclareModule: "`declare module` cannot be used inside another `declare module`.",
-  NestedFlowComment: "Cannot have a flow comment inside another flow comment.",
-  PatternIsOptional: {
-    message: "A binding pattern parameter cannot be optional in an implementation signature."
-  },
-  SetterMayNotHaveThisParam: "A setter cannot have a `this` parameter.",
-  SpreadVariance: "Spread properties cannot have variance.",
-  ThisParamAnnotationRequired: "A type annotation is required for the `this` parameter.",
-  ThisParamBannedInConstructor: "Constructors cannot have a `this` parameter; constructors don't bind `this` like other functions.",
-  ThisParamMayNotBeOptional: "The `this` parameter cannot be optional.",
-  ThisParamMustBeFirst: "The `this` parameter must be the first function parameter.",
-  ThisParamNoDefault: "The `this` parameter may not have a default value.",
-  TypeBeforeInitializer: "Type annotations must come before default assignments, e.g. instead of `age = 25: number` use `age: number = 25`.",
-  TypeCastInPattern: "The type cast expression is expected to be wrapped with parenthesis.",
-  UnexpectedExplicitInexactInObject: "Explicit inexact syntax must appear at the end of an inexact object.",
-  UnexpectedReservedType: ({
-    reservedType
-  }) => `Unexpected reserved type ${reservedType}.`,
-  UnexpectedReservedUnderscore: "`_` is only allowed as a type argument to call or new.",
-  UnexpectedSpaceBetweenModuloChecks: "Spaces between `%` and `checks` are not allowed here.",
-  UnexpectedSpreadType: "Spread operator cannot appear in class or interface definitions.",
-  UnexpectedSubtractionOperand: 'Unexpected token, expected "number" or "bigint".',
-  UnexpectedTokenAfterTypeParameter: "Expected an arrow function after this type parameter declaration.",
-  UnexpectedTypeParameterBeforeAsyncArrowFunction: "Type parameters must come after the async keyword, e.g. instead of `<T> async () => {}`, use `async <T>() => {}`.",
-  UnsupportedDeclareExportKind: ({
-    unsupportedExportKind,
-    suggestion
-  }) => `\`declare export ${unsupportedExportKind}\` is not supported. Use \`${suggestion}\` instead.`,
-  UnsupportedStatementInDeclareModule: "Only declares and type imports are allowed inside declare module.",
-  UnterminatedFlowComment: "Unterminated flow-comment."
-};
-var FlowErrors = ParseErrorEnum`flow`(FlowErrorTemplates);
-function isEsModuleType(bodyElement) {
-  return bodyElement.type === "DeclareExportAllDeclaration" || bodyElement.type === "DeclareExportDeclaration" && (!bodyElement.declaration || bodyElement.declaration.type !== "TypeAlias" && bodyElement.declaration.type !== "InterfaceDeclaration");
-}
-function hasTypeImportKind(node) {
-  return node.importKind === "type" || node.importKind === "typeof";
-}
-var exportSuggestions = {
-  const: "declare export var",
-  let: "declare export var",
-  type: "export type",
-  interface: "export interface"
-};
-function partition(list2, test) {
-  const list1 = [];
-  const list22 = [];
-  for (let i = 0; i < list2.length; i++) {
-    (test(list2[i], i, list2) ? list1 : list22).push(list2[i]);
-  }
-  return [list1, list22];
-}
-var FLOW_PRAGMA_REGEX = /\*?\s*@((?:no)?flow)\b/;
-var flow = (superClass) => class FlowParserMixin extends superClass {
-  flowPragma = void 0;
-  getScopeHandler() {
-    return FlowScopeHandler;
-  }
-  shouldParseTypes() {
-    return this.getPluginOption("flow", "all") || this.flowPragma === "flow";
-  }
-  finishToken(type, val) {
-    if (type !== 133 && type !== 9 && type !== 24) {
-      if (this.flowPragma === void 0) {
-        this.flowPragma = null;
-      }
-    }
-    super.finishToken(type, val);
-  }
-  addComment(comment) {
-    if (this.flowPragma === void 0) {
-      const matches = FLOW_PRAGMA_REGEX.exec(comment.value);
-      if (!matches) ;
-      else if (matches[1] === "flow") {
-        this.flowPragma = "flow";
-      } else if (matches[1] === "noflow") {
-        this.flowPragma = "noflow";
-      } else {
-        throw new Error("Unexpected flow pragma");
-      }
-    }
-    super.addComment(comment);
-  }
-  flowParseTypeInitialiser(tok) {
-    const oldInType = this.state.inType;
-    this.state.inType = true;
-    this.expect(tok || 10);
-    const type = this.flowParseType();
-    this.state.inType = oldInType;
-    return type;
-  }
-  flowParsePredicate() {
-    const node = this.startNode();
-    const moduloLoc = this.state.startLoc;
-    this.next();
-    this.expectContextual(109);
-    if (this.state.lastTokStartLoc.index > moduloLoc.index + 1) {
-      this.raise(FlowErrors.UnexpectedSpaceBetweenModuloChecks, moduloLoc);
-    }
-    if (this.eat(6)) {
-      node.value = super.parseExpression();
-      this.expect(7);
-      return this.finishNode(node, "DeclaredPredicate");
-    } else {
-      return this.finishNode(node, "InferredPredicate");
-    }
-  }
-  flowParseTypeAndPredicateInitialiser(allowLonePredicate) {
-    const oldInType = this.state.inType;
-    this.state.inType = true;
-    this.expect(10);
-    let type = null;
-    let predicate = null;
-    if (allowLonePredicate && this.match(50)) {
-      this.state.inType = oldInType;
-      predicate = this.flowParsePredicate();
-    } else {
-      type = this.flowParseType();
-      this.state.inType = oldInType;
-      if (this.match(50)) {
-        predicate = this.flowParsePredicate();
-      }
-    }
-    return [type, predicate];
-  }
-  flowParseDeclareClass(node) {
-    this.next();
-    this.flowParseInterfaceish(node, true);
-    return this.finishNode(node, "DeclareClass");
-  }
-  flowParseDeclareFunction(node) {
-    this.next();
-    const id = node.id = this.parseIdentifier();
-    const typeNode = this.startNode();
-    const typeContainer = this.startNode();
-    if (this.match(43)) {
-      typeNode.typeParameters = this.flowParseTypeParameterDeclaration();
-    } else {
-      typeNode.typeParameters = null;
-    }
-    this.expect(6);
-    const tmp = this.flowParseFunctionTypeParams();
-    typeNode.params = tmp.params;
-    typeNode.rest = tmp.rest;
-    typeNode.this = tmp._this;
-    this.expect(7);
-    [typeNode.returnType, node.predicate] = this.flowParseTypeAndPredicateInitialiser(false);
-    typeContainer.typeAnnotation = this.finishNode(typeNode, "FunctionTypeAnnotation");
-    id.typeAnnotation = this.finishNode(typeContainer, "TypeAnnotation");
-    this.resetEndLocation(id);
-    this.semicolon();
-    this.scope.declareName(node.id.name, 2048, node.id.start);
-    return this.finishNode(node, "DeclareFunction");
-  }
-  flowParseDeclare(node, insideModule) {
-    if (this.match(76)) {
-      return this.flowParseDeclareClass(node);
-    } else if (this.match(64)) {
-      return this.flowParseDeclareFunction(node);
-    } else if (this.match(70)) {
-      return this.flowParseDeclareVariable(node);
-    } else if (this.eatContextual(126)) {
-      if (this.match(12)) {
-        return this.flowParseDeclareModuleExports(node);
-      } else {
-        if (insideModule) {
-          this.raise(FlowErrors.NestedDeclareModule, this.state.lastTokStartLoc);
-        }
-        return this.flowParseDeclareModule(node);
-      }
-    } else if (this.isContextual(129)) {
-      return this.flowParseDeclareTypeAlias(node);
-    } else if (this.isContextual(130)) {
-      return this.flowParseDeclareOpaqueType(node);
-    } else if (this.isContextual(128)) {
-      return this.flowParseDeclareInterface(node);
-    } else if (this.match(78)) {
-      return this.flowParseDeclareExportDeclaration(node, insideModule);
-    }
-    throw this.unexpected();
-  }
-  flowParseDeclareVariable(node) {
-    this.next();
-    node.id = this.flowParseTypeAnnotatableIdentifier();
-    this.scope.declareName(node.id.name, 5, node.id.start);
-    this.semicolon();
-    return this.finishNode(node, "DeclareVariable");
-  }
-  flowParseDeclareModule(node) {
-    this.scope.enter(0);
-    if (this.match(133)) {
-      node.id = super.parseExprAtom();
-    } else {
-      node.id = this.parseIdentifier();
-    }
-    const bodyNode = this.startNode();
-    const body = bodyNode.body = [];
-    this.expect(2);
-    while (!this.match(4)) {
-      const bodyNode2 = this.startNode();
-      if (this.match(79)) {
-        this.next();
-        if (!this.isContextual(129) && !this.match(83)) {
-          this.raise(FlowErrors.InvalidNonTypeImportInDeclareModule, this.state.lastTokStartLoc);
-        }
-        body.push(super.parseImport(bodyNode2));
-      } else {
-        this.expectContextual(124, FlowErrors.UnsupportedStatementInDeclareModule);
-        body.push(this.flowParseDeclare(bodyNode2, true));
-      }
-    }
-    this.scope.exit();
-    this.expect(4);
-    node.body = this.finishNode(bodyNode, "BlockStatement");
-    let kind = null;
-    let hasModuleExport = false;
-    body.forEach((bodyElement) => {
-      if (isEsModuleType(bodyElement)) {
-        if (kind === "CommonJS") {
-          this.raise(FlowErrors.AmbiguousDeclareModuleKind, bodyElement);
-        }
-        kind = "ES";
-      } else if (bodyElement.type === "DeclareModuleExports") {
-        if (hasModuleExport) {
-          this.raise(FlowErrors.DuplicateDeclareModuleExports, bodyElement);
-        }
-        if (kind === "ES") {
-          this.raise(FlowErrors.AmbiguousDeclareModuleKind, bodyElement);
-        }
-        kind = "CommonJS";
-        hasModuleExport = true;
-      }
-    });
-    node.kind = kind || "CommonJS";
-    return this.finishNode(node, "DeclareModule");
-  }
-  flowParseDeclareExportDeclaration(node, insideModule) {
-    this.expect(78);
-    if (this.eat(61)) {
-      if (this.match(64) || this.match(76)) {
-        node.declaration = this.flowParseDeclare(this.startNode());
-      } else {
-        node.declaration = this.flowParseType();
-        this.semicolon();
-      }
-      node.default = true;
-      return this.finishNode(node, "DeclareExportDeclaration");
-    } else {
-      if (this.match(71) || this.isLet() || (this.isContextual(129) || this.isContextual(128)) && !insideModule) {
-        const label = this.state.value;
-        throw this.raise(FlowErrors.UnsupportedDeclareExportKind, this.state.startLoc, {
-          unsupportedExportKind: label,
-          suggestion: exportSuggestions[label]
-        });
-      }
-      if (this.match(70) || this.match(64) || this.match(76) || this.isContextual(130)) {
-        node.declaration = this.flowParseDeclare(this.startNode());
-        node.default = false;
-        return this.finishNode(node, "DeclareExportDeclaration");
-      } else if (this.match(51) || this.match(2) || this.isContextual(128) || this.isContextual(129) || this.isContextual(130)) {
-        const result = this.parseExport(node, null);
-        if (result.type === "ExportNamedDeclaration") {
-          result.default = false;
-          delete result.exportKind;
-          return this.castNodeTo(result, "DeclareExportDeclaration");
-        } else {
-          return this.castNodeTo(result, "DeclareExportAllDeclaration");
-        }
-      }
-    }
-    throw this.unexpected();
-  }
-  flowParseDeclareModuleExports(node) {
-    this.next();
-    this.expectContextual(110);
-    node.typeAnnotation = this.flowParseTypeAnnotation();
-    this.semicolon();
-    return this.finishNode(node, "DeclareModuleExports");
-  }
-  flowParseDeclareTypeAlias(node) {
-    this.next();
-    const finished = this.flowParseTypeAlias(node);
-    this.castNodeTo(finished, "DeclareTypeAlias");
-    return finished;
-  }
-  flowParseDeclareOpaqueType(node) {
-    this.next();
-    return this.flowParseOpaqueType(node, true);
-  }
-  flowParseDeclareInterface(node) {
-    this.next();
-    this.flowParseInterfaceish(node, false);
-    return this.finishNode(node, "DeclareInterface");
-  }
-  flowParseInterfaceish(node, isClass) {
-    node.id = this.flowParseRestrictedIdentifier(!isClass, true);
-    this.scope.declareName(node.id.name, isClass ? 17 : 8201, node.id.start);
-    if (this.match(43)) {
-      node.typeParameters = this.flowParseTypeParameterDeclaration();
-    } else {
-      node.typeParameters = null;
-    }
-    node.extends = [];
-    if (this.eat(77)) {
-      do {
-        node.extends.push(this.flowParseInterfaceExtends());
-      } while (!isClass && this.eat(8));
-    }
-    if (isClass) {
-      const implemented = [];
-      const mixins = [];
-      if (this.eatContextual(116)) {
-        do {
-          mixins.push(this.flowParseInterfaceExtends());
-        } while (this.eat(8));
-      }
-      if (this.eatContextual(112)) {
-        do {
-          implemented.push(this.flowParseClassImplements());
-        } while (this.eat(8));
-      }
-      node.implements = implemented;
-      node.mixins = mixins;
-    }
-    node.body = this.flowParseObjectType({
-      allowStatic: isClass,
-      allowExact: false,
-      allowSpread: false,
-      allowProto: isClass,
-      allowInexact: false
-    });
-  }
-  flowParseInterfaceExtends() {
-    const node = this.startNode();
-    node.id = this.flowParseQualifiedTypeIdentifier();
-    if (this.match(43)) {
-      node.typeParameters = this.flowParseTypeParameterInstantiation();
-    } else {
-      node.typeParameters = null;
-    }
-    return this.finishNode(node, "InterfaceExtends");
-  }
-  flowParseInterface(node) {
-    this.flowParseInterfaceish(node, false);
-    return this.finishNode(node, "InterfaceDeclaration");
-  }
-  checkNotUnderscore(word) {
-    if (word === "_") {
-      this.raise(FlowErrors.UnexpectedReservedUnderscore, this.state.startLoc);
-    }
-  }
-  checkReservedType(word, startLoc, declaration) {
-    if (!reservedTypes.has(word)) return;
-    this.raise(declaration ? FlowErrors.AssignReservedType : FlowErrors.UnexpectedReservedType, startLoc, {
-      reservedType: word
-    });
-  }
-  flowParseRestrictedIdentifierName(liberal, declaration) {
-    this.checkReservedType(this.state.value, this.state.startLoc, declaration);
-    return this.parseIdentifierName(liberal);
-  }
-  flowParseRestrictedIdentifier(liberal, declaration) {
-    const node = this.startNode();
-    const name = this.flowParseRestrictedIdentifierName(liberal, declaration);
-    return this.createIdentifier(node, name);
-  }
-  flowParseTypeAlias(node) {
-    node.id = this.flowParseRestrictedIdentifier(false, true);
-    this.scope.declareName(node.id.name, 8201, node.id.start);
-    if (this.match(43)) {
-      node.typeParameters = this.flowParseTypeParameterDeclaration();
-    } else {
-      node.typeParameters = null;
-    }
-    node.right = this.flowParseTypeInitialiser(25);
-    this.semicolon();
-    return this.finishNode(node, "TypeAlias");
-  }
-  flowParseOpaqueType(node, declare) {
-    this.expectContextual(129);
-    node.id = this.flowParseRestrictedIdentifier(true, true);
-    this.scope.declareName(node.id.name, 8201, node.id.start);
-    if (this.match(43)) {
-      node.typeParameters = this.flowParseTypeParameterDeclaration();
-    } else {
-      node.typeParameters = null;
-    }
-    node.supertype = null;
-    if (this.match(10)) {
-      node.supertype = this.flowParseTypeInitialiser(10);
-    }
-    node.impltype = null;
-    if (!declare) {
-      node.impltype = this.flowParseTypeInitialiser(25);
-    }
-    this.semicolon();
-    return this.finishNode(node, declare ? "DeclareOpaqueType" : "OpaqueType");
-  }
-  flowParseTypeParameterBound() {
-    if (this.match(10) || this.isContextual(77)) {
-      const node = this.startNode();
-      this.next();
-      node.typeAnnotation = this.flowParseType();
-      return this.finishNode(node, "TypeAnnotation");
-    }
-  }
-  flowParseTypeParameter(requireDefault = false) {
-    const nodeStartLoc = this.state.startLoc;
-    const node = this.startNode();
-    const variance = this.flowParseVariance();
-    node.name = this.flowParseRestrictedIdentifierName();
-    node.variance = variance;
-    node.bound = this.flowParseTypeParameterBound();
-    if (this.match(25)) {
-      this.eat(25);
-      node.default = this.flowParseType();
-    } else {
-      if (requireDefault) {
-        this.raise(FlowErrors.MissingTypeParamDefault, nodeStartLoc);
-      }
-    }
-    return this.finishNode(node, "TypeParameter");
-  }
-  flowParseTypeParameterDeclaration() {
-    const oldInType = this.state.inType;
-    const node = this.startNode();
-    node.params = [];
-    this.state.inType = true;
-    if (this.match(43) || this.match(141)) {
-      this.next();
-    } else {
-      this.unexpected();
-    }
-    let defaultRequired = false;
-    do {
-      const typeParameter = this.flowParseTypeParameter(defaultRequired);
-      node.params.push(typeParameter);
-      if (typeParameter.default) {
-        defaultRequired = true;
-      }
-      if (!this.match(44)) {
-        this.expect(8);
-      }
-    } while (!this.match(44));
-    this.expect(44);
-    this.state.inType = oldInType;
-    return this.finishNode(node, "TypeParameterDeclaration");
-  }
-  flowInTopLevelContext(cb) {
-    if (this.curContext() !== types.brace) {
-      const oldContext = this.state.context;
-      this.state.context = [oldContext[0]];
-      try {
-        return cb();
-      } finally {
-        this.state.context = oldContext;
-      }
-    } else {
-      return cb();
-    }
-  }
-  flowParseTypeParameterInstantiationInExpression() {
-    if (this.reScan_lt() !== 43) return;
-    return this.flowParseTypeParameterInstantiation();
-  }
-  flowParseTypeParameterInstantiation() {
-    const node = this.startNode();
-    const oldInType = this.state.inType;
-    this.state.inType = true;
-    node.params = [];
-    this.flowInTopLevelContext(() => {
-      this.expect(43);
-      const oldNoAnonFunctionType = this.state.noAnonFunctionType;
-      this.state.noAnonFunctionType = false;
-      while (!this.match(44)) {
-        node.params.push(this.flowParseType());
-        if (!this.match(44)) {
-          this.expect(8);
-        }
-      }
-      this.state.noAnonFunctionType = oldNoAnonFunctionType;
-    });
-    this.state.inType = oldInType;
-    if (!this.state.inType && this.curContext() === types.brace) {
-      this.reScan_lt_gt();
-    }
-    this.expect(44);
-    return this.finishNode(node, "TypeParameterInstantiation");
-  }
-  flowParseTypeParameterInstantiationCallOrNew() {
-    if (this.reScan_lt() !== 43) return null;
-    const node = this.startNode();
-    const oldInType = this.state.inType;
-    node.params = [];
-    this.state.inType = true;
-    this.expect(43);
-    while (!this.match(44)) {
-      node.params.push(this.flowParseTypeOrImplicitInstantiation());
-      if (!this.match(44)) {
-        this.expect(8);
-      }
-    }
-    this.expect(44);
-    this.state.inType = oldInType;
-    return this.finishNode(node, "TypeParameterInstantiation");
-  }
-  flowParseInterfaceType() {
-    const node = this.startNode();
-    this.expectContextual(128);
-    node.extends = [];
-    if (this.eat(77)) {
-      do {
-        node.extends.push(this.flowParseInterfaceExtends());
-      } while (this.eat(8));
-    }
-    node.body = this.flowParseObjectType({
-      allowStatic: false,
-      allowExact: false,
-      allowSpread: false,
-      allowProto: false,
-      allowInexact: false
-    });
-    return this.finishNode(node, "InterfaceTypeAnnotation");
-  }
-  flowParseObjectPropertyKey() {
-    return this.match(134) || this.match(133) ? super.parseExprAtom() : this.parseIdentifier(true);
-  }
-  flowParseObjectTypeIndexer(node, isStatic, variance) {
-    node.static = isStatic;
-    if (this.lookahead().type === 10) {
-      node.id = this.parseIdentifier(true);
-      node.key = this.flowParseTypeInitialiser();
-    } else {
-      node.id = null;
-      node.key = this.flowParseType();
-    }
-    this.expect(1);
-    node.value = this.flowParseTypeInitialiser();
-    node.variance = variance;
-    return this.finishNode(node, "ObjectTypeIndexer");
-  }
-  flowParseObjectTypeInternalSlot(node, isStatic) {
-    node.static = isStatic;
-    node.id = this.parseIdentifier(true);
-    this.expect(1);
-    this.expect(1);
-    if (this.match(43) || this.match(6)) {
-      node.method = true;
-      node.optional = false;
-      node.value = this.flowParseObjectTypeMethodish(this.startNodeAtNode(node));
-    } else {
-      node.method = false;
-      if (this.eat(13)) {
-        node.optional = true;
-      }
-      node.value = this.flowParseTypeInitialiser();
-    }
-    return this.finishNode(node, "ObjectTypeInternalSlot");
-  }
-  flowParseObjectTypeMethodish(node) {
-    node.params = [];
-    node.rest = null;
-    node.typeParameters = null;
-    node.this = null;
-    if (this.match(43)) {
-      node.typeParameters = this.flowParseTypeParameterDeclaration();
-    }
-    this.expect(6);
-    if (this.match(74)) {
-      node.this = this.flowParseFunctionTypeParam(true);
-      node.this.name = null;
-      if (!this.match(7)) {
-        this.expect(8);
-      }
-    }
-    while (!this.match(7) && !this.match(17)) {
-      node.params.push(this.flowParseFunctionTypeParam(false));
-      if (!this.match(7)) {
-        this.expect(8);
-      }
-    }
-    if (this.eat(17)) {
-      node.rest = this.flowParseFunctionTypeParam(false);
-    }
-    this.expect(7);
-    node.returnType = this.flowParseTypeInitialiser();
-    return this.finishNode(node, "FunctionTypeAnnotation");
-  }
-  flowParseObjectTypeCallProperty(node, isStatic) {
-    const valueNode = this.startNode();
-    node.static = isStatic;
-    node.value = this.flowParseObjectTypeMethodish(valueNode);
-    return this.finishNode(node, "ObjectTypeCallProperty");
-  }
-  flowParseObjectType({
-    allowStatic,
-    allowExact,
-    allowSpread,
-    allowProto,
-    allowInexact
-  }) {
-    const oldInType = this.state.inType;
-    this.state.inType = true;
-    const nodeStart = this.startNode();
-    nodeStart.callProperties = [];
-    nodeStart.properties = [];
-    nodeStart.indexers = [];
-    nodeStart.internalSlots = [];
-    let endDelim;
-    let exact;
-    let inexact = false;
-    if (allowExact && this.match(3)) {
-      this.expect(3);
-      endDelim = 5;
-      exact = true;
-    } else {
-      this.expect(2);
-      endDelim = 4;
-      exact = false;
-    }
-    nodeStart.exact = exact;
-    while (!this.match(endDelim)) {
-      let isStatic = false;
-      let protoStartLoc = null;
-      let inexactStartLoc = null;
-      const node = this.startNode();
-      if (allowProto && this.isContextual(117)) {
-        const lookahead = this.lookahead();
-        if (lookahead.type !== 10 && lookahead.type !== 13) {
-          this.next();
-          protoStartLoc = this.state.startLoc;
-          allowStatic = false;
-        }
-      }
-      if (allowStatic && this.isContextual(103)) {
-        const lookahead = this.lookahead();
-        if (lookahead.type !== 10 && lookahead.type !== 13) {
-          this.next();
-          isStatic = true;
-        }
-      }
-      const variance = this.flowParseVariance();
-      if (this.eat(0)) {
-        if (protoStartLoc != null) {
-          this.unexpected(protoStartLoc);
-        }
-        if (this.eat(0)) {
-          if (variance) {
-            this.unexpected(variance.start);
-          }
-          nodeStart.internalSlots.push(this.flowParseObjectTypeInternalSlot(node, isStatic));
-        } else {
-          nodeStart.indexers.push(this.flowParseObjectTypeIndexer(node, isStatic, variance));
-        }
-      } else if (this.match(6) || this.match(43)) {
-        if (protoStartLoc != null) {
-          this.unexpected(protoStartLoc);
-        }
-        if (variance) {
-          this.unexpected(variance.start);
-        }
-        nodeStart.callProperties.push(this.flowParseObjectTypeCallProperty(node, isStatic));
-      } else {
-        let kind = "init";
-        if (this.isContextual(96) || this.isContextual(101)) {
-          const lookahead = this.lookahead();
-          if (tokenIsLiteralPropertyName(lookahead.type)) {
-            kind = this.state.value;
-            this.next();
-          }
-        }
-        const propOrInexact = this.flowParseObjectTypeProperty(node, isStatic, protoStartLoc, variance, kind, allowSpread, allowInexact ?? !exact);
-        if (propOrInexact === null) {
-          inexact = true;
-          inexactStartLoc = this.state.lastTokStartLoc;
-        } else {
-          nodeStart.properties.push(propOrInexact);
-        }
-      }
-      this.flowObjectTypeSemicolon();
-      if (inexactStartLoc && !this.match(4) && !this.match(5)) {
-        this.raise(FlowErrors.UnexpectedExplicitInexactInObject, inexactStartLoc);
-      }
-    }
-    this.expect(endDelim);
-    if (allowSpread) {
-      nodeStart.inexact = inexact;
-    }
-    const out = this.finishNode(nodeStart, "ObjectTypeAnnotation");
-    this.state.inType = oldInType;
-    return out;
-  }
-  flowParseObjectTypeProperty(node, isStatic, protoStartLoc, variance, kind, allowSpread, allowInexact) {
-    if (this.eat(17)) {
-      const isInexactToken = this.match(8) || this.match(9) || this.match(4) || this.match(5);
-      if (isInexactToken) {
-        if (!allowSpread) {
-          this.raise(FlowErrors.InexactInsideNonObject, this.state.lastTokStartLoc);
-        } else if (!allowInexact) {
-          this.raise(FlowErrors.InexactInsideExact, this.state.lastTokStartLoc);
-        }
-        if (variance) {
-          this.raise(FlowErrors.InexactVariance, variance);
-        }
-        return null;
-      }
-      if (!allowSpread) {
-        this.raise(FlowErrors.UnexpectedSpreadType, this.state.lastTokStartLoc);
-      }
-      if (protoStartLoc != null) {
-        this.unexpected(protoStartLoc);
-      }
-      if (variance) {
-        this.raise(FlowErrors.SpreadVariance, variance);
-      }
-      node.argument = this.flowParseType();
-      return this.finishNode(node, "ObjectTypeSpreadProperty");
-    } else {
-      node.key = this.flowParseObjectPropertyKey();
-      node.static = isStatic;
-      node.proto = protoStartLoc != null;
-      node.kind = kind;
-      let optional = false;
-      if (this.match(43) || this.match(6)) {
-        node.method = true;
-        if (protoStartLoc != null) {
-          this.unexpected(protoStartLoc);
-        }
-        if (variance) {
-          this.unexpected(variance.start);
-        }
-        node.value = this.flowParseObjectTypeMethodish(this.startNodeAtNode(node));
-        if (kind === "get" || kind === "set") {
-          this.flowCheckGetterSetterParams(node);
-        } else if (!isStatic && !allowSpread && node.key.name === "constructor" && node.value.this) {
-          this.raise(FlowErrors.ThisParamBannedInConstructor, node.value.this);
-        }
-      } else {
-        if (kind !== "init") this.unexpected();
-        node.method = false;
-        if (this.eat(13)) {
-          optional = true;
-        }
-        node.value = this.flowParseTypeInitialiser();
-        node.variance = variance;
-      }
-      node.optional = optional;
-      return this.finishNode(node, "ObjectTypeProperty");
-    }
-  }
-  flowCheckGetterSetterParams(property) {
-    const paramCount = property.kind === "get" ? 0 : 1;
-    const value = property.value;
-    const length = value.params.length + (value.rest ? 1 : 0);
-    if (value.this) {
-      this.raise(property.kind === "get" ? FlowErrors.GetterMayNotHaveThisParam : FlowErrors.SetterMayNotHaveThisParam, value.this);
-    }
-    if (length !== paramCount) {
-      this.raise(property.kind === "get" ? Errors.BadGetterArity : Errors.BadSetterArity, property);
-    }
-    if (property.kind === "set" && value.rest) {
-      this.raise(Errors.BadSetterRestParameter, property);
-    }
-  }
-  flowObjectTypeSemicolon() {
-    if (!this.eat(9) && !this.eat(8) && !this.match(4) && !this.match(5)) {
-      this.unexpected();
-    }
-  }
-  flowParseQualifiedTypeIdentifier(startLoc, id) {
-    startLoc ??= this.state.startLoc;
-    let node = id || this.flowParseRestrictedIdentifier(true);
-    while (this.eat(12)) {
-      const node2 = this.startNodeAt(startLoc);
-      node2.qualification = node;
-      node2.id = this.flowParseRestrictedIdentifier(true);
-      node = this.finishNode(node2, "QualifiedTypeIdentifier");
-    }
-    return node;
-  }
-  flowParseGenericType(startLoc, id) {
-    const node = this.startNodeAt(startLoc);
-    node.typeParameters = null;
-    node.id = this.flowParseQualifiedTypeIdentifier(startLoc, id);
-    if (this.match(43)) {
-      node.typeParameters = this.flowParseTypeParameterInstantiation();
-    }
-    return this.finishNode(node, "GenericTypeAnnotation");
-  }
-  flowParseTypeofType() {
-    const node = this.startNode();
-    this.expect(83);
-    node.argument = this.flowParsePrimaryType();
-    return this.finishNode(node, "TypeofTypeAnnotation");
-  }
-  flowParseTupleType() {
-    const node = this.startNode();
-    node.types = [];
-    this.expect(0);
-    while (this.state.pos < this.length && !this.match(1)) {
-      node.types.push(this.flowParseType());
-      if (this.match(1)) break;
-      this.expect(8);
-    }
-    this.expect(1);
-    return this.finishNode(node, "TupleTypeAnnotation");
-  }
-  flowParseFunctionTypeParam(first) {
-    let name = null;
-    let optional = false;
-    let typeAnnotation;
-    const node = this.startNode();
-    const lh = this.lookahead();
-    const isThis = this.state.type === 74;
-    if (lh.type === 10 || lh.type === 13) {
-      if (isThis && !first) {
-        this.raise(FlowErrors.ThisParamMustBeFirst, node);
-      }
-      name = this.parseIdentifier(isThis);
-      if (this.eat(13)) {
-        optional = true;
-        if (isThis) {
-          this.raise(FlowErrors.ThisParamMayNotBeOptional, node);
-        }
-      }
-      typeAnnotation = this.flowParseTypeInitialiser();
-    } else {
-      typeAnnotation = this.flowParseType();
-    }
-    node.name = name;
-    node.optional = optional;
-    node.typeAnnotation = typeAnnotation;
-    return this.finishNode(node, "FunctionTypeParam");
-  }
-  reinterpretTypeAsFunctionTypeParam(type) {
-    const node = this.startNodeAtNode(type);
-    node.name = null;
-    node.optional = false;
-    node.typeAnnotation = type;
-    return this.finishNode(node, "FunctionTypeParam");
-  }
-  flowParseFunctionTypeParams(params = []) {
-    let rest = null;
-    let _this = null;
-    if (this.match(74)) {
-      _this = this.flowParseFunctionTypeParam(true);
-      _this.name = null;
-      if (!this.match(7)) {
-        this.expect(8);
-      }
-    }
-    while (!this.match(7) && !this.match(17)) {
-      params.push(this.flowParseFunctionTypeParam(false));
-      if (!this.match(7)) {
-        this.expect(8);
-      }
-    }
-    if (this.eat(17)) {
-      rest = this.flowParseFunctionTypeParam(false);
-    }
-    return {
-      params,
-      rest,
-      _this
-    };
-  }
-  flowIdentToTypeAnnotation(startLoc, node, id) {
-    switch (id.name) {
-      case "any":
-        return this.finishNode(node, "AnyTypeAnnotation");
-      case "bool":
-      case "boolean":
-        return this.finishNode(node, "BooleanTypeAnnotation");
-      case "mixed":
-        return this.finishNode(node, "MixedTypeAnnotation");
-      case "empty":
-        return this.finishNode(node, "EmptyTypeAnnotation");
-      case "number":
-        return this.finishNode(node, "NumberTypeAnnotation");
-      case "string":
-        return this.finishNode(node, "StringTypeAnnotation");
-      case "symbol":
-        return this.finishNode(node, "SymbolTypeAnnotation");
-      default:
-        this.checkNotUnderscore(id.name);
-        return this.flowParseGenericType(startLoc, id);
-    }
-  }
-  flowParsePrimaryType() {
-    const startLoc = this.state.startLoc;
-    const node = this.startNode();
-    let tmp;
-    let type;
-    let isGroupedType = false;
-    const oldNoAnonFunctionType = this.state.noAnonFunctionType;
-    switch (this.state.type) {
-      case 2:
-        return this.flowParseObjectType({
-          allowStatic: false,
-          allowExact: false,
-          allowSpread: true,
-          allowProto: false,
-          allowInexact: true
-        });
-      case 3:
-        return this.flowParseObjectType({
-          allowStatic: false,
-          allowExact: true,
-          allowSpread: true,
-          allowProto: false,
-          allowInexact: false
-        });
-      case 0:
-        this.state.noAnonFunctionType = false;
-        type = this.flowParseTupleType();
-        this.state.noAnonFunctionType = oldNoAnonFunctionType;
-        return type;
-      case 43: {
-        const node2 = this.startNode();
-        node2.typeParameters = this.flowParseTypeParameterDeclaration();
-        this.expect(6);
-        tmp = this.flowParseFunctionTypeParams();
-        node2.params = tmp.params;
-        node2.rest = tmp.rest;
-        node2.this = tmp._this;
-        this.expect(7);
-        this.expect(15);
-        node2.returnType = this.flowParseType();
-        return this.finishNode(node2, "FunctionTypeAnnotation");
-      }
-      case 6: {
-        const node2 = this.startNode();
-        this.next();
-        if (!this.match(7) && !this.match(17)) {
-          if (tokenIsIdentifier(this.state.type) || this.match(74)) {
-            const token = this.lookahead().type;
-            isGroupedType = token !== 13 && token !== 10;
-          } else {
-            isGroupedType = true;
-          }
-        }
-        if (isGroupedType) {
-          this.state.noAnonFunctionType = false;
-          type = this.flowParseType();
-          this.state.noAnonFunctionType = oldNoAnonFunctionType;
-          if (this.state.noAnonFunctionType || !(this.match(8) || this.match(7) && this.lookahead().type === 15)) {
-            this.expect(7);
-            return type;
-          } else {
-            this.eat(8);
-          }
-        }
-        if (type) {
-          tmp = this.flowParseFunctionTypeParams([this.reinterpretTypeAsFunctionTypeParam(type)]);
-        } else {
-          tmp = this.flowParseFunctionTypeParams();
-        }
-        node2.params = tmp.params;
-        node2.rest = tmp.rest;
-        node2.this = tmp._this;
-        this.expect(7);
-        this.expect(15);
-        node2.returnType = this.flowParseType();
-        node2.typeParameters = null;
-        return this.finishNode(node2, "FunctionTypeAnnotation");
-      }
-      case 133:
-        return this.parseLiteral(this.state.value, "StringLiteralTypeAnnotation");
-      case 81:
-      case 82:
-        node.value = this.match(81);
-        this.next();
-        return this.finishNode(node, "BooleanLiteralTypeAnnotation");
-      case 49:
-        if (this.state.value === "-") {
-          this.next();
-          if (this.match(134)) {
-            return this.parseLiteralAtNode(-this.state.value, "NumberLiteralTypeAnnotation", node);
-          }
-          if (this.match(135)) {
-            return this.parseLiteralAtNode(-this.state.value, "BigIntLiteralTypeAnnotation", node);
-          }
-          throw this.raise(FlowErrors.UnexpectedSubtractionOperand, this.state.startLoc);
-        }
-        throw this.unexpected();
-      case 134:
-        return this.parseLiteral(this.state.value, "NumberLiteralTypeAnnotation");
-      case 135:
-        return this.parseLiteral(this.state.value, "BigIntLiteralTypeAnnotation");
-      case 84:
-        this.next();
-        return this.finishNode(node, "VoidTypeAnnotation");
-      case 80:
-        this.next();
-        return this.finishNode(node, "NullLiteralTypeAnnotation");
-      case 74:
-        this.next();
-        return this.finishNode(node, "ThisTypeAnnotation");
-      case 51:
-        this.next();
-        return this.finishNode(node, "ExistsTypeAnnotation");
-      case 83:
-        return this.flowParseTypeofType();
-      default:
-        if (tokenIsKeyword(this.state.type)) {
-          const label = tokenLabelName(this.state.type);
-          this.next();
-          return super.createIdentifier(node, label);
-        } else if (tokenIsIdentifier(this.state.type)) {
-          if (this.isContextual(128)) {
-            return this.flowParseInterfaceType();
-          }
-          return this.flowIdentToTypeAnnotation(startLoc, node, this.parseIdentifier());
-        }
-    }
-    throw this.unexpected();
-  }
-  flowParsePostfixType() {
-    const startLoc = this.state.startLoc;
-    let type = this.flowParsePrimaryType();
-    let seenOptionalIndexedAccess = false;
-    while ((this.match(0) || this.match(14)) && !this.canInsertSemicolon()) {
-      const node = this.startNodeAt(startLoc);
-      const optional = this.eat(14);
-      seenOptionalIndexedAccess = seenOptionalIndexedAccess || optional;
-      this.expect(0);
-      if (!optional && this.match(1)) {
-        node.elementType = type;
-        this.next();
-        type = this.finishNode(node, "ArrayTypeAnnotation");
-      } else {
-        node.objectType = type;
-        node.indexType = this.flowParseType();
-        this.expect(1);
-        if (seenOptionalIndexedAccess) {
-          node.optional = optional;
-          type = this.finishNode(node, "OptionalIndexedAccessType");
-        } else {
-          type = this.finishNode(node, "IndexedAccessType");
-        }
-      }
-    }
-    return type;
-  }
-  flowParsePrefixType() {
-    const node = this.startNode();
-    if (this.eat(13)) {
-      node.typeAnnotation = this.flowParsePrefixType();
-      return this.finishNode(node, "NullableTypeAnnotation");
-    } else {
-      return this.flowParsePostfixType();
-    }
-  }
-  flowParseAnonFunctionWithoutParens() {
-    const param = this.flowParsePrefixType();
-    if (!this.state.noAnonFunctionType && this.eat(15)) {
-      const node = this.startNodeAtNode(param);
-      node.params = [this.reinterpretTypeAsFunctionTypeParam(param)];
-      node.rest = null;
-      node.this = null;
-      node.returnType = this.flowParseType();
-      node.typeParameters = null;
-      return this.finishNode(node, "FunctionTypeAnnotation");
-    }
-    return param;
-  }
-  flowParseIntersectionType() {
-    const node = this.startNode();
-    this.eat(41);
-    const type = this.flowParseAnonFunctionWithoutParens();
-    node.types = [type];
-    while (this.eat(41)) {
-      node.types.push(this.flowParseAnonFunctionWithoutParens());
-    }
-    return node.types.length === 1 ? type : this.finishNode(node, "IntersectionTypeAnnotation");
-  }
-  flowParseUnionType() {
-    const node = this.startNode();
-    this.eat(39);
-    const type = this.flowParseIntersectionType();
-    node.types = [type];
-    while (this.eat(39)) {
-      node.types.push(this.flowParseIntersectionType());
-    }
-    return node.types.length === 1 ? type : this.finishNode(node, "UnionTypeAnnotation");
-  }
-  flowParseType() {
-    const oldInType = this.state.inType;
-    this.state.inType = true;
-    const type = this.flowParseUnionType();
-    this.state.inType = oldInType;
-    return type;
-  }
-  flowParseTypeOrImplicitInstantiation() {
-    if (this.state.type === 131 && this.state.value === "_") {
-      const startLoc = this.state.startLoc;
-      const node = this.parseIdentifier();
-      return this.flowParseGenericType(startLoc, node);
-    } else {
-      return this.flowParseType();
-    }
-  }
-  flowParseTypeAnnotation() {
-    const node = this.startNode();
-    node.typeAnnotation = this.flowParseTypeInitialiser();
-    return this.finishNode(node, "TypeAnnotation");
-  }
-  flowParseTypeAnnotatableIdentifier() {
-    const node = this.startNode();
-    const name = this.parseIdentifierName();
-    if (this.match(10)) {
-      node.typeAnnotation = this.flowParseTypeAnnotation();
-    }
-    return this.createIdentifier(node, name);
-  }
-  typeCastToParameter(node) {
-    node.expression.typeAnnotation = node.typeAnnotation;
-    this.resetEndLocationFromNode(node.expression, node.typeAnnotation);
-    return node.expression;
-  }
-  flowParseVariance() {
-    let variance = null;
-    if (this.match(49)) {
-      variance = this.startNode();
-      if (this.state.value === "+") {
-        variance.kind = "plus";
-      } else {
-        variance.kind = "minus";
-      }
-      this.next();
-      return this.finishNode(variance, "Variance");
-    }
-    return variance;
-  }
-  parseFunctionBody(node, allowExpressionBody, isMethod = false) {
-    if (allowExpressionBody) {
-      this.forwardNoArrowParamsConversionAt(node, () => super.parseFunctionBody(node, true, isMethod));
-      return;
-    }
-    super.parseFunctionBody(node, false, isMethod);
-  }
-  parseFunctionBodyAndFinish(node, type, isMethod = false) {
-    if (this.match(10)) {
-      const typeNode = this.startNode();
-      if (type === "FunctionDeclaration" || type === "FunctionExpression" || type === "ArrowFunctionExpression") {
-        [typeNode.typeAnnotation, node.predicate] = this.flowParseTypeAndPredicateInitialiser(true);
-      } else {
-        typeNode.typeAnnotation = this.flowParseTypeInitialiser();
-      }
-      node.returnType = typeNode.typeAnnotation ? this.finishNode(typeNode, "TypeAnnotation") : null;
-    }
-    return super.parseFunctionBodyAndFinish(node, type, isMethod);
-  }
-  parseStatementLike(flags) {
-    if (this.state.strict && this.isContextual(128)) {
-      const lookahead = this.lookahead();
-      if (tokenIsKeywordOrIdentifier(lookahead.type)) {
-        const node = this.startNode();
-        this.next();
-        return this.flowParseInterface(node);
-      }
-    } else if (this.isContextual(125)) {
-      const node = this.startNode();
-      this.next();
-      return this.flowParseEnumDeclaration(node);
-    }
-    const stmt = super.parseStatementLike(flags);
-    if (this.flowPragma === void 0 && !this.isValidDirective(stmt)) {
-      this.flowPragma = null;
-    }
-    return stmt;
-  }
-  parseExpressionStatement(node, expr, flags) {
-    if (expr.type === "Identifier") {
-      if (expr.name === "declare") {
-        if (this.match(76) || tokenIsIdentifier(this.state.type) || this.match(64) || this.match(70) || this.match(78)) {
-          return this.flowParseDeclare(node);
-        }
-      } else if (tokenIsIdentifier(this.state.type)) {
-        if (expr.name === "interface") {
-          return this.flowParseInterface(node);
-        } else if (expr.name === "type") {
-          return this.flowParseTypeAlias(node);
-        } else if (expr.name === "opaque") {
-          return this.flowParseOpaqueType(node, false);
-        }
-      }
-    }
-    return super.parseExpressionStatement(node, expr, flags);
-  }
-  shouldParseExportDeclaration() {
-    const {
-      type
-    } = this.state;
-    if (type === 125 || tokenIsFlowInterfaceOrTypeOrOpaque(type)) {
-      return !this.state.containsEsc;
-    }
-    return super.shouldParseExportDeclaration();
-  }
-  isExportDefaultSpecifier() {
-    const {
-      type
-    } = this.state;
-    if (type === 125 || tokenIsFlowInterfaceOrTypeOrOpaque(type)) {
-      return this.state.containsEsc;
-    }
-    return super.isExportDefaultSpecifier();
-  }
-  parseExportDefaultExpression() {
-    if (this.isContextual(125)) {
-      const node = this.startNode();
-      this.next();
-      return this.flowParseEnumDeclaration(node);
-    }
-    return super.parseExportDefaultExpression();
-  }
-  parseConditional(expr, startLoc, refExpressionErrors) {
-    if (!this.match(13)) return expr;
-    if (refExpressionErrors != null) {
-      const nextCh = this.lookaheadCharCode();
-      if (nextCh === 44 || nextCh === 61 || nextCh === 58 || nextCh === 41) {
-        this.setOptionalParametersError(refExpressionErrors);
-        return expr;
-      }
-    }
-    this.expect(13);
-    const state = this.state.clone();
-    const node = this.startNodeAt(startLoc);
-    let {
-      consequent,
-      failed
-    } = this.tryParseConditionalConsequent();
-    const result = this.getArrowLikeExpressions(consequent);
-    let valid = result[0];
-    const invalid = result[1];
-    if (failed || invalid.length > 0) {
-      if (invalid.length > 0) {
-        this.state = state;
-        for (let i = 0; i < invalid.length; i++) {
-          this.noArrowAt.add(this.offsetToSourcePos(invalid[i].start));
-        }
-        ({
-          consequent,
-          failed
-        } = this.tryParseConditionalConsequent());
-        [valid] = this.getArrowLikeExpressions(consequent);
-      }
-      if (failed && valid.length > 1) {
-        this.raise(FlowErrors.AmbiguousConditionalArrow, state.startLoc);
-      }
-      if (failed && valid.length === 1) {
-        this.state = state;
-        this.noArrowAt.add(this.offsetToSourcePos(valid[0].start));
-        ({
-          consequent
-        } = this.tryParseConditionalConsequent());
-      }
-    }
-    this.getArrowLikeExpressions(consequent, true);
-    this.expect(10);
-    node.test = expr;
-    node.consequent = consequent;
-    node.alternate = this.forwardNoArrowParamsConversionAt(node, () => this.parseMaybeAssign());
-    return this.finishNode(node, "ConditionalExpression");
-  }
-  tryParseConditionalConsequent() {
-    this.state.noArrowParamsConversionAt.push(this.state.start);
-    const consequent = this.parseMaybeAssignAllowIn();
-    const failed = !this.match(10);
-    this.state.noArrowParamsConversionAt.pop();
-    return {
-      consequent,
-      failed
-    };
-  }
-  getArrowLikeExpressions(node, disallowInvalid) {
-    const stack = [node];
-    const arrows = [];
-    while (stack.length !== 0) {
-      const node2 = stack.pop();
-      if (node2.type === "ArrowFunctionExpression") {
-        if (node2.typeParameters || !node2.returnType) {
-          this.finishArrowValidation(node2);
-        } else {
-          arrows.push(node2);
-        }
-        if (node2.body.type !== "BlockStatement") {
-          stack.push(node2.body);
-        }
-      } else if (node2.type === "ConditionalExpression") {
-        stack.push(node2.consequent);
-        stack.push(node2.alternate);
-      }
-    }
-    if (disallowInvalid) {
-      arrows.forEach((node2) => this.finishArrowValidation(node2));
-      return [arrows, []];
-    }
-    return partition(arrows, (node2) => node2.params.every((param) => this.isAssignable(param, true)));
-  }
-  finishArrowValidation(node) {
-    this.toAssignableList(node.params, node.extra?.trailingCommaLoc, false);
-    this.scope.enter(514 | 4);
-    super.checkParams(node, false, true);
-    this.scope.exit();
-  }
-  forwardNoArrowParamsConversionAt(node, parse2) {
-    let result;
-    if (this.state.noArrowParamsConversionAt.includes(this.offsetToSourcePos(node.start))) {
-      this.state.noArrowParamsConversionAt.push(this.state.start);
-      result = parse2();
-      this.state.noArrowParamsConversionAt.pop();
-    } else {
-      result = parse2();
-    }
-    return result;
-  }
-  parseParenItem(node, startLoc) {
-    const newNode = super.parseParenItem(node, startLoc);
-    if (this.eat(13)) {
-      newNode.optional = true;
-      this.resetEndLocation(node);
-    }
-    if (this.match(10)) {
-      const typeCastNode = this.startNodeAt(startLoc);
-      typeCastNode.expression = newNode;
-      typeCastNode.typeAnnotation = this.flowParseTypeAnnotation();
-      return this.finishNode(typeCastNode, "TypeCastExpression");
-    }
-    return newNode;
-  }
-  assertModuleNodeAllowed(node) {
-    if (node.type === "ImportDeclaration" && (node.importKind === "type" || node.importKind === "typeof") || node.type === "ExportNamedDeclaration" && node.exportKind === "type" || node.type === "ExportAllDeclaration" && node.exportKind === "type") {
-      return;
-    }
-    super.assertModuleNodeAllowed(node);
-  }
-  parseExportDeclaration(node) {
-    if (this.isContextual(129)) {
-      node.exportKind = "type";
-      const declarationNode = this.startNode();
-      this.next();
-      if (this.match(2)) {
-        node.specifiers = this.parseExportSpecifiers(true);
-        super.parseExportFrom(node);
-        return null;
-      } else {
-        return this.flowParseTypeAlias(declarationNode);
-      }
-    } else if (this.isContextual(130)) {
-      node.exportKind = "type";
-      const declarationNode = this.startNode();
-      this.next();
-      return this.flowParseOpaqueType(declarationNode, false);
-    } else if (this.isContextual(128)) {
-      node.exportKind = "type";
-      const declarationNode = this.startNode();
-      this.next();
-      return this.flowParseInterface(declarationNode);
-    } else if (this.isContextual(125)) {
-      node.exportKind = "value";
-      const declarationNode = this.startNode();
-      this.next();
-      return this.flowParseEnumDeclaration(declarationNode);
-    } else {
-      return super.parseExportDeclaration(node);
-    }
-  }
-  eatExportStar(node) {
-    if (super.eatExportStar(node)) return true;
-    if (this.isContextual(129) && this.lookahead().type === 51) {
-      node.exportKind = "type";
-      this.next();
-      this.next();
-      return true;
-    }
-    return false;
-  }
-  maybeParseExportNamespaceSpecifier(node) {
-    const {
-      startLoc
-    } = this.state;
-    const hasNamespace = super.maybeParseExportNamespaceSpecifier(node);
-    if (hasNamespace && node.exportKind === "type") {
-      this.unexpected(startLoc);
-    }
-    return hasNamespace;
-  }
-  maybeParseExportNamedSpecifiers(node) {
-    if (!super.maybeParseExportNamedSpecifiers(node)) return false;
-    const specifier = node.specifiers[node.specifiers.length - 1];
-    if (node.exportKind === "type" && specifier?.type === "ExportNamespaceSpecifier") {
-      this.unexpected(specifier.start);
-    }
-    return true;
-  }
-  parseClassId(node, isStatement, optionalId) {
-    if ((!isStatement || optionalId) && this.isContextual(112)) {
-      node.id = null;
-      return;
-    }
-    super.parseClassId(node, isStatement, optionalId);
-    if (this.match(43)) {
-      node.typeParameters = this.flowParseTypeParameterDeclaration();
-    }
-  }
-  parseClassMember(classBody, member, state) {
-    const {
-      startLoc
-    } = this.state;
-    if (this.isContextual(124)) {
-      if (super.parseClassMemberFromModifier(classBody, member)) {
-        return;
-      }
-      member.declare = true;
-    }
-    super.parseClassMember(classBody, member, state);
-    if (member.declare) {
-      if (member.type !== "ClassProperty" && member.type !== "ClassPrivateProperty" && member.type !== "PropertyDefinition") {
-        this.raise(FlowErrors.DeclareClassElement, startLoc);
-      } else if (member.value) {
-        this.raise(FlowErrors.DeclareClassFieldInitializer, member.value);
-      }
-    }
-  }
-  isIterator(word) {
-    return word === "iterator" || word === "asyncIterator";
-  }
-  readIterator() {
-    const word = super.readWord1();
-    const fullWord = "@@" + word;
-    if (!this.isIterator(word) || !this.state.inType) {
-      this.raise(Errors.InvalidIdentifier, this.state.curPosition(), {
-        identifierName: fullWord
-      });
-    }
-    this.finishToken(131, fullWord);
-  }
-  getTokenFromCode(code2) {
-    const next = this.input.charCodeAt(this.state.pos + 1);
-    if (code2 === 123 && next === 124) {
-      this.finishOp(3, 2);
-    } else if (this.state.inType && (code2 === 62 || code2 === 60)) {
-      this.finishOp(code2 === 62 ? 44 : 43, 1);
-    } else if (this.state.inType && code2 === 63) {
-      if (next === 46) {
-        this.finishOp(14, 2);
-      } else {
-        this.finishOp(13, 1);
-      }
-    } else if (isIteratorStart(code2, next, this.input.charCodeAt(this.state.pos + 2))) {
-      this.state.pos += 2;
-      this.readIterator();
-    } else {
-      super.getTokenFromCode(code2);
-    }
-  }
-  isAssignable(node, isBinding) {
-    if (node.type === "TypeCastExpression") {
-      return this.isAssignable(node.expression, isBinding);
-    } else {
-      return super.isAssignable(node, isBinding);
-    }
-  }
-  toAssignable(node, isLHS = false) {
-    if (!isLHS && node.type === "AssignmentExpression" && node.left.type === "TypeCastExpression") {
-      node.left = this.typeCastToParameter(node.left);
-    }
-    super.toAssignable(node, isLHS);
-  }
-  toAssignableListItem(exprList, index, isLHS) {
-    const node = exprList[index];
-    if (node.type === "TypeCastExpression") {
-      exprList[index] = this.typeCastToParameter(node);
-    }
-    super.toAssignableListItem(exprList, index, isLHS);
-  }
-  toReferencedList(exprList, isParenthesizedExpr) {
-    for (let i = 0; i < exprList.length; i++) {
-      const expr = exprList[i];
-      if (expr?.type === "TypeCastExpression" && !expr.extra?.parenthesized && (exprList.length > 1 || !isParenthesizedExpr)) {
-        this.raise(FlowErrors.TypeCastInPattern, expr.typeAnnotation);
-      }
-    }
-    return exprList;
-  }
-  parseArrayLike(close, refExpressionErrors) {
-    const node = super.parseArrayLike(close, refExpressionErrors);
-    if (node.type === "ArrayExpression") {
-      this.toReferencedList(node.elements);
-    }
-    return node;
-  }
-  isValidLVal(type, disallowCallExpression, isParenthesized, binding) {
-    return type === "TypeCastExpression" || super.isValidLVal(type, disallowCallExpression, isParenthesized, binding);
-  }
-  parseClassProperty(node) {
-    if (this.match(10)) {
-      node.typeAnnotation = this.flowParseTypeAnnotation();
-    }
-    return super.parseClassProperty(node);
-  }
-  parseClassPrivateProperty(node) {
-    if (this.match(10)) {
-      node.typeAnnotation = this.flowParseTypeAnnotation();
-    }
-    return super.parseClassPrivateProperty(node);
-  }
-  isClassMethod() {
-    return this.match(43) || super.isClassMethod();
-  }
-  isClassProperty() {
-    return this.match(10) || super.isClassProperty();
-  }
-  isNonstaticConstructor(method) {
-    return !this.match(10) && super.isNonstaticConstructor(method);
-  }
-  pushClassMethod(classBody, method, isGenerator, isAsync, isConstructor, allowsDirectSuper) {
-    if (method.variance) {
-      this.unexpected(method.variance.start);
-    }
-    delete method.variance;
-    if (this.match(43)) {
-      method.typeParameters = this.flowParseTypeParameterDeclaration();
-    }
-    super.pushClassMethod(classBody, method, isGenerator, isAsync, isConstructor, allowsDirectSuper);
-    if (method.params && isConstructor) {
-      const params = method.params;
-      if (params.length > 0 && this.isThisParam(params[0])) {
-        this.raise(FlowErrors.ThisParamBannedInConstructor, method);
-      }
-    } else if (method.type === "MethodDefinition" && isConstructor && method.value.params) {
-      const params = method.value.params;
-      if (params.length > 0 && this.isThisParam(params[0])) {
-        this.raise(FlowErrors.ThisParamBannedInConstructor, method);
-      }
-    }
-  }
-  pushClassPrivateMethod(classBody, method, isGenerator, isAsync) {
-    if (method.variance) {
-      this.unexpected(method.variance.start);
-    }
-    delete method.variance;
-    if (this.match(43)) {
-      method.typeParameters = this.flowParseTypeParameterDeclaration();
-    }
-    super.pushClassPrivateMethod(classBody, method, isGenerator, isAsync);
-  }
-  flowParseClassImplements() {
-    const node = this.startNode();
-    node.id = this.flowParseRestrictedIdentifier(true);
-    if (this.match(43)) {
-      node.typeParameters = this.flowParseTypeParameterInstantiation();
-    } else {
-      node.typeParameters = null;
-    }
-    return this.finishNode(node, "ClassImplements");
-  }
-  parseClassSuper(node) {
-    super.parseClassSuper(node);
-    if (node.superClass && (this.match(43) || this.match(47))) {
-      node.superTypeArguments = this.flowParseTypeParameterInstantiationInExpression();
-    }
-    if (this.eatContextual(112)) {
-      const implemented = node.implements = [];
-      do {
-        implemented.push(this.flowParseClassImplements());
-      } while (this.eat(8));
-    }
-  }
-  checkGetterSetterParams(method) {
-    super.checkGetterSetterParams(method);
-    const params = this.getObjectOrClassMethodParams(method);
-    if (params.length > 0) {
-      const param = params[0];
-      if (this.isThisParam(param) && method.kind === "get") {
-        this.raise(FlowErrors.GetterMayNotHaveThisParam, param);
-      } else if (this.isThisParam(param)) {
-        this.raise(FlowErrors.SetterMayNotHaveThisParam, param);
-      }
-    }
-  }
-  parsePropertyNamePrefixOperator(node) {
-    node.variance = this.flowParseVariance();
-  }
-  parseObjPropValue(prop, startLoc, isGenerator, isAsync, isPattern, isAccessor, refExpressionErrors) {
-    if (prop.variance) {
-      this.unexpected(prop.variance.start);
-    }
-    delete prop.variance;
-    let typeParameters;
-    if (this.match(43) && !isAccessor) {
-      typeParameters = this.flowParseTypeParameterDeclaration();
-      if (!this.match(6)) this.unexpected();
-    }
-    const result = super.parseObjPropValue(prop, startLoc, isGenerator, isAsync, isPattern, isAccessor, refExpressionErrors);
-    if (typeParameters) {
-      (result.value || result).typeParameters = typeParameters;
-    }
-    return result;
-  }
-  parseFunctionParamType(param) {
-    if (this.eat(13)) {
-      if (param.type !== "Identifier") {
-        this.raise(FlowErrors.PatternIsOptional, param);
-      }
-      if (this.isThisParam(param)) {
-        this.raise(FlowErrors.ThisParamMayNotBeOptional, param);
-      }
-      param.optional = true;
-    }
-    if (this.match(10)) {
-      param.typeAnnotation = this.flowParseTypeAnnotation();
-    } else if (this.isThisParam(param)) {
-      this.raise(FlowErrors.ThisParamAnnotationRequired, param);
-    }
-    if (this.match(25) && this.isThisParam(param)) {
-      this.raise(FlowErrors.ThisParamNoDefault, param);
-    }
-    this.resetEndLocation(param);
-    return param;
-  }
-  parseMaybeDefault(startLoc, left) {
-    const node = super.parseMaybeDefault(startLoc, left);
-    if (node.type === "AssignmentPattern" && node.typeAnnotation && node.right.start < node.typeAnnotation.start) {
-      this.raise(FlowErrors.TypeBeforeInitializer, node.typeAnnotation);
-    }
-    return node;
-  }
-  parseImportSpecifierLocal(node, specifier, type) {
-    specifier.local = hasTypeImportKind(node) ? this.flowParseRestrictedIdentifier(true, true) : this.parseIdentifier();
-    node.specifiers.push(this.finishImportSpecifier(specifier, type));
-  }
-  isPotentialImportPhase(isExport) {
-    if (super.isPotentialImportPhase(isExport)) return true;
-    if (this.isContextual(129)) {
-      if (!isExport) return true;
-      const ch = this.lookaheadCharCode();
-      return ch === 123 || ch === 42;
-    }
-    return !isExport && this.isContextual(83);
-  }
-  applyImportPhase(node, isExport, phase, loc) {
-    super.applyImportPhase(node, isExport, phase, loc);
-    if (isExport) {
-      if (!phase && this.match(61)) {
-        return;
-      }
-      node.exportKind = phase === "type" ? phase : "value";
-    } else {
-      if (phase === "type" && this.match(51)) this.unexpected();
-      node.importKind = phase === "type" || phase === "typeof" ? phase : "value";
-    }
-  }
-  parseNamedOrFilteredImportSpecifiers(node) {
-    super.parseNamedOrFilteredImportSpecifiers(node);
-    const specifier = node.specifiers[node.specifiers.length - 1];
-    if (hasTypeImportKind(node) && specifier?.type === "ImportNamespaceSpecifier") {
-      this.unexpected(specifier.start);
-    }
-  }
-  parseImportSpecifier(specifier, importedIsString, isInTypeOnlyImport, isMaybeTypeOnly) {
-    const firstIdent = specifier.imported;
-    let specifierTypeKind = null;
-    if (firstIdent.type === "Identifier") {
-      if (firstIdent.name === "type") {
-        specifierTypeKind = "type";
-      } else if (firstIdent.name === "typeof") {
-        specifierTypeKind = "typeof";
-      }
-    }
-    if (this.isContextual(90) && !this.isLookaheadContextual("as")) {
-      const as_ident = this.parseIdentifier(true);
-      if (specifierTypeKind !== null && !tokenIsKeywordOrIdentifier(this.state.type)) {
-        specifier.imported = as_ident;
-        specifier.importKind = specifierTypeKind;
-        specifier.local = this.cloneIdentifier(as_ident);
-      } else {
-        specifier.imported = firstIdent;
-        specifier.importKind = null;
-        specifier.local = this.parseIdentifier();
-      }
-    } else {
-      if (specifierTypeKind !== null && tokenIsKeywordOrIdentifier(this.state.type)) {
-        specifier.imported = this.parseIdentifier(true);
-        specifier.importKind = specifierTypeKind;
-      } else {
-        specifier.imported = firstIdent;
-        specifier.importKind = null;
-      }
-      if (this.eatContextual(90)) {
-        specifier.local = this.parseIdentifier();
-      } else {
-        specifier.local = this.cloneIdentifier(specifier.imported);
-      }
-    }
-    return this.finishNode(specifier, "ImportSpecifier");
-  }
-  checkImportSpecifier(specifier, isInTypeOnlyImport) {
-    const specifierIsTypeImport = hasTypeImportKind(specifier);
-    const isTypeImport = isInTypeOnlyImport || specifierIsTypeImport;
-    if (isTypeImport) {
-      if (isInTypeOnlyImport && specifierIsTypeImport) {
-        this.raise(FlowErrors.ImportTypeShorthandOnlyInPureImport, specifier);
-      }
-      const {
-        local
-      } = specifier;
-      this.checkReservedType(local.name, local.start, true);
-    }
-    super.checkImportSpecifier(specifier, isInTypeOnlyImport, 8201, !isTypeImport);
-  }
-  parseBindingAtom() {
-    switch (this.state.type) {
-      case 74:
-        return this.parseIdentifier(true);
-      default:
-        return super.parseBindingAtom();
-    }
-  }
-  parseFunctionParams(node, isConstructor) {
-    const kind = node.kind;
-    if (kind !== "get" && kind !== "set" && this.match(43)) {
-      node.typeParameters = this.flowParseTypeParameterDeclaration();
-    }
-    super.parseFunctionParams(node, isConstructor);
-  }
-  parseVarId(decl, kind) {
-    super.parseVarId(decl, kind);
-    if (this.match(10)) {
-      decl.id.typeAnnotation = this.flowParseTypeAnnotation();
-      this.resetEndLocation(decl.id);
-    }
-  }
-  parseAsyncArrowFromCallExpression(node, call) {
-    if (this.match(10)) {
-      const oldNoAnonFunctionType = this.state.noAnonFunctionType;
-      this.state.noAnonFunctionType = true;
-      node.returnType = this.flowParseTypeAnnotation();
-      this.state.noAnonFunctionType = oldNoAnonFunctionType;
-    }
-    return super.parseAsyncArrowFromCallExpression(node, call);
-  }
-  parseAsyncArrowHead(startLoc) {
-    return this.match(10) ? this.startNodeAt(startLoc) : super.parseAsyncArrowHead(startLoc);
-  }
-  parseMaybeAssign(refExpressionErrors, isParenItem) {
-    let state = null;
-    let jsx2;
-    if (this.hasPlugin("jsx") && (this.match(141) || this.match(43))) {
-      state = this.state.clone();
-      jsx2 = this.tryParse(() => super.parseMaybeAssign(refExpressionErrors, isParenItem), state);
-      if (!jsx2.error) return jsx2.node;
-      const {
-        context
-      } = this.state;
-      const currentContext = context[context.length - 1];
-      if (currentContext === types.j_oTag || currentContext === types.j_expr) {
-        context.pop();
-      }
-    }
-    if (jsx2?.error || this.match(43)) {
-      state = state || this.state.clone();
-      let typeParameters;
-      const arrow = this.tryParse((abort) => {
-        typeParameters = this.flowParseTypeParameterDeclaration();
-        const arrowExpression2 = this.forwardNoArrowParamsConversionAt(typeParameters, () => {
-          const result = super.parseMaybeAssign(refExpressionErrors, isParenItem);
-          this.resetStartLocationFromNode(result, typeParameters);
-          return result;
-        });
-        if (arrowExpression2.extra?.parenthesized) abort();
-        const expr = this.maybeUnwrapTypeCastExpression(arrowExpression2);
-        if (expr.type !== "ArrowFunctionExpression") abort();
-        expr.typeParameters = typeParameters;
-        this.resetStartLocationFromNode(expr, typeParameters);
-        return arrowExpression2;
-      }, state);
-      let arrowExpression = null;
-      if (arrow.node && this.maybeUnwrapTypeCastExpression(arrow.node).type === "ArrowFunctionExpression") {
-        if (!arrow.error && !arrow.aborted) {
-          if (arrow.node.async) {
-            this.raise(FlowErrors.UnexpectedTypeParameterBeforeAsyncArrowFunction, typeParameters);
-          }
-          return arrow.node;
-        }
-        arrowExpression = arrow.node;
-      }
-      if (jsx2?.node) {
-        this.state = jsx2.failState;
-        return jsx2.node;
-      }
-      if (arrowExpression) {
-        this.state = arrow.failState;
-        return arrowExpression;
-      }
-      if (jsx2?.thrown) throw jsx2.error;
-      if (arrow.thrown) throw arrow.error;
-      throw this.raise(FlowErrors.UnexpectedTokenAfterTypeParameter, typeParameters);
-    }
-    return super.parseMaybeAssign(refExpressionErrors, isParenItem);
-  }
-  parseArrow(node) {
-    if (this.match(10)) {
-      const result = this.tryParse(() => {
-        const oldNoAnonFunctionType = this.state.noAnonFunctionType;
-        this.state.noAnonFunctionType = true;
-        const typeNode = this.startNode();
-        [typeNode.typeAnnotation, node.predicate] = this.flowParseTypeAndPredicateInitialiser(true);
-        this.state.noAnonFunctionType = oldNoAnonFunctionType;
-        if (this.canInsertSemicolon()) this.unexpected();
-        if (!this.match(15)) this.unexpected();
-        return typeNode;
-      });
-      if (result.thrown) return null;
-      if (result.error) this.state = result.failState;
-      node.returnType = result.node.typeAnnotation ? this.finishNode(result.node, "TypeAnnotation") : null;
-    }
-    return super.parseArrow(node);
-  }
-  shouldParseArrow(params) {
-    return this.match(10) || super.shouldParseArrow(params);
-  }
-  setArrowFunctionParameters(node, params) {
-    if (this.state.noArrowParamsConversionAt.includes(this.offsetToSourcePos(node.start))) {
-      node.params = params;
-    } else {
-      super.setArrowFunctionParameters(node, params);
-    }
-  }
-  checkParams(node, allowDuplicates, isArrowFunction, strictModeChanged = true) {
-    if (isArrowFunction && this.state.noArrowParamsConversionAt.includes(this.offsetToSourcePos(node.start))) {
-      return;
-    }
-    for (let i = 0; i < node.params.length; i++) {
-      if (this.isThisParam(node.params[i]) && i > 0) {
-        this.raise(FlowErrors.ThisParamMustBeFirst, node.params[i]);
-      }
-    }
-    super.checkParams(node, allowDuplicates, isArrowFunction, strictModeChanged);
-  }
-  parseParenAndDistinguishExpression(canStartArrow) {
-    return super.parseParenAndDistinguishExpression(canStartArrow && !this.noArrowAt.has(this.state.start));
-  }
-  parseSubscripts(base, startLoc, noCalls) {
-    if (base.type === "Identifier" && base.name === "async" && this.noArrowAt.has(this.offsetToSourcePos(startLoc.index))) {
-      this.next();
-      const node = this.startNodeAt(startLoc);
-      node.callee = base;
-      node.arguments = super.parseCallExpressionArguments();
-      base = this.finishNode(node, "CallExpression");
-    } else if (this.match(43) && this.atPossibleAsyncArrow(base)) {
-      const state = this.state.clone();
-      const arrow = this.tryParse((abort) => this.parseAsyncArrowWithTypeParameters(startLoc) || abort(), state);
-      if (!arrow.error && !arrow.aborted) return arrow.node;
-      const result = this.tryParse(() => super.parseSubscripts(base, startLoc, noCalls), state);
-      if (result.node && !result.error) return result.node;
-      if (arrow.node) {
-        this.state = arrow.failState;
-        return arrow.node;
-      }
-      if (result.node) {
-        this.state = result.failState;
-        return result.node;
-      }
-      throw arrow.error || result.error;
-    }
-    return super.parseSubscripts(base, startLoc, noCalls);
-  }
-  parseSubscript(base, startLoc, noCalls, subscriptState) {
-    if (this.match(14) && this.isLookaheadToken_lt()) {
-      subscriptState.optionalChainMember = true;
-      if (noCalls) {
-        subscriptState.stop = true;
-        return base;
-      }
-      this.next();
-      const node = this.startNodeAt(startLoc);
-      node.callee = base;
-      node.typeArguments = this.flowParseTypeParameterInstantiationInExpression();
-      this.expect(6);
-      node.arguments = this.parseCallExpressionArguments();
-      node.optional = true;
-      return this.finishCallExpression(node, true);
-    } else if (!noCalls && this.shouldParseTypes() && (this.match(43) || this.match(47))) {
-      const node = this.startNodeAt(startLoc);
-      node.callee = base;
-      const result = this.tryParse(() => {
-        node.typeArguments = this.flowParseTypeParameterInstantiationCallOrNew();
-        this.expect(6);
-        node.arguments = super.parseCallExpressionArguments();
-        if (subscriptState.optionalChainMember) {
-          node.optional = false;
-        }
-        return this.finishCallExpression(node, subscriptState.optionalChainMember);
-      });
-      if (result.node) {
-        if (result.error) this.state = result.failState;
-        return result.node;
-      }
-    }
-    return super.parseSubscript(base, startLoc, noCalls, subscriptState);
-  }
-  parseNewCallee(node) {
-    super.parseNewCallee(node);
-    let targs = null;
-    if (this.shouldParseTypes() && this.match(43)) {
-      targs = this.tryParse(() => this.flowParseTypeParameterInstantiationCallOrNew()).node;
-    }
-    node.typeArguments = targs;
-  }
-  parseAsyncArrowWithTypeParameters(startLoc) {
-    const node = this.startNodeAt(startLoc);
-    this.parseFunctionParams(node, false);
-    if (!this.parseArrow(node)) return;
-    return super.parseArrowExpression(node, void 0, true);
-  }
-  readToken_mult_modulo(code2) {
-    const next = this.input.charCodeAt(this.state.pos + 1);
-    if (code2 === 42 && next === 47 && this.state.hasFlowComment) {
-      this.state.hasFlowComment = false;
-      this.state.pos += 2;
-      this.nextToken();
-      return;
-    }
-    super.readToken_mult_modulo(code2);
-  }
-  readToken_pipe_amp(code2) {
-    const next = this.input.charCodeAt(this.state.pos + 1);
-    if (code2 === 124 && next === 125) {
-      this.finishOp(5, 2);
-      return;
-    }
-    super.readToken_pipe_amp(code2);
-  }
-  parseTopLevel(file, program) {
-    const fileNode = super.parseTopLevel(file, program);
-    if (this.state.hasFlowComment) {
-      this.raise(FlowErrors.UnterminatedFlowComment, this.state.curPosition());
-    }
-    return fileNode;
-  }
-  skipBlockComment() {
-    if (this.hasPlugin("flowComments") && this.skipFlowComment()) {
-      if (this.state.hasFlowComment) {
-        throw this.raise(FlowErrors.NestedFlowComment, this.state.startLoc);
-      }
-      this.hasFlowCommentCompletion();
-      const commentSkip = this.skipFlowComment();
-      if (commentSkip) {
-        this.state.pos += commentSkip;
-        this.state.hasFlowComment = true;
-      }
-      return;
-    }
-    return super.skipBlockComment(this.state.hasFlowComment ? "*-/" : "*/");
-  }
-  skipFlowComment() {
-    const {
-      pos
-    } = this.state;
-    let shiftToFirstNonWhiteSpace = 2;
-    while ([32, 9].includes(this.input.charCodeAt(pos + shiftToFirstNonWhiteSpace))) {
-      shiftToFirstNonWhiteSpace++;
-    }
-    const ch2 = this.input.charCodeAt(shiftToFirstNonWhiteSpace + pos);
-    const ch3 = this.input.charCodeAt(shiftToFirstNonWhiteSpace + pos + 1);
-    if (ch2 === 58 && ch3 === 58) {
-      return shiftToFirstNonWhiteSpace + 2;
-    }
-    if (this.input.slice(shiftToFirstNonWhiteSpace + pos, shiftToFirstNonWhiteSpace + pos + 12) === "flow-include") {
-      return shiftToFirstNonWhiteSpace + 12;
-    }
-    if (ch2 === 58 && ch3 !== 58) {
-      return shiftToFirstNonWhiteSpace;
-    }
-    return false;
-  }
-  hasFlowCommentCompletion() {
-    const end = this.input.indexOf("*/", this.state.pos);
-    if (end === -1) {
-      throw this.raise(Errors.UnterminatedComment, this.state.curPosition());
-    }
-  }
-  flowEnumErrorBooleanMemberNotInitialized(loc, names) {
-    this.raise(FlowErrors.EnumBooleanMemberNotInitialized, loc, names);
-  }
-  flowEnumErrorInvalidMemberInitializer(loc, enumContext) {
-    return this.raise(!enumContext.explicitType ? FlowErrors.EnumInvalidMemberInitializerUnknownType : enumContext.explicitType === "symbol" ? FlowErrors.EnumInvalidMemberInitializerSymbolType : FlowErrors.EnumInvalidMemberInitializerPrimaryType, loc, enumContext);
-  }
-  flowEnumErrorNumberMemberNotInitialized(loc, details) {
-    this.raise(FlowErrors.EnumNumberMemberNotInitialized, loc, details);
-  }
-  flowEnumErrorStringMemberInconsistentlyInitialized(node, details) {
-    this.raise(FlowErrors.EnumStringMemberInconsistentlyInitialized, node, details);
-  }
-  flowEnumMemberInit() {
-    const startLoc = this.state.startLoc;
-    const endOfInit = () => this.match(8) || this.match(4);
-    switch (this.state.type) {
-      case 134: {
-        const literal = this.parseNumericLiteral(this.state.value);
-        if (endOfInit()) {
-          return {
-            type: "number",
-            loc: literal.start,
-            value: literal
-          };
-        }
-        break;
-      }
-      case 133: {
-        const literal = this.parseStringLiteral(this.state.value);
-        if (endOfInit()) {
-          return {
-            type: "string",
-            loc: literal.start,
-            value: literal
-          };
-        }
-        break;
-      }
-      case 81:
-      case 82: {
-        const literal = this.parseBooleanLiteral(this.match(81));
-        if (endOfInit()) {
-          return {
-            type: "boolean",
-            loc: literal.start,
-            value: literal
-          };
-        }
-      }
-    }
-    return {
-      type: "invalid",
-      loc: startLoc
-    };
-  }
-  flowEnumMemberRaw() {
-    const loc = this.state.startLoc;
-    const id = this.parseIdentifier(true);
-    const init = this.eat(25) ? this.flowEnumMemberInit() : {
-      type: "none",
-      loc
-    };
-    return {
-      id,
-      init
-    };
-  }
-  flowEnumCheckExplicitTypeMismatch(loc, context, expectedType) {
-    const {
-      explicitType
-    } = context;
-    if (explicitType === null) {
-      return;
-    }
-    if (explicitType !== expectedType) {
-      this.flowEnumErrorInvalidMemberInitializer(loc, context);
-    }
-  }
-  flowEnumMembers({
-    enumName,
-    explicitType
-  }) {
-    const seenNames = /* @__PURE__ */ new Set();
-    const members = {
-      booleanMembers: [],
-      numberMembers: [],
-      stringMembers: [],
-      defaultedMembers: []
-    };
-    let hasUnknownMembers = false;
-    while (!this.match(4)) {
-      if (this.eat(17)) {
-        hasUnknownMembers = true;
-        break;
-      }
-      const memberNode = this.startNode();
-      const {
-        id,
-        init
-      } = this.flowEnumMemberRaw();
-      const memberName = id.name;
-      if (memberName === "") {
-        continue;
-      }
-      if (/^[a-z]/.test(memberName)) {
-        this.raise(FlowErrors.EnumInvalidMemberName, id, {
-          memberName,
-          suggestion: memberName[0].toUpperCase() + memberName.slice(1),
-          enumName
-        });
-      }
-      if (seenNames.has(memberName)) {
-        this.raise(FlowErrors.EnumDuplicateMemberName, id, {
-          memberName,
-          enumName
-        });
-      }
-      seenNames.add(memberName);
-      const context = {
-        enumName,
-        explicitType,
-        memberName
-      };
-      memberNode.id = id;
-      switch (init.type) {
-        case "boolean": {
-          this.flowEnumCheckExplicitTypeMismatch(init.loc, context, "boolean");
-          memberNode.init = init.value;
-          members.booleanMembers.push(this.finishNode(memberNode, "EnumBooleanMember"));
-          break;
-        }
-        case "number": {
-          this.flowEnumCheckExplicitTypeMismatch(init.loc, context, "number");
-          memberNode.init = init.value;
-          members.numberMembers.push(this.finishNode(memberNode, "EnumNumberMember"));
-          break;
-        }
-        case "string": {
-          this.flowEnumCheckExplicitTypeMismatch(init.loc, context, "string");
-          memberNode.init = init.value;
-          members.stringMembers.push(this.finishNode(memberNode, "EnumStringMember"));
-          break;
-        }
-        case "invalid": {
-          throw this.flowEnumErrorInvalidMemberInitializer(init.loc, context);
-        }
-        case "none": {
-          switch (explicitType) {
-            case "boolean":
-              this.flowEnumErrorBooleanMemberNotInitialized(init.loc, context);
-              break;
-            case "number":
-              this.flowEnumErrorNumberMemberNotInitialized(init.loc, context);
-              break;
-            default:
-              members.defaultedMembers.push(this.finishNode(memberNode, "EnumDefaultedMember"));
-          }
-        }
-      }
-      if (!this.match(4)) {
-        this.expect(8);
-      }
-    }
-    return {
-      members,
-      hasUnknownMembers
-    };
-  }
-  flowEnumStringMembers(initializedMembers, defaultedMembers, {
-    enumName
-  }) {
-    if (initializedMembers.length === 0) {
-      return defaultedMembers;
-    } else if (defaultedMembers.length === 0) {
-      return initializedMembers;
-    } else if (defaultedMembers.length > initializedMembers.length) {
-      for (const member of initializedMembers) {
-        this.flowEnumErrorStringMemberInconsistentlyInitialized(member, {
-          enumName
-        });
-      }
-      return defaultedMembers;
-    } else {
-      for (const member of defaultedMembers) {
-        this.flowEnumErrorStringMemberInconsistentlyInitialized(member, {
-          enumName
-        });
-      }
-      return initializedMembers;
-    }
-  }
-  flowEnumParseExplicitType({
-    enumName
-  }) {
-    if (!this.eatContextual(99)) return null;
-    if (!tokenIsIdentifier(this.state.type)) {
-      throw this.raise(FlowErrors.EnumInvalidExplicitTypeUnknownSupplied, this.state.startLoc, {
-        enumName
-      });
-    }
-    const {
-      value
-    } = this.state;
-    this.next();
-    if (value !== "boolean" && value !== "number" && value !== "string" && value !== "symbol") {
-      this.raise(FlowErrors.EnumInvalidExplicitType, this.state.startLoc, {
-        enumName,
-        invalidEnumType: value
-      });
-    }
-    return value;
-  }
-  flowEnumBody(node, id) {
-    const enumName = id.name;
-    const nameLoc = id.start;
-    const explicitType = this.flowEnumParseExplicitType({
-      enumName
-    });
-    this.expect(2);
-    const {
-      members,
-      hasUnknownMembers
-    } = this.flowEnumMembers({
-      enumName,
-      explicitType
-    });
-    node.hasUnknownMembers = hasUnknownMembers;
-    switch (explicitType) {
-      case "boolean":
-        node.explicitType = true;
-        node.members = members.booleanMembers;
-        this.expect(4);
-        return this.finishNode(node, "EnumBooleanBody");
-      case "number":
-        node.explicitType = true;
-        node.members = members.numberMembers;
-        this.expect(4);
-        return this.finishNode(node, "EnumNumberBody");
-      case "string":
-        node.explicitType = true;
-        node.members = this.flowEnumStringMembers(members.stringMembers, members.defaultedMembers, {
-          enumName
-        });
-        this.expect(4);
-        return this.finishNode(node, "EnumStringBody");
-      case "symbol":
-        node.members = members.defaultedMembers;
-        this.expect(4);
-        return this.finishNode(node, "EnumSymbolBody");
-      default: {
-        const empty = () => {
-          node.members = [];
-          this.expect(4);
-          return this.finishNode(node, "EnumStringBody");
-        };
-        node.explicitType = false;
-        const boolsLen = members.booleanMembers.length;
-        const numsLen = members.numberMembers.length;
-        const strsLen = members.stringMembers.length;
-        const defaultedLen = members.defaultedMembers.length;
-        if (!boolsLen && !numsLen && !strsLen && !defaultedLen) {
-          return empty();
-        } else if (!boolsLen && !numsLen) {
-          node.members = this.flowEnumStringMembers(members.stringMembers, members.defaultedMembers, {
-            enumName
-          });
-          this.expect(4);
-          return this.finishNode(node, "EnumStringBody");
-        } else if (!numsLen && !strsLen && boolsLen >= defaultedLen) {
-          for (const member of members.defaultedMembers) {
-            this.flowEnumErrorBooleanMemberNotInitialized(member.start, {
-              enumName,
-              memberName: member.id.name
-            });
-          }
-          node.members = members.booleanMembers;
-          this.expect(4);
-          return this.finishNode(node, "EnumBooleanBody");
-        } else if (!boolsLen && !strsLen && numsLen >= defaultedLen) {
-          for (const member of members.defaultedMembers) {
-            this.flowEnumErrorNumberMemberNotInitialized(member.start, {
-              enumName,
-              memberName: member.id.name
-            });
-          }
-          node.members = members.numberMembers;
-          this.expect(4);
-          return this.finishNode(node, "EnumNumberBody");
-        } else {
-          this.raise(FlowErrors.EnumInconsistentMemberValues, nameLoc, {
-            enumName
-          });
-          return empty();
-        }
-      }
-    }
-  }
-  flowParseEnumDeclaration(node) {
-    const id = this.parseIdentifier();
-    node.id = id;
-    node.body = this.flowEnumBody(this.startNode(), id);
-    return this.finishNode(node, "EnumDeclaration");
-  }
-  jsxParseOpeningElementAfterName(node) {
-    if (this.shouldParseTypes()) {
-      if (this.match(43) || this.match(47)) {
-        node.typeArguments = this.flowParseTypeParameterInstantiationInExpression();
-      }
-    }
-    return super.jsxParseOpeningElementAfterName(node);
-  }
-  isLookaheadToken_lt() {
-    const next = this.nextTokenStart();
-    if (this.input.charCodeAt(next) === 60) {
-      const afterNext = this.input.charCodeAt(next + 1);
-      return afterNext !== 60 && afterNext !== 61;
-    }
-    return false;
-  }
-  reScan_lt_gt() {
-    const {
-      type
-    } = this.state;
-    if (type === 43) {
-      this.state.pos -= 1;
-      this.readToken_lt();
-    } else if (type === 44) {
-      this.state.pos -= 1;
-      this.readToken_gt();
-    }
-  }
-  reScan_lt() {
-    const {
-      type
-    } = this.state;
-    if (type === 47) {
-      this.state.pos -= 2;
-      this.finishOp(43, 1);
-      return 43;
-    }
-    return type;
-  }
-  maybeUnwrapTypeCastExpression(node) {
-    return node.type === "TypeCastExpression" ? node.expression : node;
-  }
-};
-var entities = {
-  __proto__: null,
-  quot: '"',
-  amp: "&",
-  apos: "'",
-  lt: "<",
-  gt: ">",
-  nbsp: "\xA0",
-  iexcl: "\xA1",
-  cent: "\xA2",
-  pound: "\xA3",
-  curren: "\xA4",
-  yen: "\xA5",
-  brvbar: "\xA6",
-  sect: "\xA7",
-  uml: "\xA8",
-  copy: "\xA9",
-  ordf: "\xAA",
-  laquo: "\xAB",
-  not: "\xAC",
-  shy: "\xAD",
-  reg: "\xAE",
-  macr: "\xAF",
-  deg: "\xB0",
-  plusmn: "\xB1",
-  sup2: "\xB2",
-  sup3: "\xB3",
-  acute: "\xB4",
-  micro: "\xB5",
-  para: "\xB6",
-  middot: "\xB7",
-  cedil: "\xB8",
-  sup1: "\xB9",
-  ordm: "\xBA",
-  raquo: "\xBB",
-  frac14: "\xBC",
-  frac12: "\xBD",
-  frac34: "\xBE",
-  iquest: "\xBF",
-  Agrave: "\xC0",
-  Aacute: "\xC1",
-  Acirc: "\xC2",
-  Atilde: "\xC3",
-  Auml: "\xC4",
-  Aring: "\xC5",
-  AElig: "\xC6",
-  Ccedil: "\xC7",
-  Egrave: "\xC8",
-  Eacute: "\xC9",
-  Ecirc: "\xCA",
-  Euml: "\xCB",
-  Igrave: "\xCC",
-  Iacute: "\xCD",
-  Icirc: "\xCE",
-  Iuml: "\xCF",
-  ETH: "\xD0",
-  Ntilde: "\xD1",
-  Ograve: "\xD2",
-  Oacute: "\xD3",
-  Ocirc: "\xD4",
-  Otilde: "\xD5",
-  Ouml: "\xD6",
-  times: "\xD7",
-  Oslash: "\xD8",
-  Ugrave: "\xD9",
-  Uacute: "\xDA",
-  Ucirc: "\xDB",
-  Uuml: "\xDC",
-  Yacute: "\xDD",
-  THORN: "\xDE",
-  szlig: "\xDF",
-  agrave: "\xE0",
-  aacute: "\xE1",
-  acirc: "\xE2",
-  atilde: "\xE3",
-  auml: "\xE4",
-  aring: "\xE5",
-  aelig: "\xE6",
-  ccedil: "\xE7",
-  egrave: "\xE8",
-  eacute: "\xE9",
-  ecirc: "\xEA",
-  euml: "\xEB",
-  igrave: "\xEC",
-  iacute: "\xED",
-  icirc: "\xEE",
-  iuml: "\xEF",
-  eth: "\xF0",
-  ntilde: "\xF1",
-  ograve: "\xF2",
-  oacute: "\xF3",
-  ocirc: "\xF4",
-  otilde: "\xF5",
-  ouml: "\xF6",
-  divide: "\xF7",
-  oslash: "\xF8",
-  ugrave: "\xF9",
-  uacute: "\xFA",
-  ucirc: "\xFB",
-  uuml: "\xFC",
-  yacute: "\xFD",
-  thorn: "\xFE",
-  yuml: "\xFF",
-  OElig: "\u0152",
-  oelig: "\u0153",
-  Scaron: "\u0160",
-  scaron: "\u0161",
-  Yuml: "\u0178",
-  fnof: "\u0192",
-  circ: "\u02C6",
-  tilde: "\u02DC",
-  Alpha: "\u0391",
-  Beta: "\u0392",
-  Gamma: "\u0393",
-  Delta: "\u0394",
-  Epsilon: "\u0395",
-  Zeta: "\u0396",
-  Eta: "\u0397",
-  Theta: "\u0398",
-  Iota: "\u0399",
-  Kappa: "\u039A",
-  Lambda: "\u039B",
-  Mu: "\u039C",
-  Nu: "\u039D",
-  Xi: "\u039E",
-  Omicron: "\u039F",
-  Pi: "\u03A0",
-  Rho: "\u03A1",
-  Sigma: "\u03A3",
-  Tau: "\u03A4",
-  Upsilon: "\u03A5",
-  Phi: "\u03A6",
-  Chi: "\u03A7",
-  Psi: "\u03A8",
-  Omega: "\u03A9",
-  alpha: "\u03B1",
-  beta: "\u03B2",
-  gamma: "\u03B3",
-  delta: "\u03B4",
-  epsilon: "\u03B5",
-  zeta: "\u03B6",
-  eta: "\u03B7",
-  theta: "\u03B8",
-  iota: "\u03B9",
-  kappa: "\u03BA",
-  lambda: "\u03BB",
-  mu: "\u03BC",
-  nu: "\u03BD",
-  xi: "\u03BE",
-  omicron: "\u03BF",
-  pi: "\u03C0",
-  rho: "\u03C1",
-  sigmaf: "\u03C2",
-  sigma: "\u03C3",
-  tau: "\u03C4",
-  upsilon: "\u03C5",
-  phi: "\u03C6",
-  chi: "\u03C7",
-  psi: "\u03C8",
-  omega: "\u03C9",
-  thetasym: "\u03D1",
-  upsih: "\u03D2",
-  piv: "\u03D6",
-  ensp: "\u2002",
-  emsp: "\u2003",
-  thinsp: "\u2009",
-  zwnj: "\u200C",
-  zwj: "\u200D",
-  lrm: "\u200E",
-  rlm: "\u200F",
-  ndash: "\u2013",
-  mdash: "\u2014",
-  lsquo: "\u2018",
-  rsquo: "\u2019",
-  sbquo: "\u201A",
-  ldquo: "\u201C",
-  rdquo: "\u201D",
-  bdquo: "\u201E",
-  dagger: "\u2020",
-  Dagger: "\u2021",
-  bull: "\u2022",
-  hellip: "\u2026",
-  permil: "\u2030",
-  prime: "\u2032",
-  Prime: "\u2033",
-  lsaquo: "\u2039",
-  rsaquo: "\u203A",
-  oline: "\u203E",
-  frasl: "\u2044",
-  euro: "\u20AC",
-  image: "\u2111",
-  weierp: "\u2118",
-  real: "\u211C",
-  trade: "\u2122",
-  alefsym: "\u2135",
-  larr: "\u2190",
-  uarr: "\u2191",
-  rarr: "\u2192",
-  darr: "\u2193",
-  harr: "\u2194",
-  crarr: "\u21B5",
-  lArr: "\u21D0",
-  uArr: "\u21D1",
-  rArr: "\u21D2",
-  dArr: "\u21D3",
-  hArr: "\u21D4",
-  forall: "\u2200",
-  part: "\u2202",
-  exist: "\u2203",
-  empty: "\u2205",
-  nabla: "\u2207",
-  isin: "\u2208",
-  notin: "\u2209",
-  ni: "\u220B",
-  prod: "\u220F",
-  sum: "\u2211",
-  minus: "\u2212",
-  lowast: "\u2217",
-  radic: "\u221A",
-  prop: "\u221D",
-  infin: "\u221E",
-  ang: "\u2220",
-  and: "\u2227",
-  or: "\u2228",
-  cap: "\u2229",
-  cup: "\u222A",
-  int: "\u222B",
-  there4: "\u2234",
-  sim: "\u223C",
-  cong: "\u2245",
-  asymp: "\u2248",
-  ne: "\u2260",
-  equiv: "\u2261",
-  le: "\u2264",
-  ge: "\u2265",
-  sub: "\u2282",
-  sup: "\u2283",
-  nsub: "\u2284",
-  sube: "\u2286",
-  supe: "\u2287",
-  oplus: "\u2295",
-  otimes: "\u2297",
-  perp: "\u22A5",
-  sdot: "\u22C5",
-  lceil: "\u2308",
-  rceil: "\u2309",
-  lfloor: "\u230A",
-  rfloor: "\u230B",
-  lang: "\u2329",
-  rang: "\u232A",
-  loz: "\u25CA",
-  spades: "\u2660",
-  clubs: "\u2663",
-  hearts: "\u2665",
-  diams: "\u2666"
-};
-var lineBreakG = /\r\n|[\r\n\u2028\u2029]/g;
-function isNewLine(code2) {
-  switch (code2) {
-    case 10:
-    case 13:
-    case 8232:
-    case 8233:
-      return true;
-    default:
-      return false;
-  }
-}
-function hasNewLine(input, start, end) {
-  for (let i = start; i < end; i++) {
-    if (isNewLine(input.charCodeAt(i))) {
-      return true;
-    }
-  }
-  return false;
-}
-var skipWhiteSpace = /(?:\s|\/\/.*|\/\*[^]*?\*\/)*/g;
-var skipWhiteSpaceAnnexB = /(?:[^\S\n\r\u2028\u2029]|\/\*.*?\*\/)*(?:(?!-->)(?:\s|\/\/.*|\/\*[^]*?\*\/|<!--.*|-->.*)*)?/g;
-var skipWhiteSpaceInLine = /(?:[^\S\n\r\u2028\u2029]|\/\/.*|\/\*.*?\*\/)*/g;
-function isWhitespace(code2) {
-  switch (code2) {
-    case 9:
-    case 11:
-    case 12:
-    case 32:
-    case 160:
-    case 5760:
-    case 8192:
-    case 8193:
-    case 8194:
-    case 8195:
-    case 8196:
-    case 8197:
-    case 8198:
-    case 8199:
-    case 8200:
-    case 8201:
-    case 8202:
-    case 8239:
-    case 8287:
-    case 12288:
-    case 65279:
-      return true;
-    default:
-      return false;
-  }
-}
-var JsxErrorTemplates = {
-  AttributeIsEmpty: "JSX attributes must only be assigned a non-empty expression.",
-  MissingClosingTagElement: ({
-    openingTagName
-  }) => `Expected corresponding JSX closing tag for <${openingTagName}>.`,
-  MissingClosingTagFragment: "Expected corresponding JSX closing tag for <>.",
-  UnexpectedSequenceExpression: "Sequence expressions cannot be directly nested inside JSX. Did you mean to wrap it in parentheses (...)?",
-  UnexpectedToken: ({
-    unexpected,
-    HTMLEntity
-  }) => `Unexpected token \`${unexpected}\`. Did you mean \`${HTMLEntity}\` or \`{'${unexpected}'}\`?`,
-  UnsupportedJsxValue: "JSX value should be either an expression or a quoted JSX text.",
-  UnterminatedJsxContent: "Unterminated JSX contents.",
-  UnwrappedAdjacentJSXElements: "Adjacent JSX elements must be wrapped in an enclosing tag. Did you want a JSX fragment <>...</>?"
-};
-var JsxErrors = ParseErrorEnum`jsx`(JsxErrorTemplates);
-function isFragment(object3) {
-  return object3 ? object3.type === "JSXOpeningFragment" || object3.type === "JSXClosingFragment" : false;
-}
-function getQualifiedJSXName(object3) {
-  if (object3.type === "JSXIdentifier") {
-    return object3.name;
-  }
-  if (object3.type === "JSXNamespacedName") {
-    return object3.namespace.name + ":" + object3.name.name;
-  }
-  if (object3.type === "JSXMemberExpression") {
-    return getQualifiedJSXName(object3.object) + "." + getQualifiedJSXName(object3.property);
-  }
-  throw new Error("Node had unexpected type: " + object3.type);
-}
-var jsx = (superClass) => class JSXParserMixin extends superClass {
-  jsxReadToken() {
-    let out = "";
-    let chunkStart = this.state.pos;
-    for (; ; ) {
-      if (this.state.pos >= this.length) {
-        throw this.raise(JsxErrors.UnterminatedJsxContent, this.state.startLoc);
-      }
-      const ch = this.input.charCodeAt(this.state.pos);
-      switch (ch) {
-        case 60:
-        case 123:
-          if (this.state.pos === this.state.start) {
-            if (ch === 60 && this.state.canStartJSXElement) {
-              ++this.state.pos;
-              this.finishToken(141);
-            } else {
-              super.getTokenFromCode(ch);
-            }
-            return;
-          }
-          out += this.input.slice(chunkStart, this.state.pos);
-          this.finishToken(140, out);
-          return;
-        case 38:
-          out += this.input.slice(chunkStart, this.state.pos);
-          out += this.jsxReadEntity();
-          chunkStart = this.state.pos;
-          break;
-        case 62:
-        case 125:
-          this.raise(JsxErrors.UnexpectedToken, this.state.curPosition(), {
-            unexpected: this.input[this.state.pos],
-            HTMLEntity: ch === 125 ? "&rbrace;" : "&gt;"
-          });
-        default:
-          if (isNewLine(ch)) {
-            out += this.input.slice(chunkStart, this.state.pos);
-            out += this.jsxReadNewLine(true);
-            chunkStart = this.state.pos;
-          } else {
-            ++this.state.pos;
-          }
-      }
-    }
-  }
-  jsxReadNewLine(normalizeCRLF) {
-    const ch = this.input.charCodeAt(this.state.pos);
-    let out;
-    ++this.state.pos;
-    if (ch === 13 && this.input.charCodeAt(this.state.pos) === 10) {
-      ++this.state.pos;
-      out = normalizeCRLF ? "\n" : "\r\n";
-    } else {
-      out = String.fromCharCode(ch);
-    }
-    ++this.state.curLine;
-    this.state.lineStart = this.state.pos;
-    return out;
-  }
-  jsxReadString(quote) {
-    let out = "";
-    let chunkStart = ++this.state.pos;
-    for (; ; ) {
-      if (this.state.pos >= this.length) {
-        throw this.raise(Errors.UnterminatedString, this.state.startLoc);
-      }
-      const ch = this.input.charCodeAt(this.state.pos);
-      if (ch === quote) break;
-      if (ch === 38) {
-        out += this.input.slice(chunkStart, this.state.pos);
-        out += this.jsxReadEntity();
-        chunkStart = this.state.pos;
-      } else if (isNewLine(ch)) {
-        out += this.input.slice(chunkStart, this.state.pos);
-        out += this.jsxReadNewLine(false);
-        chunkStart = this.state.pos;
-      } else {
-        ++this.state.pos;
-      }
-    }
-    out += this.input.slice(chunkStart, this.state.pos++);
-    this.finishToken(133, out);
-  }
-  jsxReadEntity() {
-    const startPos = ++this.state.pos;
-    if (this.codePointAtPos(this.state.pos) === 35) {
-      ++this.state.pos;
-      let radix = 10;
-      if (this.codePointAtPos(this.state.pos) === 120) {
-        radix = 16;
-        ++this.state.pos;
-      }
-      const codePoint = this.readInt(radix, void 0, false, "bail");
-      if (codePoint !== null && codePoint <= 1114111 && this.codePointAtPos(this.state.pos) === 59) {
-        ++this.state.pos;
-        return String.fromCodePoint(codePoint);
-      }
-    } else {
-      let count = 0;
-      let semi = false;
-      while (count++ < 10 && this.state.pos < this.length && !(semi = this.codePointAtPos(this.state.pos) === 59)) {
-        ++this.state.pos;
-      }
-      if (semi) {
-        const desc = this.input.slice(startPos, this.state.pos);
-        const entity = entities[desc];
-        ++this.state.pos;
-        if (entity) {
-          return entity;
-        }
-      }
-    }
-    this.state.pos = startPos;
-    return "&";
-  }
-  jsxReadWord() {
-    let ch;
-    const start = this.state.pos;
-    do {
-      ch = this.input.charCodeAt(++this.state.pos);
-    } while (isIdentifierChar(ch) || ch === 45);
-    this.finishToken(139, this.input.slice(start, this.state.pos));
-  }
-  jsxParseIdentifier() {
-    const node = this.startNode();
-    if (this.match(139)) {
-      node.name = this.state.value;
-    } else if (tokenIsKeyword(this.state.type)) {
-      node.name = tokenLabelName(this.state.type);
-    } else {
-      this.unexpected();
-    }
-    this.next();
-    return this.finishNode(node, "JSXIdentifier");
-  }
-  jsxParseNamespacedName() {
-    const startLoc = this.state.startLoc;
-    const name = this.jsxParseIdentifier();
-    if (!this.eat(10)) return name;
-    const node = this.startNodeAt(startLoc);
-    node.namespace = name;
-    node.name = this.jsxParseIdentifier();
-    return this.finishNode(node, "JSXNamespacedName");
-  }
-  jsxParseElementName() {
-    const startLoc = this.state.startLoc;
-    let node = this.jsxParseNamespacedName();
-    if (node.type === "JSXNamespacedName") {
-      return node;
-    }
-    while (this.eat(12)) {
-      const newNode = this.startNodeAt(startLoc);
-      newNode.object = node;
-      newNode.property = this.jsxParseIdentifier();
-      node = this.finishNode(newNode, "JSXMemberExpression");
-    }
-    return node;
-  }
-  jsxParseAttributeValue() {
-    let node;
-    switch (this.state.type) {
-      case 2:
-        node = this.startNode();
-        this.setContext(types.brace);
-        this.next();
-        node = this.jsxParseExpressionContainer(node, types.j_oTag);
-        if (node.expression.type === "JSXEmptyExpression") {
-          this.raise(JsxErrors.AttributeIsEmpty, node);
-        }
-        return node;
-      case 141:
-      case 133:
-        return this.parseExprAtom();
-      default:
-        throw this.raise(JsxErrors.UnsupportedJsxValue, this.state.startLoc);
-    }
-  }
-  jsxParseEmptyExpression() {
-    const node = this.startNodeAt(this.state.lastTokEndLoc);
-    return this.finishNodeAt(node, "JSXEmptyExpression", this.state.startLoc);
-  }
-  jsxParseSpreadChild(node) {
-    this.next();
-    node.expression = this.parseExpression();
-    this.setContext(types.j_expr);
-    this.state.canStartJSXElement = true;
-    this.expect(4);
-    return this.finishNode(node, "JSXSpreadChild");
-  }
-  jsxParseExpressionContainer(node, previousContext) {
-    if (this.match(4)) {
-      node.expression = this.jsxParseEmptyExpression();
-    } else {
-      const expression = this.parseExpression();
-      if (expression.type === "SequenceExpression" && !expression.extra?.parenthesized) {
-        this.raise(JsxErrors.UnexpectedSequenceExpression, expression.expressions[1]);
-      }
-      node.expression = expression;
-    }
-    this.setContext(previousContext);
-    this.state.canStartJSXElement = true;
-    this.expect(4);
-    return this.finishNode(node, "JSXExpressionContainer");
-  }
-  jsxParseAttribute() {
-    if (this.match(2)) {
-      const node2 = this.startNode();
-      this.setContext(types.brace);
-      this.next();
-      this.expect(17);
-      node2.argument = this.parseMaybeAssignAllowIn();
-      this.setContext(types.j_oTag);
-      this.state.canStartJSXElement = true;
-      this.expect(4);
-      return this.finishNode(node2, "JSXSpreadAttribute");
-    }
-    const node = this.startNode();
-    node.name = this.jsxParseNamespacedName();
-    node.value = this.eat(25) ? this.jsxParseAttributeValue() : null;
-    return this.finishNode(node, "JSXAttribute");
-  }
-  jsxParseOpeningElementAt(startLoc) {
-    if (this.eat(142)) {
-      const node2 = this.startNodeAt(startLoc);
-      return this.finishNode(node2, "JSXOpeningFragment");
-    }
-    const node = this.startNodeAt(startLoc);
-    node.name = this.jsxParseElementName();
-    return this.jsxParseOpeningElementAfterName(node);
-  }
-  jsxParseOpeningElementAfterName(node) {
-    const attributes = [];
-    while (!this.match(52) && !this.match(142)) {
-      attributes.push(this.jsxParseAttribute());
-    }
-    node.attributes = attributes;
-    node.selfClosing = this.eat(52);
-    this.expect(142);
-    return this.finishNode(node, "JSXOpeningElement");
-  }
-  jsxParseClosingElementAt(startLoc) {
-    if (this.eat(142)) {
-      const node2 = this.startNodeAt(startLoc);
-      return this.finishNode(node2, "JSXClosingFragment");
-    }
-    const node = this.startNodeAt(startLoc);
-    node.name = this.jsxParseElementName();
-    this.expect(142);
-    return this.finishNode(node, "JSXClosingElement");
-  }
-  jsxParseElementAt(startLoc) {
-    const node = this.startNodeAt(startLoc);
-    const children = [];
-    const openingElement = this.jsxParseOpeningElementAt(startLoc);
-    let closingElement = null;
-    if (!openingElement.selfClosing) {
-      contents: for (; ; ) {
-        switch (this.state.type) {
-          case 141:
-            startLoc = this.state.startLoc;
-            this.next();
-            if (this.eat(52)) {
-              closingElement = this.jsxParseClosingElementAt(startLoc);
-              break contents;
-            }
-            children.push(this.jsxParseElementAt(startLoc));
-            break;
-          case 140:
-            children.push(this.parseLiteral(this.state.value, "JSXText"));
-            break;
-          case 2: {
-            const node2 = this.startNode();
-            this.setContext(types.brace);
-            this.next();
-            if (this.match(17)) {
-              children.push(this.jsxParseSpreadChild(node2));
-            } else {
-              children.push(this.jsxParseExpressionContainer(node2, types.j_expr));
-            }
-            break;
-          }
-          default:
-            this.unexpected();
-        }
-      }
-      if (isFragment(openingElement) && !isFragment(closingElement) && closingElement !== null) {
-        this.raise(JsxErrors.MissingClosingTagFragment, closingElement);
-      } else if (!isFragment(openingElement) && isFragment(closingElement)) {
-        this.raise(JsxErrors.MissingClosingTagElement, closingElement, {
-          openingTagName: getQualifiedJSXName(openingElement.name)
-        });
-      } else if (!isFragment(openingElement) && !isFragment(closingElement)) {
-        if (getQualifiedJSXName(closingElement.name) !== getQualifiedJSXName(openingElement.name)) {
-          this.raise(JsxErrors.MissingClosingTagElement, closingElement, {
-            openingTagName: getQualifiedJSXName(openingElement.name)
-          });
-        }
-      }
-    }
-    if (isFragment(openingElement)) {
-      node.openingFragment = openingElement;
-      node.closingFragment = closingElement;
-    } else {
-      node.openingElement = openingElement;
-      node.closingElement = closingElement;
-    }
-    node.children = children;
-    if (this.match(43)) {
-      throw this.raise(JsxErrors.UnwrappedAdjacentJSXElements, this.state.startLoc);
-    }
-    return isFragment(openingElement) ? this.finishNode(node, "JSXFragment") : this.finishNode(node, "JSXElement");
-  }
-  jsxParseElement() {
-    const startLoc = this.state.startLoc;
-    this.next();
-    return this.jsxParseElementAt(startLoc);
-  }
-  setContext(newContext) {
-    const {
-      context
-    } = this.state;
-    context[context.length - 1] = newContext;
-  }
-  parseExprAtom(refExpressionErrors) {
-    if (this.match(141)) {
-      return this.jsxParseElement();
-    } else if (this.match(43) && this.input.charCodeAt(this.state.pos) !== 33) {
-      this.replaceToken(141);
-      return this.jsxParseElement();
-    } else {
-      return super.parseExprAtom(refExpressionErrors);
-    }
-  }
-  skipSpace() {
-    const curContext = this.curContext();
-    if (!curContext.preserveSpace) super.skipSpace();
-  }
-  getTokenFromCode(code2) {
-    const context = this.curContext();
-    if (context === types.j_expr) {
-      this.jsxReadToken();
-      return;
-    }
-    if (context === types.j_oTag || context === types.j_cTag) {
-      if (isIdentifierStart(code2)) {
-        this.jsxReadWord();
-        return;
-      }
-      if (code2 === 62) {
-        ++this.state.pos;
-        this.finishToken(142);
-        return;
-      }
-      if ((code2 === 34 || code2 === 39) && context === types.j_oTag) {
-        this.jsxReadString(code2);
-        return;
-      }
-    }
-    if (code2 === 60 && this.state.canStartJSXElement && this.input.charCodeAt(this.state.pos + 1) !== 33) {
-      ++this.state.pos;
-      this.finishToken(141);
-      return;
-    }
-    super.getTokenFromCode(code2);
-  }
-  updateContext(prevType) {
-    const {
-      context,
-      type
-    } = this.state;
-    if (type === 52 && prevType === 141) {
-      context.splice(-2, 2, types.j_cTag);
-      this.state.canStartJSXElement = false;
-    } else if (type === 141) {
-      context.push(types.j_oTag);
-    } else if (type === 142) {
-      const out = context[context.length - 1];
-      if (out === types.j_oTag && prevType === 52 || out === types.j_cTag) {
-        context.pop();
-        this.state.canStartJSXElement = context[context.length - 1] === types.j_expr;
-      } else {
-        this.setContext(types.j_expr);
-        this.state.canStartJSXElement = true;
-      }
-    } else {
-      this.state.canStartJSXElement = tokenComesBeforeExpression(type);
-    }
-  }
-};
-var TypeScriptScope = class extends Scope {
-  tsNames = /* @__PURE__ */ new Map();
-};
-var TypeScriptScopeHandler = class extends ScopeHandler {
-  get inTSNamespace() {
-    const scopeStack = this.scopeStack;
-    return scopeStack.length >= 2 && scopeStack[scopeStack.length - 1].flags === 0 && (scopeStack[scopeStack.length - 2].flags & 2048) > 0;
-  }
-  createScope(flags) {
-    return new TypeScriptScope(flags);
-  }
-  declareName(name, bindingType, loc) {
-    const scope = this.currentScope();
-    let type = scope.tsNames.get(name) || 0;
-    if (bindingType & 4096) {
-      if (type & 32) {
-        this.parser.raise(Errors.VarRedeclaration, loc, {
-          identifierName: name
-        });
-      }
-      scope.tsNames.set(name, type | 32);
-      this.maybeExportDefined(scope, name);
-      return;
-    }
-    if (bindingType & 1024) {
-      this.maybeExportDefined(scope, name);
-      scope.tsNames.set(name, type | 16);
-      return;
-    }
-    super.declareName(name, bindingType, loc);
-    if (bindingType & 2) {
-      if (!(bindingType & 1)) {
-        this.checkRedeclarationInScope(scope, name, bindingType, loc);
-        this.maybeExportDefined(scope, name);
-      }
-      type = type | 1;
-    }
-    if (bindingType & 256) {
-      type = type | 2;
-    }
-    if (bindingType & 512) {
-      type = type | 4;
-    }
-    if (bindingType & 128) {
-      type = type | 8;
-    }
-    if (type) scope.tsNames.set(name, type);
-  }
-  isRedeclaredInScope(scope, name, bindingType) {
-    const type = scope.tsNames.get(name);
-    if ((type & 2) > 0) {
-      if (bindingType & 256) {
-        const isConst = (bindingType & 512) > 0;
-        const wasConst = (type & 4) > 0;
-        return isConst !== wasConst;
-      }
-      return true;
-    }
-    if (bindingType & 128 && (type & 8) > 0) {
-      if (scope.names.get(name) & 2) {
-        return !!(bindingType & 1);
-      } else {
-        return false;
-      }
-    }
-    if (bindingType & 2 && (type & 1) > 0) {
-      return true;
-    }
-    return super.isRedeclaredInScope(scope, name, bindingType);
-  }
-  checkLocalExport(id) {
-    const {
-      name
-    } = id;
-    const len = this.scopeStack.length;
-    for (let i = len - 1; i >= 0; i--) {
-      const scope = this.scopeStack[i];
-      const type = scope.tsNames.get(name);
-      if (type & (1 | 16 | 32)) {
-        return;
-      }
-    }
-    super.checkLocalExport(id);
-  }
-};
 var BaseParser = class {
   sawUnambiguousESM = false;
   ambiguousScriptDifferentAst = false;
@@ -8168,6 +4965,57 @@ var CommentsParser = class extends BaseParser {
     }
   }
 };
+var lineBreakG = /\r\n|[\r\n\u2028\u2029]/g;
+function isNewLine(code2) {
+  switch (code2) {
+    case 10:
+    case 13:
+    case 8232:
+    case 8233:
+      return true;
+    default:
+      return false;
+  }
+}
+function hasNewLine(input, start, end) {
+  for (let i = start; i < end; i++) {
+    if (isNewLine(input.charCodeAt(i))) {
+      return true;
+    }
+  }
+  return false;
+}
+var skipWhiteSpace = /(?:\s|\/\/.*|\/\*[^]*?\*\/)*/g;
+var skipWhiteSpaceAnnexB = /(?:[^\S\n\r\u2028\u2029]|\/\*.*?\*\/)*(?:(?!-->)(?:\s|\/\/.*|\/\*[^]*?\*\/|<!--.*|-->.*)*)?/g;
+var skipWhiteSpaceInLine = /(?:[^\S\n\r\u2028\u2029]|\/\/.*|\/\*.*?\*\/)*/g;
+function isWhitespace(code2) {
+  switch (code2) {
+    case 9:
+    case 11:
+    case 12:
+    case 32:
+    case 160:
+    case 5760:
+    case 8192:
+    case 8193:
+    case 8194:
+    case 8195:
+    case 8196:
+    case 8197:
+    case 8198:
+    case 8199:
+    case 8200:
+    case 8201:
+    case 8202:
+    case 8239:
+    case 8287:
+    case 12288:
+    case 65279:
+      return true;
+    default:
+      return false;
+  }
+}
 var State = class _State {
   flags = 1024;
   get strict() {
@@ -8725,21 +5573,21 @@ var Tokenizer = class extends CommentsParser {
     return this.state.type === type;
   }
   createLookaheadState(state) {
-    return {
-      pos: state.pos,
-      value: null,
-      type: state.type,
-      start: state.start,
-      end: state.end,
-      context: [this.curContext()],
-      inType: state.inType,
-      strict: state.strict,
-      startLoc: state.startLoc,
-      lastTokEndLoc: state.lastTokEndLoc,
-      curLine: state.curLine,
-      lineStart: state.lineStart,
-      curPosition: state.curPosition
-    };
+    const next = new State();
+    next.flags = 0;
+    next.inType = state.inType;
+    next.strict = state.strict;
+    next.pos = state.pos;
+    next.type = state.type;
+    next.start = state.start;
+    next.end = state.end;
+    next.context[0] = this.curContext();
+    next.startLoc = state.startLoc;
+    next.lastTokEndLoc = state.lastTokEndLoc;
+    next.curLine = state.curLine;
+    next.lineStart = state.lineStart;
+    next.startIndex = state.startIndex;
+    return next;
   }
   lookahead() {
     const old = this.state;
@@ -8814,15 +5662,16 @@ var Tokenizer = class extends CommentsParser {
       throw this.raise(Errors.UnterminatedComment, this.state.curPosition());
     }
     this.state.pos = end + commentEnd.length;
-    lineBreakG.lastIndex = start + 2;
-    while (lineBreakG.test(this.input) && lineBreakG.lastIndex <= end) {
+    const value = this.input.slice(start + 2, end);
+    lineBreakG.lastIndex = 0;
+    while (lineBreakG.test(value)) {
       ++this.state.curLine;
-      this.state.lineStart = lineBreakG.lastIndex;
+      this.state.lineStart = start + 2 + lineBreakG.lastIndex;
     }
     if (this.isLookahead) return;
     const comment = {
       type: "CommentBlock",
-      value: this.input.slice(start + 2, end),
+      value,
       start: this.sourceToOffsetPos(start),
       end: this.sourceToOffsetPos(end + commentEnd.length),
       loc: new SourceLocation(startLoc, this.state.curPosition())
@@ -10472,19 +7321,19 @@ var LValParser = class extends NodeUtils {
       case "ObjectExpression": {
         const last = node.properties.length - 1;
         return node.properties.every((prop, i) => {
-          return prop.type !== "ObjectMethod" && (i === last || prop.type !== "SpreadElement") && this.isAssignable(prop);
+          return prop.type !== "ObjectMethod" && (i === last || prop.type !== "SpreadElement") && this.isAssignable(prop, isBinding);
         });
       }
       case "ObjectProperty":
-        return this.isAssignable(node.value);
+        return this.isAssignable(node.value, isBinding);
       case "SpreadElement":
-        return this.isAssignable(node.argument);
+        return this.isAssignable(node.argument, isBinding);
       case "ArrayExpression":
-        return node.elements.every((element) => element === null || this.isAssignable(element));
+        return node.elements.every((element) => element === null || this.isAssignable(element, isBinding));
       case "AssignmentExpression":
-        return node.operator === "=";
+        return node.operator === "=" && (!isBinding || this.isAssignable(node.left, isBinding));
       case "ParenthesizedExpression":
-        return this.isAssignable(node.expression);
+        return this.isAssignable(node.expression, isBinding);
       case "MemberExpression":
       case "OptionalMemberExpression":
         return !isBinding;
@@ -10651,8 +7500,12 @@ var LValParser = class extends NodeUtils {
   isOptionalMemberExpression(expression) {
     return expression.type === "OptionalMemberExpression";
   }
-  checkLVal(expression, ancestor, binding = 64, checkClashes = false, strictModeChanged = false, hasParenthesizedAncestor = false, disallowCallExpression = false) {
+  checkLVal(expression, ancestor, binding = 64, checkClashes, strictModeChanged = false, hasParenthesizedAncestor = false, disallowCallExpression = false) {
     const type = expression.type;
+    if (type === "Identifier") {
+      this.checkIdentifier(expression, binding, strictModeChanged, checkClashes);
+      return;
+    }
     if (this.isObjectMethod(expression)) return;
     const isOptionalMemberExpression = this.isOptionalMemberExpression(expression);
     if (isOptionalMemberExpression || type === "MemberExpression") {
@@ -10669,20 +7522,7 @@ var LValParser = class extends NodeUtils {
       }
       return;
     }
-    if (type === "Identifier") {
-      this.checkIdentifier(expression, binding, strictModeChanged);
-      const {
-        name
-      } = expression;
-      if (checkClashes) {
-        if (checkClashes.has(name)) {
-          this.raise(Errors.ParamDupe, expression);
-        } else {
-          checkClashes.add(name);
-        }
-      }
-      return;
-    } else if (type === "VoidPattern" && ancestor.type === "CatchClause") {
+    if (type === "VoidPattern" && ancestor.type === "CatchClause") {
       this.raise(Errors.VoidPatternCatchClauseParam, expression);
     }
     const unwrappedExpression = unwrapParenthesizedExpression(expression);
@@ -10717,13 +7557,18 @@ var LValParser = class extends NodeUtils {
       this.checkLVal(val, nextAncestor, binding, checkClashes, strictModeChanged, isParenthesizedExpression, disallowCallExpression);
     }
   }
-  checkIdentifier(at, bindingType, strictModeChanged = false) {
+  checkIdentifier(at, bindingType, strictModeChanged = false, checkClashes) {
     this.checkStrictBindReservedWord(at, bindingType, strictModeChanged);
     if (bindingType & 8192 && at.name === "let") {
       this.raise(Errors.LetInLexicalBinding, at);
     }
     if (!(bindingType & 64)) {
       this.declareNameFromIdentifier(at, bindingType);
+    }
+    if (checkClashes) {
+      const size = checkClashes.size;
+      checkClashes.add(at.name);
+      if (checkClashes.size === size) this.raise(Errors.ParamDupe, at);
     }
   }
   checkStrictBindReservedWord(at, bindingType, strictModeChanged = false) {
@@ -10763,6 +7608,3194 @@ var LValParser = class extends NodeUtils {
     }
     this.raise(this.lookaheadCharCode() === close ? Errors.RestTrailingComma : Errors.ElementAfterRest, this.state.startLoc);
     return true;
+  }
+};
+var reservedTypes = /* @__PURE__ */ new Set(["_", "any", "bool", "boolean", "empty", "extends", "false", "interface", "mixed", "null", "number", "static", "string", "true", "typeof", "void"]);
+var FlowErrorTemplates = {
+  AmbiguousConditionalArrow: "Ambiguous expression: wrap the arrow functions in parentheses to disambiguate.",
+  AmbiguousDeclareModuleKind: "Found both `declare module.exports` and `declare export` in the same module. Modules can only have 1 since they are either an ES module or they are a CommonJS module.",
+  AssignReservedType: ({
+    reservedType
+  }) => `Cannot overwrite reserved type ${reservedType}.`,
+  DeclareClassElement: "The `declare` modifier can only appear on class fields.",
+  DeclareClassFieldInitializer: "Initializers are not allowed in fields with the `declare` modifier.",
+  DuplicateDeclareModuleExports: "Duplicate `declare module.exports` statement.",
+  EnumBooleanMemberNotInitialized: ({
+    memberName,
+    enumName
+  }) => `Boolean enum members need to be initialized. Use either \`${memberName} = true,\` or \`${memberName} = false,\` in enum \`${enumName}\`.`,
+  EnumDuplicateMemberName: ({
+    memberName,
+    enumName
+  }) => `Enum member names need to be unique, but the name \`${memberName}\` has already been used before in enum \`${enumName}\`.`,
+  EnumInconsistentMemberValues: ({
+    enumName
+  }) => `Enum \`${enumName}\` has inconsistent member initializers. Either use no initializers, or consistently use literals (either booleans, numbers, or strings) for all member initializers.`,
+  EnumInvalidExplicitType: ({
+    invalidEnumType,
+    enumName
+  }) => `Enum type \`${invalidEnumType}\` is not valid. Use one of \`boolean\`, \`number\`, \`string\`, or \`symbol\` in enum \`${enumName}\`.`,
+  EnumInvalidExplicitTypeUnknownSupplied: ({
+    enumName
+  }) => `Supplied enum type is not valid. Use one of \`boolean\`, \`number\`, \`string\`, or \`symbol\` in enum \`${enumName}\`.`,
+  EnumInvalidMemberInitializerPrimaryType: ({
+    enumName,
+    memberName,
+    explicitType
+  }) => `Enum \`${enumName}\` has type \`${explicitType}\`, so the initializer of \`${memberName}\` needs to be a ${explicitType} literal.`,
+  EnumInvalidMemberInitializerSymbolType: ({
+    enumName,
+    memberName
+  }) => `Symbol enum members cannot be initialized. Use \`${memberName},\` in enum \`${enumName}\`.`,
+  EnumInvalidMemberInitializerUnknownType: ({
+    enumName,
+    memberName
+  }) => `The enum member initializer for \`${memberName}\` needs to be a literal (either a boolean, number, or string) in enum \`${enumName}\`.`,
+  EnumInvalidMemberName: ({
+    enumName,
+    memberName,
+    suggestion
+  }) => `Enum member names cannot start with lowercase 'a' through 'z'. Instead of using \`${memberName}\`, consider using \`${suggestion}\`, in enum \`${enumName}\`.`,
+  EnumNumberMemberNotInitialized: ({
+    enumName,
+    memberName
+  }) => `Number enum members need to be initialized, e.g. \`${memberName} = 1\` in enum \`${enumName}\`.`,
+  EnumStringMemberInconsistentlyInitialized: ({
+    enumName
+  }) => `String enum members need to consistently either all use initializers, or use no initializers, in enum \`${enumName}\`.`,
+  GetterMayNotHaveThisParam: "A getter cannot have a `this` parameter.",
+  ImportTypeShorthandOnlyInPureImport: "The `type` and `typeof` keywords on named imports can only be used on regular `import` statements. It cannot be used with `import type` or `import typeof` statements.",
+  InexactInsideExact: "Explicit inexact syntax cannot appear inside an explicit exact object type.",
+  InexactInsideNonObject: "Explicit inexact syntax cannot appear in class or interface definitions.",
+  InexactVariance: "Explicit inexact syntax cannot have variance.",
+  InvalidNonTypeImportInDeclareModule: "Imports within a `declare module` body must always be `import type` or `import typeof`.",
+  MissingTypeParamDefault: "Type parameter declaration needs a default, since a preceding type parameter declaration has a default.",
+  NestedDeclareModule: "`declare module` cannot be used inside another `declare module`.",
+  NestedFlowComment: "Cannot have a flow comment inside another flow comment.",
+  PatternIsOptional: {
+    message: "A binding pattern parameter cannot be optional in an implementation signature."
+  },
+  SetterMayNotHaveThisParam: "A setter cannot have a `this` parameter.",
+  SpreadVariance: "Spread properties cannot have variance.",
+  ThisParamAnnotationRequired: "A type annotation is required for the `this` parameter.",
+  ThisParamBannedInConstructor: "Constructors cannot have a `this` parameter; constructors don't bind `this` like other functions.",
+  ThisParamMayNotBeOptional: "The `this` parameter cannot be optional.",
+  ThisParamMustBeFirst: "The `this` parameter must be the first function parameter.",
+  ThisParamNoDefault: "The `this` parameter may not have a default value.",
+  TypeBeforeInitializer: "Type annotations must come before default assignments, e.g. instead of `age = 25: number` use `age: number = 25`.",
+  TypeCastInPattern: "The type cast expression is expected to be wrapped with parenthesis.",
+  UnexpectedExplicitInexactInObject: "Explicit inexact syntax must appear at the end of an inexact object.",
+  UnexpectedReservedType: ({
+    reservedType
+  }) => `Unexpected reserved type ${reservedType}.`,
+  UnexpectedReservedUnderscore: "`_` is only allowed as a type argument to call or new.",
+  UnexpectedSpaceBetweenModuloChecks: "Spaces between `%` and `checks` are not allowed here.",
+  UnexpectedSpreadType: "Spread operator cannot appear in class or interface definitions.",
+  UnexpectedSubtractionOperand: 'Unexpected token, expected "number" or "bigint".',
+  UnexpectedTokenAfterTypeParameter: "Expected an arrow function after this type parameter declaration.",
+  UnexpectedTypeParameterBeforeAsyncArrowFunction: "Type parameters must come after the async keyword, e.g. instead of `<T> async () => {}`, use `async <T>() => {}`.",
+  UnsupportedDeclareExportKind: ({
+    unsupportedExportKind,
+    suggestion
+  }) => `\`declare export ${unsupportedExportKind}\` is not supported. Use \`${suggestion}\` instead.`,
+  UnsupportedStatementInDeclareModule: "Only declares and type imports are allowed inside declare module.",
+  UnterminatedFlowComment: "Unterminated flow-comment."
+};
+var FlowErrors = ParseErrorEnum`flow`(FlowErrorTemplates);
+function isEsModuleType(bodyElement) {
+  return bodyElement.type === "DeclareExportAllDeclaration" || bodyElement.type === "DeclareExportDeclaration" && (!bodyElement.declaration || bodyElement.declaration.type !== "TypeAlias" && bodyElement.declaration.type !== "InterfaceDeclaration");
+}
+function hasTypeImportKind(node) {
+  return node.importKind === "type" || node.importKind === "typeof";
+}
+var exportSuggestions = {
+  const: "declare export var",
+  let: "declare export var",
+  type: "export type",
+  interface: "export interface"
+};
+function partition(list2, test) {
+  const list1 = [];
+  const list22 = [];
+  for (let i = 0; i < list2.length; i++) {
+    (test(list2[i], i, list2) ? list1 : list22).push(list2[i]);
+  }
+  return [list1, list22];
+}
+var FLOW_PRAGMA_REGEX = /\*?\s*@((?:no)?flow)\b/;
+var flow = (superClass) => class FlowParserMixin extends superClass {
+  flowPragma = void 0;
+  getScopeHandler() {
+    return FlowScopeHandler;
+  }
+  shouldParseTypes() {
+    return this.getPluginOption("flow", "all") || this.flowPragma === "flow";
+  }
+  finishToken(type, val) {
+    if (type !== 133 && type !== 9 && type !== 24) {
+      if (this.flowPragma === void 0) {
+        this.flowPragma = null;
+      }
+    }
+    super.finishToken(type, val);
+  }
+  addComment(comment) {
+    if (this.flowPragma === void 0) {
+      const matches = FLOW_PRAGMA_REGEX.exec(comment.value);
+      if (!matches) ;
+      else if (matches[1] === "flow") {
+        this.flowPragma = "flow";
+      } else if (matches[1] === "noflow") {
+        this.flowPragma = "noflow";
+      } else {
+        throw new Error("Unexpected flow pragma");
+      }
+    }
+    super.addComment(comment);
+  }
+  flowParseTypeInitialiser(tok) {
+    const oldInType = this.state.inType;
+    this.state.inType = true;
+    this.expect(tok || 10);
+    const type = this.flowParseType();
+    this.state.inType = oldInType;
+    return type;
+  }
+  flowParsePredicate() {
+    const node = this.startNode();
+    const moduloLoc = this.state.startLoc;
+    this.next();
+    this.expectContextual(109);
+    if (this.state.lastTokStartLoc.index > moduloLoc.index + 1) {
+      this.raise(FlowErrors.UnexpectedSpaceBetweenModuloChecks, moduloLoc);
+    }
+    if (this.eat(6)) {
+      node.value = super.parseExpression();
+      this.expect(7);
+      return this.finishNode(node, "DeclaredPredicate");
+    } else {
+      return this.finishNode(node, "InferredPredicate");
+    }
+  }
+  flowParseTypeAndPredicateInitialiser(allowLonePredicate) {
+    const oldInType = this.state.inType;
+    this.state.inType = true;
+    this.expect(10);
+    let type = null;
+    let predicate = null;
+    if (allowLonePredicate && this.match(50)) {
+      this.state.inType = oldInType;
+      predicate = this.flowParsePredicate();
+    } else {
+      type = this.flowParseType();
+      this.state.inType = oldInType;
+      if (this.match(50)) {
+        predicate = this.flowParsePredicate();
+      }
+    }
+    return [type, predicate];
+  }
+  flowParseDeclareClass(node) {
+    this.next();
+    this.flowParseInterfaceish(node, true);
+    return this.finishNode(node, "DeclareClass");
+  }
+  flowParseDeclareFunction(node) {
+    this.next();
+    const id = node.id = this.parseIdentifier();
+    const typeNode = this.startNode();
+    const typeContainer = this.startNode();
+    if (this.match(43)) {
+      typeNode.typeParameters = this.flowParseTypeParameterDeclaration();
+    } else {
+      typeNode.typeParameters = null;
+    }
+    this.expect(6);
+    const tmp = this.flowParseFunctionTypeParams();
+    typeNode.params = tmp.params;
+    typeNode.rest = tmp.rest;
+    typeNode.this = tmp._this;
+    this.expect(7);
+    [typeNode.returnType, node.predicate] = this.flowParseTypeAndPredicateInitialiser(false);
+    typeContainer.typeAnnotation = this.finishNode(typeNode, "FunctionTypeAnnotation");
+    id.typeAnnotation = this.finishNode(typeContainer, "TypeAnnotation");
+    this.resetEndLocation(id);
+    this.semicolon();
+    this.scope.declareName(node.id.name, 2048, node.id.start);
+    return this.finishNode(node, "DeclareFunction");
+  }
+  flowParseDeclare(node, insideModule) {
+    if (this.match(76)) {
+      return this.flowParseDeclareClass(node);
+    } else if (this.match(64)) {
+      return this.flowParseDeclareFunction(node);
+    } else if (this.match(70)) {
+      return this.flowParseDeclareVariable(node);
+    } else if (this.eatContextual(126)) {
+      if (this.match(12)) {
+        return this.flowParseDeclareModuleExports(node);
+      } else {
+        if (insideModule) {
+          this.raise(FlowErrors.NestedDeclareModule, this.state.lastTokStartLoc);
+        }
+        return this.flowParseDeclareModule(node);
+      }
+    } else if (this.isContextual(129)) {
+      return this.flowParseDeclareTypeAlias(node);
+    } else if (this.isContextual(130)) {
+      return this.flowParseDeclareOpaqueType(node);
+    } else if (this.isContextual(128)) {
+      return this.flowParseDeclareInterface(node);
+    } else if (this.match(78)) {
+      return this.flowParseDeclareExportDeclaration(node, insideModule);
+    }
+    throw this.unexpected();
+  }
+  flowParseDeclareVariable(node) {
+    this.next();
+    node.id = this.flowParseTypeAnnotatableIdentifier();
+    this.scope.declareName(node.id.name, 5, node.id.start);
+    this.semicolon();
+    return this.finishNode(node, "DeclareVariable");
+  }
+  flowParseDeclareModule(node) {
+    this.scope.enter(0);
+    if (this.match(133)) {
+      node.id = super.parseExprAtom();
+    } else {
+      node.id = this.parseIdentifier();
+    }
+    const bodyNode = this.startNode();
+    const body = bodyNode.body = [];
+    this.expect(2);
+    while (!this.match(4)) {
+      const bodyNode2 = this.startNode();
+      if (this.match(79)) {
+        this.next();
+        if (!this.isContextual(129) && !this.match(83)) {
+          this.raise(FlowErrors.InvalidNonTypeImportInDeclareModule, this.state.lastTokStartLoc);
+        }
+        body.push(super.parseImport(bodyNode2));
+      } else {
+        this.expectContextual(124, FlowErrors.UnsupportedStatementInDeclareModule);
+        body.push(this.flowParseDeclare(bodyNode2, true));
+      }
+    }
+    this.scope.exit();
+    this.expect(4);
+    node.body = this.finishNode(bodyNode, "BlockStatement");
+    let kind = null;
+    let hasModuleExport = false;
+    body.forEach((bodyElement) => {
+      if (isEsModuleType(bodyElement)) {
+        if (kind === "CommonJS") {
+          this.raise(FlowErrors.AmbiguousDeclareModuleKind, bodyElement);
+        }
+        kind = "ES";
+      } else if (bodyElement.type === "DeclareModuleExports") {
+        if (hasModuleExport) {
+          this.raise(FlowErrors.DuplicateDeclareModuleExports, bodyElement);
+        }
+        if (kind === "ES") {
+          this.raise(FlowErrors.AmbiguousDeclareModuleKind, bodyElement);
+        }
+        kind = "CommonJS";
+        hasModuleExport = true;
+      }
+    });
+    node.kind = kind || "CommonJS";
+    return this.finishNode(node, "DeclareModule");
+  }
+  flowParseDeclareExportDeclaration(node, insideModule) {
+    this.expect(78);
+    if (this.eat(61)) {
+      if (this.match(64) || this.match(76)) {
+        node.declaration = this.flowParseDeclare(this.startNode());
+      } else {
+        node.declaration = this.flowParseType();
+        this.semicolon();
+      }
+      node.default = true;
+      return this.finishNode(node, "DeclareExportDeclaration");
+    } else {
+      if (this.match(71) || this.isLet() || (this.isContextual(129) || this.isContextual(128)) && !insideModule) {
+        const label = this.state.value;
+        throw this.raise(FlowErrors.UnsupportedDeclareExportKind, this.state.startLoc, {
+          unsupportedExportKind: label,
+          suggestion: exportSuggestions[label]
+        });
+      }
+      if (this.match(70) || this.match(64) || this.match(76) || this.isContextual(130)) {
+        node.declaration = this.flowParseDeclare(this.startNode());
+        node.default = false;
+        return this.finishNode(node, "DeclareExportDeclaration");
+      } else if (this.match(51) || this.match(2) || this.isContextual(128) || this.isContextual(129) || this.isContextual(130)) {
+        const result = this.parseExport(node, null);
+        if (result.type === "ExportNamedDeclaration") {
+          result.default = false;
+          delete result.exportKind;
+          return this.castNodeTo(result, "DeclareExportDeclaration");
+        } else {
+          return this.castNodeTo(result, "DeclareExportAllDeclaration");
+        }
+      }
+    }
+    throw this.unexpected();
+  }
+  flowParseDeclareModuleExports(node) {
+    this.next();
+    this.expectContextual(110);
+    node.typeAnnotation = this.flowParseTypeAnnotation();
+    this.semicolon();
+    return this.finishNode(node, "DeclareModuleExports");
+  }
+  flowParseDeclareTypeAlias(node) {
+    this.next();
+    const finished = this.flowParseTypeAlias(node);
+    this.castNodeTo(finished, "DeclareTypeAlias");
+    return finished;
+  }
+  flowParseDeclareOpaqueType(node) {
+    this.next();
+    return this.flowParseOpaqueType(node, true);
+  }
+  flowParseDeclareInterface(node) {
+    this.next();
+    this.flowParseInterfaceish(node, false);
+    return this.finishNode(node, "DeclareInterface");
+  }
+  flowParseInterfaceish(node, isClass) {
+    node.id = this.flowParseRestrictedIdentifier(!isClass, true);
+    this.scope.declareName(node.id.name, isClass ? 17 : 8201, node.id.start);
+    if (this.match(43)) {
+      node.typeParameters = this.flowParseTypeParameterDeclaration();
+    } else {
+      node.typeParameters = null;
+    }
+    node.extends = [];
+    if (this.eat(77)) {
+      do {
+        node.extends.push(this.flowParseInterfaceExtends());
+      } while (!isClass && this.eat(8));
+    }
+    if (isClass) {
+      const implemented = [];
+      const mixins = [];
+      if (this.eatContextual(116)) {
+        do {
+          mixins.push(this.flowParseInterfaceExtends());
+        } while (this.eat(8));
+      }
+      if (this.eatContextual(112)) {
+        do {
+          implemented.push(this.flowParseClassImplements());
+        } while (this.eat(8));
+      }
+      node.implements = implemented;
+      node.mixins = mixins;
+    }
+    node.body = this.flowParseObjectType({
+      allowStatic: isClass,
+      allowExact: false,
+      allowSpread: false,
+      allowProto: isClass,
+      allowInexact: false
+    });
+  }
+  flowParseInterfaceExtends() {
+    const node = this.startNode();
+    node.id = this.flowParseQualifiedTypeIdentifier();
+    if (this.match(43)) {
+      node.typeParameters = this.flowParseTypeParameterInstantiation();
+    } else {
+      node.typeParameters = null;
+    }
+    return this.finishNode(node, "InterfaceExtends");
+  }
+  flowParseInterface(node) {
+    this.flowParseInterfaceish(node, false);
+    return this.finishNode(node, "InterfaceDeclaration");
+  }
+  checkNotUnderscore(word) {
+    if (word === "_") {
+      this.raise(FlowErrors.UnexpectedReservedUnderscore, this.state.startLoc);
+    }
+  }
+  checkReservedType(word, startLoc, declaration) {
+    if (!reservedTypes.has(word)) return;
+    this.raise(declaration ? FlowErrors.AssignReservedType : FlowErrors.UnexpectedReservedType, startLoc, {
+      reservedType: word
+    });
+  }
+  flowParseRestrictedIdentifierName(liberal, declaration) {
+    this.checkReservedType(this.state.value, this.state.startLoc, declaration);
+    return this.parseIdentifierName(liberal);
+  }
+  flowParseRestrictedIdentifier(liberal, declaration) {
+    const node = this.startNode();
+    const name = this.flowParseRestrictedIdentifierName(liberal, declaration);
+    return this.createIdentifier(node, name);
+  }
+  flowParseTypeAlias(node) {
+    node.id = this.flowParseRestrictedIdentifier(false, true);
+    this.scope.declareName(node.id.name, 8201, node.id.start);
+    if (this.match(43)) {
+      node.typeParameters = this.flowParseTypeParameterDeclaration();
+    } else {
+      node.typeParameters = null;
+    }
+    node.right = this.flowParseTypeInitialiser(25);
+    this.semicolon();
+    return this.finishNode(node, "TypeAlias");
+  }
+  flowParseOpaqueType(node, declare) {
+    this.expectContextual(129);
+    node.id = this.flowParseRestrictedIdentifier(true, true);
+    this.scope.declareName(node.id.name, 8201, node.id.start);
+    if (this.match(43)) {
+      node.typeParameters = this.flowParseTypeParameterDeclaration();
+    } else {
+      node.typeParameters = null;
+    }
+    node.supertype = null;
+    if (this.match(10)) {
+      node.supertype = this.flowParseTypeInitialiser(10);
+    }
+    node.impltype = null;
+    if (!declare) {
+      node.impltype = this.flowParseTypeInitialiser(25);
+    }
+    this.semicolon();
+    return this.finishNode(node, declare ? "DeclareOpaqueType" : "OpaqueType");
+  }
+  flowParseTypeParameterBound() {
+    if (this.match(10) || this.isContextual(77)) {
+      const node = this.startNode();
+      this.next();
+      node.typeAnnotation = this.flowParseType();
+      return this.finishNode(node, "TypeAnnotation");
+    }
+  }
+  flowParseTypeParameter(requireDefault = false) {
+    const nodeStartLoc = this.state.startLoc;
+    const node = this.startNode();
+    const variance = this.flowParseVariance();
+    node.name = this.flowParseRestrictedIdentifierName();
+    node.variance = variance;
+    node.bound = this.flowParseTypeParameterBound();
+    if (this.match(25)) {
+      this.eat(25);
+      node.default = this.flowParseType();
+    } else {
+      if (requireDefault) {
+        this.raise(FlowErrors.MissingTypeParamDefault, nodeStartLoc);
+      }
+    }
+    return this.finishNode(node, "TypeParameter");
+  }
+  flowParseTypeParameterDeclaration() {
+    const oldInType = this.state.inType;
+    const node = this.startNode();
+    node.params = [];
+    this.state.inType = true;
+    if (this.match(43) || this.match(141)) {
+      this.next();
+    } else {
+      this.unexpected();
+    }
+    let defaultRequired = false;
+    do {
+      const typeParameter = this.flowParseTypeParameter(defaultRequired);
+      node.params.push(typeParameter);
+      if (typeParameter.default) {
+        defaultRequired = true;
+      }
+      if (!this.match(44)) {
+        this.expect(8);
+      }
+    } while (!this.match(44));
+    this.expect(44);
+    this.state.inType = oldInType;
+    return this.finishNode(node, "TypeParameterDeclaration");
+  }
+  flowInTopLevelContext(cb) {
+    if (this.curContext() !== types.brace) {
+      const oldContext = this.state.context;
+      this.state.context = [oldContext[0]];
+      try {
+        return cb();
+      } finally {
+        this.state.context = oldContext;
+      }
+    } else {
+      return cb();
+    }
+  }
+  flowParseTypeParameterInstantiationInExpression() {
+    if (this.reScan_lt() !== 43) return;
+    return this.flowParseTypeParameterInstantiation();
+  }
+  flowParseTypeParameterInstantiation() {
+    const node = this.startNode();
+    const oldInType = this.state.inType;
+    this.state.inType = true;
+    node.params = [];
+    this.flowInTopLevelContext(() => {
+      this.expect(43);
+      const oldNoAnonFunctionType = this.state.noAnonFunctionType;
+      this.state.noAnonFunctionType = false;
+      while (!this.match(44)) {
+        node.params.push(this.flowParseType());
+        if (!this.match(44)) {
+          this.expect(8);
+        }
+      }
+      this.state.noAnonFunctionType = oldNoAnonFunctionType;
+    });
+    this.state.inType = oldInType;
+    if (!this.state.inType && this.curContext() === types.brace) {
+      this.reScan_lt_gt();
+    }
+    this.expect(44);
+    return this.finishNode(node, "TypeParameterInstantiation");
+  }
+  flowParseTypeParameterInstantiationCallOrNew() {
+    if (this.reScan_lt() !== 43) return null;
+    const node = this.startNode();
+    const oldInType = this.state.inType;
+    node.params = [];
+    this.state.inType = true;
+    this.expect(43);
+    while (!this.match(44)) {
+      node.params.push(this.flowParseTypeOrImplicitInstantiation());
+      if (!this.match(44)) {
+        this.expect(8);
+      }
+    }
+    this.expect(44);
+    this.state.inType = oldInType;
+    return this.finishNode(node, "TypeParameterInstantiation");
+  }
+  flowParseInterfaceType() {
+    const node = this.startNode();
+    this.expectContextual(128);
+    node.extends = [];
+    if (this.eat(77)) {
+      do {
+        node.extends.push(this.flowParseInterfaceExtends());
+      } while (this.eat(8));
+    }
+    node.body = this.flowParseObjectType({
+      allowStatic: false,
+      allowExact: false,
+      allowSpread: false,
+      allowProto: false,
+      allowInexact: false
+    });
+    return this.finishNode(node, "InterfaceTypeAnnotation");
+  }
+  flowParseObjectPropertyKey() {
+    return this.match(134) || this.match(133) ? super.parseExprAtom() : this.parseIdentifier(true);
+  }
+  flowParseObjectTypeIndexer(node, isStatic, variance) {
+    node.static = isStatic;
+    if (this.lookahead().type === 10) {
+      node.id = this.parseIdentifier(true);
+      node.key = this.flowParseTypeInitialiser();
+    } else {
+      node.id = null;
+      node.key = this.flowParseType();
+    }
+    this.expect(1);
+    node.value = this.flowParseTypeInitialiser();
+    node.variance = variance;
+    return this.finishNode(node, "ObjectTypeIndexer");
+  }
+  flowParseObjectTypeInternalSlot(node, isStatic) {
+    node.static = isStatic;
+    node.id = this.parseIdentifier(true);
+    this.expect(1);
+    this.expect(1);
+    if (this.match(43) || this.match(6)) {
+      node.method = true;
+      node.optional = false;
+      node.value = this.flowParseObjectTypeMethodish(this.startNodeAtNode(node));
+    } else {
+      node.method = false;
+      if (this.eat(13)) {
+        node.optional = true;
+      }
+      node.value = this.flowParseTypeInitialiser();
+    }
+    return this.finishNode(node, "ObjectTypeInternalSlot");
+  }
+  flowParseObjectTypeMethodish(node) {
+    node.params = [];
+    node.rest = null;
+    node.typeParameters = null;
+    node.this = null;
+    if (this.match(43)) {
+      node.typeParameters = this.flowParseTypeParameterDeclaration();
+    }
+    this.expect(6);
+    if (this.match(74)) {
+      node.this = this.flowParseFunctionTypeParam(true);
+      node.this.name = null;
+      if (!this.match(7)) {
+        this.expect(8);
+      }
+    }
+    while (!this.match(7) && !this.match(17)) {
+      node.params.push(this.flowParseFunctionTypeParam(false));
+      if (!this.match(7)) {
+        this.expect(8);
+      }
+    }
+    if (this.eat(17)) {
+      node.rest = this.flowParseFunctionTypeParam(false);
+    }
+    this.expect(7);
+    node.returnType = this.flowParseTypeInitialiser();
+    return this.finishNode(node, "FunctionTypeAnnotation");
+  }
+  flowParseObjectTypeCallProperty(node, isStatic) {
+    const valueNode = this.startNode();
+    node.static = isStatic;
+    node.value = this.flowParseObjectTypeMethodish(valueNode);
+    return this.finishNode(node, "ObjectTypeCallProperty");
+  }
+  flowParseObjectType({
+    allowStatic,
+    allowExact,
+    allowSpread,
+    allowProto,
+    allowInexact
+  }) {
+    const oldInType = this.state.inType;
+    this.state.inType = true;
+    const nodeStart = this.startNode();
+    nodeStart.callProperties = [];
+    nodeStart.properties = [];
+    nodeStart.indexers = [];
+    nodeStart.internalSlots = [];
+    let endDelim;
+    let exact;
+    let inexact = false;
+    if (allowExact && this.match(3)) {
+      this.expect(3);
+      endDelim = 5;
+      exact = true;
+    } else {
+      this.expect(2);
+      endDelim = 4;
+      exact = false;
+    }
+    nodeStart.exact = exact;
+    while (!this.match(endDelim)) {
+      let isStatic = false;
+      let protoStartLoc = null;
+      let inexactStartLoc = null;
+      const node = this.startNode();
+      if (allowProto && this.isContextual(117)) {
+        const lookahead = this.lookahead();
+        if (lookahead.type !== 10 && lookahead.type !== 13) {
+          this.next();
+          protoStartLoc = this.state.startLoc;
+          allowStatic = false;
+        }
+      }
+      if (allowStatic && this.isContextual(103)) {
+        const lookahead = this.lookahead();
+        if (lookahead.type !== 10 && lookahead.type !== 13) {
+          this.next();
+          isStatic = true;
+        }
+      }
+      const variance = this.flowParseVariance();
+      if (this.eat(0)) {
+        if (protoStartLoc != null) {
+          this.unexpected(protoStartLoc);
+        }
+        if (this.eat(0)) {
+          if (variance) {
+            this.unexpected(variance.start);
+          }
+          nodeStart.internalSlots.push(this.flowParseObjectTypeInternalSlot(node, isStatic));
+        } else {
+          nodeStart.indexers.push(this.flowParseObjectTypeIndexer(node, isStatic, variance));
+        }
+      } else if (this.match(6) || this.match(43)) {
+        if (protoStartLoc != null) {
+          this.unexpected(protoStartLoc);
+        }
+        if (variance) {
+          this.unexpected(variance.start);
+        }
+        nodeStart.callProperties.push(this.flowParseObjectTypeCallProperty(node, isStatic));
+      } else {
+        let kind = "init";
+        if (this.isContextual(96) || this.isContextual(101)) {
+          const lookahead = this.lookahead();
+          if (tokenIsLiteralPropertyName(lookahead.type)) {
+            kind = this.state.value;
+            this.next();
+          }
+        }
+        const propOrInexact = this.flowParseObjectTypeProperty(node, isStatic, protoStartLoc, variance, kind, allowSpread, allowInexact ?? !exact);
+        if (propOrInexact === null) {
+          inexact = true;
+          inexactStartLoc = this.state.lastTokStartLoc;
+        } else {
+          nodeStart.properties.push(propOrInexact);
+        }
+      }
+      this.flowObjectTypeSemicolon();
+      if (inexactStartLoc && !this.match(4) && !this.match(5)) {
+        this.raise(FlowErrors.UnexpectedExplicitInexactInObject, inexactStartLoc);
+      }
+    }
+    this.expect(endDelim);
+    if (allowSpread) {
+      nodeStart.inexact = inexact;
+    }
+    const out = this.finishNode(nodeStart, "ObjectTypeAnnotation");
+    this.state.inType = oldInType;
+    return out;
+  }
+  flowParseObjectTypeProperty(node, isStatic, protoStartLoc, variance, kind, allowSpread, allowInexact) {
+    if (this.eat(17)) {
+      const isInexactToken = this.match(8) || this.match(9) || this.match(4) || this.match(5);
+      if (isInexactToken) {
+        if (!allowSpread) {
+          this.raise(FlowErrors.InexactInsideNonObject, this.state.lastTokStartLoc);
+        } else if (!allowInexact) {
+          this.raise(FlowErrors.InexactInsideExact, this.state.lastTokStartLoc);
+        }
+        if (variance) {
+          this.raise(FlowErrors.InexactVariance, variance);
+        }
+        return null;
+      }
+      if (!allowSpread) {
+        this.raise(FlowErrors.UnexpectedSpreadType, this.state.lastTokStartLoc);
+      }
+      if (protoStartLoc != null) {
+        this.unexpected(protoStartLoc);
+      }
+      if (variance) {
+        this.raise(FlowErrors.SpreadVariance, variance);
+      }
+      node.argument = this.flowParseType();
+      return this.finishNode(node, "ObjectTypeSpreadProperty");
+    } else {
+      node.key = this.flowParseObjectPropertyKey();
+      node.static = isStatic;
+      node.proto = protoStartLoc != null;
+      node.kind = kind;
+      let optional = false;
+      if (this.match(43) || this.match(6)) {
+        node.method = true;
+        if (protoStartLoc != null) {
+          this.unexpected(protoStartLoc);
+        }
+        if (variance) {
+          this.unexpected(variance.start);
+        }
+        node.value = this.flowParseObjectTypeMethodish(this.startNodeAtNode(node));
+        if (kind === "get" || kind === "set") {
+          this.flowCheckGetterSetterParams(node);
+        } else if (!isStatic && !allowSpread && node.key.name === "constructor" && node.value.this) {
+          this.raise(FlowErrors.ThisParamBannedInConstructor, node.value.this);
+        }
+      } else {
+        if (kind !== "init") this.unexpected();
+        node.method = false;
+        if (this.eat(13)) {
+          optional = true;
+        }
+        node.value = this.flowParseTypeInitialiser();
+        node.variance = variance;
+      }
+      node.optional = optional;
+      return this.finishNode(node, "ObjectTypeProperty");
+    }
+  }
+  flowCheckGetterSetterParams(property) {
+    const paramCount = property.kind === "get" ? 0 : 1;
+    const value = property.value;
+    const length = value.params.length + (value.rest ? 1 : 0);
+    if (value.this) {
+      this.raise(property.kind === "get" ? FlowErrors.GetterMayNotHaveThisParam : FlowErrors.SetterMayNotHaveThisParam, value.this);
+    }
+    if (length !== paramCount) {
+      this.raise(property.kind === "get" ? Errors.BadGetterArity : Errors.BadSetterArity, property);
+    }
+    if (property.kind === "set" && value.rest) {
+      this.raise(Errors.BadSetterRestParameter, property);
+    }
+  }
+  flowObjectTypeSemicolon() {
+    if (!this.eat(9) && !this.eat(8) && !this.match(4) && !this.match(5)) {
+      this.unexpected();
+    }
+  }
+  flowParseQualifiedTypeIdentifier(startLoc, id) {
+    startLoc ??= this.state.startLoc;
+    let node = id || this.flowParseRestrictedIdentifier(true);
+    while (this.eat(12)) {
+      const node2 = this.startNodeAt(startLoc);
+      node2.qualification = node;
+      node2.id = this.flowParseRestrictedIdentifier(true);
+      node = this.finishNode(node2, "QualifiedTypeIdentifier");
+    }
+    return node;
+  }
+  flowParseGenericType(startLoc, id) {
+    const node = this.startNodeAt(startLoc);
+    node.typeParameters = null;
+    node.id = this.flowParseQualifiedTypeIdentifier(startLoc, id);
+    if (this.match(43)) {
+      node.typeParameters = this.flowParseTypeParameterInstantiation();
+    }
+    return this.finishNode(node, "GenericTypeAnnotation");
+  }
+  flowParseTypeofType() {
+    const node = this.startNode();
+    this.expect(83);
+    node.argument = this.flowParsePrimaryType();
+    return this.finishNode(node, "TypeofTypeAnnotation");
+  }
+  flowParseTupleType() {
+    const node = this.startNode();
+    node.types = [];
+    this.expect(0);
+    while (this.state.pos < this.length && !this.match(1)) {
+      node.types.push(this.flowParseType());
+      if (this.match(1)) break;
+      this.expect(8);
+    }
+    this.expect(1);
+    return this.finishNode(node, "TupleTypeAnnotation");
+  }
+  flowParseFunctionTypeParam(first) {
+    let name = null;
+    let optional = false;
+    let typeAnnotation;
+    const node = this.startNode();
+    const lh = this.lookahead();
+    const isThis = this.state.type === 74;
+    if (lh.type === 10 || lh.type === 13) {
+      if (isThis && !first) {
+        this.raise(FlowErrors.ThisParamMustBeFirst, node);
+      }
+      name = this.parseIdentifier(isThis);
+      if (this.eat(13)) {
+        optional = true;
+        if (isThis) {
+          this.raise(FlowErrors.ThisParamMayNotBeOptional, node);
+        }
+      }
+      typeAnnotation = this.flowParseTypeInitialiser();
+    } else {
+      typeAnnotation = this.flowParseType();
+    }
+    node.name = name;
+    node.optional = optional;
+    node.typeAnnotation = typeAnnotation;
+    return this.finishNode(node, "FunctionTypeParam");
+  }
+  reinterpretTypeAsFunctionTypeParam(type) {
+    const node = this.startNodeAtNode(type);
+    node.name = null;
+    node.optional = false;
+    node.typeAnnotation = type;
+    return this.finishNode(node, "FunctionTypeParam");
+  }
+  flowParseFunctionTypeParams(params = []) {
+    let rest = null;
+    let _this = null;
+    if (this.match(74)) {
+      _this = this.flowParseFunctionTypeParam(true);
+      _this.name = null;
+      if (!this.match(7)) {
+        this.expect(8);
+      }
+    }
+    while (!this.match(7) && !this.match(17)) {
+      params.push(this.flowParseFunctionTypeParam(false));
+      if (!this.match(7)) {
+        this.expect(8);
+      }
+    }
+    if (this.eat(17)) {
+      rest = this.flowParseFunctionTypeParam(false);
+    }
+    return {
+      params,
+      rest,
+      _this
+    };
+  }
+  flowIdentToTypeAnnotation(startLoc, node, id) {
+    switch (id.name) {
+      case "any":
+        return this.finishNode(node, "AnyTypeAnnotation");
+      case "bool":
+      case "boolean":
+        return this.finishNode(node, "BooleanTypeAnnotation");
+      case "mixed":
+        return this.finishNode(node, "MixedTypeAnnotation");
+      case "empty":
+        return this.finishNode(node, "EmptyTypeAnnotation");
+      case "number":
+        return this.finishNode(node, "NumberTypeAnnotation");
+      case "string":
+        return this.finishNode(node, "StringTypeAnnotation");
+      case "symbol":
+        return this.finishNode(node, "SymbolTypeAnnotation");
+      default:
+        this.checkNotUnderscore(id.name);
+        return this.flowParseGenericType(startLoc, id);
+    }
+  }
+  flowParsePrimaryType() {
+    const startLoc = this.state.startLoc;
+    const node = this.startNode();
+    let tmp;
+    let type;
+    let isGroupedType = false;
+    const oldNoAnonFunctionType = this.state.noAnonFunctionType;
+    switch (this.state.type) {
+      case 2:
+        return this.flowParseObjectType({
+          allowStatic: false,
+          allowExact: false,
+          allowSpread: true,
+          allowProto: false,
+          allowInexact: true
+        });
+      case 3:
+        return this.flowParseObjectType({
+          allowStatic: false,
+          allowExact: true,
+          allowSpread: true,
+          allowProto: false,
+          allowInexact: false
+        });
+      case 0:
+        this.state.noAnonFunctionType = false;
+        type = this.flowParseTupleType();
+        this.state.noAnonFunctionType = oldNoAnonFunctionType;
+        return type;
+      case 43: {
+        const node2 = this.startNode();
+        node2.typeParameters = this.flowParseTypeParameterDeclaration();
+        this.expect(6);
+        tmp = this.flowParseFunctionTypeParams();
+        node2.params = tmp.params;
+        node2.rest = tmp.rest;
+        node2.this = tmp._this;
+        this.expect(7);
+        this.expect(15);
+        node2.returnType = this.flowParseType();
+        return this.finishNode(node2, "FunctionTypeAnnotation");
+      }
+      case 6: {
+        const node2 = this.startNode();
+        this.next();
+        if (!this.match(7) && !this.match(17)) {
+          if (tokenIsIdentifier(this.state.type) || this.match(74)) {
+            const token = this.lookahead().type;
+            isGroupedType = token !== 13 && token !== 10;
+          } else {
+            isGroupedType = true;
+          }
+        }
+        if (isGroupedType) {
+          this.state.noAnonFunctionType = false;
+          type = this.flowParseType();
+          this.state.noAnonFunctionType = oldNoAnonFunctionType;
+          if (this.state.noAnonFunctionType || !(this.match(8) || this.match(7) && this.lookahead().type === 15)) {
+            this.expect(7);
+            return type;
+          } else {
+            this.eat(8);
+          }
+        }
+        if (type) {
+          tmp = this.flowParseFunctionTypeParams([this.reinterpretTypeAsFunctionTypeParam(type)]);
+        } else {
+          tmp = this.flowParseFunctionTypeParams();
+        }
+        node2.params = tmp.params;
+        node2.rest = tmp.rest;
+        node2.this = tmp._this;
+        this.expect(7);
+        this.expect(15);
+        node2.returnType = this.flowParseType();
+        node2.typeParameters = null;
+        return this.finishNode(node2, "FunctionTypeAnnotation");
+      }
+      case 133:
+        return this.parseLiteral(this.state.value, "StringLiteralTypeAnnotation");
+      case 81:
+      case 82:
+        node.value = this.match(81);
+        this.next();
+        return this.finishNode(node, "BooleanLiteralTypeAnnotation");
+      case 49:
+        if (this.state.value === "-") {
+          this.next();
+          if (this.match(134)) {
+            return this.parseLiteralAtNode(-this.state.value, "NumberLiteralTypeAnnotation", node);
+          }
+          if (this.match(135)) {
+            return this.parseLiteralAtNode(-this.state.value, "BigIntLiteralTypeAnnotation", node);
+          }
+          throw this.raise(FlowErrors.UnexpectedSubtractionOperand, this.state.startLoc);
+        }
+        throw this.unexpected();
+      case 134:
+        return this.parseLiteral(this.state.value, "NumberLiteralTypeAnnotation");
+      case 135:
+        return this.parseLiteral(this.state.value, "BigIntLiteralTypeAnnotation");
+      case 84:
+        this.next();
+        return this.finishNode(node, "VoidTypeAnnotation");
+      case 80:
+        this.next();
+        return this.finishNode(node, "NullLiteralTypeAnnotation");
+      case 74:
+        this.next();
+        return this.finishNode(node, "ThisTypeAnnotation");
+      case 51:
+        this.next();
+        return this.finishNode(node, "ExistsTypeAnnotation");
+      case 83:
+        return this.flowParseTypeofType();
+      default:
+        if (tokenIsKeyword(this.state.type)) {
+          const label = tokenLabelName(this.state.type);
+          this.next();
+          return super.createIdentifier(node, label);
+        } else if (tokenIsIdentifier(this.state.type)) {
+          if (this.isContextual(128)) {
+            return this.flowParseInterfaceType();
+          }
+          return this.flowIdentToTypeAnnotation(startLoc, node, this.parseIdentifier());
+        }
+    }
+    throw this.unexpected();
+  }
+  flowParsePostfixType() {
+    const startLoc = this.state.startLoc;
+    let type = this.flowParsePrimaryType();
+    let seenOptionalIndexedAccess = false;
+    while ((this.match(0) || this.match(14)) && !this.canInsertSemicolon()) {
+      const node = this.startNodeAt(startLoc);
+      const optional = this.eat(14);
+      seenOptionalIndexedAccess = seenOptionalIndexedAccess || optional;
+      this.expect(0);
+      if (!optional && this.match(1)) {
+        node.elementType = type;
+        this.next();
+        type = this.finishNode(node, "ArrayTypeAnnotation");
+      } else {
+        node.objectType = type;
+        node.indexType = this.flowParseType();
+        this.expect(1);
+        if (seenOptionalIndexedAccess) {
+          node.optional = optional;
+          type = this.finishNode(node, "OptionalIndexedAccessType");
+        } else {
+          type = this.finishNode(node, "IndexedAccessType");
+        }
+      }
+    }
+    return type;
+  }
+  flowParsePrefixType() {
+    const node = this.startNode();
+    if (this.eat(13)) {
+      node.typeAnnotation = this.flowParsePrefixType();
+      return this.finishNode(node, "NullableTypeAnnotation");
+    } else {
+      return this.flowParsePostfixType();
+    }
+  }
+  flowParseAnonFunctionWithoutParens() {
+    const param = this.flowParsePrefixType();
+    if (!this.state.noAnonFunctionType && this.eat(15)) {
+      const node = this.startNodeAtNode(param);
+      node.params = [this.reinterpretTypeAsFunctionTypeParam(param)];
+      node.rest = null;
+      node.this = null;
+      node.returnType = this.flowParseType();
+      node.typeParameters = null;
+      return this.finishNode(node, "FunctionTypeAnnotation");
+    }
+    return param;
+  }
+  flowParseIntersectionType() {
+    const node = this.startNode();
+    this.eat(41);
+    const type = this.flowParseAnonFunctionWithoutParens();
+    node.types = [type];
+    while (this.eat(41)) {
+      node.types.push(this.flowParseAnonFunctionWithoutParens());
+    }
+    return node.types.length === 1 ? type : this.finishNode(node, "IntersectionTypeAnnotation");
+  }
+  flowParseUnionType() {
+    const node = this.startNode();
+    this.eat(39);
+    const type = this.flowParseIntersectionType();
+    node.types = [type];
+    while (this.eat(39)) {
+      node.types.push(this.flowParseIntersectionType());
+    }
+    return node.types.length === 1 ? type : this.finishNode(node, "UnionTypeAnnotation");
+  }
+  flowParseType() {
+    const oldInType = this.state.inType;
+    this.state.inType = true;
+    const type = this.flowParseUnionType();
+    this.state.inType = oldInType;
+    return type;
+  }
+  flowParseTypeOrImplicitInstantiation() {
+    if (this.state.type === 131 && this.state.value === "_") {
+      const startLoc = this.state.startLoc;
+      const node = this.parseIdentifier();
+      return this.flowParseGenericType(startLoc, node);
+    } else {
+      return this.flowParseType();
+    }
+  }
+  flowParseTypeAnnotation() {
+    const node = this.startNode();
+    node.typeAnnotation = this.flowParseTypeInitialiser();
+    return this.finishNode(node, "TypeAnnotation");
+  }
+  flowParseTypeAnnotatableIdentifier() {
+    const node = this.startNode();
+    const name = this.parseIdentifierName();
+    if (this.match(10)) {
+      node.typeAnnotation = this.flowParseTypeAnnotation();
+    }
+    return this.createIdentifier(node, name);
+  }
+  typeCastToParameter(node) {
+    node.expression.typeAnnotation = node.typeAnnotation;
+    this.resetEndLocationFromNode(node.expression, node.typeAnnotation);
+    return node.expression;
+  }
+  flowParseVariance() {
+    let variance = null;
+    if (this.match(49)) {
+      variance = this.startNode();
+      if (this.state.value === "+") {
+        variance.kind = "plus";
+      } else {
+        variance.kind = "minus";
+      }
+      this.next();
+      return this.finishNode(variance, "Variance");
+    }
+    return variance;
+  }
+  parseFunctionBody(node, allowExpressionBody, isMethod = false) {
+    if (allowExpressionBody) {
+      this.forwardNoArrowParamsConversionAt(node, () => super.parseFunctionBody(node, true, isMethod));
+      return;
+    }
+    super.parseFunctionBody(node, false, isMethod);
+  }
+  parseFunctionBodyAndFinish(node, type, isMethod = false) {
+    if (this.match(10)) {
+      const typeNode = this.startNode();
+      if (type === "FunctionDeclaration" || type === "FunctionExpression" || type === "ArrowFunctionExpression") {
+        [typeNode.typeAnnotation, node.predicate] = this.flowParseTypeAndPredicateInitialiser(true);
+      } else {
+        typeNode.typeAnnotation = this.flowParseTypeInitialiser();
+      }
+      node.returnType = typeNode.typeAnnotation ? this.finishNode(typeNode, "TypeAnnotation") : null;
+    }
+    return super.parseFunctionBodyAndFinish(node, type, isMethod);
+  }
+  parseStatementLike(flags) {
+    if (this.state.strict && this.isContextual(128)) {
+      const lookahead = this.lookahead();
+      if (tokenIsKeywordOrIdentifier(lookahead.type)) {
+        const node = this.startNode();
+        this.next();
+        return this.flowParseInterface(node);
+      }
+    } else if (this.isContextual(125)) {
+      const node = this.startNode();
+      this.next();
+      return this.flowParseEnumDeclaration(node);
+    }
+    const stmt = super.parseStatementLike(flags);
+    if (this.flowPragma === void 0 && !this.isValidDirective(stmt)) {
+      this.flowPragma = null;
+    }
+    return stmt;
+  }
+  parseExpressionStatement(node, expr, flags) {
+    if (expr.type === "Identifier") {
+      if (expr.name === "declare") {
+        if (this.match(76) || tokenIsIdentifier(this.state.type) || this.match(64) || this.match(70) || this.match(78)) {
+          return this.flowParseDeclare(node);
+        }
+      } else if (tokenIsIdentifier(this.state.type)) {
+        if (expr.name === "interface") {
+          return this.flowParseInterface(node);
+        } else if (expr.name === "type") {
+          return this.flowParseTypeAlias(node);
+        } else if (expr.name === "opaque") {
+          return this.flowParseOpaqueType(node, false);
+        }
+      }
+    }
+    return super.parseExpressionStatement(node, expr, flags);
+  }
+  shouldParseExportDeclaration() {
+    const {
+      type
+    } = this.state;
+    if (type === 125 || tokenIsFlowInterfaceOrTypeOrOpaque(type)) {
+      return !this.state.containsEsc;
+    }
+    return super.shouldParseExportDeclaration();
+  }
+  isExportDefaultSpecifier() {
+    const {
+      type
+    } = this.state;
+    if (type === 125 || tokenIsFlowInterfaceOrTypeOrOpaque(type)) {
+      return this.state.containsEsc;
+    }
+    return super.isExportDefaultSpecifier();
+  }
+  parseExportDefaultExpression() {
+    if (this.isContextual(125)) {
+      const node = this.startNode();
+      this.next();
+      return this.flowParseEnumDeclaration(node);
+    }
+    return super.parseExportDefaultExpression();
+  }
+  parseConditional(expr, startLoc, refExpressionErrors) {
+    if (!this.match(13)) return expr;
+    if (refExpressionErrors != null) {
+      const nextCh = this.lookaheadCharCode();
+      if (nextCh === 44 || nextCh === 61 || nextCh === 58 || nextCh === 41) {
+        this.setOptionalParametersError(refExpressionErrors);
+        return expr;
+      }
+    }
+    this.expect(13);
+    const state = this.state.clone();
+    const node = this.startNodeAt(startLoc);
+    let {
+      consequent,
+      failed
+    } = this.tryParseConditionalConsequent();
+    const result = this.getArrowLikeExpressions(consequent);
+    let valid = result[0];
+    const invalid = result[1];
+    if (failed || invalid.length > 0) {
+      if (invalid.length > 0) {
+        this.state = state;
+        for (let i = 0; i < invalid.length; i++) {
+          this.noArrowAt.add(this.offsetToSourcePos(invalid[i].start));
+        }
+        ({
+          consequent,
+          failed
+        } = this.tryParseConditionalConsequent());
+        [valid] = this.getArrowLikeExpressions(consequent);
+      }
+      if (failed && valid.length > 1) {
+        this.raise(FlowErrors.AmbiguousConditionalArrow, state.startLoc);
+      }
+      if (failed && valid.length === 1) {
+        this.state = state;
+        this.noArrowAt.add(this.offsetToSourcePos(valid[0].start));
+        ({
+          consequent
+        } = this.tryParseConditionalConsequent());
+      }
+    }
+    this.getArrowLikeExpressions(consequent, true);
+    this.expect(10);
+    node.test = expr;
+    node.consequent = consequent;
+    node.alternate = this.forwardNoArrowParamsConversionAt(node, () => this.parseMaybeAssign());
+    return this.finishNode(node, "ConditionalExpression");
+  }
+  tryParseConditionalConsequent() {
+    this.state.noArrowParamsConversionAt.push(this.state.start);
+    const consequent = this.parseMaybeAssignAllowIn();
+    const failed = !this.match(10);
+    this.state.noArrowParamsConversionAt.pop();
+    return {
+      consequent,
+      failed
+    };
+  }
+  getArrowLikeExpressions(node, disallowInvalid) {
+    const stack = [node];
+    const arrows = [];
+    while (stack.length !== 0) {
+      const node2 = stack.pop();
+      if (node2.type === "ArrowFunctionExpression") {
+        if (node2.typeParameters || !node2.returnType) {
+          this.finishArrowValidation(node2);
+        } else {
+          arrows.push(node2);
+        }
+        if (node2.body.type !== "BlockStatement") {
+          stack.push(node2.body);
+        }
+      } else if (node2.type === "ConditionalExpression") {
+        stack.push(node2.consequent);
+        stack.push(node2.alternate);
+      }
+    }
+    if (disallowInvalid) {
+      arrows.forEach((node2) => this.finishArrowValidation(node2));
+      return [arrows, []];
+    }
+    return partition(arrows, (node2) => node2.params.every((param) => this.isAssignable(param, true)));
+  }
+  finishArrowValidation(node) {
+    this.toAssignableList(node.params, node.extra?.trailingCommaLoc, false);
+    this.scope.enter(514 | 4);
+    super.checkParams(node, false, true);
+    this.scope.exit();
+  }
+  forwardNoArrowParamsConversionAt(node, parse2) {
+    let result;
+    if (this.state.noArrowParamsConversionAt.includes(this.offsetToSourcePos(node.start))) {
+      this.state.noArrowParamsConversionAt.push(this.state.start);
+      result = parse2();
+      this.state.noArrowParamsConversionAt.pop();
+    } else {
+      result = parse2();
+    }
+    return result;
+  }
+  parseParenItem(node, startLoc) {
+    const newNode = super.parseParenItem(node, startLoc);
+    if (this.eat(13)) {
+      newNode.optional = true;
+      this.resetEndLocation(node);
+    }
+    if (this.match(10)) {
+      const typeCastNode = this.startNodeAt(startLoc);
+      typeCastNode.expression = newNode;
+      typeCastNode.typeAnnotation = this.flowParseTypeAnnotation();
+      return this.finishNode(typeCastNode, "TypeCastExpression");
+    }
+    return newNode;
+  }
+  assertModuleNodeAllowed(node) {
+    if (node.type === "ImportDeclaration" && (node.importKind === "type" || node.importKind === "typeof") || node.type === "ExportNamedDeclaration" && node.exportKind === "type" || node.type === "ExportAllDeclaration" && node.exportKind === "type") {
+      return;
+    }
+    super.assertModuleNodeAllowed(node);
+  }
+  parseExportDeclaration(node) {
+    if (this.isContextual(129)) {
+      node.exportKind = "type";
+      const declarationNode = this.startNode();
+      this.next();
+      if (this.match(2)) {
+        node.specifiers = this.parseExportSpecifiers(true);
+        super.parseExportFrom(node);
+        return null;
+      } else {
+        return this.flowParseTypeAlias(declarationNode);
+      }
+    } else if (this.isContextual(130)) {
+      node.exportKind = "type";
+      const declarationNode = this.startNode();
+      this.next();
+      return this.flowParseOpaqueType(declarationNode, false);
+    } else if (this.isContextual(128)) {
+      node.exportKind = "type";
+      const declarationNode = this.startNode();
+      this.next();
+      return this.flowParseInterface(declarationNode);
+    } else if (this.isContextual(125)) {
+      node.exportKind = "value";
+      const declarationNode = this.startNode();
+      this.next();
+      return this.flowParseEnumDeclaration(declarationNode);
+    } else {
+      return super.parseExportDeclaration(node);
+    }
+  }
+  eatExportStar(node) {
+    if (super.eatExportStar(node)) return true;
+    if (this.isContextual(129) && this.lookahead().type === 51) {
+      node.exportKind = "type";
+      this.next();
+      this.next();
+      return true;
+    }
+    return false;
+  }
+  maybeParseExportNamespaceSpecifier(node) {
+    const {
+      startLoc
+    } = this.state;
+    const hasNamespace = super.maybeParseExportNamespaceSpecifier(node);
+    if (hasNamespace && node.exportKind === "type") {
+      this.unexpected(startLoc);
+    }
+    return hasNamespace;
+  }
+  maybeParseExportNamedSpecifiers(node) {
+    if (!super.maybeParseExportNamedSpecifiers(node)) return false;
+    const specifier = node.specifiers[node.specifiers.length - 1];
+    if (node.exportKind === "type" && specifier?.type === "ExportNamespaceSpecifier") {
+      this.unexpected(specifier.start);
+    }
+    return true;
+  }
+  parseClassId(node, isStatement, optionalId) {
+    if ((!isStatement || optionalId) && this.isContextual(112)) {
+      node.id = null;
+      return;
+    }
+    super.parseClassId(node, isStatement, optionalId);
+    if (this.match(43)) {
+      node.typeParameters = this.flowParseTypeParameterDeclaration();
+    }
+  }
+  parseClassMember(classBody, member, state) {
+    const {
+      startLoc
+    } = this.state;
+    if (this.isContextual(124)) {
+      if (super.parseClassMemberFromModifier(classBody, member)) {
+        return;
+      }
+      member.declare = true;
+    }
+    super.parseClassMember(classBody, member, state);
+    if (member.declare) {
+      if (member.type !== "ClassProperty" && member.type !== "ClassPrivateProperty" && member.type !== "PropertyDefinition") {
+        this.raise(FlowErrors.DeclareClassElement, startLoc);
+      } else if (member.value) {
+        this.raise(FlowErrors.DeclareClassFieldInitializer, member.value);
+      }
+    }
+  }
+  isIterator(word) {
+    return word === "iterator" || word === "asyncIterator";
+  }
+  readIterator() {
+    const word = super.readWord1();
+    const fullWord = "@@" + word;
+    if (!this.isIterator(word) || !this.state.inType) {
+      this.raise(Errors.InvalidIdentifier, this.state.curPosition(), {
+        identifierName: fullWord
+      });
+    }
+    this.finishToken(131, fullWord);
+  }
+  getTokenFromCode(code2) {
+    const next = this.input.charCodeAt(this.state.pos + 1);
+    if (code2 === 123 && next === 124) {
+      this.finishOp(3, 2);
+    } else if (this.state.inType && (code2 === 62 || code2 === 60)) {
+      this.finishOp(code2 === 62 ? 44 : 43, 1);
+    } else if (this.state.inType && code2 === 63) {
+      if (next === 46) {
+        this.finishOp(14, 2);
+      } else {
+        this.finishOp(13, 1);
+      }
+    } else if (isIteratorStart(code2, next, this.input.charCodeAt(this.state.pos + 2))) {
+      this.state.pos += 2;
+      this.readIterator();
+    } else {
+      super.getTokenFromCode(code2);
+    }
+  }
+  isAssignable(node, isBinding) {
+    if (isBinding && (node.extra?.parenthesized || node.type === "ParenthesizedExpression")) {
+      return false;
+    }
+    if (node.type === "TypeCastExpression") {
+      return this.isAssignable(node.expression, isBinding);
+    } else {
+      return super.isAssignable(node, isBinding);
+    }
+  }
+  toAssignable(node, isLHS = false) {
+    if (!isLHS && node.type === "AssignmentExpression" && node.left.type === "TypeCastExpression") {
+      node.left = this.typeCastToParameter(node.left);
+    }
+    super.toAssignable(node, isLHS);
+  }
+  toAssignableListItem(exprList, index, isLHS) {
+    const node = exprList[index];
+    if (node.type === "TypeCastExpression") {
+      if (node.extra?.parenthesized) {
+        this.raiseOnce(Errors.InvalidParenthesizedAssignment, node);
+      }
+      exprList[index] = this.typeCastToParameter(node);
+    }
+    super.toAssignableListItem(exprList, index, isLHS);
+  }
+  toReferencedList(exprList, isParenthesizedExpr) {
+    for (let i = 0; i < exprList.length; i++) {
+      const expr = exprList[i];
+      if (expr?.type === "TypeCastExpression" && !expr.extra?.parenthesized && (exprList.length > 1 || !isParenthesizedExpr)) {
+        this.raise(FlowErrors.TypeCastInPattern, expr.typeAnnotation);
+      } else if (expr?.type === "AssignmentExpression" && !expr.extra?.parenthesized) {
+        const left = expr.left;
+        if (left.type === "TypeCastExpression" && !left.extra?.parenthesized) {
+          this.raise(FlowErrors.TypeCastInPattern, left.typeAnnotation);
+        }
+      }
+    }
+    return exprList;
+  }
+  parseArrayLike(close, refExpressionErrors) {
+    const node = super.parseArrayLike(close, refExpressionErrors);
+    if (node.type === "ArrayExpression") {
+      this.toReferencedList(node.elements);
+    }
+    return node;
+  }
+  isValidLVal(type, disallowCallExpression, isParenthesized, binding) {
+    return type === "TypeCastExpression" || super.isValidLVal(type, disallowCallExpression, isParenthesized, binding);
+  }
+  checkLVal(expression, ancestor, binding = 64, checkClashes, strictModeChanged = false, hasParenthesizedAncestor = false, disallowCallExpression = false) {
+    if (ancestor.type === "UpdateExpression" || ancestor.type === "AssignmentExpression" && ancestor.operator !== "=") {
+      const inner = unwrapParenthesizedExpression(expression);
+      if (inner.type === "TypeCastExpression" && (inner !== expression || inner.extra?.parenthesized)) {
+        this.raise(Errors.InvalidLhs, inner, {
+          ancestor
+        });
+        return;
+      }
+    }
+    super.checkLVal(expression, ancestor, binding, checkClashes, strictModeChanged, hasParenthesizedAncestor, disallowCallExpression);
+  }
+  parseClassProperty(node) {
+    if (this.match(10)) {
+      node.typeAnnotation = this.flowParseTypeAnnotation();
+    }
+    return super.parseClassProperty(node);
+  }
+  parseClassPrivateProperty(node) {
+    if (this.match(10)) {
+      node.typeAnnotation = this.flowParseTypeAnnotation();
+    }
+    return super.parseClassPrivateProperty(node);
+  }
+  isClassMethod() {
+    return this.match(43) || super.isClassMethod();
+  }
+  isClassProperty() {
+    return this.match(10) || super.isClassProperty();
+  }
+  isNonstaticConstructor(method) {
+    return !this.match(10) && super.isNonstaticConstructor(method);
+  }
+  pushClassMethod(classBody, method, isGenerator, isAsync, isConstructor, allowsDirectSuper) {
+    if (method.variance) {
+      this.unexpected(method.variance.start);
+    }
+    delete method.variance;
+    if (this.match(43)) {
+      method.typeParameters = this.flowParseTypeParameterDeclaration();
+    }
+    super.pushClassMethod(classBody, method, isGenerator, isAsync, isConstructor, allowsDirectSuper);
+    if (method.params && isConstructor) {
+      const params = method.params;
+      if (params.length > 0 && this.isThisParam(params[0])) {
+        this.raise(FlowErrors.ThisParamBannedInConstructor, method);
+      }
+    } else if (method.type === "MethodDefinition" && isConstructor && method.value.params) {
+      const params = method.value.params;
+      if (params.length > 0 && this.isThisParam(params[0])) {
+        this.raise(FlowErrors.ThisParamBannedInConstructor, method);
+      }
+    }
+  }
+  pushClassPrivateMethod(classBody, method, isGenerator, isAsync) {
+    if (method.variance) {
+      this.unexpected(method.variance.start);
+    }
+    delete method.variance;
+    if (this.match(43)) {
+      method.typeParameters = this.flowParseTypeParameterDeclaration();
+    }
+    super.pushClassPrivateMethod(classBody, method, isGenerator, isAsync);
+  }
+  flowParseClassImplements() {
+    const node = this.startNode();
+    node.id = this.flowParseRestrictedIdentifier(true);
+    if (this.match(43)) {
+      node.typeParameters = this.flowParseTypeParameterInstantiation();
+    } else {
+      node.typeParameters = null;
+    }
+    return this.finishNode(node, "ClassImplements");
+  }
+  parseClassSuper(node) {
+    super.parseClassSuper(node);
+    if (node.superClass && (this.match(43) || this.match(47))) {
+      node.superTypeArguments = this.flowParseTypeParameterInstantiationInExpression();
+    }
+    if (this.eatContextual(112)) {
+      const implemented = node.implements = [];
+      do {
+        implemented.push(this.flowParseClassImplements());
+      } while (this.eat(8));
+    }
+  }
+  checkGetterSetterParams(method) {
+    super.checkGetterSetterParams(method);
+    const params = this.getObjectOrClassMethodParams(method);
+    if (params.length > 0) {
+      const param = params[0];
+      if (this.isThisParam(param) && method.kind === "get") {
+        this.raise(FlowErrors.GetterMayNotHaveThisParam, param);
+      } else if (this.isThisParam(param)) {
+        this.raise(FlowErrors.SetterMayNotHaveThisParam, param);
+      }
+    }
+  }
+  parsePropertyNamePrefixOperator(node) {
+    node.variance = this.flowParseVariance();
+  }
+  parseObjPropValue(prop, startLoc, isGenerator, isAsync, isPattern, isAccessor, refExpressionErrors) {
+    if (prop.variance) {
+      this.unexpected(prop.variance.start);
+    }
+    delete prop.variance;
+    let typeParameters;
+    if (this.match(43) && !isAccessor) {
+      typeParameters = this.flowParseTypeParameterDeclaration();
+      if (!this.match(6)) this.unexpected();
+    }
+    const result = super.parseObjPropValue(prop, startLoc, isGenerator, isAsync, isPattern, isAccessor, refExpressionErrors);
+    if (typeParameters) {
+      (result.value || result).typeParameters = typeParameters;
+    }
+    return result;
+  }
+  parseFunctionParamType(param) {
+    if (this.eat(13)) {
+      if (param.type !== "Identifier") {
+        this.raise(FlowErrors.PatternIsOptional, param);
+      }
+      if (this.isThisParam(param)) {
+        this.raise(FlowErrors.ThisParamMayNotBeOptional, param);
+      }
+      param.optional = true;
+    }
+    if (this.match(10)) {
+      param.typeAnnotation = this.flowParseTypeAnnotation();
+    } else if (this.isThisParam(param)) {
+      this.raise(FlowErrors.ThisParamAnnotationRequired, param);
+    }
+    if (this.match(25) && this.isThisParam(param)) {
+      this.raise(FlowErrors.ThisParamNoDefault, param);
+    }
+    this.resetEndLocation(param);
+    return param;
+  }
+  parseMaybeDefault(startLoc, left) {
+    const node = super.parseMaybeDefault(startLoc, left);
+    if (node.type === "AssignmentPattern" && node.typeAnnotation && node.right.start < node.typeAnnotation.start) {
+      this.raise(FlowErrors.TypeBeforeInitializer, node.typeAnnotation);
+    }
+    return node;
+  }
+  parseImportSpecifierLocal(node, specifier, type) {
+    specifier.local = hasTypeImportKind(node) ? this.flowParseRestrictedIdentifier(true, true) : this.parseIdentifier();
+    node.specifiers.push(this.finishImportSpecifier(specifier, type));
+  }
+  isPotentialImportPhase(isExport) {
+    if (super.isPotentialImportPhase(isExport)) return true;
+    if (this.isContextual(129)) {
+      if (!isExport) return true;
+      const ch = this.lookaheadCharCode();
+      return ch === 123 || ch === 42;
+    }
+    return !isExport && this.isContextual(83);
+  }
+  applyImportPhase(node, isExport, phase, loc) {
+    super.applyImportPhase(node, isExport, phase, loc);
+    if (isExport) {
+      if (!phase && this.match(61)) {
+        return;
+      }
+      node.exportKind = phase === "type" ? phase : "value";
+    } else {
+      if (phase === "type" && this.match(51)) this.unexpected();
+      node.importKind = phase === "type" || phase === "typeof" ? phase : "value";
+    }
+  }
+  parseNamedOrFilteredImportSpecifiers(node) {
+    super.parseNamedOrFilteredImportSpecifiers(node);
+    const specifier = node.specifiers[node.specifiers.length - 1];
+    if (hasTypeImportKind(node) && specifier?.type === "ImportNamespaceSpecifier") {
+      this.unexpected(specifier.start);
+    }
+  }
+  parseImportSpecifier(specifier, importedIsString, isInTypeOnlyImport, isMaybeTypeOnly) {
+    const firstIdent = specifier.imported;
+    let specifierTypeKind = null;
+    if (firstIdent.type === "Identifier") {
+      if (firstIdent.name === "type") {
+        specifierTypeKind = "type";
+      } else if (firstIdent.name === "typeof") {
+        specifierTypeKind = "typeof";
+      }
+    }
+    if (this.isContextual(90) && !this.isLookaheadContextual("as")) {
+      const as_ident = this.parseIdentifier(true);
+      if (specifierTypeKind !== null && !tokenIsKeywordOrIdentifier(this.state.type)) {
+        specifier.imported = as_ident;
+        specifier.importKind = specifierTypeKind;
+        specifier.local = this.cloneIdentifier(as_ident);
+      } else {
+        specifier.imported = firstIdent;
+        specifier.importKind = null;
+        specifier.local = this.parseIdentifier();
+      }
+    } else {
+      if (specifierTypeKind !== null && tokenIsKeywordOrIdentifier(this.state.type)) {
+        specifier.imported = this.parseIdentifier(true);
+        specifier.importKind = specifierTypeKind;
+      } else {
+        specifier.imported = firstIdent;
+        specifier.importKind = null;
+      }
+      if (this.eatContextual(90)) {
+        specifier.local = this.parseIdentifier();
+      } else {
+        specifier.local = this.cloneIdentifier(specifier.imported);
+      }
+    }
+    return this.finishNode(specifier, "ImportSpecifier");
+  }
+  checkImportSpecifier(specifier, isInTypeOnlyImport) {
+    const specifierIsTypeImport = hasTypeImportKind(specifier);
+    const isTypeImport = isInTypeOnlyImport || specifierIsTypeImport;
+    if (isTypeImport) {
+      if (isInTypeOnlyImport && specifierIsTypeImport) {
+        this.raise(FlowErrors.ImportTypeShorthandOnlyInPureImport, specifier);
+      }
+      const {
+        local
+      } = specifier;
+      this.checkReservedType(local.name, local.start, true);
+    }
+    super.checkImportSpecifier(specifier, isInTypeOnlyImport, 8201, !isTypeImport);
+  }
+  parseBindingAtom() {
+    switch (this.state.type) {
+      case 74:
+        return this.parseIdentifier(true);
+      default:
+        return super.parseBindingAtom();
+    }
+  }
+  parseFunctionParams(node, isConstructor) {
+    const kind = node.kind;
+    if (kind !== "get" && kind !== "set" && this.match(43)) {
+      node.typeParameters = this.flowParseTypeParameterDeclaration();
+    }
+    super.parseFunctionParams(node, isConstructor);
+  }
+  parseVarId(decl, kind) {
+    super.parseVarId(decl, kind);
+    if (this.match(10)) {
+      decl.id.typeAnnotation = this.flowParseTypeAnnotation();
+      this.resetEndLocation(decl.id);
+    }
+  }
+  parseAsyncArrowFromCallExpression(node, call) {
+    if (this.match(10)) {
+      const oldNoAnonFunctionType = this.state.noAnonFunctionType;
+      this.state.noAnonFunctionType = true;
+      node.returnType = this.flowParseTypeAnnotation();
+      this.state.noAnonFunctionType = oldNoAnonFunctionType;
+    }
+    return super.parseAsyncArrowFromCallExpression(node, call);
+  }
+  parseAsyncArrowHead(startLoc) {
+    return this.match(10) ? this.startNodeAt(startLoc) : super.parseAsyncArrowHead(startLoc);
+  }
+  parseMaybeAssign(refExpressionErrors, isParenItem) {
+    let state = null;
+    let jsx2;
+    if (this.hasPlugin("jsx") && (this.match(141) || this.match(43))) {
+      state = this.state.clone();
+      jsx2 = this.tryParse(() => super.parseMaybeAssign(refExpressionErrors, isParenItem), state);
+      if (!jsx2.error) return jsx2.node;
+      const {
+        context
+      } = this.state;
+      const currentContext = context[context.length - 1];
+      if (currentContext === types.j_oTag || currentContext === types.j_expr) {
+        context.pop();
+      }
+    }
+    if (jsx2?.error || this.match(43)) {
+      state = state || this.state.clone();
+      let typeParameters;
+      const arrow = this.tryParse((abort) => {
+        typeParameters = this.flowParseTypeParameterDeclaration();
+        const arrowExpression2 = this.forwardNoArrowParamsConversionAt(typeParameters, () => {
+          const result = super.parseMaybeAssign(refExpressionErrors, isParenItem);
+          this.resetStartLocationFromNode(result, typeParameters);
+          return result;
+        });
+        if (arrowExpression2.extra?.parenthesized) abort();
+        const expr = this.maybeUnwrapTypeCastExpression(arrowExpression2);
+        if (expr.type !== "ArrowFunctionExpression") abort();
+        expr.typeParameters = typeParameters;
+        this.resetStartLocationFromNode(expr, typeParameters);
+        return arrowExpression2;
+      }, state);
+      let arrowExpression = null;
+      if (arrow.node && this.maybeUnwrapTypeCastExpression(arrow.node).type === "ArrowFunctionExpression") {
+        if (!arrow.error && !arrow.aborted) {
+          if (arrow.node.async) {
+            this.raise(FlowErrors.UnexpectedTypeParameterBeforeAsyncArrowFunction, typeParameters);
+          }
+          return arrow.node;
+        }
+        arrowExpression = arrow.node;
+      }
+      if (jsx2?.node) {
+        this.state = jsx2.failState;
+        return jsx2.node;
+      }
+      if (arrowExpression) {
+        this.state = arrow.failState;
+        return arrowExpression;
+      }
+      if (jsx2?.thrown) throw jsx2.error;
+      if (arrow.thrown) throw arrow.error;
+      throw this.raise(FlowErrors.UnexpectedTokenAfterTypeParameter, typeParameters);
+    }
+    return super.parseMaybeAssign(refExpressionErrors, isParenItem);
+  }
+  parseArrow(node) {
+    if (this.match(10)) {
+      const result = this.tryParse(() => {
+        const oldNoAnonFunctionType = this.state.noAnonFunctionType;
+        this.state.noAnonFunctionType = true;
+        const typeNode = this.startNode();
+        [typeNode.typeAnnotation, node.predicate] = this.flowParseTypeAndPredicateInitialiser(true);
+        this.state.noAnonFunctionType = oldNoAnonFunctionType;
+        if (this.canInsertSemicolon()) this.unexpected();
+        if (!this.match(15)) this.unexpected();
+        return typeNode;
+      });
+      if (result.thrown) return null;
+      if (result.error) this.state = result.failState;
+      node.returnType = result.node.typeAnnotation ? this.finishNode(result.node, "TypeAnnotation") : null;
+    }
+    return super.parseArrow(node);
+  }
+  shouldParseArrow(params) {
+    return this.match(10) || super.shouldParseArrow(params);
+  }
+  setArrowFunctionParameters(node, params) {
+    if (this.state.noArrowParamsConversionAt.includes(this.offsetToSourcePos(node.start))) {
+      node.params = params;
+    } else {
+      super.setArrowFunctionParameters(node, params);
+    }
+  }
+  checkParams(node, allowDuplicates, isArrowFunction, strictModeChanged = true) {
+    if (isArrowFunction && this.state.noArrowParamsConversionAt.includes(this.offsetToSourcePos(node.start))) {
+      return;
+    }
+    for (let i = 0; i < node.params.length; i++) {
+      if (this.isThisParam(node.params[i]) && i > 0) {
+        this.raise(FlowErrors.ThisParamMustBeFirst, node.params[i]);
+      }
+    }
+    super.checkParams(node, allowDuplicates, isArrowFunction, strictModeChanged);
+  }
+  parseParenAndDistinguishExpression(canStartArrow) {
+    return super.parseParenAndDistinguishExpression(canStartArrow && !this.noArrowAt.has(this.state.start));
+  }
+  parseSubscripts(base, startLoc, noCalls) {
+    if (base.type === "Identifier" && base.name === "async" && this.noArrowAt.has(this.offsetToSourcePos(startLoc.index))) {
+      this.next();
+      const node = this.startNodeAt(startLoc);
+      node.callee = base;
+      node.arguments = super.parseCallExpressionArguments();
+      base = this.finishNode(node, "CallExpression");
+    } else if (this.match(43) && this.atPossibleAsyncArrow(base)) {
+      const state = this.state.clone();
+      const arrow = this.tryParse((abort) => this.parseAsyncArrowWithTypeParameters(startLoc) || abort(), state);
+      if (!arrow.error && !arrow.aborted) return arrow.node;
+      const result = this.tryParse(() => super.parseSubscripts(base, startLoc, noCalls), state);
+      if (result.node && !result.error) return result.node;
+      if (arrow.node) {
+        this.state = arrow.failState;
+        return arrow.node;
+      }
+      if (result.node) {
+        this.state = result.failState;
+        return result.node;
+      }
+      throw arrow.error || result.error;
+    }
+    return super.parseSubscripts(base, startLoc, noCalls);
+  }
+  parseSubscript(base, startLoc, noCalls, subscriptState) {
+    if (this.match(14) && this.isLookaheadToken_lt()) {
+      subscriptState.optionalChainMember = true;
+      if (noCalls) {
+        subscriptState.stop = true;
+        return base;
+      }
+      this.next();
+      const node = this.startNodeAt(startLoc);
+      node.callee = base;
+      node.typeArguments = this.flowParseTypeParameterInstantiationInExpression();
+      this.expect(6);
+      node.arguments = this.parseCallExpressionArguments();
+      this.toReferencedList(node.arguments);
+      node.optional = true;
+      return this.finishCallExpression(node, true);
+    } else if (!noCalls && this.shouldParseTypes() && (this.match(43) || this.match(47))) {
+      const node = this.startNodeAt(startLoc);
+      node.callee = base;
+      const result = this.tryParse(() => {
+        node.typeArguments = this.flowParseTypeParameterInstantiationCallOrNew();
+        this.expect(6);
+        node.arguments = super.parseCallExpressionArguments();
+        if (subscriptState.optionalChainMember) {
+          node.optional = false;
+        }
+        return this.finishCallExpression(node, subscriptState.optionalChainMember);
+      });
+      if (result.node) {
+        if (result.error) this.state = result.failState;
+        this.toReferencedList(result.node.arguments);
+        return result.node;
+      }
+    }
+    return super.parseSubscript(base, startLoc, noCalls, subscriptState);
+  }
+  parseNewCallee(node) {
+    super.parseNewCallee(node);
+    let targs = null;
+    if (this.shouldParseTypes() && this.match(43)) {
+      targs = this.tryParse(() => this.flowParseTypeParameterInstantiationCallOrNew()).node;
+    }
+    node.typeArguments = targs;
+  }
+  parseAsyncArrowWithTypeParameters(startLoc) {
+    const node = this.startNodeAt(startLoc);
+    this.parseFunctionParams(node, false);
+    if (!this.parseArrow(node)) return;
+    return super.parseArrowExpression(node, void 0, true);
+  }
+  readToken_mult_modulo(code2) {
+    const next = this.input.charCodeAt(this.state.pos + 1);
+    if (code2 === 42 && next === 47 && this.state.hasFlowComment) {
+      this.state.hasFlowComment = false;
+      this.state.pos += 2;
+      this.nextToken();
+      return;
+    }
+    super.readToken_mult_modulo(code2);
+  }
+  readToken_pipe_amp(code2) {
+    const next = this.input.charCodeAt(this.state.pos + 1);
+    if (code2 === 124 && next === 125) {
+      this.finishOp(5, 2);
+      return;
+    }
+    super.readToken_pipe_amp(code2);
+  }
+  parseTopLevel(file, program) {
+    const fileNode = super.parseTopLevel(file, program);
+    if (this.state.hasFlowComment) {
+      this.raise(FlowErrors.UnterminatedFlowComment, this.state.curPosition());
+    }
+    return fileNode;
+  }
+  skipBlockComment() {
+    if (this.hasPlugin("flowComments") && this.skipFlowComment()) {
+      if (this.state.hasFlowComment) {
+        throw this.raise(FlowErrors.NestedFlowComment, this.state.startLoc);
+      }
+      this.hasFlowCommentCompletion();
+      const commentSkip = this.skipFlowComment();
+      if (commentSkip) {
+        this.state.pos += commentSkip;
+        this.state.hasFlowComment = true;
+      }
+      return;
+    }
+    return super.skipBlockComment(this.state.hasFlowComment ? "*-/" : "*/");
+  }
+  skipFlowComment() {
+    const {
+      pos
+    } = this.state;
+    let shiftToFirstNonWhiteSpace = 2;
+    while ([32, 9].includes(this.input.charCodeAt(pos + shiftToFirstNonWhiteSpace))) {
+      shiftToFirstNonWhiteSpace++;
+    }
+    const ch2 = this.input.charCodeAt(shiftToFirstNonWhiteSpace + pos);
+    const ch3 = this.input.charCodeAt(shiftToFirstNonWhiteSpace + pos + 1);
+    if (ch2 === 58 && ch3 === 58) {
+      return shiftToFirstNonWhiteSpace + 2;
+    }
+    if (this.input.slice(shiftToFirstNonWhiteSpace + pos, shiftToFirstNonWhiteSpace + pos + 12) === "flow-include") {
+      return shiftToFirstNonWhiteSpace + 12;
+    }
+    if (ch2 === 58 && ch3 !== 58) {
+      return shiftToFirstNonWhiteSpace;
+    }
+    return false;
+  }
+  hasFlowCommentCompletion() {
+    const end = this.input.indexOf("*/", this.state.pos);
+    if (end === -1) {
+      throw this.raise(Errors.UnterminatedComment, this.state.curPosition());
+    }
+  }
+  flowEnumErrorBooleanMemberNotInitialized(loc, names) {
+    this.raise(FlowErrors.EnumBooleanMemberNotInitialized, loc, names);
+  }
+  flowEnumErrorInvalidMemberInitializer(loc, enumContext) {
+    return this.raise(!enumContext.explicitType ? FlowErrors.EnumInvalidMemberInitializerUnknownType : enumContext.explicitType === "symbol" ? FlowErrors.EnumInvalidMemberInitializerSymbolType : FlowErrors.EnumInvalidMemberInitializerPrimaryType, loc, enumContext);
+  }
+  flowEnumErrorNumberMemberNotInitialized(loc, details) {
+    this.raise(FlowErrors.EnumNumberMemberNotInitialized, loc, details);
+  }
+  flowEnumErrorStringMemberInconsistentlyInitialized(node, details) {
+    this.raise(FlowErrors.EnumStringMemberInconsistentlyInitialized, node, details);
+  }
+  flowEnumMemberInit() {
+    const startLoc = this.state.startLoc;
+    const endOfInit = () => this.match(8) || this.match(4);
+    switch (this.state.type) {
+      case 134: {
+        const literal = this.parseNumericLiteral(this.state.value);
+        if (endOfInit()) {
+          return {
+            type: "number",
+            loc: literal.start,
+            value: literal
+          };
+        }
+        break;
+      }
+      case 133: {
+        const literal = this.parseStringLiteral(this.state.value);
+        if (endOfInit()) {
+          return {
+            type: "string",
+            loc: literal.start,
+            value: literal
+          };
+        }
+        break;
+      }
+      case 81:
+      case 82: {
+        const literal = this.parseBooleanLiteral(this.match(81));
+        if (endOfInit()) {
+          return {
+            type: "boolean",
+            loc: literal.start,
+            value: literal
+          };
+        }
+      }
+    }
+    return {
+      type: "invalid",
+      loc: startLoc
+    };
+  }
+  flowEnumMemberRaw() {
+    const loc = this.state.startLoc;
+    const id = this.parseIdentifier(true);
+    const init = this.eat(25) ? this.flowEnumMemberInit() : {
+      type: "none",
+      loc
+    };
+    return {
+      id,
+      init
+    };
+  }
+  flowEnumCheckExplicitTypeMismatch(loc, context, expectedType) {
+    const {
+      explicitType
+    } = context;
+    if (explicitType === null) {
+      return;
+    }
+    if (explicitType !== expectedType) {
+      this.flowEnumErrorInvalidMemberInitializer(loc, context);
+    }
+  }
+  flowEnumMembers({
+    enumName,
+    explicitType
+  }) {
+    const seenNames = /* @__PURE__ */ new Set();
+    const members = {
+      booleanMembers: [],
+      numberMembers: [],
+      stringMembers: [],
+      defaultedMembers: []
+    };
+    let hasUnknownMembers = false;
+    while (!this.match(4)) {
+      if (this.eat(17)) {
+        hasUnknownMembers = true;
+        break;
+      }
+      const memberNode = this.startNode();
+      const {
+        id,
+        init
+      } = this.flowEnumMemberRaw();
+      const memberName = id.name;
+      if (memberName === "") {
+        continue;
+      }
+      if (/^[a-z]/.test(memberName)) {
+        this.raise(FlowErrors.EnumInvalidMemberName, id, {
+          memberName,
+          suggestion: memberName[0].toUpperCase() + memberName.slice(1),
+          enumName
+        });
+      }
+      if (seenNames.has(memberName)) {
+        this.raise(FlowErrors.EnumDuplicateMemberName, id, {
+          memberName,
+          enumName
+        });
+      }
+      seenNames.add(memberName);
+      const context = {
+        enumName,
+        explicitType,
+        memberName
+      };
+      memberNode.id = id;
+      switch (init.type) {
+        case "boolean": {
+          this.flowEnumCheckExplicitTypeMismatch(init.loc, context, "boolean");
+          memberNode.init = init.value;
+          members.booleanMembers.push(this.finishNode(memberNode, "EnumBooleanMember"));
+          break;
+        }
+        case "number": {
+          this.flowEnumCheckExplicitTypeMismatch(init.loc, context, "number");
+          memberNode.init = init.value;
+          members.numberMembers.push(this.finishNode(memberNode, "EnumNumberMember"));
+          break;
+        }
+        case "string": {
+          this.flowEnumCheckExplicitTypeMismatch(init.loc, context, "string");
+          memberNode.init = init.value;
+          members.stringMembers.push(this.finishNode(memberNode, "EnumStringMember"));
+          break;
+        }
+        case "invalid": {
+          throw this.flowEnumErrorInvalidMemberInitializer(init.loc, context);
+        }
+        case "none": {
+          switch (explicitType) {
+            case "boolean":
+              this.flowEnumErrorBooleanMemberNotInitialized(init.loc, context);
+              break;
+            case "number":
+              this.flowEnumErrorNumberMemberNotInitialized(init.loc, context);
+              break;
+            default:
+              members.defaultedMembers.push(this.finishNode(memberNode, "EnumDefaultedMember"));
+          }
+        }
+      }
+      if (!this.match(4)) {
+        this.expect(8);
+      }
+    }
+    return {
+      members,
+      hasUnknownMembers
+    };
+  }
+  flowEnumStringMembers(initializedMembers, defaultedMembers, {
+    enumName
+  }) {
+    if (initializedMembers.length === 0) {
+      return defaultedMembers;
+    } else if (defaultedMembers.length === 0) {
+      return initializedMembers;
+    } else if (defaultedMembers.length > initializedMembers.length) {
+      for (const member of initializedMembers) {
+        this.flowEnumErrorStringMemberInconsistentlyInitialized(member, {
+          enumName
+        });
+      }
+      return defaultedMembers;
+    } else {
+      for (const member of defaultedMembers) {
+        this.flowEnumErrorStringMemberInconsistentlyInitialized(member, {
+          enumName
+        });
+      }
+      return initializedMembers;
+    }
+  }
+  flowEnumParseExplicitType({
+    enumName
+  }) {
+    if (!this.eatContextual(99)) return null;
+    if (!tokenIsIdentifier(this.state.type)) {
+      throw this.raise(FlowErrors.EnumInvalidExplicitTypeUnknownSupplied, this.state.startLoc, {
+        enumName
+      });
+    }
+    const {
+      value
+    } = this.state;
+    this.next();
+    if (value !== "boolean" && value !== "number" && value !== "string" && value !== "symbol") {
+      this.raise(FlowErrors.EnumInvalidExplicitType, this.state.startLoc, {
+        enumName,
+        invalidEnumType: value
+      });
+    }
+    return value;
+  }
+  flowEnumBody(node, id) {
+    const enumName = id.name;
+    const nameLoc = id.start;
+    const explicitType = this.flowEnumParseExplicitType({
+      enumName
+    });
+    this.expect(2);
+    const {
+      members,
+      hasUnknownMembers
+    } = this.flowEnumMembers({
+      enumName,
+      explicitType
+    });
+    node.hasUnknownMembers = hasUnknownMembers;
+    switch (explicitType) {
+      case "boolean":
+        node.explicitType = true;
+        node.members = members.booleanMembers;
+        this.expect(4);
+        return this.finishNode(node, "EnumBooleanBody");
+      case "number":
+        node.explicitType = true;
+        node.members = members.numberMembers;
+        this.expect(4);
+        return this.finishNode(node, "EnumNumberBody");
+      case "string":
+        node.explicitType = true;
+        node.members = this.flowEnumStringMembers(members.stringMembers, members.defaultedMembers, {
+          enumName
+        });
+        this.expect(4);
+        return this.finishNode(node, "EnumStringBody");
+      case "symbol":
+        node.members = members.defaultedMembers;
+        this.expect(4);
+        return this.finishNode(node, "EnumSymbolBody");
+      default: {
+        const empty = () => {
+          node.members = [];
+          this.expect(4);
+          return this.finishNode(node, "EnumStringBody");
+        };
+        node.explicitType = false;
+        const boolsLen = members.booleanMembers.length;
+        const numsLen = members.numberMembers.length;
+        const strsLen = members.stringMembers.length;
+        const defaultedLen = members.defaultedMembers.length;
+        if (!boolsLen && !numsLen && !strsLen && !defaultedLen) {
+          return empty();
+        } else if (!boolsLen && !numsLen) {
+          node.members = this.flowEnumStringMembers(members.stringMembers, members.defaultedMembers, {
+            enumName
+          });
+          this.expect(4);
+          return this.finishNode(node, "EnumStringBody");
+        } else if (!numsLen && !strsLen && boolsLen >= defaultedLen) {
+          for (const member of members.defaultedMembers) {
+            this.flowEnumErrorBooleanMemberNotInitialized(member.start, {
+              enumName,
+              memberName: member.id.name
+            });
+          }
+          node.members = members.booleanMembers;
+          this.expect(4);
+          return this.finishNode(node, "EnumBooleanBody");
+        } else if (!boolsLen && !strsLen && numsLen >= defaultedLen) {
+          for (const member of members.defaultedMembers) {
+            this.flowEnumErrorNumberMemberNotInitialized(member.start, {
+              enumName,
+              memberName: member.id.name
+            });
+          }
+          node.members = members.numberMembers;
+          this.expect(4);
+          return this.finishNode(node, "EnumNumberBody");
+        } else {
+          this.raise(FlowErrors.EnumInconsistentMemberValues, nameLoc, {
+            enumName
+          });
+          return empty();
+        }
+      }
+    }
+  }
+  flowParseEnumDeclaration(node) {
+    const id = this.parseIdentifier();
+    node.id = id;
+    node.body = this.flowEnumBody(this.startNode(), id);
+    return this.finishNode(node, "EnumDeclaration");
+  }
+  jsxParseOpeningElementAfterName(node) {
+    if (this.shouldParseTypes()) {
+      if (this.match(43) || this.match(47)) {
+        node.typeArguments = this.flowParseTypeParameterInstantiationInExpression();
+      }
+    }
+    return super.jsxParseOpeningElementAfterName(node);
+  }
+  isLookaheadToken_lt() {
+    const next = this.nextTokenStart();
+    if (this.input.charCodeAt(next) === 60) {
+      const afterNext = this.input.charCodeAt(next + 1);
+      return afterNext !== 60 && afterNext !== 61;
+    }
+    return false;
+  }
+  reScan_lt_gt() {
+    const {
+      type
+    } = this.state;
+    if (type === 43) {
+      this.state.pos -= 1;
+      this.readToken_lt();
+    } else if (type === 44) {
+      this.state.pos -= 1;
+      this.readToken_gt();
+    }
+  }
+  reScan_lt() {
+    const {
+      type
+    } = this.state;
+    if (type === 47) {
+      this.state.pos -= 2;
+      this.finishOp(43, 1);
+      return 43;
+    }
+    return type;
+  }
+  maybeUnwrapTypeCastExpression(node) {
+    return node.type === "TypeCastExpression" ? node.expression : node;
+  }
+};
+var entities = {
+  __proto__: null,
+  quot: '"',
+  amp: "&",
+  apos: "'",
+  lt: "<",
+  gt: ">",
+  nbsp: "\xA0",
+  iexcl: "\xA1",
+  cent: "\xA2",
+  pound: "\xA3",
+  curren: "\xA4",
+  yen: "\xA5",
+  brvbar: "\xA6",
+  sect: "\xA7",
+  uml: "\xA8",
+  copy: "\xA9",
+  ordf: "\xAA",
+  laquo: "\xAB",
+  not: "\xAC",
+  shy: "\xAD",
+  reg: "\xAE",
+  macr: "\xAF",
+  deg: "\xB0",
+  plusmn: "\xB1",
+  sup2: "\xB2",
+  sup3: "\xB3",
+  acute: "\xB4",
+  micro: "\xB5",
+  para: "\xB6",
+  middot: "\xB7",
+  cedil: "\xB8",
+  sup1: "\xB9",
+  ordm: "\xBA",
+  raquo: "\xBB",
+  frac14: "\xBC",
+  frac12: "\xBD",
+  frac34: "\xBE",
+  iquest: "\xBF",
+  Agrave: "\xC0",
+  Aacute: "\xC1",
+  Acirc: "\xC2",
+  Atilde: "\xC3",
+  Auml: "\xC4",
+  Aring: "\xC5",
+  AElig: "\xC6",
+  Ccedil: "\xC7",
+  Egrave: "\xC8",
+  Eacute: "\xC9",
+  Ecirc: "\xCA",
+  Euml: "\xCB",
+  Igrave: "\xCC",
+  Iacute: "\xCD",
+  Icirc: "\xCE",
+  Iuml: "\xCF",
+  ETH: "\xD0",
+  Ntilde: "\xD1",
+  Ograve: "\xD2",
+  Oacute: "\xD3",
+  Ocirc: "\xD4",
+  Otilde: "\xD5",
+  Ouml: "\xD6",
+  times: "\xD7",
+  Oslash: "\xD8",
+  Ugrave: "\xD9",
+  Uacute: "\xDA",
+  Ucirc: "\xDB",
+  Uuml: "\xDC",
+  Yacute: "\xDD",
+  THORN: "\xDE",
+  szlig: "\xDF",
+  agrave: "\xE0",
+  aacute: "\xE1",
+  acirc: "\xE2",
+  atilde: "\xE3",
+  auml: "\xE4",
+  aring: "\xE5",
+  aelig: "\xE6",
+  ccedil: "\xE7",
+  egrave: "\xE8",
+  eacute: "\xE9",
+  ecirc: "\xEA",
+  euml: "\xEB",
+  igrave: "\xEC",
+  iacute: "\xED",
+  icirc: "\xEE",
+  iuml: "\xEF",
+  eth: "\xF0",
+  ntilde: "\xF1",
+  ograve: "\xF2",
+  oacute: "\xF3",
+  ocirc: "\xF4",
+  otilde: "\xF5",
+  ouml: "\xF6",
+  divide: "\xF7",
+  oslash: "\xF8",
+  ugrave: "\xF9",
+  uacute: "\xFA",
+  ucirc: "\xFB",
+  uuml: "\xFC",
+  yacute: "\xFD",
+  thorn: "\xFE",
+  yuml: "\xFF",
+  OElig: "\u0152",
+  oelig: "\u0153",
+  Scaron: "\u0160",
+  scaron: "\u0161",
+  Yuml: "\u0178",
+  fnof: "\u0192",
+  circ: "\u02C6",
+  tilde: "\u02DC",
+  Alpha: "\u0391",
+  Beta: "\u0392",
+  Gamma: "\u0393",
+  Delta: "\u0394",
+  Epsilon: "\u0395",
+  Zeta: "\u0396",
+  Eta: "\u0397",
+  Theta: "\u0398",
+  Iota: "\u0399",
+  Kappa: "\u039A",
+  Lambda: "\u039B",
+  Mu: "\u039C",
+  Nu: "\u039D",
+  Xi: "\u039E",
+  Omicron: "\u039F",
+  Pi: "\u03A0",
+  Rho: "\u03A1",
+  Sigma: "\u03A3",
+  Tau: "\u03A4",
+  Upsilon: "\u03A5",
+  Phi: "\u03A6",
+  Chi: "\u03A7",
+  Psi: "\u03A8",
+  Omega: "\u03A9",
+  alpha: "\u03B1",
+  beta: "\u03B2",
+  gamma: "\u03B3",
+  delta: "\u03B4",
+  epsilon: "\u03B5",
+  zeta: "\u03B6",
+  eta: "\u03B7",
+  theta: "\u03B8",
+  iota: "\u03B9",
+  kappa: "\u03BA",
+  lambda: "\u03BB",
+  mu: "\u03BC",
+  nu: "\u03BD",
+  xi: "\u03BE",
+  omicron: "\u03BF",
+  pi: "\u03C0",
+  rho: "\u03C1",
+  sigmaf: "\u03C2",
+  sigma: "\u03C3",
+  tau: "\u03C4",
+  upsilon: "\u03C5",
+  phi: "\u03C6",
+  chi: "\u03C7",
+  psi: "\u03C8",
+  omega: "\u03C9",
+  thetasym: "\u03D1",
+  upsih: "\u03D2",
+  piv: "\u03D6",
+  ensp: "\u2002",
+  emsp: "\u2003",
+  thinsp: "\u2009",
+  zwnj: "\u200C",
+  zwj: "\u200D",
+  lrm: "\u200E",
+  rlm: "\u200F",
+  ndash: "\u2013",
+  mdash: "\u2014",
+  lsquo: "\u2018",
+  rsquo: "\u2019",
+  sbquo: "\u201A",
+  ldquo: "\u201C",
+  rdquo: "\u201D",
+  bdquo: "\u201E",
+  dagger: "\u2020",
+  Dagger: "\u2021",
+  bull: "\u2022",
+  hellip: "\u2026",
+  permil: "\u2030",
+  prime: "\u2032",
+  Prime: "\u2033",
+  lsaquo: "\u2039",
+  rsaquo: "\u203A",
+  oline: "\u203E",
+  frasl: "\u2044",
+  euro: "\u20AC",
+  image: "\u2111",
+  weierp: "\u2118",
+  real: "\u211C",
+  trade: "\u2122",
+  alefsym: "\u2135",
+  larr: "\u2190",
+  uarr: "\u2191",
+  rarr: "\u2192",
+  darr: "\u2193",
+  harr: "\u2194",
+  crarr: "\u21B5",
+  lArr: "\u21D0",
+  uArr: "\u21D1",
+  rArr: "\u21D2",
+  dArr: "\u21D3",
+  hArr: "\u21D4",
+  forall: "\u2200",
+  part: "\u2202",
+  exist: "\u2203",
+  empty: "\u2205",
+  nabla: "\u2207",
+  isin: "\u2208",
+  notin: "\u2209",
+  ni: "\u220B",
+  prod: "\u220F",
+  sum: "\u2211",
+  minus: "\u2212",
+  lowast: "\u2217",
+  radic: "\u221A",
+  prop: "\u221D",
+  infin: "\u221E",
+  ang: "\u2220",
+  and: "\u2227",
+  or: "\u2228",
+  cap: "\u2229",
+  cup: "\u222A",
+  int: "\u222B",
+  there4: "\u2234",
+  sim: "\u223C",
+  cong: "\u2245",
+  asymp: "\u2248",
+  ne: "\u2260",
+  equiv: "\u2261",
+  le: "\u2264",
+  ge: "\u2265",
+  sub: "\u2282",
+  sup: "\u2283",
+  nsub: "\u2284",
+  sube: "\u2286",
+  supe: "\u2287",
+  oplus: "\u2295",
+  otimes: "\u2297",
+  perp: "\u22A5",
+  sdot: "\u22C5",
+  lceil: "\u2308",
+  rceil: "\u2309",
+  lfloor: "\u230A",
+  rfloor: "\u230B",
+  lang: "\u2329",
+  rang: "\u232A",
+  loz: "\u25CA",
+  spades: "\u2660",
+  clubs: "\u2663",
+  hearts: "\u2665",
+  diams: "\u2666"
+};
+var JsxErrorTemplates = {
+  AttributeIsEmpty: "JSX attributes must only be assigned a non-empty expression.",
+  MissingClosingTagElement: ({
+    openingTagName
+  }) => `Expected corresponding JSX closing tag for <${openingTagName}>.`,
+  MissingClosingTagFragment: "Expected corresponding JSX closing tag for <>.",
+  UnexpectedSequenceExpression: "Sequence expressions cannot be directly nested inside JSX. Did you mean to wrap it in parentheses (...)?",
+  UnexpectedToken: ({
+    unexpected,
+    HTMLEntity
+  }) => `Unexpected token \`${unexpected}\`. Did you mean \`${HTMLEntity}\` or \`{'${unexpected}'}\`?`,
+  UnsupportedJsxValue: "JSX value should be either an expression or a quoted JSX text.",
+  UnterminatedJsxContent: "Unterminated JSX contents.",
+  UnwrappedAdjacentJSXElements: "Adjacent JSX elements must be wrapped in an enclosing tag. Did you want a JSX fragment <>...</>?"
+};
+var JsxErrors = ParseErrorEnum`jsx`(JsxErrorTemplates);
+function isFragment(object3) {
+  return object3 ? object3.type === "JSXOpeningFragment" || object3.type === "JSXClosingFragment" : false;
+}
+function getQualifiedJSXName(object3) {
+  if (object3.type === "JSXIdentifier") {
+    return object3.name;
+  }
+  if (object3.type === "JSXNamespacedName") {
+    return object3.namespace.name + ":" + object3.name.name;
+  }
+  if (object3.type === "JSXMemberExpression") {
+    return getQualifiedJSXName(object3.object) + "." + getQualifiedJSXName(object3.property);
+  }
+  throw new Error("Node had unexpected type: " + object3.type);
+}
+var jsx = (superClass) => class JSXParserMixin extends superClass {
+  jsxReadToken() {
+    let out = "";
+    let chunkStart = this.state.pos;
+    for (; ; ) {
+      if (this.state.pos >= this.length) {
+        throw this.raise(JsxErrors.UnterminatedJsxContent, this.state.startLoc);
+      }
+      const ch = this.input.charCodeAt(this.state.pos);
+      switch (ch) {
+        case 60:
+        case 123:
+          if (this.state.pos === this.state.start) {
+            if (ch === 60 && this.state.canStartJSXElement) {
+              ++this.state.pos;
+              this.finishToken(141);
+            } else {
+              super.getTokenFromCode(ch);
+            }
+            return;
+          }
+          out += this.input.slice(chunkStart, this.state.pos);
+          this.finishToken(140, out);
+          return;
+        case 38:
+          out += this.input.slice(chunkStart, this.state.pos);
+          out += this.jsxReadEntity();
+          chunkStart = this.state.pos;
+          break;
+        case 62:
+        case 125:
+          this.raise(JsxErrors.UnexpectedToken, this.state.curPosition(), {
+            unexpected: this.input[this.state.pos],
+            HTMLEntity: ch === 125 ? "&rbrace;" : "&gt;"
+          });
+        default:
+          if (isNewLine(ch)) {
+            out += this.input.slice(chunkStart, this.state.pos);
+            out += this.jsxReadNewLine(true);
+            chunkStart = this.state.pos;
+          } else {
+            ++this.state.pos;
+          }
+      }
+    }
+  }
+  jsxReadNewLine(normalizeCRLF) {
+    const ch = this.input.charCodeAt(this.state.pos);
+    let out;
+    ++this.state.pos;
+    if (ch === 13 && this.input.charCodeAt(this.state.pos) === 10) {
+      ++this.state.pos;
+      out = normalizeCRLF ? "\n" : "\r\n";
+    } else {
+      out = String.fromCharCode(ch);
+    }
+    ++this.state.curLine;
+    this.state.lineStart = this.state.pos;
+    return out;
+  }
+  jsxReadString(quote) {
+    let out = "";
+    let chunkStart = ++this.state.pos;
+    for (; ; ) {
+      if (this.state.pos >= this.length) {
+        throw this.raise(Errors.UnterminatedString, this.state.startLoc);
+      }
+      const ch = this.input.charCodeAt(this.state.pos);
+      if (ch === quote) break;
+      if (ch === 38) {
+        out += this.input.slice(chunkStart, this.state.pos);
+        out += this.jsxReadEntity();
+        chunkStart = this.state.pos;
+      } else if (isNewLine(ch)) {
+        out += this.input.slice(chunkStart, this.state.pos);
+        out += this.jsxReadNewLine(false);
+        chunkStart = this.state.pos;
+      } else {
+        ++this.state.pos;
+      }
+    }
+    out += this.input.slice(chunkStart, this.state.pos++);
+    this.finishToken(133, out);
+  }
+  jsxReadEntity() {
+    const startPos = ++this.state.pos;
+    if (this.codePointAtPos(this.state.pos) === 35) {
+      ++this.state.pos;
+      let radix = 10;
+      if (this.codePointAtPos(this.state.pos) === 120) {
+        radix = 16;
+        ++this.state.pos;
+      }
+      const codePoint = this.readInt(radix, void 0, false, "bail");
+      if (codePoint !== null && codePoint <= 1114111 && this.codePointAtPos(this.state.pos) === 59) {
+        ++this.state.pos;
+        return String.fromCodePoint(codePoint);
+      }
+    } else {
+      let count = 0;
+      let semi = false;
+      while (count++ < 10 && this.state.pos < this.length && !(semi = this.codePointAtPos(this.state.pos) === 59)) {
+        ++this.state.pos;
+      }
+      if (semi) {
+        const desc = this.input.slice(startPos, this.state.pos);
+        const entity = entities[desc];
+        ++this.state.pos;
+        if (entity) {
+          return entity;
+        }
+      }
+    }
+    this.state.pos = startPos;
+    return "&";
+  }
+  jsxReadWord() {
+    let ch;
+    const start = this.state.pos;
+    do {
+      ch = this.input.charCodeAt(++this.state.pos);
+    } while (isIdentifierChar(ch) || ch === 45);
+    this.finishToken(139, this.input.slice(start, this.state.pos));
+  }
+  jsxParseIdentifier() {
+    const node = this.startNode();
+    if (this.match(139)) {
+      node.name = this.state.value;
+    } else if (tokenIsKeyword(this.state.type)) {
+      node.name = tokenLabelName(this.state.type);
+    } else {
+      this.unexpected();
+    }
+    this.next();
+    return this.finishNode(node, "JSXIdentifier");
+  }
+  jsxParseNamespacedName() {
+    const startLoc = this.state.startLoc;
+    const name = this.jsxParseIdentifier();
+    if (!this.eat(10)) return name;
+    const node = this.startNodeAt(startLoc);
+    node.namespace = name;
+    node.name = this.jsxParseIdentifier();
+    return this.finishNode(node, "JSXNamespacedName");
+  }
+  jsxParseElementName() {
+    const startLoc = this.state.startLoc;
+    let node = this.jsxParseNamespacedName();
+    if (node.type === "JSXNamespacedName") {
+      return node;
+    }
+    while (this.eat(12)) {
+      const newNode = this.startNodeAt(startLoc);
+      newNode.object = node;
+      newNode.property = this.jsxParseIdentifier();
+      node = this.finishNode(newNode, "JSXMemberExpression");
+    }
+    return node;
+  }
+  jsxParseAttributeValue() {
+    let node;
+    switch (this.state.type) {
+      case 2:
+        node = this.startNode();
+        this.setContext(types.brace);
+        this.next();
+        node = this.jsxParseExpressionContainer(node, types.j_oTag);
+        if (node.expression.type === "JSXEmptyExpression") {
+          this.raise(JsxErrors.AttributeIsEmpty, node);
+        }
+        return node;
+      case 141:
+      case 133:
+        return this.parseExprAtom();
+      default:
+        throw this.raise(JsxErrors.UnsupportedJsxValue, this.state.startLoc);
+    }
+  }
+  jsxParseEmptyExpression() {
+    const node = this.startNodeAt(this.state.lastTokEndLoc);
+    return this.finishNodeAt(node, "JSXEmptyExpression", this.state.startLoc);
+  }
+  jsxParseSpreadChild(node) {
+    this.next();
+    node.expression = this.parseExpression();
+    this.setContext(types.j_expr);
+    this.state.canStartJSXElement = true;
+    this.expect(4);
+    return this.finishNode(node, "JSXSpreadChild");
+  }
+  jsxParseExpressionContainer(node, previousContext) {
+    if (this.match(4)) {
+      node.expression = this.jsxParseEmptyExpression();
+    } else {
+      const expression = this.parseExpression();
+      if (expression.type === "SequenceExpression" && !expression.extra?.parenthesized) {
+        this.raise(JsxErrors.UnexpectedSequenceExpression, expression.expressions[1]);
+      }
+      node.expression = expression;
+    }
+    this.setContext(previousContext);
+    this.state.canStartJSXElement = true;
+    this.expect(4);
+    return this.finishNode(node, "JSXExpressionContainer");
+  }
+  jsxParseAttribute() {
+    if (this.match(2)) {
+      const node2 = this.startNode();
+      this.setContext(types.brace);
+      this.next();
+      this.expect(17);
+      node2.argument = this.parseMaybeAssignAllowIn();
+      this.setContext(types.j_oTag);
+      this.state.canStartJSXElement = true;
+      this.expect(4);
+      return this.finishNode(node2, "JSXSpreadAttribute");
+    }
+    const node = this.startNode();
+    node.name = this.jsxParseNamespacedName();
+    node.value = this.eat(25) ? this.jsxParseAttributeValue() : null;
+    return this.finishNode(node, "JSXAttribute");
+  }
+  jsxParseOpeningElementAt(startLoc) {
+    if (this.eat(142)) {
+      const node2 = this.startNodeAt(startLoc);
+      return this.finishNode(node2, "JSXOpeningFragment");
+    }
+    const node = this.startNodeAt(startLoc);
+    node.name = this.jsxParseElementName();
+    return this.jsxParseOpeningElementAfterName(node);
+  }
+  jsxParseOpeningElementAfterName(node) {
+    const attributes = [];
+    while (!this.match(52) && !this.match(142)) {
+      attributes.push(this.jsxParseAttribute());
+    }
+    node.attributes = attributes;
+    node.selfClosing = this.eat(52);
+    this.expect(142);
+    return this.finishNode(node, "JSXOpeningElement");
+  }
+  jsxParseClosingElementAt(startLoc) {
+    if (this.eat(142)) {
+      const node2 = this.startNodeAt(startLoc);
+      return this.finishNode(node2, "JSXClosingFragment");
+    }
+    const node = this.startNodeAt(startLoc);
+    node.name = this.jsxParseElementName();
+    this.expect(142);
+    return this.finishNode(node, "JSXClosingElement");
+  }
+  jsxParseElementAt(startLoc) {
+    const node = this.startNodeAt(startLoc);
+    const children = [];
+    const openingElement = this.jsxParseOpeningElementAt(startLoc);
+    let closingElement = null;
+    if (!openingElement.selfClosing) {
+      contents: for (; ; ) {
+        switch (this.state.type) {
+          case 141:
+            startLoc = this.state.startLoc;
+            this.next();
+            if (this.eat(52)) {
+              closingElement = this.jsxParseClosingElementAt(startLoc);
+              break contents;
+            }
+            children.push(this.jsxParseElementAt(startLoc));
+            break;
+          case 140:
+            children.push(this.parseLiteral(this.state.value, "JSXText"));
+            break;
+          case 2: {
+            const node2 = this.startNode();
+            this.setContext(types.brace);
+            this.next();
+            if (this.match(17)) {
+              children.push(this.jsxParseSpreadChild(node2));
+            } else {
+              children.push(this.jsxParseExpressionContainer(node2, types.j_expr));
+            }
+            break;
+          }
+          default:
+            this.unexpected();
+        }
+      }
+      if (isFragment(openingElement) && !isFragment(closingElement) && closingElement !== null) {
+        this.raise(JsxErrors.MissingClosingTagFragment, closingElement);
+      } else if (!isFragment(openingElement) && isFragment(closingElement)) {
+        this.raise(JsxErrors.MissingClosingTagElement, closingElement, {
+          openingTagName: getQualifiedJSXName(openingElement.name)
+        });
+      } else if (!isFragment(openingElement) && !isFragment(closingElement)) {
+        if (getQualifiedJSXName(closingElement.name) !== getQualifiedJSXName(openingElement.name)) {
+          this.raise(JsxErrors.MissingClosingTagElement, closingElement, {
+            openingTagName: getQualifiedJSXName(openingElement.name)
+          });
+        }
+      }
+    }
+    if (isFragment(openingElement)) {
+      node.openingFragment = openingElement;
+      node.closingFragment = closingElement;
+    } else {
+      node.openingElement = openingElement;
+      node.closingElement = closingElement;
+    }
+    node.children = children;
+    if (this.match(43)) {
+      throw this.raise(JsxErrors.UnwrappedAdjacentJSXElements, this.state.startLoc);
+    }
+    return isFragment(openingElement) ? this.finishNode(node, "JSXFragment") : this.finishNode(node, "JSXElement");
+  }
+  jsxParseElement() {
+    const startLoc = this.state.startLoc;
+    this.next();
+    return this.jsxParseElementAt(startLoc);
+  }
+  setContext(newContext) {
+    const {
+      context
+    } = this.state;
+    context[context.length - 1] = newContext;
+  }
+  parseExprAtom(refExpressionErrors) {
+    if (this.match(141)) {
+      return this.jsxParseElement();
+    } else if (this.match(43) && this.input.charCodeAt(this.state.pos) !== 33) {
+      this.replaceToken(141);
+      return this.jsxParseElement();
+    } else {
+      return super.parseExprAtom(refExpressionErrors);
+    }
+  }
+  skipSpace() {
+    const curContext = this.curContext();
+    if (!curContext.preserveSpace) super.skipSpace();
+  }
+  getTokenFromCode(code2) {
+    const context = this.curContext();
+    if (context === types.j_expr) {
+      this.jsxReadToken();
+      return;
+    }
+    if (context === types.j_oTag || context === types.j_cTag) {
+      if (isIdentifierStart(code2)) {
+        this.jsxReadWord();
+        return;
+      }
+      if (code2 === 62) {
+        ++this.state.pos;
+        this.finishToken(142);
+        return;
+      }
+      if ((code2 === 34 || code2 === 39) && context === types.j_oTag) {
+        this.jsxReadString(code2);
+        return;
+      }
+    }
+    if (code2 === 60 && this.state.canStartJSXElement && this.input.charCodeAt(this.state.pos + 1) !== 33) {
+      ++this.state.pos;
+      this.finishToken(141);
+      return;
+    }
+    super.getTokenFromCode(code2);
+  }
+  updateContext(prevType) {
+    const {
+      context,
+      type
+    } = this.state;
+    if (type === 52 && prevType === 141) {
+      context.splice(-2, 2, types.j_cTag);
+      this.state.canStartJSXElement = false;
+    } else if (type === 141) {
+      context.push(types.j_oTag);
+    } else if (type === 142) {
+      const out = context[context.length - 1];
+      if (out === types.j_oTag && prevType === 52 || out === types.j_cTag) {
+        context.pop();
+        this.state.canStartJSXElement = context[context.length - 1] === types.j_expr;
+      } else {
+        this.setContext(types.j_expr);
+        this.state.canStartJSXElement = true;
+      }
+    } else {
+      this.state.canStartJSXElement = tokenComesBeforeExpression(type);
+    }
+  }
+};
+var TypeScriptScope = class extends Scope {
+  tsNames = /* @__PURE__ */ new Map();
+};
+var TypeScriptScopeHandler = class extends ScopeHandler {
+  get inTSNamespace() {
+    return (this.currentScope().flags & 2048) > 0;
+  }
+  currentScope() {
+    const scope = super.currentScope();
+    return scope.flags & 4096 ? this.scopeStack[this.scopeStack.length - 2] : scope;
+  }
+  createScope(flags) {
+    return new TypeScriptScope(flags);
+  }
+  declareName(name, bindingType, loc) {
+    if (bindingType & 4096) {
+      let targetScope = super.currentScope();
+      let importFlag = 32;
+      if (targetScope.flags & 4096 && bindingType & 1024) {
+        targetScope = this.scopeStack[0];
+        importFlag = 64;
+      }
+      const type2 = targetScope.tsNames.get(name) || 0;
+      if (type2 & importFlag) {
+        this.parser.raise(Errors.VarRedeclaration, loc, {
+          identifierName: name
+        });
+      }
+      targetScope.tsNames.set(name, type2 | importFlag);
+      this.maybeExportDefined(targetScope, name);
+      return;
+    }
+    const scope = this.currentScope();
+    let type = scope.tsNames.get(name) || 0;
+    if (bindingType & 1024) {
+      this.maybeExportDefined(scope, name);
+      scope.tsNames.set(name, type | 16);
+      return;
+    }
+    super.declareName(name, bindingType, loc);
+    if (bindingType & 2) {
+      if (!(bindingType & 1)) {
+        this.checkRedeclarationInScope(scope, name, bindingType, loc);
+        this.maybeExportDefined(scope, name);
+      }
+      type = type | 1;
+    }
+    if (bindingType & 256) {
+      type = type | 2;
+    }
+    if (bindingType & 512) {
+      type = type | 4;
+    }
+    if (bindingType & 128) {
+      type = type | 8;
+    }
+    if (type) scope.tsNames.set(name, type);
+  }
+  isRedeclaredInScope(scope, name, bindingType) {
+    const type = scope.tsNames.get(name);
+    if ((type & 2) > 0) {
+      if (bindingType & 256) {
+        const isConst = (bindingType & 512) > 0;
+        const wasConst = (type & 4) > 0;
+        return isConst !== wasConst;
+      }
+      return true;
+    }
+    if (bindingType & 128 && (type & 8) > 0) {
+      if (scope.names.get(name) & 2) {
+        return !!(bindingType & 1);
+      } else {
+        return false;
+      }
+    }
+    if (bindingType & 2 && (type & 1) > 0) {
+      return true;
+    }
+    return super.isRedeclaredInScope(scope, name, bindingType);
+  }
+  checkLocalExport(id) {
+    const {
+      name
+    } = id;
+    const len = this.scopeStack.length;
+    for (let i = len - 1; i >= 0; i--) {
+      const scope = this.scopeStack[i];
+      if (scope.tsNames.has(name)) return;
+      if (scope.flags & (1024 | 2048 | 4096)) {
+        (scope.deferredExports ??= []).push(id);
+        return;
+      }
+    }
+    super.checkLocalExport(id);
   }
 };
 var ExpressionParser = class extends LValParser {
@@ -10968,18 +11001,24 @@ var ExpressionParser = class extends LValParser {
     return tokenIsOperator(op) && (this.prodParam.hasIn || op !== 54) && !this.isEscapedKeywordOperatorAfterLineBreak();
   }
   parseExprOp(left, leftStartLoc, minPrec) {
-    const op = this.state.type;
-    const isOperator = this.isBinaryOperator(op);
     if (this.isPrivateName(left)) {
       const value = this.getPrivateNameSV(left);
-      if (minPrec >= tokenOperatorPrecedence(54) || op !== 54 || !isOperator) {
+      const op = this.state.type;
+      if (minPrec >= tokenOperatorPrecedence(54) || op !== 54 || !this.isBinaryOperator(op)) {
         this.raise(Errors.PrivateInExpectedIn, leftStartLoc, {
           identifierName: value
         });
       }
       this.classScope.usePrivateName(value, leftStartLoc);
     }
-    if (isOperator) {
+    for (; ; ) {
+      const suffixed = this.parseExprOpSuffix(left, leftStartLoc, minPrec);
+      if (suffixed) {
+        left = suffixed;
+        continue;
+      }
+      const op = this.state.type;
+      if (!this.isBinaryOperator(op)) return left;
       let prec = tokenOperatorPrecedence(op);
       if (prec > minPrec) {
         if (op === 35) {
@@ -10998,15 +11037,18 @@ var ExpressionParser = class extends LValParser {
         }
         this.next();
         node.right = this.parseExprOpRightExpr(op, prec);
-        const finishedNode = this.finishNode(node, logical || coalesce ? "LogicalExpression" : "BinaryExpression");
+        left = this.finishNode(node, logical || coalesce ? "LogicalExpression" : "BinaryExpression");
         const nextOp = this.state.type;
         if (coalesce && (nextOp === 37 || nextOp === 38) || logical && nextOp === 36) {
           throw this.raise(Errors.MixingCoalesceWithLogical, this.state.startLoc);
         }
-        return this.parseExprOp(finishedNode, leftStartLoc, minPrec);
+      } else {
+        return left;
       }
     }
-    return left;
+  }
+  parseExprOpSuffix(_left, _leftStartLoc, _minPrec) {
+    return null;
   }
   parseExprOpRightExpr(op, prec) {
     switch (op) {
@@ -11140,6 +11182,23 @@ var ExpressionParser = class extends LValParser {
     return this.parseSubscripts(expr, startLoc);
   }
   parseSubscripts(base, startLoc, noCalls) {
+    switch (this.state.type) {
+      case 6:
+      case 11:
+        if (noCalls) return base;
+        break;
+      case 12:
+      case 14:
+      case 0:
+      case 20:
+      case 21:
+      case 31:
+      case 43:
+      case 47:
+        break;
+      default:
+        return base;
+    }
     const state = {
       optionalChainMember: false,
       maybeAsyncArrow: this.atPossibleAsyncArrow(base),
@@ -12105,8 +12164,8 @@ var ExpressionParser = class extends LValParser {
       this.checkParams(node, false, allowExpression, false);
     } else {
       const oldStrict = this.state.strict;
-      const oldLabels = this.state.labels;
-      this.state.labels = [];
+      const oldLabels = this.state.labels.length ? this.state.labels : null;
+      if (oldLabels) this.state.labels = [];
       this.prodParam.enter(this.prodParam.currentFlags() | 4);
       if (this.match(2)) {
         const body = this.startNode();
@@ -12131,7 +12190,7 @@ var ExpressionParser = class extends LValParser {
         node.body = this.parseBlock(false);
       }
       this.prodParam.exit();
-      this.state.labels = oldLabels;
+      if (oldLabels) this.state.labels = oldLabels;
     }
     this.expressionScope.exit();
   }
@@ -12145,12 +12204,20 @@ var ExpressionParser = class extends LValParser {
     return true;
   }
   checkParams(node, allowDuplicates, isArrowFunction, strictModeChanged = true) {
-    const checkClashes = !allowDuplicates && /* @__PURE__ */ new Set();
-    const formalParameters = {
-      type: "FormalParameters"
-    };
-    for (const param of node.params) {
-      this.checkLVal(param, formalParameters, 5, checkClashes, strictModeChanged);
+    const {
+      params
+    } = node;
+    if (params.length === 0) return;
+    const checkClashes = !allowDuplicates && (params.length > 1 || !this.isSimpleParameter(params[0])) ? /* @__PURE__ */ new Set() : void 0;
+    let formalParameters;
+    for (const param of params) {
+      if (param.type === "Identifier") {
+        this.checkIdentifier(param, 5, strictModeChanged, checkClashes);
+      } else {
+        this.checkLVal(param, formalParameters ??= {
+          type: "FormalParameters"
+        }, 5, checkClashes, strictModeChanged);
+      }
     }
   }
   parseExprList(close, allowEmpty, refExpressionErrors, nodeForExtra) {
@@ -12352,6 +12419,7 @@ var ExpressionParser = class extends LValParser {
   parseImportCall(node) {
     this.expect(6);
     const args = this.parseCallExpressionArguments();
+    this.toReferencedList(args);
     if (args.length === 0 || args.length > 2) {
       this.raise(Errors.ImportCallArity, node, node);
     } else {
@@ -14506,6 +14574,9 @@ function tsIsAccessModifier(modifier) {
 function tsIsVarianceAnnotations(modifier) {
   return modifier === "in" || modifier === "out";
 }
+function tsTokenCanFollowModifier(type) {
+  return type === 0 || type === 2 || type === 51 || type === 17 || type === 137 || tokenIsLiteralPropertyName(type);
+}
 function tsIsEntityName(node) {
   if (node.extra?.parenthesized) {
     return false;
@@ -14569,45 +14640,48 @@ var ClassMemberModifiers = buildModifiersMap(["declare", "private", "public", "p
 var IndexSignatureModifiers = buildModifiersMap(["readonly"], ["declare", "abstract", "private", "protected", "public", "static", "override"]);
 var BindingElementModifiers = buildModifiersMap(["public", "private", "protected", "override", "readonly"]);
 var AccessModifiers = buildModifiersMap(["private", "public", "protected"]);
-var typescript = (superClass) => class TypeScriptParserMixin extends superClass {
-  getScopeHandler() {
-    return TypeScriptScopeHandler;
-  }
-  tsIsIdentifier() {
-    return tokenIsIdentifier(this.state.type);
-  }
-  tsTokenCanFollowModifier() {
-    return this.match(0) || this.match(2) || this.match(51) || this.match(17) || this.match(137) || this.isLiteralPropertyName();
-  }
-  tsNextTokenOnSameLineAndCanFollowModifier() {
-    this.next();
-    if (this.hasPrecedingLineBreak()) {
-      return false;
+function createTypeParameterParser(allowed, disallowed, errorTemplate = TSErrors.InvalidModifierOnTypeParameter) {
+  const modifiers = buildModifiersMap(allowed, disallowed);
+  return function() {
+    const node = this.startNode();
+    this.tsParseModifiers(modifiers, errorTemplate, node);
+    node.name = this.tsParseTypeParameterName();
+    node.constraint = this.tsEatThenParseType(77);
+    node.default = this.tsEatThenParseType(25);
+    return this.finishNode(node, "TSTypeParameter");
+  };
+}
+var disallowedTypeParameterModifiers = ["public", "private", "protected", "readonly", "declare", "abstract", "override"];
+var parseInOutTypeParameter = createTypeParameterParser(["in", "out"], ["const", ...disallowedTypeParameterModifiers]);
+var parseConstTypeParameter = createTypeParameterParser(["const"], ["in", "out"], TSErrors.InvalidModifierOnTypeParameterPositions);
+var parseInOutConstTypeParameter = createTypeParameterParser(["in", "out", "const"], disallowedTypeParameterModifiers);
+function typescript(superClass) {
+  return class TypeScriptParserMixin extends superClass {
+    getScopeHandler() {
+      return TypeScriptScopeHandler;
     }
-    return this.tsTokenCanFollowModifier();
-  }
-  tsNextTokenCanFollowModifier() {
-    if (this.match(103)) {
-      this.next();
-      return this.tsTokenCanFollowModifier();
+    tsIsIdentifier() {
+      return tokenIsIdentifier(this.state.type);
     }
-    return this.tsNextTokenOnSameLineAndCanFollowModifier();
-  }
-  tsParseModifier(modifiers, stopOnStartOfClassStaticBlock, hasSeenStaticModifier) {
-    if (!tokenIsIdentifier(this.state.type) && this.state.type !== 54 && this.state.type !== 71) {
-      return void 0;
-    }
-    const modifier = this.state.value;
-    if (modifiers.has(modifier)) {
-      if (hasSeenStaticModifier && this.match(103)) {
-        return void 0;
+    tsParseModifier(modifiers, stopOnStartOfClassStaticBlock, hasSeenStaticModifier) {
+      if (!tokenIsIdentifier(this.state.type) && this.state.type !== 54 && this.state.type !== 71) {
+        return;
       }
-      if (stopOnStartOfClassStaticBlock && this.tsIsStartOfStaticBlocks()) {
-        return void 0;
-      }
-      const escapedKeywordLoc = this.state.containsEsc && !tokenIsIdentifier(this.state.type) ? this.state.startLoc : null;
-      if (escapedKeywordLoc) this.state.containsEsc = false;
-      if (this.tsTryParse(this.tsNextTokenCanFollowModifier.bind(this))) {
+      const modifier = this.state.value;
+      if (modifiers.has(modifier)) {
+        if (hasSeenStaticModifier && this.match(103)) {
+          return;
+        }
+        if (stopOnStartOfClassStaticBlock && this.tsIsStartOfStaticBlocks()) {
+          return;
+        }
+        const next = this.lookahead();
+        if (!tsTokenCanFollowModifier(next.type) || !this.match(103) && hasNewLine(this.input, this.state.end, next.start)) {
+          return;
+        }
+        const escapedKeywordLoc = this.state.containsEsc && !tokenIsIdentifier(this.state.type) ? this.state.startLoc : null;
+        if (escapedKeywordLoc) this.state.containsEsc = false;
+        this.next();
         if (escapedKeywordLoc) {
           this.raise(Errors.InvalidEscapedReservedWord, escapedKeywordLoc, {
             reservedWord: modifier
@@ -14615,2844 +14689,2850 @@ var typescript = (superClass) => class TypeScriptParserMixin extends superClass 
         }
         return modifier;
       }
-      if (escapedKeywordLoc) this.state.containsEsc = true;
     }
-    return void 0;
-  }
-  tsParseModifiers(modifiers, errorTemplate = TSErrors.InvalidModifierOnTypeMember, modified, stopOnStartOfClassStaticBlock = false) {
-    const enforceOrder = (loc, modifier, before, after) => {
-      if (modifier === before && modified[after]) {
-        this.raise(TSErrors.InvalidModifiersOrder, loc, {
-          orderedModifiers: [before, after]
-        });
+    tsParseModifiers(modifiers, errorTemplate = TSErrors.InvalidModifierOnTypeMember, modified, stopOnStartOfClassStaticBlock = false) {
+      const enforceOrder = (loc, modifier, before, after) => {
+        if (modifier === before && modified[after]) {
+          this.raise(TSErrors.InvalidModifiersOrder, loc, {
+            orderedModifiers: [before, after]
+          });
+        }
+      };
+      const incompatible = (loc, modifier, mod1, mod2) => {
+        if (modified[mod1] && modifier === mod2 || modified[mod2] && modifier === mod1) {
+          this.raise(TSErrors.IncompatibleModifiers, loc, {
+            modifiers: [mod1, mod2]
+          });
+        }
+      };
+      for (; ; ) {
+        const {
+          startLoc
+        } = this.state;
+        const modifier = this.tsParseModifier(modifiers, stopOnStartOfClassStaticBlock, modified.static);
+        if (!modifier) break;
+        if (tsIsAccessModifier(modifier)) {
+          if (modified.accessibility) {
+            this.raise(TSErrors.DuplicateAccessibilityModifier, startLoc, {
+              modifier
+            });
+          } else {
+            enforceOrder(startLoc, modifier, modifier, "override");
+            enforceOrder(startLoc, modifier, modifier, "static");
+            enforceOrder(startLoc, modifier, modifier, "readonly");
+            modified.accessibility = modifier;
+          }
+        } else if (tsIsVarianceAnnotations(modifier)) {
+          if (modified[modifier]) {
+            this.raise(TSErrors.DuplicateModifier, startLoc, {
+              modifier
+            });
+          }
+          modified[modifier] = true;
+          enforceOrder(startLoc, modifier, "in", "out");
+        } else {
+          if (Object.hasOwn(modified, modifier)) {
+            this.raise(TSErrors.DuplicateModifier, startLoc, {
+              modifier
+            });
+          } else {
+            enforceOrder(startLoc, modifier, "static", "readonly");
+            enforceOrder(startLoc, modifier, "static", "override");
+            enforceOrder(startLoc, modifier, "override", "readonly");
+            enforceOrder(startLoc, modifier, "abstract", "override");
+            incompatible(startLoc, modifier, "declare", "override");
+            incompatible(startLoc, modifier, "static", "abstract");
+          }
+          modified[modifier] = true;
+        }
+        if (!modifiers.get(modifier)) {
+          this.raise(errorTemplate, startLoc, {
+            modifier
+          });
+        }
       }
-    };
-    const incompatible = (loc, modifier, mod1, mod2) => {
-      if (modified[mod1] && modifier === mod2 || modified[mod2] && modifier === mod1) {
-        this.raise(TSErrors.IncompatibleModifiers, loc, {
-          modifiers: [mod1, mod2]
-        });
+    }
+    tsIsListTerminator(kind) {
+      switch (kind) {
+        case "EnumMembers":
+        case "TypeMembers":
+          return this.match(4);
+        case "HeritageClauseElement":
+          return this.match(2);
+        case "TupleElementTypes":
+          return this.match(1);
+        case "TypeParametersOrArguments":
+          return this.match(44);
       }
-    };
-    for (; ; ) {
+    }
+    tsParseList(kind, parseElement) {
+      const result = [];
+      while (!this.tsIsListTerminator(kind)) {
+        result.push(parseElement.call(this));
+      }
+      return result;
+    }
+    tsParseDelimitedList(kind, parseElement, refTrailingCommaPos) {
+      return nonNull(this.tsParseDelimitedListWorker(kind, parseElement, true, refTrailingCommaPos));
+    }
+    tsParseDelimitedListWorker(kind, parseElement, expectSuccess, refTrailingCommaPos) {
+      const result = [];
+      let trailingCommaPos = -1;
+      for (; ; ) {
+        if (this.tsIsListTerminator(kind)) {
+          break;
+        }
+        trailingCommaPos = -1;
+        const element = parseElement.call(this);
+        if (element == null) {
+          return void 0;
+        }
+        result.push(element);
+        if (this.eat(8)) {
+          trailingCommaPos = this.state.lastTokStartLoc.index;
+          continue;
+        }
+        if (this.tsIsListTerminator(kind)) {
+          break;
+        }
+        if (expectSuccess) {
+          this.expect(8);
+        }
+        return void 0;
+      }
+      if (refTrailingCommaPos) {
+        refTrailingCommaPos.value = trailingCommaPos;
+      }
+      return result;
+    }
+    tsParseBracketedList(kind, parseElement, bracket, skipFirstToken, refTrailingCommaPos) {
+      if (!skipFirstToken) {
+        if (bracket) {
+          this.expect(0);
+        } else {
+          this.expect(43);
+        }
+      }
+      const result = this.tsParseDelimitedList(kind, parseElement, refTrailingCommaPos);
+      if (bracket) {
+        this.expect(1);
+      } else {
+        this.expect(44);
+      }
+      return result;
+    }
+    tsParseImportType() {
+      const node = this.startNode();
+      this.expect(79);
+      this.expect(6);
+      if (!this.match(133)) {
+        this.raise(TSErrors.UnsupportedImportTypeArgument, this.state.startLoc);
+        node.source = this.tsParseNonConditionalType();
+      } else {
+        node.source = this.parseStringLiteral(this.state.value);
+      }
+      if (this.eat(8)) {
+        node.options = this.tsParseImportTypeOptions();
+      } else {
+        node.options = null;
+      }
+      this.expect(7);
+      if (this.eat(12)) {
+        node.qualifier = this.tsParseEntityName(1 | 2);
+      }
+      if (this.match(43)) {
+        node.typeArguments = this.tsParseTypeArguments();
+      }
+      return this.finishNode(node, "TSImportType");
+    }
+    tsParseImportTypeOptions() {
+      const node = this.startNode();
+      this.expect(2);
+      const withProperty = this.startNode();
+      if (this.isContextual(72)) {
+        withProperty.method = false;
+        withProperty.key = this.parseIdentifier(true);
+        withProperty.computed = false;
+        withProperty.shorthand = false;
+      } else {
+        this.unexpected(null, 72);
+      }
+      this.expect(10);
+      withProperty.value = this.tsParseImportTypeWithPropertyValue();
+      node.properties = [this.finishObjectProperty(withProperty)];
+      this.eat(8);
+      this.expect(4);
+      return this.finishNode(node, "ObjectExpression");
+    }
+    tsParseImportTypeWithPropertyValue() {
+      const node = this.startNode();
+      const properties = [];
+      this.expect(2);
+      while (!this.match(4)) {
+        const type = this.state.type;
+        if (tokenIsIdentifier(type) || type === 133) {
+          properties.push(super.parsePropertyDefinition(null));
+        } else {
+          this.unexpected();
+        }
+        this.eat(8);
+      }
+      node.properties = properties;
+      this.next();
+      return this.finishNode(node, "ObjectExpression");
+    }
+    tsParseEntityName(flags) {
+      let entity;
+      if (flags & 1 && this.match(74)) {
+        if (flags & 2) {
+          entity = this.parseIdentifier(true);
+        } else {
+          const node = this.startNode();
+          this.next();
+          entity = this.finishNode(node, "ThisExpression");
+        }
+      } else {
+        entity = this.parseIdentifier(!!(flags & 1));
+      }
+      while (this.eat(12)) {
+        const node = this.startNodeAtNode(entity);
+        node.left = entity;
+        node.right = this.parseIdentifier(!!(flags & 1));
+        entity = this.finishNode(node, "TSQualifiedName");
+      }
+      return entity;
+    }
+    tsParseTypeReference() {
+      const node = this.startNode();
+      node.typeName = this.tsParseEntityName(1);
+      if (!this.hasPrecedingLineBreak() && this.match(43)) {
+        node.typeArguments = this.tsParseTypeArguments();
+      }
+      return this.finishNode(node, "TSTypeReference");
+    }
+    tsParseThisTypePredicate(lhs) {
+      this.next();
+      const node = this.startNodeAtNode(lhs);
+      node.parameterName = lhs;
+      node.typeAnnotation = this.tsParseTypeAnnotation(false);
+      node.asserts = false;
+      return this.finishNode(node, "TSTypePredicate");
+    }
+    tsParseThisTypeNode() {
+      const node = this.startNode();
+      this.next();
+      return this.finishNode(node, "TSThisType");
+    }
+    tsParseTypeQuery() {
+      const node = this.startNode();
+      this.expect(83);
+      if (this.match(79)) {
+        node.exprName = this.tsParseImportType();
+      } else {
+        node.exprName = this.tsParseEntityName(1);
+      }
+      if (!this.hasPrecedingLineBreak() && this.match(43)) {
+        node.typeArguments = this.tsParseTypeArguments();
+      }
+      return this.finishNode(node, "TSTypeQuery");
+    }
+    tsTryParseTypeParameters(parseTypeParameter) {
+      if (this.match(43)) {
+        return this.tsParseTypeParameters(parseTypeParameter);
+      }
+    }
+    tsParseTypeParameters(parseTypeParameter) {
+      const node = this.startNode();
+      if (this.match(43) || this.match(141)) {
+        this.next();
+      } else {
+        this.unexpected();
+      }
+      const refTrailingCommaPos = {
+        value: -1
+      };
+      node.params = this.tsParseBracketedList("TypeParametersOrArguments", parseTypeParameter, false, true, refTrailingCommaPos);
+      if (node.params.length === 0) {
+        this.raise(TSErrors.EmptyTypeParameters, node);
+      }
+      if (refTrailingCommaPos.value !== -1) {
+        this.addExtra(node, "trailingComma", refTrailingCommaPos.value);
+      }
+      return this.finishNode(node, "TSTypeParameterDeclaration");
+    }
+    tsFillSignature(returnToken, signature) {
+      const returnTokenRequired = returnToken === 15;
+      const paramsKey = "params";
+      const returnTypeKey = "returnType";
+      signature.typeParameters = this.tsTryParseTypeParameters(parseConstTypeParameter);
+      this.expect(6);
+      signature[paramsKey] = this.tsParseBindingListForSignature();
+      if (returnTokenRequired) {
+        signature[returnTypeKey] = this.tsParseTypeOrTypePredicateAnnotation(returnToken);
+      } else if (this.match(returnToken)) {
+        signature[returnTypeKey] = this.tsParseTypeOrTypePredicateAnnotation(returnToken);
+      }
+    }
+    tsParseBindingListForSignature() {
+      const list2 = super.parseBindingList(7, 41, 2);
+      for (const pattern of list2) {
+        const {
+          type
+        } = pattern;
+        if (type === "AssignmentPattern" || type === "TSParameterProperty") {
+          this.raise(TSErrors.UnsupportedSignatureParameterKind, pattern, {
+            type
+          });
+        }
+      }
+      return list2;
+    }
+    tsParseTypeMemberSemicolon() {
+      if (!this.eat(8) && !this.isLineTerminator()) {
+        this.expect(9);
+      }
+    }
+    tsParseSignatureMember(kind, node) {
+      this.tsFillSignature(10, node);
+      this.tsParseTypeMemberSemicolon();
+      return this.finishNode(node, kind);
+    }
+    tsIsUnambiguouslyIndexSignature() {
+      this.nextToken();
+      if (tokenIsIdentifier(this.state.type)) {
+        this.nextToken();
+        return this.match(10);
+      }
+      return false;
+    }
+    tsTryParseIndexSignature(node) {
+      if (!(this.match(0) && this.tsTokenLookAhead(this.tsIsUnambiguouslyIndexSignature))) {
+        return;
+      }
+      this.expect(0);
+      const id = this.parseIdentifier();
+      id.typeAnnotation = this.tsParseTypeAnnotation();
+      this.resetEndLocation(id);
+      this.expect(1);
+      node.parameters = [id];
+      const type = this.tsTryParseTypeAnnotation();
+      if (type) node.typeAnnotation = type;
+      this.tsParseTypeMemberSemicolon();
+      return this.finishNode(node, "TSIndexSignature");
+    }
+    tsParsePropertyOrMethodSignature(node, readonly) {
+      if (this.eat(13)) node.optional = true;
+      if (this.match(6) || this.match(43)) {
+        if (readonly) {
+          this.raise(TSErrors.ReadonlyForMethodSignature, node);
+        }
+        const method = node;
+        if (method.kind && this.match(43)) {
+          this.raise(TSErrors.AccessorCannotHaveTypeParameters, this.state.curPosition());
+        }
+        this.tsFillSignature(10, method);
+        this.tsParseTypeMemberSemicolon();
+        if (method.kind === "get") {
+          if (method.params.length > 0) {
+            this.raise(Errors.BadGetterArity, this.state.curPosition());
+            if (this.isThisParam(method.params[0])) {
+              this.raise(TSErrors.AccessorCannotDeclareThisParameter, this.state.curPosition());
+            }
+          }
+        } else if (method.kind === "set") {
+          if (method.params.length !== 1) {
+            this.raise(Errors.BadSetterArity, this.state.curPosition());
+          } else {
+            const firstParameter = method.params[0];
+            if (this.isThisParam(firstParameter)) {
+              this.raise(TSErrors.AccessorCannotDeclareThisParameter, this.state.curPosition());
+            }
+            if (firstParameter.type === "Identifier" && firstParameter.optional) {
+              this.raise(TSErrors.SetAccessorCannotHaveOptionalParameter, this.state.curPosition());
+            }
+            if (firstParameter.type === "RestElement") {
+              this.raise(TSErrors.SetAccessorCannotHaveRestParameter, this.state.curPosition());
+            }
+          }
+          if (method.returnType) {
+            this.raise(TSErrors.SetAccessorCannotHaveReturnType, method.returnType);
+          }
+        } else {
+          method.kind = "method";
+        }
+        return this.finishNode(method, "TSMethodSignature");
+      } else {
+        const property = node;
+        if (readonly) property.readonly = true;
+        const type = this.tsTryParseTypeAnnotation();
+        if (type) property.typeAnnotation = type;
+        this.tsParseTypeMemberSemicolon();
+        return this.finishNode(property, "TSPropertySignature");
+      }
+    }
+    tsParseTypeMember() {
+      const node = this.startNode();
+      if (this.match(6) || this.match(43)) {
+        return this.tsParseSignatureMember("TSCallSignatureDeclaration", node);
+      }
+      if (this.match(73)) {
+        const id = this.startNode();
+        this.next();
+        if (this.match(6) || this.match(43)) {
+          return this.tsParseSignatureMember("TSConstructSignatureDeclaration", node);
+        } else {
+          node.key = this.createIdentifier(id, "new");
+          return this.tsParsePropertyOrMethodSignature(node, false);
+        }
+      }
+      this.tsParseModifiers(IndexSignatureModifiers, void 0, node);
+      const idx = this.tsTryParseIndexSignature(node);
+      if (idx) {
+        return idx;
+      }
+      super.parsePropertyName(node);
+      if (!node.computed && node.key.type === "Identifier" && (node.key.name === "get" || node.key.name === "set") && tsTokenCanFollowModifier(this.state.type)) {
+        node.kind = node.key.name;
+        super.parsePropertyName(node);
+        if (!this.match(6) && !this.match(43)) {
+          this.unexpected(null, 6);
+        }
+      }
+      return this.tsParsePropertyOrMethodSignature(node, !!node.readonly);
+    }
+    tsParseTypeLiteral() {
+      const node = this.startNode();
+      node.members = this.tsParseObjectTypeMembers();
+      return this.finishNode(node, "TSTypeLiteral");
+    }
+    tsParseObjectTypeMembers() {
+      this.expect(2);
+      const members = this.tsParseList("TypeMembers", this.tsParseTypeMember);
+      this.expect(4);
+      return members;
+    }
+    tsIsStartOfMappedType() {
+      this.nextToken();
+      if (this.match(49)) {
+        this.nextToken();
+        return this.isContextual(121);
+      }
+      if (this.isContextual(121)) {
+        this.nextToken();
+      }
+      if (!this.match(0)) {
+        return false;
+      }
+      this.nextToken();
+      if (!this.tsIsIdentifier()) {
+        return false;
+      }
+      this.nextToken();
+      return this.match(54);
+    }
+    tsParseMappedType() {
+      const node = this.startNode();
+      this.expect(2);
+      if (this.match(49)) {
+        node.readonly = this.state.value;
+        this.next();
+        this.expectContextual(121);
+      } else if (this.eatContextual(121)) {
+        node.readonly = true;
+      }
+      this.expect(0);
+      node.key = this.tsParseTypeParameterName();
+      node.constraint = this.tsExpectThenParseType(54);
+      node.nameType = this.eatContextual(90) ? this.tsParseType() : null;
+      this.expect(1);
+      if (this.match(49)) {
+        node.optional = this.state.value;
+        this.next();
+        this.expect(13);
+      } else if (this.eat(13)) {
+        node.optional = true;
+      }
+      node.typeAnnotation = this.tsTryParseType();
+      this.semicolon();
+      this.expect(4);
+      return this.finishNode(node, "TSMappedType");
+    }
+    tsParseTupleType() {
+      const node = this.startNode();
+      node.elementTypes = this.tsParseBracketedList("TupleElementTypes", this.tsParseTupleElementType, true, false);
+      let seenOptionalElement = false;
+      node.elementTypes.forEach((elementNode) => {
+        const {
+          type
+        } = elementNode;
+        if (seenOptionalElement && type !== "TSRestType" && type !== "TSOptionalType" && !(type === "TSNamedTupleMember" && elementNode.optional)) {
+          this.raise(TSErrors.OptionalTypeBeforeRequired, elementNode);
+        }
+        seenOptionalElement ||= type === "TSNamedTupleMember" && elementNode.optional || type === "TSOptionalType";
+      });
+      return this.finishNode(node, "TSTupleType");
+    }
+    tsParseTupleElementType() {
+      const restStartLoc = this.state.startLoc;
+      const rest = this.eat(17);
       const {
         startLoc
       } = this.state;
-      const modifier = this.tsParseModifier(modifiers, stopOnStartOfClassStaticBlock, modified.static);
-      if (!modifier) break;
-      if (tsIsAccessModifier(modifier)) {
-        if (modified.accessibility) {
-          this.raise(TSErrors.DuplicateAccessibilityModifier, startLoc, {
-            modifier
-          });
-        } else {
-          enforceOrder(startLoc, modifier, modifier, "override");
-          enforceOrder(startLoc, modifier, modifier, "static");
-          enforceOrder(startLoc, modifier, modifier, "readonly");
-          modified.accessibility = modifier;
-        }
-      } else if (tsIsVarianceAnnotations(modifier)) {
-        if (modified[modifier]) {
-          this.raise(TSErrors.DuplicateModifier, startLoc, {
-            modifier
-          });
-        }
-        modified[modifier] = true;
-        enforceOrder(startLoc, modifier, "in", "out");
-      } else {
-        if (Object.hasOwn(modified, modifier)) {
-          this.raise(TSErrors.DuplicateModifier, startLoc, {
-            modifier
-          });
-        } else {
-          enforceOrder(startLoc, modifier, "static", "readonly");
-          enforceOrder(startLoc, modifier, "static", "override");
-          enforceOrder(startLoc, modifier, "override", "readonly");
-          enforceOrder(startLoc, modifier, "abstract", "override");
-          incompatible(startLoc, modifier, "declare", "override");
-          incompatible(startLoc, modifier, "static", "abstract");
-        }
-        modified[modifier] = true;
-      }
-      if (!modifiers.get(modifier)) {
-        this.raise(errorTemplate, startLoc, {
-          modifier
-        });
-      }
-    }
-  }
-  tsIsListTerminator(kind) {
-    switch (kind) {
-      case "EnumMembers":
-      case "TypeMembers":
-        return this.match(4);
-      case "HeritageClauseElement":
-        return this.match(2);
-      case "TupleElementTypes":
-        return this.match(1);
-      case "TypeParametersOrArguments":
-        return this.match(44);
-    }
-  }
-  tsParseList(kind, parseElement) {
-    const result = [];
-    while (!this.tsIsListTerminator(kind)) {
-      result.push(parseElement());
-    }
-    return result;
-  }
-  tsParseDelimitedList(kind, parseElement, refTrailingCommaPos) {
-    return nonNull(this.tsParseDelimitedListWorker(kind, parseElement, true, refTrailingCommaPos));
-  }
-  tsParseDelimitedListWorker(kind, parseElement, expectSuccess, refTrailingCommaPos) {
-    const result = [];
-    let trailingCommaPos = -1;
-    for (; ; ) {
-      if (this.tsIsListTerminator(kind)) {
-        break;
-      }
-      trailingCommaPos = -1;
-      const element = parseElement();
-      if (element == null) {
-        return void 0;
-      }
-      result.push(element);
-      if (this.eat(8)) {
-        trailingCommaPos = this.state.lastTokStartLoc.index;
-        continue;
-      }
-      if (this.tsIsListTerminator(kind)) {
-        break;
-      }
-      if (expectSuccess) {
-        this.expect(8);
-      }
-      return void 0;
-    }
-    if (refTrailingCommaPos) {
-      refTrailingCommaPos.value = trailingCommaPos;
-    }
-    return result;
-  }
-  tsParseBracketedList(kind, parseElement, bracket, skipFirstToken, refTrailingCommaPos) {
-    if (!skipFirstToken) {
-      if (bracket) {
-        this.expect(0);
-      } else {
-        this.expect(43);
-      }
-    }
-    const result = this.tsParseDelimitedList(kind, parseElement, refTrailingCommaPos);
-    if (bracket) {
-      this.expect(1);
-    } else {
-      this.expect(44);
-    }
-    return result;
-  }
-  tsParseImportType() {
-    const node = this.startNode();
-    this.expect(79);
-    this.expect(6);
-    if (!this.match(133)) {
-      this.raise(TSErrors.UnsupportedImportTypeArgument, this.state.startLoc);
-      node.source = this.tsParseNonConditionalType();
-    } else {
-      node.source = this.parseStringLiteral(this.state.value);
-    }
-    if (this.eat(8)) {
-      node.options = this.tsParseImportTypeOptions();
-    } else {
-      node.options = null;
-    }
-    this.expect(7);
-    if (this.eat(12)) {
-      node.qualifier = this.tsParseEntityName(1 | 2);
-    }
-    if (this.match(43)) {
-      node.typeArguments = this.tsParseTypeArguments();
-    }
-    return this.finishNode(node, "TSImportType");
-  }
-  tsParseImportTypeOptions() {
-    const node = this.startNode();
-    this.expect(2);
-    const withProperty = this.startNode();
-    if (this.isContextual(72)) {
-      withProperty.method = false;
-      withProperty.key = this.parseIdentifier(true);
-      withProperty.computed = false;
-      withProperty.shorthand = false;
-    } else {
-      this.unexpected(null, 72);
-    }
-    this.expect(10);
-    withProperty.value = this.tsParseImportTypeWithPropertyValue();
-    node.properties = [this.finishObjectProperty(withProperty)];
-    this.eat(8);
-    this.expect(4);
-    return this.finishNode(node, "ObjectExpression");
-  }
-  tsParseImportTypeWithPropertyValue() {
-    const node = this.startNode();
-    const properties = [];
-    this.expect(2);
-    while (!this.match(4)) {
-      const type = this.state.type;
-      if (tokenIsIdentifier(type) || type === 133) {
-        properties.push(super.parsePropertyDefinition(null));
-      } else {
-        this.unexpected();
-      }
-      this.eat(8);
-    }
-    node.properties = properties;
-    this.next();
-    return this.finishNode(node, "ObjectExpression");
-  }
-  tsParseEntityName(flags) {
-    let entity;
-    if (flags & 1 && this.match(74)) {
-      if (flags & 2) {
-        entity = this.parseIdentifier(true);
-      } else {
-        const node = this.startNode();
-        this.next();
-        entity = this.finishNode(node, "ThisExpression");
-      }
-    } else {
-      entity = this.parseIdentifier(!!(flags & 1));
-    }
-    while (this.eat(12)) {
-      const node = this.startNodeAtNode(entity);
-      node.left = entity;
-      node.right = this.parseIdentifier(!!(flags & 1));
-      entity = this.finishNode(node, "TSQualifiedName");
-    }
-    return entity;
-  }
-  tsParseTypeReference() {
-    const node = this.startNode();
-    node.typeName = this.tsParseEntityName(1);
-    if (!this.hasPrecedingLineBreak() && this.match(43)) {
-      node.typeArguments = this.tsParseTypeArguments();
-    }
-    return this.finishNode(node, "TSTypeReference");
-  }
-  tsParseThisTypePredicate(lhs) {
-    this.next();
-    const node = this.startNodeAtNode(lhs);
-    node.parameterName = lhs;
-    node.typeAnnotation = this.tsParseTypeAnnotation(false);
-    node.asserts = false;
-    return this.finishNode(node, "TSTypePredicate");
-  }
-  tsParseThisTypeNode() {
-    const node = this.startNode();
-    this.next();
-    return this.finishNode(node, "TSThisType");
-  }
-  tsParseTypeQuery() {
-    const node = this.startNode();
-    this.expect(83);
-    if (this.match(79)) {
-      node.exprName = this.tsParseImportType();
-    } else {
-      node.exprName = this.tsParseEntityName(1);
-    }
-    if (!this.hasPrecedingLineBreak() && this.match(43)) {
-      node.typeArguments = this.tsParseTypeArguments();
-    }
-    return this.finishNode(node, "TSTypeQuery");
-  }
-  tsParseInOutModifiers = this.tsParseModifiers.bind(this, buildModifiersMap(["in", "out"], ["const", "public", "private", "protected", "readonly", "declare", "abstract", "override"]), TSErrors.InvalidModifierOnTypeParameter);
-  tsParseConstModifier = this.tsParseModifiers.bind(this, buildModifiersMap(["const"], ["in", "out"]), TSErrors.InvalidModifierOnTypeParameterPositions);
-  tsParseInOutConstModifiers = this.tsParseModifiers.bind(this, buildModifiersMap(["in", "out", "const"], ["public", "private", "protected", "readonly", "declare", "abstract", "override"]), TSErrors.InvalidModifierOnTypeParameter);
-  tsParseTypeParameter(parseModifiers) {
-    const node = this.startNode();
-    parseModifiers(node);
-    node.name = this.tsParseTypeParameterName();
-    node.constraint = this.tsEatThenParseType(77);
-    node.default = this.tsEatThenParseType(25);
-    return this.finishNode(node, "TSTypeParameter");
-  }
-  tsTryParseTypeParameters(parseModifiers) {
-    if (this.match(43)) {
-      return this.tsParseTypeParameters(parseModifiers);
-    }
-  }
-  tsParseTypeParameters(parseModifiers) {
-    const node = this.startNode();
-    if (this.match(43) || this.match(141)) {
-      this.next();
-    } else {
-      this.unexpected();
-    }
-    const refTrailingCommaPos = {
-      value: -1
-    };
-    node.params = this.tsParseBracketedList("TypeParametersOrArguments", this.tsParseTypeParameter.bind(this, parseModifiers), false, true, refTrailingCommaPos);
-    if (node.params.length === 0) {
-      this.raise(TSErrors.EmptyTypeParameters, node);
-    }
-    if (refTrailingCommaPos.value !== -1) {
-      this.addExtra(node, "trailingComma", refTrailingCommaPos.value);
-    }
-    return this.finishNode(node, "TSTypeParameterDeclaration");
-  }
-  tsFillSignature(returnToken, signature) {
-    const returnTokenRequired = returnToken === 15;
-    const paramsKey = "params";
-    const returnTypeKey = "returnType";
-    signature.typeParameters = this.tsTryParseTypeParameters(this.tsParseConstModifier);
-    this.expect(6);
-    signature[paramsKey] = this.tsParseBindingListForSignature();
-    if (returnTokenRequired) {
-      signature[returnTypeKey] = this.tsParseTypeOrTypePredicateAnnotation(returnToken);
-    } else if (this.match(returnToken)) {
-      signature[returnTypeKey] = this.tsParseTypeOrTypePredicateAnnotation(returnToken);
-    }
-  }
-  tsParseBindingListForSignature() {
-    const list2 = super.parseBindingList(7, 41, 2);
-    for (const pattern of list2) {
-      const {
-        type
-      } = pattern;
-      if (type === "AssignmentPattern" || type === "TSParameterProperty") {
-        this.raise(TSErrors.UnsupportedSignatureParameterKind, pattern, {
-          type
-        });
-      }
-    }
-    return list2;
-  }
-  tsParseTypeMemberSemicolon() {
-    if (!this.eat(8) && !this.isLineTerminator()) {
-      this.expect(9);
-    }
-  }
-  tsParseSignatureMember(kind, node) {
-    this.tsFillSignature(10, node);
-    this.tsParseTypeMemberSemicolon();
-    return this.finishNode(node, kind);
-  }
-  tsIsUnambiguouslyIndexSignature() {
-    this.next();
-    if (tokenIsIdentifier(this.state.type)) {
-      this.next();
-      return this.match(10);
-    }
-    return false;
-  }
-  tsTryParseIndexSignature(node) {
-    if (!(this.match(0) && this.tsLookAhead(this.tsIsUnambiguouslyIndexSignature.bind(this)))) {
-      return;
-    }
-    this.expect(0);
-    const id = this.parseIdentifier();
-    id.typeAnnotation = this.tsParseTypeAnnotation();
-    this.resetEndLocation(id);
-    this.expect(1);
-    node.parameters = [id];
-    const type = this.tsTryParseTypeAnnotation();
-    if (type) node.typeAnnotation = type;
-    this.tsParseTypeMemberSemicolon();
-    return this.finishNode(node, "TSIndexSignature");
-  }
-  tsParsePropertyOrMethodSignature(node, readonly) {
-    if (this.eat(13)) node.optional = true;
-    if (this.match(6) || this.match(43)) {
-      if (readonly) {
-        this.raise(TSErrors.ReadonlyForMethodSignature, node);
-      }
-      const method = node;
-      if (method.kind && this.match(43)) {
-        this.raise(TSErrors.AccessorCannotHaveTypeParameters, this.state.curPosition());
-      }
-      this.tsFillSignature(10, method);
-      this.tsParseTypeMemberSemicolon();
-      if (method.kind === "get") {
-        if (method.params.length > 0) {
-          this.raise(Errors.BadGetterArity, this.state.curPosition());
-          if (this.isThisParam(method.params[0])) {
-            this.raise(TSErrors.AccessorCannotDeclareThisParameter, this.state.curPosition());
-          }
-        }
-      } else if (method.kind === "set") {
-        if (method.params.length !== 1) {
-          this.raise(Errors.BadSetterArity, this.state.curPosition());
-        } else {
-          const firstParameter = method.params[0];
-          if (this.isThisParam(firstParameter)) {
-            this.raise(TSErrors.AccessorCannotDeclareThisParameter, this.state.curPosition());
-          }
-          if (firstParameter.type === "Identifier" && firstParameter.optional) {
-            this.raise(TSErrors.SetAccessorCannotHaveOptionalParameter, this.state.curPosition());
-          }
-          if (firstParameter.type === "RestElement") {
-            this.raise(TSErrors.SetAccessorCannotHaveRestParameter, this.state.curPosition());
-          }
-        }
-        if (method.returnType) {
-          this.raise(TSErrors.SetAccessorCannotHaveReturnType, method.returnType);
-        }
-      } else {
-        method.kind = "method";
-      }
-      return this.finishNode(method, "TSMethodSignature");
-    } else {
-      const property = node;
-      if (readonly) property.readonly = true;
-      const type = this.tsTryParseTypeAnnotation();
-      if (type) property.typeAnnotation = type;
-      this.tsParseTypeMemberSemicolon();
-      return this.finishNode(property, "TSPropertySignature");
-    }
-  }
-  tsParseTypeMember() {
-    const node = this.startNode();
-    if (this.match(6) || this.match(43)) {
-      return this.tsParseSignatureMember("TSCallSignatureDeclaration", node);
-    }
-    if (this.match(73)) {
-      const id = this.startNode();
-      this.next();
-      if (this.match(6) || this.match(43)) {
-        return this.tsParseSignatureMember("TSConstructSignatureDeclaration", node);
-      } else {
-        node.key = this.createIdentifier(id, "new");
-        return this.tsParsePropertyOrMethodSignature(node, false);
-      }
-    }
-    this.tsParseModifiers(IndexSignatureModifiers, void 0, node);
-    const idx = this.tsTryParseIndexSignature(node);
-    if (idx) {
-      return idx;
-    }
-    super.parsePropertyName(node);
-    if (!node.computed && node.key.type === "Identifier" && (node.key.name === "get" || node.key.name === "set") && this.tsTokenCanFollowModifier()) {
-      node.kind = node.key.name;
-      super.parsePropertyName(node);
-      if (!this.match(6) && !this.match(43)) {
-        this.unexpected(null, 6);
-      }
-    }
-    return this.tsParsePropertyOrMethodSignature(node, !!node.readonly);
-  }
-  tsParseTypeLiteral() {
-    const node = this.startNode();
-    node.members = this.tsParseObjectTypeMembers();
-    return this.finishNode(node, "TSTypeLiteral");
-  }
-  tsParseObjectTypeMembers() {
-    this.expect(2);
-    const members = this.tsParseList("TypeMembers", this.tsParseTypeMember.bind(this));
-    this.expect(4);
-    return members;
-  }
-  tsIsStartOfMappedType() {
-    this.next();
-    if (this.eat(49)) {
-      return this.isContextual(121);
-    }
-    if (this.isContextual(121)) {
-      this.next();
-    }
-    if (!this.match(0)) {
-      return false;
-    }
-    this.next();
-    if (!this.tsIsIdentifier()) {
-      return false;
-    }
-    this.next();
-    return this.match(54);
-  }
-  tsParseMappedType() {
-    const node = this.startNode();
-    this.expect(2);
-    if (this.match(49)) {
-      node.readonly = this.state.value;
-      this.next();
-      this.expectContextual(121);
-    } else if (this.eatContextual(121)) {
-      node.readonly = true;
-    }
-    this.expect(0);
-    node.key = this.tsParseTypeParameterName();
-    node.constraint = this.tsExpectThenParseType(54);
-    node.nameType = this.eatContextual(90) ? this.tsParseType() : null;
-    this.expect(1);
-    if (this.match(49)) {
-      node.optional = this.state.value;
-      this.next();
-      this.expect(13);
-    } else if (this.eat(13)) {
-      node.optional = true;
-    }
-    node.typeAnnotation = this.tsTryParseType();
-    this.semicolon();
-    this.expect(4);
-    return this.finishNode(node, "TSMappedType");
-  }
-  tsParseTupleType() {
-    const node = this.startNode();
-    node.elementTypes = this.tsParseBracketedList("TupleElementTypes", this.tsParseTupleElementType.bind(this), true, false);
-    let seenOptionalElement = false;
-    node.elementTypes.forEach((elementNode) => {
-      const {
-        type
-      } = elementNode;
-      if (seenOptionalElement && type !== "TSRestType" && type !== "TSOptionalType" && !(type === "TSNamedTupleMember" && elementNode.optional)) {
-        this.raise(TSErrors.OptionalTypeBeforeRequired, elementNode);
-      }
-      seenOptionalElement ||= type === "TSNamedTupleMember" && elementNode.optional || type === "TSOptionalType";
-    });
-    return this.finishNode(node, "TSTupleType");
-  }
-  tsParseTupleElementType() {
-    const restStartLoc = this.state.startLoc;
-    const rest = this.eat(17);
-    const {
-      startLoc
-    } = this.state;
-    let labeled;
-    let label;
-    let optional;
-    let type;
-    const isWord = tokenIsKeywordOrIdentifier(this.state.type);
-    const chAfterWord = isWord ? this.lookaheadCharCode() : null;
-    if (chAfterWord === 58) {
-      labeled = true;
-      optional = false;
-      label = this.parseIdentifier(true);
-      this.expect(10);
-      type = this.tsParseType();
-    } else if (chAfterWord === 63) {
-      optional = true;
-      const wordName = this.state.value;
-      const typeOrLabel = this.tsParseNonArrayType();
-      if (this.lookaheadCharCode() === 58) {
+      let labeled;
+      let label;
+      let optional;
+      let type;
+      const isWord = tokenIsKeywordOrIdentifier(this.state.type);
+      const chAfterWord = isWord ? this.lookaheadCharCode() : null;
+      if (chAfterWord === 58) {
         labeled = true;
-        label = this.createIdentifier(this.startNodeAt(startLoc), wordName);
-        this.expect(13);
+        optional = false;
+        label = this.parseIdentifier(true);
         this.expect(10);
         type = this.tsParseType();
-      } else {
-        labeled = false;
-        type = typeOrLabel;
-        this.expect(13);
-      }
-    } else {
-      type = this.tsParseType();
-      optional = this.eat(13);
-      labeled = this.eat(10);
-    }
-    if (labeled) {
-      let labeledNode;
-      if (label) {
-        labeledNode = this.startNodeAt(startLoc);
-        labeledNode.optional = optional;
-        labeledNode.label = label;
-        labeledNode.elementType = type;
-        if (this.eat(13)) {
-          labeledNode.optional = true;
-          this.raise(TSErrors.TupleOptionalAfterType, this.state.lastTokStartLoc);
+      } else if (chAfterWord === 63) {
+        optional = true;
+        const wordName = this.state.value;
+        const typeOrLabel = this.tsParseNonArrayType();
+        if (this.lookaheadCharCode() === 58) {
+          labeled = true;
+          label = this.createIdentifier(this.startNodeAt(startLoc), wordName);
+          this.expect(13);
+          this.expect(10);
+          type = this.tsParseType();
+        } else {
+          labeled = false;
+          type = typeOrLabel;
+          this.expect(13);
         }
       } else {
-        labeledNode = this.startNodeAt(startLoc);
-        labeledNode.optional = optional;
-        this.raise(TSErrors.InvalidTupleMemberLabel, type);
-        labeledNode.label = type;
-        labeledNode.elementType = this.tsParseType();
+        type = this.tsParseType();
+        optional = this.eat(13);
+        labeled = this.eat(10);
       }
-      type = this.finishNode(labeledNode, "TSNamedTupleMember");
-    } else if (optional) {
-      const optionalTypeNode = this.startNodeAt(startLoc);
-      optionalTypeNode.typeAnnotation = type;
-      type = this.finishNode(optionalTypeNode, "TSOptionalType");
+      if (labeled) {
+        let labeledNode;
+        if (label) {
+          labeledNode = this.startNodeAt(startLoc);
+          labeledNode.optional = optional;
+          labeledNode.label = label;
+          labeledNode.elementType = type;
+          if (this.eat(13)) {
+            labeledNode.optional = true;
+            this.raise(TSErrors.TupleOptionalAfterType, this.state.lastTokStartLoc);
+          }
+        } else {
+          labeledNode = this.startNodeAt(startLoc);
+          labeledNode.optional = optional;
+          this.raise(TSErrors.InvalidTupleMemberLabel, type);
+          labeledNode.label = type;
+          labeledNode.elementType = this.tsParseType();
+        }
+        type = this.finishNode(labeledNode, "TSNamedTupleMember");
+      } else if (optional) {
+        const optionalTypeNode = this.startNodeAt(startLoc);
+        optionalTypeNode.typeAnnotation = type;
+        type = this.finishNode(optionalTypeNode, "TSOptionalType");
+      }
+      if (rest) {
+        const restNode = this.startNodeAt(restStartLoc);
+        restNode.typeAnnotation = type;
+        type = this.finishNode(restNode, "TSRestType");
+      }
+      return type;
     }
-    if (rest) {
-      const restNode = this.startNodeAt(restStartLoc);
-      restNode.typeAnnotation = type;
-      type = this.finishNode(restNode, "TSRestType");
+    tsParseParenthesizedType() {
+      const node = this.startNode();
+      this.expect(6);
+      node.typeAnnotation = this.tsParseType();
+      this.expect(7);
+      return this.finishNode(node, "TSParenthesizedType");
     }
-    return type;
-  }
-  tsParseParenthesizedType() {
-    const node = this.startNode();
-    this.expect(6);
-    node.typeAnnotation = this.tsParseType();
-    this.expect(7);
-    return this.finishNode(node, "TSParenthesizedType");
-  }
-  tsParseFunctionOrConstructorType(type, abstract) {
-    const node = this.startNode();
-    if (type === "TSConstructorType") {
-      node.abstract = !!abstract;
-      if (abstract) this.next();
-      this.next();
+    tsParseFunctionOrConstructorType(type, abstract) {
+      const node = this.startNode();
+      if (type === "TSConstructorType") {
+        node.abstract = !!abstract;
+        if (abstract) this.next();
+        this.next();
+      }
+      this.tsInConditionalTypesContext(() => this.tsFillSignature(15, node));
+      return this.finishNode(node, type);
     }
-    this.tsInAllowConditionalTypesContext(() => this.tsFillSignature(15, node));
-    return this.finishNode(node, type);
-  }
-  tsParseLiteralTypeNode() {
-    const node = this.startNode();
-    switch (this.state.type) {
-      case 134:
-      case 135:
-      case 133:
-      case 81:
-      case 82:
-        node.literal = super.parseExprAtom();
-        break;
-      default:
-        this.unexpected();
-    }
-    return this.finishNode(node, "TSLiteralType");
-  }
-  tsParseTemplateLiteralType() {
-    const startLoc = this.state.startLoc;
-    let curElt = this.parseTemplateElement(false);
-    const quasis = [curElt];
-    if (curElt.tail) {
-      const node = this.startNodeAt(startLoc);
-      const literal = this.startNodeAt(startLoc);
-      literal.expressions = [];
-      literal.quasis = quasis;
-      node.literal = this.finishNode(literal, "TemplateLiteral");
+    tsParseLiteralTypeNode() {
+      const node = this.startNode();
+      switch (this.state.type) {
+        case 134:
+        case 135:
+        case 133:
+        case 81:
+        case 82:
+          node.literal = super.parseExprAtom();
+          break;
+        default:
+          this.unexpected();
+      }
       return this.finishNode(node, "TSLiteralType");
-    } else {
-      const substitutions = [];
-      while (!curElt.tail) {
-        substitutions.push(this.tsParseType());
-        this.readTemplateContinuation();
-        quasis.push(curElt = this.parseTemplateElement(false));
-      }
-      const node = this.startNodeAt(startLoc);
-      node.types = substitutions;
-      node.quasis = quasis;
-      return this.finishNode(node, "TSTemplateLiteralType");
     }
-  }
-  parseTemplateSubstitution() {
-    if (this.state.inType) return this.tsParseType();
-    return super.parseTemplateSubstitution();
-  }
-  tsParseThisTypeOrThisTypePredicate() {
-    const thisKeyword = this.tsParseThisTypeNode();
-    if (this.isContextual(115) && !this.hasPrecedingLineBreak()) {
-      return this.tsParseThisTypePredicate(thisKeyword);
-    } else {
-      return thisKeyword;
-    }
-  }
-  tsParseNonArrayType() {
-    switch (this.state.type) {
-      case 133:
-      case 134:
-      case 135:
-      case 81:
-      case 82:
-        return this.tsParseLiteralTypeNode();
-      case 49:
-        if (this.state.value === "-") {
-          const node = this.startNode();
-          const nextToken = this.lookahead();
-          if (nextToken.type !== 134 && nextToken.type !== 135) {
-            this.unexpected();
-          }
-          const unary = this.startNode();
-          this.next();
-          unary.operator = "-";
-          unary.prefix = true;
-          unary.argument = nextToken.type === 134 ? this.parseNumericLiteral(this.state.value) : this.parseBigIntLiteral(this.state.value);
-          node.literal = this.finishNode(unary, "UnaryExpression");
-          return this.finishNode(node, "TSLiteralType");
-        }
-        break;
-      case 74:
-        return this.tsParseThisTypeOrThisTypePredicate();
-      case 83:
-        return this.tsParseTypeQuery();
-      case 79:
-        return this.tsParseImportType();
-      case 2:
-        return this.tsLookAhead(this.tsIsStartOfMappedType.bind(this)) ? this.tsParseMappedType() : this.tsParseTypeLiteral();
-      case 0:
-        return this.tsParseTupleType();
-      case 6:
-        if (!(this.optionFlags & 2048)) {
-          const startLoc = this.state.startLoc;
-          this.next();
-          const type = this.tsParseType();
-          this.expect(7);
-          this.addExtra(type, "parenthesized", true);
-          this.addExtra(type, "parenStart", startLoc.index);
-          return type;
-        }
-        return this.tsParseParenthesizedType();
-      case 21:
-      case 20:
-        return this.tsParseTemplateLiteralType();
-      default: {
-        const {
-          type
-        } = this.state;
-        if (tokenIsIdentifier(type) || type === 84 || type === 80) {
-          const nodeType = type === 84 ? "TSVoidKeyword" : type === 80 ? "TSNullKeyword" : keywordTypeFromName(this.state.value);
-          if (nodeType !== void 0 && this.lookaheadCharCode() !== 46) {
-            const node = this.startNode();
-            this.next();
-            return this.finishNode(node, nodeType);
-          }
-          return this.tsParseTypeReference();
-        }
-      }
-    }
-    throw this.unexpected();
-  }
-  tsParseArrayTypeOrHigher() {
-    const {
-      startLoc
-    } = this.state;
-    let type = this.tsParseNonArrayType();
-    while (!this.hasPrecedingLineBreak() && this.eat(0)) {
-      if (this.match(1)) {
+    tsParseTemplateLiteralType() {
+      const startLoc = this.state.startLoc;
+      let curElt = this.parseTemplateElement(false);
+      const quasis = [curElt];
+      if (curElt.tail) {
         const node = this.startNodeAt(startLoc);
-        node.elementType = type;
-        this.expect(1);
-        type = this.finishNode(node, "TSArrayType");
+        const literal = this.startNodeAt(startLoc);
+        literal.expressions = [];
+        literal.quasis = quasis;
+        node.literal = this.finishNode(literal, "TemplateLiteral");
+        return this.finishNode(node, "TSLiteralType");
       } else {
+        const substitutions = [];
+        while (!curElt.tail) {
+          substitutions.push(this.tsParseType());
+          this.readTemplateContinuation();
+          quasis.push(curElt = this.parseTemplateElement(false));
+        }
         const node = this.startNodeAt(startLoc);
-        node.objectType = type;
-        node.indexType = this.tsParseType();
-        this.expect(1);
-        type = this.finishNode(node, "TSIndexedAccessType");
+        node.types = substitutions;
+        node.quasis = quasis;
+        return this.finishNode(node, "TSTemplateLiteralType");
       }
     }
-    return type;
-  }
-  tsParseTypeOperator() {
-    const node = this.startNode();
-    const operator = this.state.value;
-    this.next();
-    node.operator = operator;
-    node.typeAnnotation = this.tsParseTypeOperatorOrHigher();
-    if (operator === "readonly") {
-      this.tsCheckTypeAnnotationForReadOnly(node);
+    parseTemplateSubstitution() {
+      if (this.state.inType) return this.tsParseType();
+      return super.parseTemplateSubstitution();
     }
-    return this.finishNode(node, "TSTypeOperator");
-  }
-  tsCheckTypeAnnotationForReadOnly(node) {
-    switch (node.typeAnnotation.type) {
-      case "TSTupleType":
-      case "TSArrayType":
-        return;
-      default:
-        this.raise(TSErrors.UnexpectedReadonly, node);
+    tsParseThisTypeOrThisTypePredicate() {
+      const thisKeyword = this.tsParseThisTypeNode();
+      if (this.isContextual(115) && !this.hasPrecedingLineBreak()) {
+        return this.tsParseThisTypePredicate(thisKeyword);
+      } else {
+        return thisKeyword;
+      }
     }
-  }
-  tsParseInferType() {
-    const node = this.startNode();
-    this.expectContextual(114);
-    const typeParameter = this.startNode();
-    typeParameter.name = this.tsParseTypeParameterName();
-    typeParameter.constraint = this.tsTryParse(() => this.tsParseConstraintForInferType());
-    node.typeParameter = this.finishNode(typeParameter, "TSTypeParameter");
-    return this.finishNode(node, "TSInferType");
-  }
-  tsParseConstraintForInferType() {
-    if (this.eat(77)) {
-      const constraint = this.tsInDisallowConditionalTypesContext(() => this.tsParseType());
+    tsParseNonArrayType() {
+      switch (this.state.type) {
+        case 133:
+        case 134:
+        case 135:
+        case 81:
+        case 82:
+          return this.tsParseLiteralTypeNode();
+        case 49:
+          if (this.state.value === "-") {
+            const node = this.startNode();
+            const nextToken = this.lookahead();
+            if (nextToken.type !== 134 && nextToken.type !== 135) {
+              this.unexpected();
+            }
+            const unary = this.startNode();
+            this.next();
+            unary.operator = "-";
+            unary.prefix = true;
+            unary.argument = nextToken.type === 134 ? this.parseNumericLiteral(this.state.value) : this.parseBigIntLiteral(this.state.value);
+            node.literal = this.finishNode(unary, "UnaryExpression");
+            return this.finishNode(node, "TSLiteralType");
+          }
+          break;
+        case 74:
+          return this.tsParseThisTypeOrThisTypePredicate();
+        case 83:
+          return this.tsParseTypeQuery();
+        case 79:
+          return this.tsParseImportType();
+        case 2: {
+          const next = this.nextTokenStart();
+          const ch = this.input.charCodeAt(next);
+          if ((ch === 91 || ch === 43 || ch === 45 || ch === 114 && this.isUnparsedContextual(next, "readonly")) && this.tsTokenLookAhead(this.tsIsStartOfMappedType)) {
+            return this.tsParseMappedType();
+          }
+          return this.tsParseTypeLiteral();
+        }
+        case 0:
+          return this.tsParseTupleType();
+        case 6:
+          if (!(this.optionFlags & 2048)) {
+            const startLoc = this.state.startLoc;
+            this.next();
+            const type = this.tsParseType();
+            this.expect(7);
+            this.addExtra(type, "parenthesized", true);
+            this.addExtra(type, "parenStart", startLoc.index);
+            return type;
+          }
+          return this.tsParseParenthesizedType();
+        case 21:
+        case 20:
+          return this.tsParseTemplateLiteralType();
+        default: {
+          const {
+            type
+          } = this.state;
+          if (tokenIsIdentifier(type) || type === 84 || type === 80) {
+            const nodeType = type === 84 ? "TSVoidKeyword" : type === 80 ? "TSNullKeyword" : keywordTypeFromName(this.state.value);
+            if (nodeType !== void 0 && this.lookaheadCharCode() !== 46) {
+              const node = this.startNode();
+              this.next();
+              return this.finishNode(node, nodeType);
+            }
+            return this.tsParseTypeReference();
+          }
+        }
+      }
+      throw this.unexpected();
+    }
+    tsParseArrayTypeOrHigher() {
+      const {
+        startLoc
+      } = this.state;
+      let type = this.tsParseNonArrayType();
+      while (!this.hasPrecedingLineBreak() && this.eat(0)) {
+        if (this.match(1)) {
+          const node = this.startNodeAt(startLoc);
+          node.elementType = type;
+          this.expect(1);
+          type = this.finishNode(node, "TSArrayType");
+        } else {
+          const node = this.startNodeAt(startLoc);
+          node.objectType = type;
+          node.indexType = this.tsParseType();
+          this.expect(1);
+          type = this.finishNode(node, "TSIndexedAccessType");
+        }
+      }
+      return type;
+    }
+    tsParseTypeOperator() {
+      const node = this.startNode();
+      const operator = this.state.value;
+      this.next();
+      node.operator = operator;
+      node.typeAnnotation = this.tsParseTypeOperatorOrHigher();
+      if (operator === "readonly") {
+        this.tsCheckTypeAnnotationForReadOnly(node);
+      }
+      return this.finishNode(node, "TSTypeOperator");
+    }
+    tsCheckTypeAnnotationForReadOnly(node) {
+      switch (node.typeAnnotation.type) {
+        case "TSTupleType":
+        case "TSArrayType":
+          return;
+        default:
+          this.raise(TSErrors.UnexpectedReadonly, node);
+      }
+    }
+    tsParseInferType() {
+      const node = this.startNode();
+      this.expectContextual(114);
+      const typeParameter = this.startNode();
+      typeParameter.name = this.tsParseTypeParameterName();
+      typeParameter.constraint = this.match(77) ? this.tsTryParse(this.tsParseConstraintForInferType) : void 0;
+      node.typeParameter = this.finishNode(typeParameter, "TSTypeParameter");
+      return this.finishNode(node, "TSInferType");
+    }
+    tsParseConstraintForInferType() {
+      this.next();
+      const constraint = this.tsInConditionalTypesContext(this.tsParseType, true);
       if (this.state.inDisallowConditionalTypesContext || !this.match(13)) {
         return constraint;
       }
     }
-  }
-  tsParseTypeOperatorOrHigher() {
-    const isTypeOperator = tokenIsTSTypeOperator(this.state.type) && !this.state.containsEsc;
-    return isTypeOperator ? this.tsParseTypeOperator() : this.isContextual(114) ? this.tsParseInferType() : this.tsInAllowConditionalTypesContext(() => this.tsParseArrayTypeOrHigher());
-  }
-  tsParseUnionOrIntersectionType(kind, parseConstituentType, operator) {
-    const startLoc = this.state.startLoc;
-    const hasLeadingOperator = this.eat(operator);
-    const first = parseConstituentType();
-    if (!hasLeadingOperator && !this.match(operator)) {
-      return first;
+    tsParseTypeOperatorOrHigher() {
+      const isTypeOperator = tokenIsTSTypeOperator(this.state.type) && !this.state.containsEsc;
+      return isTypeOperator ? this.tsParseTypeOperator() : this.isContextual(114) ? this.tsParseInferType() : this.tsInConditionalTypesContext(this.tsParseArrayTypeOrHigher);
     }
-    const node = this.startNodeAt(startLoc);
-    const types2 = [first];
-    while (this.eat(operator)) types2.push(parseConstituentType());
-    node.types = types2;
-    return this.finishNode(node, kind);
-  }
-  tsParseIntersectionTypeOrHigher() {
-    return this.tsParseUnionOrIntersectionType("TSIntersectionType", this.tsParseTypeOperatorOrHigher.bind(this), 41);
-  }
-  tsParseUnionTypeOrHigher() {
-    return this.tsParseUnionOrIntersectionType("TSUnionType", this.tsParseIntersectionTypeOrHigher.bind(this), 39);
-  }
-  tsIsStartOfFunctionType() {
-    if (this.match(43)) {
-      return true;
-    }
-    return this.match(6) && this.tsLookAhead(this.tsIsUnambiguouslyStartOfFunctionType.bind(this));
-  }
-  tsSkipParameterStart() {
-    if (tokenIsIdentifier(this.state.type) || this.match(74)) {
-      this.next();
-      return true;
-    }
-    const isObjectPattern = this.match(2);
-    if (isObjectPattern || this.match(0)) {
-      if (!isObjectPattern) this.next();
-      const {
-        errors
-      } = this.state;
-      const previousErrorCount = errors.length;
-      const scopeStacksSnapshot = this.snapshotScopeStacks();
-      try {
-        if (isObjectPattern) {
-          this.parseObjectLike(4, true);
-        } else {
-          super.parseBindingList(1, 93, 1);
-        }
-        return errors.length === previousErrorCount;
-      } catch {
-        this.restoreScopeStacks(scopeStacksSnapshot);
-        return false;
-      }
-    }
-    return false;
-  }
-  tsIsUnambiguouslyStartOfFunctionType() {
-    this.next();
-    if (this.match(7) || this.match(17)) {
-      return true;
-    }
-    if (this.tsSkipParameterStart()) {
-      if (this.match(10) || this.match(8) || this.match(13) || this.match(25)) {
-        return true;
-      }
-      if (this.match(7)) {
-        this.next();
-        if (this.match(15)) {
-          return true;
-        }
-      }
-    }
-    return false;
-  }
-  tsParseTypeOrTypePredicateAnnotation(returnToken) {
-    return this.tsInType(() => {
-      const t = this.startNode();
-      this.expect(returnToken);
+    tsParseUnionOrIntersectionType(kind, parseConstituentType, operator) {
       const startLoc = this.state.startLoc;
-      const asserts = this.match(108) && !!this.tsTryParse(this.tsParseTypePredicateAsserts.bind(this));
-      if (asserts && this.match(74)) {
-        const node2 = this.startNodeAt(startLoc);
-        let thisTypePredicate = this.tsParseThisTypeOrThisTypePredicate();
-        if (thisTypePredicate.type === "TSThisType") {
-          node2.parameterName = thisTypePredicate;
-          node2.asserts = true;
-          node2.typeAnnotation = null;
-          thisTypePredicate = this.finishNode(node2, "TSTypePredicate");
-        } else {
-          this.resetStartLocationFromNode(thisTypePredicate, node2);
-          thisTypePredicate.asserts = true;
-        }
-        t.typeAnnotation = thisTypePredicate;
-        return this.finishNode(t, "TSTypeAnnotation");
-      }
-      const typePredicateVariable = this.tsIsIdentifier() && this.tsTryParse(this.tsParseTypePredicatePrefix.bind(this));
-      if (!typePredicateVariable) {
-        if (!asserts) {
-          return this.tsParseTypeAnnotation(false, t);
-        }
-        const node2 = this.startNodeAt(startLoc);
-        node2.parameterName = this.parseIdentifier();
-        node2.asserts = asserts;
-        node2.typeAnnotation = null;
-        t.typeAnnotation = this.finishNode(node2, "TSTypePredicate");
-        return this.finishNode(t, "TSTypeAnnotation");
+      const hasLeadingOperator = this.eat(operator);
+      const first = parseConstituentType.call(this);
+      if (!hasLeadingOperator && !this.match(operator)) {
+        return first;
       }
       const node = this.startNodeAt(startLoc);
-      const type = this.tsParseTypeAnnotation(false);
-      node.parameterName = typePredicateVariable;
-      node.typeAnnotation = type;
-      node.asserts = asserts;
-      t.typeAnnotation = this.finishNode(node, "TSTypePredicate");
-      return this.finishNode(t, "TSTypeAnnotation");
-    });
-  }
-  tsTryParseTypeOrTypePredicateAnnotation() {
-    if (this.match(10)) {
-      return this.tsParseTypeOrTypePredicateAnnotation(10);
+      const types2 = [first];
+      while (this.eat(operator)) types2.push(parseConstituentType.call(this));
+      node.types = types2;
+      return this.finishNode(node, kind);
     }
-  }
-  tsTryParseTypeAnnotation() {
-    if (this.match(10)) {
-      return this.tsParseTypeAnnotation();
+    tsParseIntersectionTypeOrHigher() {
+      return this.tsParseUnionOrIntersectionType("TSIntersectionType", this.tsParseTypeOperatorOrHigher, 41);
     }
-  }
-  tsTryParseType() {
-    return this.tsEatThenParseType(10);
-  }
-  tsParseTypePredicatePrefix() {
-    const id = this.parseIdentifier();
-    if (this.isContextual(115) && !this.hasPrecedingLineBreak()) {
+    tsParseUnionTypeOrHigher() {
+      return this.tsParseUnionOrIntersectionType("TSUnionType", this.tsParseIntersectionTypeOrHigher, 39);
+    }
+    tsIsStartOfFunctionType() {
+      if (this.match(43)) {
+        return true;
+      }
+      if (!this.match(6)) return false;
+      const ch = this.lookaheadCharCode();
+      if (ch === 41) return true;
+      if (ch < 128 && !isIdentifierStart(ch) && ch !== 92 && ch !== 46 && ch !== 123 && ch !== 91 && ch !== 37) {
+        return false;
+      }
+      return this.tsLookAhead(this.tsIsUnambiguouslyStartOfFunctionType);
+    }
+    tsSkipParameterStart() {
+      if (tokenIsIdentifier(this.state.type) || this.match(74)) {
+        this.next();
+        return true;
+      }
+      const isObjectPattern = this.match(2);
+      if (isObjectPattern || this.match(0)) {
+        if (!isObjectPattern) this.next();
+        const {
+          errors
+        } = this.state;
+        const previousErrorCount = errors.length;
+        const scopeStacksSnapshot = this.snapshotScopeStacks();
+        try {
+          if (isObjectPattern) {
+            this.parseObjectLike(4, true);
+          } else {
+            super.parseBindingList(1, 93, 1);
+          }
+          return errors.length === previousErrorCount;
+        } catch {
+          this.restoreScopeStacks(scopeStacksSnapshot);
+          return false;
+        }
+      }
+      return false;
+    }
+    tsIsUnambiguouslyStartOfFunctionType() {
       this.next();
-      return id;
-    }
-  }
-  tsParseTypePredicateAsserts() {
-    if (this.state.type !== 108) {
+      if (this.match(7) || this.match(17)) {
+        return true;
+      }
+      if (this.tsSkipParameterStart()) {
+        if (this.match(10) || this.match(8) || this.match(13) || this.match(25)) {
+          return true;
+        }
+        if (this.match(7)) {
+          this.next();
+          if (this.match(15)) {
+            return true;
+          }
+        }
+      }
       return false;
     }
-    const containsEsc = this.state.containsEsc;
-    this.next();
-    if (!tokenIsIdentifier(this.state.type) && !this.match(74)) {
-      return false;
-    }
-    if (containsEsc) {
-      this.raise(Errors.InvalidEscapedReservedWord, this.state.lastTokStartLoc, {
-        reservedWord: "asserts"
+    tsParseTypeOrTypePredicateAnnotation(returnToken) {
+      return this.tsInType(() => {
+        const t = this.startNode();
+        this.expect(returnToken);
+        const startLoc = this.state.startLoc;
+        const asserts = this.match(108) && !!this.tsTryParse(this.tsParseTypePredicateAsserts);
+        if (asserts && this.match(74)) {
+          const node2 = this.startNodeAt(startLoc);
+          let thisTypePredicate = this.tsParseThisTypeOrThisTypePredicate();
+          if (thisTypePredicate.type === "TSThisType") {
+            node2.parameterName = thisTypePredicate;
+            node2.asserts = true;
+            node2.typeAnnotation = null;
+            thisTypePredicate = this.finishNode(node2, "TSTypePredicate");
+          } else {
+            this.resetStartLocationFromNode(thisTypePredicate, node2);
+            thisTypePredicate.asserts = true;
+          }
+          t.typeAnnotation = thisTypePredicate;
+          return this.finishNode(t, "TSTypeAnnotation");
+        }
+        let typePredicateVariable;
+        if (this.match(132)) {
+          typePredicateVariable = this.tsTryParse(this.tsParseTypePredicatePrefix);
+        } else if (this.tsIsIdentifier() && this.isUnparsedContextual(this.nextTokenInLineStart(), "is")) {
+          typePredicateVariable = this.tsParseTypePredicatePrefix();
+        }
+        if (!typePredicateVariable) {
+          if (!asserts) {
+            return this.tsParseTypeAnnotation(false, t);
+          }
+          const node2 = this.startNodeAt(startLoc);
+          node2.parameterName = this.parseIdentifier();
+          node2.asserts = asserts;
+          node2.typeAnnotation = null;
+          t.typeAnnotation = this.finishNode(node2, "TSTypePredicate");
+          return this.finishNode(t, "TSTypeAnnotation");
+        }
+        const node = this.startNodeAt(startLoc);
+        const type = this.tsParseTypeAnnotation(false);
+        node.parameterName = typePredicateVariable;
+        node.typeAnnotation = type;
+        node.asserts = asserts;
+        t.typeAnnotation = this.finishNode(node, "TSTypePredicate");
+        return this.finishNode(t, "TSTypeAnnotation");
       });
     }
-    return true;
-  }
-  tsParseTypeAnnotation(eatColon = true, t = this.startNode()) {
-    this.tsInType(() => {
-      if (eatColon) this.expect(10);
-      t.typeAnnotation = this.tsParseType();
-    });
-    return this.finishNode(t, "TSTypeAnnotation");
-  }
-  tsParseType() {
-    assert(this.state.inType);
-    const type = this.tsParseNonConditionalType();
-    if (this.state.inDisallowConditionalTypesContext || this.hasPrecedingLineBreak() || !this.eat(77)) {
-      return type;
+    tsTryParseTypeOrTypePredicateAnnotation() {
+      if (this.match(10)) {
+        return this.tsParseTypeOrTypePredicateAnnotation(10);
+      }
     }
-    const node = this.startNodeAtNode(type);
-    node.checkType = type;
-    node.extendsType = this.tsInDisallowConditionalTypesContext(() => this.tsParseNonConditionalType());
-    this.expect(13);
-    node.trueType = this.tsInAllowConditionalTypesContext(() => this.tsParseType());
-    this.expect(10);
-    node.falseType = this.tsInAllowConditionalTypesContext(() => this.tsParseType());
-    return this.finishNode(node, "TSConditionalType");
-  }
-  isAbstractConstructorSignature() {
-    return this.isContextual(123) && this.isLookaheadContextual("new");
-  }
-  tsParseNonConditionalType() {
-    if (this.tsIsStartOfFunctionType()) {
-      return this.tsParseFunctionOrConstructorType("TSFunctionType");
+    tsTryParseTypeAnnotation() {
+      if (this.match(10)) {
+        return this.tsParseTypeAnnotation();
+      }
     }
-    if (this.match(73)) {
-      return this.tsParseFunctionOrConstructorType("TSConstructorType");
-    } else if (this.isAbstractConstructorSignature()) {
-      return this.tsParseFunctionOrConstructorType("TSConstructorType", true);
+    tsTryParseType() {
+      return this.tsEatThenParseType(10);
     }
-    return this.tsParseUnionTypeOrHigher();
-  }
-  tsParseTypeAssertion() {
-    if (this.getPluginOption("typescript", "disallowAmbiguousJSXLike")) {
-      this.raise(TSErrors.ReservedTypeAssertion, this.state.startLoc);
+    tsParseTypePredicatePrefix() {
+      const id = this.parseIdentifier();
+      if (this.isContextual(115) && !this.hasPrecedingLineBreak()) {
+        this.next();
+        return id;
+      }
     }
-    const node = this.startNode();
-    node.typeAnnotation = this.tsInType(() => {
+    tsParseTypePredicateAsserts() {
+      if (this.state.type !== 108) {
+        return false;
+      }
+      const containsEsc = this.state.containsEsc;
       this.next();
-      return this.match(71) ? this.tsParseTypeReference() : this.tsParseType();
-    });
-    this.expect(44);
-    this.state.canStartArrow = false;
-    node.expression = this.parseMaybeUnary();
-    return this.finishNode(node, "TSTypeAssertion");
-  }
-  tsParseHeritageClause(token) {
-    const originalStartLoc = this.state.startLoc;
-    const delimitedList = this.tsParseDelimitedList("HeritageClauseElement", () => {
-      const expression = (this.state.canStartArrow = false, super.parseExprSubscripts());
-      if (!tsIsEntityName(expression)) {
-        this.raise(TSErrors.InvalidHeritageClauseType, expression.start, {
+      if (!tokenIsIdentifier(this.state.type) && !this.match(74)) {
+        return false;
+      }
+      if (containsEsc) {
+        this.raise(Errors.InvalidEscapedReservedWord, this.state.lastTokStartLoc, {
+          reservedWord: "asserts"
+        });
+      }
+      return true;
+    }
+    tsParseTypeAnnotation(eatColon = true, t = this.startNode()) {
+      this.tsInType(() => {
+        if (eatColon) this.expect(10);
+        t.typeAnnotation = this.tsParseType();
+      });
+      return this.finishNode(t, "TSTypeAnnotation");
+    }
+    tsParseType() {
+      assert(this.state.inType);
+      const type = this.tsParseNonConditionalType();
+      if (this.state.inDisallowConditionalTypesContext || this.hasPrecedingLineBreak() || !this.eat(77)) {
+        return type;
+      }
+      const node = this.startNodeAtNode(type);
+      node.checkType = type;
+      node.extendsType = this.tsInConditionalTypesContext(this.tsParseNonConditionalType, true);
+      this.expect(13);
+      node.trueType = this.tsParseType();
+      this.expect(10);
+      node.falseType = this.tsParseType();
+      return this.finishNode(node, "TSConditionalType");
+    }
+    isAbstractConstructorSignature() {
+      return this.isContextual(123) && this.isLookaheadContextual("new");
+    }
+    tsParseNonConditionalType() {
+      if (this.tsIsStartOfFunctionType()) {
+        return this.tsParseFunctionOrConstructorType("TSFunctionType");
+      }
+      if (this.match(73)) {
+        return this.tsParseFunctionOrConstructorType("TSConstructorType");
+      } else if (this.isAbstractConstructorSignature()) {
+        return this.tsParseFunctionOrConstructorType("TSConstructorType", true);
+      }
+      return this.tsParseUnionTypeOrHigher();
+    }
+    tsParseTypeAssertion() {
+      if (this.getPluginOption("typescript", "disallowAmbiguousJSXLike")) {
+        this.raise(TSErrors.ReservedTypeAssertion, this.state.startLoc);
+      }
+      const node = this.startNode();
+      node.typeAnnotation = this.tsInType(() => {
+        this.next();
+        return this.match(71) ? this.tsParseTypeReference() : this.tsParseType();
+      });
+      this.expect(44);
+      this.state.canStartArrow = false;
+      node.expression = this.parseMaybeUnary();
+      return this.finishNode(node, "TSTypeAssertion");
+    }
+    tsParseHeritageClause(token) {
+      const originalStartLoc = this.state.startLoc;
+      const delimitedList = this.tsParseDelimitedList("HeritageClauseElement", () => {
+        const expression = (this.state.canStartArrow = false, super.parseExprSubscripts());
+        if (!tsIsEntityName(expression)) {
+          this.raise(TSErrors.InvalidHeritageClauseType, expression.start, {
+            token
+          });
+        }
+        const nodeType = token === "extends" ? "TSInterfaceHeritage" : "TSClassImplements";
+        if (expression.type === "TSInstantiationExpression") {
+          expression.type = nodeType;
+          return expression;
+        }
+        const node = this.startNodeAtNode(expression);
+        node.expression = expression;
+        if (this.match(43) || this.match(47)) {
+          node.typeArguments = this.tsParseTypeArgumentsInExpression();
+        }
+        return this.finishNode(node, nodeType);
+      });
+      if (!delimitedList.length) {
+        this.raise(TSErrors.EmptyHeritageClauseType, originalStartLoc, {
           token
         });
       }
-      const nodeType = token === "extends" ? "TSInterfaceHeritage" : "TSClassImplements";
-      if (expression.type === "TSInstantiationExpression") {
-        expression.type = nodeType;
-        return expression;
+      return delimitedList;
+    }
+    tsParseInterfaceDeclaration(node, properties = {}) {
+      if (this.hasFollowingLineBreak()) return null;
+      this.expectContextual(128);
+      if (properties.declare) node.declare = true;
+      if (tokenIsIdentifier(this.state.type)) {
+        node.id = this.parseIdentifier();
+        this.checkIdentifier(node.id, 130);
+      } else {
+        node.id = null;
+        this.raise(TSErrors.MissingInterfaceName, this.state.startLoc);
       }
-      const node = this.startNodeAtNode(expression);
-      node.expression = expression;
-      if (this.match(43) || this.match(47)) {
-        node.typeArguments = this.tsParseTypeArgumentsInExpression();
+      node.typeParameters = this.tsTryParseTypeParameters(parseInOutConstTypeParameter);
+      if (this.eat(77)) {
+        node.extends = this.tsParseHeritageClause("extends");
       }
-      return this.finishNode(node, nodeType);
-    });
-    if (!delimitedList.length) {
-      this.raise(TSErrors.EmptyHeritageClauseType, originalStartLoc, {
-        token
+      const body = this.startNode();
+      body.body = this.tsInType(this.tsParseObjectTypeMembers);
+      node.body = this.finishNode(body, "TSInterfaceBody");
+      return this.finishNode(node, "TSInterfaceDeclaration");
+    }
+    tsParseTypeAliasDeclaration(node) {
+      node.id = this.parseIdentifier();
+      this.checkIdentifier(node.id, 2);
+      node.typeAnnotation = this.tsInType(() => {
+        node.typeParameters = this.tsTryParseTypeParameters(parseInOutTypeParameter);
+        this.expect(25);
+        if (this.isContextual(113) && this.lookaheadCharCode() !== 46) {
+          const node2 = this.startNode();
+          this.next();
+          return this.finishNode(node2, "TSIntrinsicKeyword");
+        }
+        return this.tsParseType();
+      });
+      this.semicolon();
+      return this.finishNode(node, "TSTypeAliasDeclaration");
+    }
+    tsInTopLevelContext(cb) {
+      if (this.curContext() !== types.brace) {
+        const oldContext = this.state.context;
+        this.state.context = [oldContext[0]];
+        try {
+          return cb();
+        } finally {
+          this.state.context = oldContext;
+        }
+      } else {
+        return cb();
+      }
+    }
+    tsInType(cb) {
+      const oldInType = this.state.inType;
+      this.state.inType = true;
+      try {
+        return cb.call(this);
+      } finally {
+        this.state.inType = oldInType;
+      }
+    }
+    tsInConditionalTypesContext(cb, disallow = false) {
+      const wasDisallowed = this.state.inDisallowConditionalTypesContext;
+      this.state.inDisallowConditionalTypesContext = disallow;
+      try {
+        return cb.call(this);
+      } finally {
+        this.state.inDisallowConditionalTypesContext = wasDisallowed;
+      }
+    }
+    tsEatThenParseType(token) {
+      if (this.match(token)) {
+        return this.tsNextThenParseType();
+      }
+    }
+    tsExpectThenParseType(token) {
+      return this.tsInType(() => {
+        this.expect(token);
+        return this.tsParseType();
       });
     }
-    return delimitedList;
-  }
-  tsParseInterfaceDeclaration(node, properties = {}) {
-    if (this.hasFollowingLineBreak()) return null;
-    this.expectContextual(128);
-    if (properties.declare) node.declare = true;
-    if (tokenIsIdentifier(this.state.type)) {
-      node.id = this.parseIdentifier();
-      this.checkIdentifier(node.id, 130);
-    } else {
-      node.id = null;
-      this.raise(TSErrors.MissingInterfaceName, this.state.startLoc);
-    }
-    node.typeParameters = this.tsTryParseTypeParameters(this.tsParseInOutConstModifiers);
-    if (this.eat(77)) {
-      node.extends = this.tsParseHeritageClause("extends");
-    }
-    const body = this.startNode();
-    body.body = this.tsInType(this.tsParseObjectTypeMembers.bind(this));
-    node.body = this.finishNode(body, "TSInterfaceBody");
-    return this.finishNode(node, "TSInterfaceDeclaration");
-  }
-  tsParseTypeAliasDeclaration(node) {
-    node.id = this.parseIdentifier();
-    this.checkIdentifier(node.id, 2);
-    node.typeAnnotation = this.tsInType(() => {
-      node.typeParameters = this.tsTryParseTypeParameters(this.tsParseInOutModifiers);
-      this.expect(25);
-      if (this.isContextual(113) && this.lookaheadCharCode() !== 46) {
-        const node2 = this.startNode();
+    tsNextThenParseType() {
+      return this.tsInType(() => {
         this.next();
-        return this.finishNode(node2, "TSIntrinsicKeyword");
+        return this.tsParseType();
+      });
+    }
+    tsParseEnumMember() {
+      const node = this.startNode();
+      node.id = this.match(133) ? super.parseStringLiteral(this.state.value) : this.parseIdentifier(true);
+      if (this.eat(25)) {
+        node.initializer = super.parseMaybeAssignAllowIn();
       }
-      return this.tsParseType();
-    });
-    this.semicolon();
-    return this.finishNode(node, "TSTypeAliasDeclaration");
-  }
-  tsInTopLevelContext(cb) {
-    if (this.curContext() !== types.brace) {
-      const oldContext = this.state.context;
-      this.state.context = [oldContext[0]];
-      try {
-        return cb();
-      } finally {
-        this.state.context = oldContext;
-      }
-    } else {
-      return cb();
+      return this.finishNode(node, "TSEnumMember");
     }
-  }
-  tsInType(cb) {
-    const oldInType = this.state.inType;
-    this.state.inType = true;
-    try {
-      return cb();
-    } finally {
-      this.state.inType = oldInType;
-    }
-  }
-  tsInDisallowConditionalTypesContext(cb) {
-    const oldInDisallowConditionalTypesContext = this.state.inDisallowConditionalTypesContext;
-    this.state.inDisallowConditionalTypesContext = true;
-    try {
-      return cb();
-    } finally {
-      this.state.inDisallowConditionalTypesContext = oldInDisallowConditionalTypesContext;
-    }
-  }
-  tsInAllowConditionalTypesContext(cb) {
-    const oldInDisallowConditionalTypesContext = this.state.inDisallowConditionalTypesContext;
-    this.state.inDisallowConditionalTypesContext = false;
-    try {
-      return cb();
-    } finally {
-      this.state.inDisallowConditionalTypesContext = oldInDisallowConditionalTypesContext;
-    }
-  }
-  tsEatThenParseType(token) {
-    if (this.match(token)) {
-      return this.tsNextThenParseType();
-    }
-  }
-  tsExpectThenParseType(token) {
-    return this.tsInType(() => {
-      this.expect(token);
-      return this.tsParseType();
-    });
-  }
-  tsNextThenParseType() {
-    return this.tsInType(() => {
-      this.next();
-      return this.tsParseType();
-    });
-  }
-  tsParseEnumMember() {
-    const node = this.startNode();
-    node.id = this.match(133) ? super.parseStringLiteral(this.state.value) : this.parseIdentifier(true);
-    if (this.eat(25)) {
-      node.initializer = super.parseMaybeAssignAllowIn();
-    }
-    return this.finishNode(node, "TSEnumMember");
-  }
-  tsParseEnumDeclaration(node, properties = {}) {
-    if (properties.const) node.const = true;
-    if (properties.declare) node.declare = true;
-    this.expectContextual(125);
-    node.id = this.parseIdentifier();
-    this.checkIdentifier(node.id, node.const ? 8971 : 8459);
-    node.body = this.tsParseEnumBody();
-    return this.finishNode(node, "TSEnumDeclaration");
-  }
-  tsParseEnumBody() {
-    const node = this.startNode();
-    this.expect(2);
-    node.members = this.tsParseDelimitedList("EnumMembers", this.tsParseEnumMember.bind(this));
-    this.expect(4);
-    return this.finishNode(node, "TSEnumBody");
-  }
-  tsParseModuleBlock(isGlobal) {
-    const node = this.startNode();
-    if (!isGlobal) {
-      this.scope.enter(0);
-    }
-    this.expect(2);
-    super.parseBlockOrModuleBlockBody(node.body = [], void 0, true, 4);
-    this.next();
-    if (!isGlobal) {
-      this.scope.exit();
-    }
-    return this.finishNode(node, "TSModuleBlock");
-  }
-  tsParseNamespaceDeclaration(node) {
-    node.id = this.tsParseEntityName(0);
-    if (node.id.type === "Identifier") {
-      this.checkIdentifier(node.id, 1024);
-    }
-    this.scope.enter(2048);
-    this.prodParam.enter(0);
-    node.body = this.tsParseModuleBlock(false);
-    this.prodParam.exit();
-    this.scope.exit();
-    return this.finishNode(node, "TSModuleDeclaration");
-  }
-  tsParseAmbientExternalModuleDeclaration(node) {
-    const isGlobal = this.isContextual(111);
-    if (isGlobal) {
-      node.kind = "global";
+    tsParseEnumDeclaration(node, properties = {}) {
+      if (properties.const) node.const = true;
+      if (properties.declare) node.declare = true;
+      this.expectContextual(125);
       node.id = this.parseIdentifier();
-    } else {
-      node.kind = "module";
-      const {
-        type,
-        value
-      } = this.state;
-      if (type === 133) {
-        node.id = super.parseStringLiteral(value);
-      } else if (tokenIsIdentifier(type)) {
-        this.raise(TSErrors.InlineModuleDeclarationMustUseString, this.state.startLoc);
-        node.id = this.tsParseEntityName(0);
-      } else if (type === 2) {
-        this.raise(TSErrors.EmptyNamespaceName, this.state.startLoc);
-      } else {
-        this.raise(TSErrors.InvalidNamespaceName, this.state.startLoc, value);
-        node.id = super.parseExprAtom();
-      }
+      this.checkIdentifier(node.id, node.const ? 8971 : 8459);
+      node.body = this.tsParseEnumBody();
+      return this.finishNode(node, "TSEnumDeclaration");
     }
-    if (this.match(2)) {
-      if (!isGlobal) {
-        this.scope.enter(1024);
+    tsParseEnumBody() {
+      const node = this.startNode();
+      this.expect(2);
+      node.members = this.tsParseDelimitedList("EnumMembers", this.tsParseEnumMember);
+      this.expect(4);
+      return this.finishNode(node, "TSEnumBody");
+    }
+    tsParseModuleBlock(flags) {
+      const node = this.startNode();
+      this.scope.enter(flags);
+      this.expect(2);
+      super.parseBlockOrModuleBlockBody(node.body = [], void 0, true, 4);
+      this.next();
+      const {
+        scopeStack
+      } = this.scope;
+      const blockScope = scopeStack[scopeStack.length - 1];
+      this.scope.exit();
+      if (blockScope.deferredExports) {
+        for (const id of blockScope.deferredExports) {
+          if (!blockScope.tsNames.has(id.name) && !blockScope.names.has(id.name)) {
+            this.scope.checkLocalExport(id);
+          }
+        }
+      }
+      return this.finishNode(node, "TSModuleBlock");
+    }
+    tsParseNamespaceDeclaration(node) {
+      node.id = this.tsParseEntityName(0);
+      if (node.id.type === "Identifier") {
+        this.checkIdentifier(node.id, 1024);
       }
       this.prodParam.enter(0);
-      node.body = this.tsParseModuleBlock(isGlobal);
+      node.body = this.tsParseModuleBlock(2048);
       this.prodParam.exit();
-      if (!isGlobal) {
-        this.scope.exit();
+      return this.finishNode(node, "TSModuleDeclaration");
+    }
+    tsParseAmbientExternalModuleDeclaration(node) {
+      const isGlobal = this.isContextual(111);
+      if (isGlobal) {
+        node.kind = "global";
+        node.id = this.parseIdentifier();
+      } else {
+        node.kind = "module";
+        const {
+          type,
+          value
+        } = this.state;
+        if (type === 133) {
+          node.id = super.parseStringLiteral(value);
+        } else if (tokenIsIdentifier(type)) {
+          this.raise(TSErrors.InlineModuleDeclarationMustUseString, this.state.startLoc);
+          node.id = this.tsParseEntityName(0);
+        } else if (type === 2) {
+          this.raise(TSErrors.EmptyNamespaceName, this.state.startLoc);
+        } else {
+          this.raise(TSErrors.InvalidNamespaceName, this.state.startLoc, value);
+          node.id = super.parseExprAtom();
+        }
       }
-    } else {
+      if (this.match(2)) {
+        this.prodParam.enter(0);
+        node.body = this.tsParseModuleBlock(isGlobal ? 4096 : 1024);
+        this.prodParam.exit();
+      } else {
+        this.semicolon();
+      }
+      return this.finishNode(node, "TSModuleDeclaration");
+    }
+    tsParseImportEqualsDeclaration(node, maybeDefaultIdentifier, bindingType = 4096) {
+      node.id = maybeDefaultIdentifier || this.parseIdentifier();
+      this.checkIdentifier(node.id, bindingType);
+      this.expect(25);
+      const moduleReference = this.tsParseModuleReference();
+      if (node.importKind === "type" && moduleReference.type !== "TSExternalModuleReference") {
+        this.raise(TSErrors.ImportAliasHasImportType, moduleReference);
+      }
+      node.moduleReference = moduleReference;
       this.semicolon();
+      return this.finishNode(node, "TSImportEqualsDeclaration");
     }
-    return this.finishNode(node, "TSModuleDeclaration");
-  }
-  tsParseImportEqualsDeclaration(node, maybeDefaultIdentifier) {
-    node.id = maybeDefaultIdentifier || this.parseIdentifier();
-    this.checkIdentifier(node.id, 4096);
-    this.expect(25);
-    const moduleReference = this.tsParseModuleReference();
-    if (node.importKind === "type" && moduleReference.type !== "TSExternalModuleReference") {
-      this.raise(TSErrors.ImportAliasHasImportType, moduleReference);
+    tsIsExternalModuleReference() {
+      return this.isContextual(118) && this.lookaheadCharCode() === 40;
     }
-    node.moduleReference = moduleReference;
-    this.semicolon();
-    return this.finishNode(node, "TSImportEqualsDeclaration");
-  }
-  tsIsExternalModuleReference() {
-    return this.isContextual(118) && this.lookaheadCharCode() === 40;
-  }
-  tsParseModuleReference() {
-    return this.tsIsExternalModuleReference() ? this.tsParseExternalModuleReference() : this.tsParseEntityName(0);
-  }
-  tsParseExternalModuleReference() {
-    const node = this.startNode();
-    this.expectContextual(118);
-    this.expect(6);
-    if (!this.match(133)) {
-      this.unexpected();
+    tsParseModuleReference() {
+      return this.tsIsExternalModuleReference() ? this.tsParseExternalModuleReference() : this.tsParseEntityName(0);
     }
-    node.expression = super.parseExprAtom();
-    this.expect(7);
-    this.sawUnambiguousESM = true;
-    return this.finishNode(node, "TSExternalModuleReference");
-  }
-  tsLookAhead(f) {
-    const state = this.state.clone();
-    const res = f();
-    this.state = state;
-    return res;
-  }
-  tsTryParseAndCatch(f) {
-    const result = this.tryParse((abort) => f() || abort());
-    if (result.aborted || !result.node) return;
-    if (result.error) this.state = result.failState;
-    return result.node;
-  }
-  tsTryParse(f) {
-    const state = this.state.clone();
-    const result = f();
-    if (result !== void 0 && result !== false) {
-      return result;
+    tsParseExternalModuleReference() {
+      const node = this.startNode();
+      this.expectContextual(118);
+      this.expect(6);
+      if (!this.match(133)) {
+        this.unexpected();
+      }
+      node.expression = super.parseExprAtom();
+      this.expect(7);
+      this.sawUnambiguousESM = true;
+      return this.finishNode(node, "TSExternalModuleReference");
     }
-    this.state = state;
-  }
-  tsTryParseDeclare(node) {
-    if (this.isLineTerminator()) {
-      return;
+    tsTokenLookAhead(f) {
+      const state = this.state;
+      const wasLookahead = this.isLookahead;
+      this.state = this.createLookaheadState(state);
+      this.isLookahead = true;
+      try {
+        return f.call(this);
+      } finally {
+        this.isLookahead = wasLookahead;
+        this.state = state;
+      }
     }
-    const startType = this.state.type;
-    return this.tsInAmbientContext(() => {
-      switch (startType) {
-        case 64:
-          node.declare = true;
-          return super.parseFunctionStatement(node, false, 2);
-        case 76:
-          node.declare = true;
-          return this.parseClass(node, true, false);
-        case 125:
-          return this.tsParseEnumDeclaration(node, {
-            declare: true
-          });
-        case 111:
-          return this.tsParseAmbientExternalModuleDeclaration(node);
-        case 97:
-          if (this.state.containsEsc) {
+    tsLookAhead(f) {
+      const state = this.state.clone();
+      const res = f.call(this);
+      this.state = state;
+      return res;
+    }
+    tsTryParseAndCatch(f) {
+      const result = this.tryParse((abort) => f() || abort());
+      if (result.aborted || !result.node) return;
+      if (result.error) this.state = result.failState;
+      return result.node;
+    }
+    tsTryParse(f) {
+      const state = this.state.clone();
+      const result = f.call(this);
+      if (result !== void 0 && result !== false) {
+        return result;
+      }
+      this.state = state;
+    }
+    tsTryParseDeclare(node) {
+      if (this.isLineTerminator()) {
+        return;
+      }
+      const startType = this.state.type;
+      return this.tsInAmbientContext(() => {
+        switch (startType) {
+          case 64:
+            node.declare = true;
+            return super.parseFunctionStatement(node, false, 2);
+          case 76:
+            node.declare = true;
+            return this.parseClass(node, true, false);
+          case 125:
+            return this.tsParseEnumDeclaration(node, {
+              declare: true
+            });
+          case 111:
+            return this.tsParseAmbientExternalModuleDeclaration(node);
+          case 97:
+            if (this.state.containsEsc) {
+              return;
+            }
+          case 71:
+          case 70:
+            if (!this.match(71) || !this.isLookaheadContextual("enum")) {
+              node.declare = true;
+              return this.parseVarStatement(node, this.state.value, true);
+            }
+            this.expect(71);
+            return this.tsParseEnumDeclaration(node, {
+              const: true,
+              declare: true
+            });
+          case 106:
+            if (this.isUsing()) {
+              this.raise(TSErrors.InvalidModifierOnUsingDeclaration, this.state.startLoc, "declare");
+              node.declare = true;
+              return this.parseVarStatement(node, "using", true);
+            }
+            break;
+          case 93:
+            if (this.isAwaitUsing()) {
+              this.raise(TSErrors.InvalidModifierOnAwaitUsingDeclaration, this.state.startLoc, "declare");
+              node.declare = true;
+              this.next();
+              return this.parseVarStatement(node, "await using", true);
+            }
+            break;
+          case 128: {
+            const result = this.tsParseInterfaceDeclaration(node, {
+              declare: true
+            });
+            if (result) return result;
+          }
+          default:
+            if (tokenIsIdentifier(startType)) {
+              return this.tsParseDeclaration(node, this.state.type, true, null);
+            }
+        }
+      });
+    }
+    tsTryParseExportDeclaration() {
+      return this.tsParseDeclaration(this.startNode(), this.state.type, true, null);
+    }
+    tsParseDeclaration(node, type, next, decorators) {
+      switch (type) {
+        case 123:
+          if (this.tsCheckLineTerminator(next) && (this.match(76) || tokenIsIdentifier(this.state.type))) {
+            return this.tsParseAbstractDeclaration(node, decorators);
+          }
+          break;
+        case 126:
+          if (this.tsCheckLineTerminator(next)) {
+            return this.tsParseAmbientExternalModuleDeclaration(node);
+          }
+          break;
+        case 127:
+          if (this.tsCheckLineTerminator(next) && tokenIsIdentifier(this.state.type)) {
+            node.kind = "namespace";
+            return this.tsParseNamespaceDeclaration(node);
+          }
+          break;
+        case 129:
+          if (this.tsCheckLineTerminator(next) && tokenIsIdentifier(this.state.type)) {
+            return this.tsParseTypeAliasDeclaration(node);
+          }
+          break;
+      }
+    }
+    tsCheckLineTerminator(next) {
+      if (next) {
+        if (this.hasFollowingLineBreak()) return false;
+        this.next();
+        return true;
+      }
+      return !this.isLineTerminator();
+    }
+    tsTryParseGenericAsyncArrowFunction(startLoc) {
+      if (!this.match(43)) return;
+      const res = this.tsTryParseAndCatch(() => {
+        const node = this.startNodeAt(startLoc);
+        node.typeParameters = this.tsParseTypeParameters(parseConstTypeParameter);
+        super.parseFunctionParams(node);
+        node.returnType = this.tsTryParseTypeOrTypePredicateAnnotation();
+        const arrowStartPos = this.offsetToSourcePos(startLoc.index);
+        if (node.returnType && this.match(15) && this.tsIsArrowReturnTypeRestrictedAt(arrowStartPos)) {
+          this.tsArrowReturnTypeAt.set(arrowStartPos, node.returnType.start);
+        }
+        this.expect(15);
+        return node;
+      });
+      if (!res) return;
+      const startPos = this.offsetToSourcePos(startLoc.index);
+      const parse2 = () => res.returnType && this.tsIsArrowReturnTypeRestrictedAt(startPos) ? this.tsParseWithDeferredArrowErrors(() => super.parseArrowExpression(res, null, true)) : super.parseArrowExpression(res, null, true);
+      return this.tsIsArrowReturnTypeRestrictedAt(startPos) ? this.tsParseWithRestrictedArrowReturnType(parse2, this.hasPlugin("jsx") || this.state.tsArrowReturnTypeAllowed) : parse2();
+    }
+    tsParseTypeArgumentsInExpression() {
+      if (this.reScan_lt() !== 43) return;
+      return this.tsParseTypeArguments();
+    }
+    tsParseTypeArguments() {
+      const node = this.startNode();
+      node.params = this.tsInType(() => this.tsInTopLevelContext(() => {
+        this.expect(43);
+        return this.tsParseDelimitedList("TypeParametersOrArguments", this.tsParseType);
+      }));
+      if (node.params.length === 0) {
+        this.raise(TSErrors.EmptyTypeArguments, node);
+      } else if (!this.state.inType && this.curContext() === types.brace) {
+        this.reScan_lt_gt();
+      }
+      this.expect(44);
+      return this.finishNode(node, "TSTypeParameterInstantiation");
+    }
+    tsIsDeclarationStart() {
+      return tokenIsTSDeclarationStart(this.state.type);
+    }
+    isExportDefaultSpecifier() {
+      if (this.tsIsDeclarationStart()) return false;
+      return super.isExportDefaultSpecifier();
+    }
+    parseBindingElement(flags, decorators) {
+      const startLoc = decorators.length ? null : this.state.startLoc;
+      const modified = {};
+      this.tsParseModifiers(BindingElementModifiers, void 0, modified);
+      const accessibility = modified.accessibility;
+      const override2 = modified.override;
+      const readonly = modified.readonly;
+      if (!(flags & 4) && (accessibility || readonly || override2)) {
+        this.raise(TSErrors.UnexpectedParameterModifier, startLoc || decorators[0]);
+      }
+      const startLoc2 = this.state.startLoc;
+      const left = this.parseMaybeDefault(startLoc2);
+      if (flags & 2) {
+        this.parseFunctionParamType(left);
+      }
+      const elt = this.parseMaybeDefault(startLoc2, left);
+      if (accessibility || readonly || override2) {
+        const pp = startLoc ? this.startNodeAt(startLoc) : this.startNodeAtNode(decorators[0]);
+        if (decorators.length) {
+          pp.decorators = decorators;
+        }
+        if (accessibility) pp.accessibility = accessibility;
+        if (readonly) pp.readonly = readonly;
+        if (override2) pp.override = override2;
+        if (elt.type !== "Identifier" && elt.type !== "AssignmentPattern") {
+          this.raise(TSErrors.UnsupportedParameterPropertyKind, startLoc || decorators[0]);
+        }
+        pp.parameter = elt;
+        return this.finishNode(pp, "TSParameterProperty");
+      }
+      if (decorators.length) {
+        left.decorators = decorators;
+      }
+      return elt;
+    }
+    isSimpleParameter(node) {
+      return node.type === "TSParameterProperty" && super.isSimpleParameter(node.parameter) || super.isSimpleParameter(node);
+    }
+    tsDisallowOptionalPattern(node) {
+      for (const param of node.params) {
+        if (param.type !== "Identifier" && param.optional && !this.state.isAmbientContext) {
+          this.raise(TSErrors.PatternIsOptional, param);
+        }
+      }
+    }
+    setArrowFunctionParameters(node, params, trailingCommaLoc) {
+      super.setArrowFunctionParameters(node, params, trailingCommaLoc);
+      this.tsDisallowOptionalPattern(node);
+    }
+    parseFunctionBodyAndFinish(node, type, isMethod = false) {
+      if (this.match(10)) {
+        node.returnType = this.tsParseTypeOrTypePredicateAnnotation(10);
+      }
+      const bodilessType = type === "FunctionDeclaration" ? "TSDeclareFunction" : type === "ClassMethod" || type === "ClassPrivateMethod" ? "TSDeclareMethod" : void 0;
+      if (bodilessType && !this.match(2) && this.isLineTerminator()) {
+        if (bodilessType === "TSDeclareMethod" && node.kind === "constructor") {
+          for (const param of node.params) {
+            if (param.type === "TSParameterProperty") {
+              this.raise(TSErrors.UnexpectedParameterModifier, param);
+            } else if (param.type === "AssignmentPattern") {
+              this.raise(TSErrors.UnexpectedParameterInitializer, param);
+            }
+          }
+        } else {
+          for (const param of node.params) {
+            if (param.type === "AssignmentPattern") {
+              this.raise(TSErrors.UnexpectedParameterInitializer, param);
+            }
+          }
+        }
+        return this.finishNode(node, bodilessType);
+      }
+      if (bodilessType && this.state.isAmbientContext) {
+        this.raise(TSErrors.DeclareFunctionHasImplementation, this.state.startLoc);
+        if (bodilessType === "TSDeclareFunction" && node.declare) {
+          return super.parseFunctionBodyAndFinish(node, bodilessType, isMethod);
+        }
+      }
+      this.tsDisallowOptionalPattern(node);
+      return super.parseFunctionBodyAndFinish(node, type, isMethod);
+    }
+    registerFunctionStatementId(node) {
+      if (!node.body && node.id) {
+        this.checkIdentifier(node.id, 1024);
+      } else {
+        super.registerFunctionStatementId(node);
+      }
+    }
+    tsCheckForInvalidTypeCasts(items) {
+      items.forEach((node) => {
+        if (node?.type === "TSTypeCastExpression") {
+          this.raise(TSErrors.UnexpectedTypeAnnotation, node.typeAnnotation);
+        }
+      });
+    }
+    toReferencedList(exprList, isInParens) {
+      this.tsCheckForInvalidTypeCasts(exprList);
+      return exprList;
+    }
+    parseArrayLike(close, refExpressionErrors) {
+      const node = super.parseArrayLike(close, refExpressionErrors);
+      if (node.type === "ArrayExpression") {
+        this.tsCheckForInvalidTypeCasts(node.elements);
+      }
+      return node;
+    }
+    parseSubscript(base, startLoc, noCalls, state) {
+      if (!this.hasPrecedingLineBreak() && this.match(31)) {
+        this.state.canStartJSXElement = false;
+        this.next();
+        const nonNullExpression = this.startNodeAt(startLoc);
+        nonNullExpression.expression = base;
+        return this.finishNode(nonNullExpression, "TSNonNullExpression");
+      }
+      let isOptionalCall = false;
+      if (this.match(14) && this.lookaheadCharCode() === 60) {
+        if (noCalls) {
+          state.stop = true;
+          return base;
+        }
+        state.optionalChainMember = isOptionalCall = true;
+        this.next();
+      }
+      if (this.match(43) || this.match(47)) {
+        let missingParenErrorLoc;
+        let parsingAsyncArrow = true;
+        const parseAttempt = () => {
+          if (!noCalls && this.atPossibleAsyncArrow(base)) {
+            const asyncArrowFn = this.tsTryParseGenericAsyncArrowFunction(startLoc);
+            if (asyncArrowFn) {
+              state.stop = true;
+              return asyncArrowFn;
+            }
+          }
+          parsingAsyncArrow = false;
+          const typeArguments = this.tsParseTypeArgumentsInExpression();
+          if (!typeArguments) return;
+          if (isOptionalCall && !this.match(6)) {
+            missingParenErrorLoc = this.state.curPosition();
             return;
           }
-        case 71:
-        case 70:
-          if (!this.match(71) || !this.isLookaheadContextual("enum")) {
-            node.declare = true;
-            return this.parseVarStatement(node, this.state.value, true);
+          if (tokenIsTemplate(this.state.type)) {
+            const result2 = super.parseTaggedTemplateExpression(base, startLoc, state);
+            result2.typeArguments = typeArguments;
+            return result2;
           }
-          this.expect(71);
-          return this.tsParseEnumDeclaration(node, {
-            const: true,
-            declare: true
-          });
-        case 106:
-          if (this.isUsing()) {
-            this.raise(TSErrors.InvalidModifierOnUsingDeclaration, this.state.startLoc, "declare");
-            node.declare = true;
-            return this.parseVarStatement(node, "using", true);
+          if (!noCalls && this.eat(6)) {
+            const node2 = this.startNodeAt(startLoc);
+            node2.callee = base;
+            node2.arguments = this.parseCallExpressionArguments();
+            this.tsCheckForInvalidTypeCasts(node2.arguments);
+            node2.typeArguments = typeArguments;
+            if (state.optionalChainMember) {
+              node2.optional = isOptionalCall;
+            }
+            return this.finishCallExpression(node2, state.optionalChainMember);
           }
-          break;
-        case 93:
-          if (this.isAwaitUsing()) {
-            this.raise(TSErrors.InvalidModifierOnAwaitUsingDeclaration, this.state.startLoc, "declare");
-            node.declare = true;
-            this.next();
-            return this.parseVarStatement(node, "await using", true);
+          const tokenType = this.state.type;
+          if (tokenType === 44 || tokenType === 48 || tokenType !== 6 && tokenType !== 90 && tokenType !== 119 && tokenCanStartExpression(tokenType) && !this.hasPrecedingLineBreak()) {
+            return;
           }
-          break;
-        case 128: {
-          const result = this.tsParseInterfaceDeclaration(node, {
-            declare: true
-          });
-          if (result) return result;
+          const node = this.startNodeAt(startLoc);
+          node.expression = base;
+          node.typeArguments = typeArguments;
+          return this.finishNode(node, "TSInstantiationExpression");
+        };
+        const attempt = this.tryParse((abort) => parseAttempt() || abort());
+        if (attempt.thrown && parsingAsyncArrow && this.tsShouldKeepArrowErrorAt(attempt.error, this.offsetToSourcePos(startLoc.index))) {
+          throw attempt.error;
         }
-        default:
-          if (tokenIsIdentifier(startType)) {
-            return this.tsParseDeclaration(node, this.state.type, true, null);
+        const result = attempt.node;
+        if (result && attempt.error) this.state = attempt.failState;
+        if (missingParenErrorLoc) {
+          this.unexpected(missingParenErrorLoc, 6);
+        }
+        if (result) {
+          if (result.type === "TSInstantiationExpression") {
+            if (this.match(12) || this.match(14) && this.lookaheadCharCode() !== 40) {
+              this.raise(TSErrors.InvalidPropertyAccessAfterInstantiationExpression, this.state.startLoc);
+            }
+            if (!this.match(12) && !this.match(14)) {
+              result.expression = super.stopParseSubscript(base, state);
+            }
           }
-      }
-    });
-  }
-  tsTryParseExportDeclaration() {
-    return this.tsParseDeclaration(this.startNode(), this.state.type, true, null);
-  }
-  tsParseDeclaration(node, type, next, decorators) {
-    switch (type) {
-      case 123:
-        if (this.tsCheckLineTerminator(next) && (this.match(76) || tokenIsIdentifier(this.state.type))) {
-          return this.tsParseAbstractDeclaration(node, decorators);
+          return result;
         }
-        break;
-      case 126:
-        if (this.tsCheckLineTerminator(next)) {
-          return this.tsParseAmbientExternalModuleDeclaration(node);
-        }
-        break;
-      case 127:
-        if (this.tsCheckLineTerminator(next) && tokenIsIdentifier(this.state.type)) {
-          node.kind = "namespace";
-          return this.tsParseNamespaceDeclaration(node);
-        }
-        break;
-      case 129:
-        if (this.tsCheckLineTerminator(next) && tokenIsIdentifier(this.state.type)) {
-          return this.tsParseTypeAliasDeclaration(node);
-        }
-        break;
-    }
-  }
-  tsCheckLineTerminator(next) {
-    if (next) {
-      if (this.hasFollowingLineBreak()) return false;
-      this.next();
-      return true;
-    }
-    return !this.isLineTerminator();
-  }
-  tsTryParseGenericAsyncArrowFunction(startLoc) {
-    if (!this.match(43)) return;
-    const res = this.tsTryParseAndCatch(() => {
-      const node = this.startNodeAt(startLoc);
-      node.typeParameters = this.tsParseTypeParameters(this.tsParseConstModifier);
-      super.parseFunctionParams(node);
-      node.returnType = this.tsTryParseTypeOrTypePredicateAnnotation();
-      const arrowStartPos = this.offsetToSourcePos(startLoc.index);
-      if (node.returnType && this.match(15) && this.tsIsArrowReturnTypeRestrictedAt(arrowStartPos)) {
-        this.tsArrowReturnTypeAt.set(arrowStartPos, node.returnType.start);
       }
-      this.expect(15);
-      return node;
-    });
-    if (!res) return;
-    const startPos = this.offsetToSourcePos(startLoc.index);
-    const parse2 = () => res.returnType && this.tsIsArrowReturnTypeRestrictedAt(startPos) ? this.tsParseWithDeferredArrowErrors(() => super.parseArrowExpression(res, null, true)) : super.parseArrowExpression(res, null, true);
-    return this.tsIsArrowReturnTypeRestrictedAt(startPos) ? this.tsParseWithRestrictedArrowReturnType(parse2, this.hasPlugin("jsx") || this.state.tsArrowReturnTypeAllowed) : parse2();
-  }
-  tsParseTypeArgumentsInExpression() {
-    if (this.reScan_lt() !== 43) return;
-    return this.tsParseTypeArguments();
-  }
-  tsParseTypeArguments() {
-    const node = this.startNode();
-    node.params = this.tsInType(() => this.tsInTopLevelContext(() => {
-      this.expect(43);
-      return this.tsParseDelimitedList("TypeParametersOrArguments", this.tsParseType.bind(this));
-    }));
-    if (node.params.length === 0) {
-      this.raise(TSErrors.EmptyTypeArguments, node);
-    } else if (!this.state.inType && this.curContext() === types.brace) {
-      this.reScan_lt_gt();
+      return super.parseSubscript(base, startLoc, noCalls, state);
     }
-    this.expect(44);
-    return this.finishNode(node, "TSTypeParameterInstantiation");
-  }
-  tsIsDeclarationStart() {
-    return tokenIsTSDeclarationStart(this.state.type);
-  }
-  isExportDefaultSpecifier() {
-    if (this.tsIsDeclarationStart()) return false;
-    return super.isExportDefaultSpecifier();
-  }
-  parseBindingElement(flags, decorators) {
-    const startLoc = decorators.length ? null : this.state.startLoc;
-    const modified = {};
-    this.tsParseModifiers(BindingElementModifiers, void 0, modified);
-    const accessibility = modified.accessibility;
-    const override2 = modified.override;
-    const readonly = modified.readonly;
-    if (!(flags & 4) && (accessibility || readonly || override2)) {
-      this.raise(TSErrors.UnexpectedParameterModifier, startLoc || decorators[0]);
-    }
-    const startLoc2 = this.state.startLoc;
-    const left = this.parseMaybeDefault(startLoc2);
-    if (flags & 2) {
-      this.parseFunctionParamType(left);
-    }
-    const elt = this.parseMaybeDefault(startLoc2, left);
-    if (accessibility || readonly || override2) {
-      const pp = startLoc ? this.startNodeAt(startLoc) : this.startNodeAtNode(decorators[0]);
-      if (decorators.length) {
-        pp.decorators = decorators;
-      }
-      if (accessibility) pp.accessibility = accessibility;
-      if (readonly) pp.readonly = readonly;
-      if (override2) pp.override = override2;
-      if (elt.type !== "Identifier" && elt.type !== "AssignmentPattern") {
-        this.raise(TSErrors.UnsupportedParameterPropertyKind, startLoc || decorators[0]);
-      }
-      pp.parameter = elt;
-      return this.finishNode(pp, "TSParameterProperty");
-    }
-    if (decorators.length) {
-      left.decorators = decorators;
-    }
-    return elt;
-  }
-  isSimpleParameter(node) {
-    return node.type === "TSParameterProperty" && super.isSimpleParameter(node.parameter) || super.isSimpleParameter(node);
-  }
-  tsDisallowOptionalPattern(node) {
-    for (const param of node.params) {
-      if (param.type !== "Identifier" && param.optional && !this.state.isAmbientContext) {
-        this.raise(TSErrors.PatternIsOptional, param);
+    parseNewCallee(node) {
+      super.parseNewCallee(node);
+      const {
+        callee
+      } = node;
+      if (callee.type === "TSInstantiationExpression" && !callee.extra?.parenthesized) {
+        node.typeArguments = callee.typeArguments;
+        node.callee = callee.expression;
       }
     }
-  }
-  setArrowFunctionParameters(node, params, trailingCommaLoc) {
-    super.setArrowFunctionParameters(node, params, trailingCommaLoc);
-    this.tsDisallowOptionalPattern(node);
-  }
-  parseFunctionBodyAndFinish(node, type, isMethod = false) {
-    if (this.match(10)) {
-      node.returnType = this.tsParseTypeOrTypePredicateAnnotation(10);
-    }
-    const bodilessType = type === "FunctionDeclaration" ? "TSDeclareFunction" : type === "ClassMethod" || type === "ClassPrivateMethod" ? "TSDeclareMethod" : void 0;
-    if (bodilessType && !this.match(2) && this.isLineTerminator()) {
-      if (bodilessType === "TSDeclareMethod" && node.kind === "constructor") {
-        for (const param of node.params) {
-          if (param.type === "TSParameterProperty") {
-            this.raise(TSErrors.UnexpectedParameterModifier, param);
-          } else if (param.type === "AssignmentPattern") {
-            this.raise(TSErrors.UnexpectedParameterInitializer, param);
+    parseExprOpSuffix(left, leftStartLoc, minPrec) {
+      let isSatisfies;
+      if (tokenOperatorPrecedence(54) > minPrec && !this.hasPrecedingLineBreak() && (this.isContextual(90) || (isSatisfies = this.isContextual(119)))) {
+        const node = this.startNodeAt(leftStartLoc);
+        node.expression = left;
+        node.typeAnnotation = this.tsInType(() => {
+          this.next();
+          if (this.match(71)) {
+            if (isSatisfies) {
+              this.raise(Errors.UnexpectedKeyword, this.state.startLoc, {
+                keyword: "const"
+              });
+            }
+            return this.tsParseTypeReference();
           }
+          return this.tsParseType();
+        });
+        const result = this.finishNode(node, isSatisfies ? "TSSatisfiesExpression" : "TSAsExpression");
+        this.reScan_lt_gt();
+        return result;
+      }
+      return super.parseExprOpSuffix(left, leftStartLoc, minPrec);
+    }
+    checkReservedWord(word, startLoc, checkKeywords, isBinding) {
+      if (!this.state.isAmbientContext) {
+        super.checkReservedWord(word, startLoc, checkKeywords, isBinding);
+      }
+    }
+    checkDuplicateExports() {
+    }
+    isPotentialImportPhase(isExport) {
+      if (super.isPotentialImportPhase(isExport)) return true;
+      if (this.isContextual(129)) {
+        const ch = this.lookaheadCharCode();
+        return isExport ? ch === 123 || ch === 42 : ch !== 61;
+      }
+      return !isExport && this.isContextual(83);
+    }
+    applyImportPhase(node, isExport, phase, loc) {
+      super.applyImportPhase(node, isExport, phase, loc);
+      if (isExport) {
+        node.exportKind = phase === "type" ? "type" : "value";
+      } else {
+        node.importKind = phase === "type" || phase === "typeof" ? phase : "value";
+      }
+    }
+    parseImport(node) {
+      if (this.match(133)) {
+        node.importKind = "value";
+        if (this.scope.inTSNamespace) {
+          this.raise(TSErrors.ImportInTSNamespace, node);
+        }
+        return super.parseImport(node);
+      }
+      let importNode;
+      if (tokenIsIdentifier(this.state.type) && this.lookaheadCharCode() === 61) {
+        node.importKind = "value";
+        const result = this.tsParseImportEqualsDeclaration(node);
+        if (this.scope.inTSNamespace && result.moduleReference.type === "TSExternalModuleReference") {
+          this.raise(TSErrors.ImportInTSNamespace, node);
+        }
+        return result;
+      } else if (this.isContextual(129)) {
+        const maybeDefaultIdentifier = this.parseMaybeImportPhase(node, false);
+        if (this.lookaheadCharCode() === 61) {
+          if (this.scope.inTSNamespace) {
+            this.raise(TSErrors.ImportInTSNamespace, node);
+          }
+          return this.tsParseImportEqualsDeclaration(node, maybeDefaultIdentifier);
+        } else {
+          importNode = super.parseImportSpecifiersAndAfter(node, maybeDefaultIdentifier);
         }
       } else {
-        for (const param of node.params) {
-          if (param.type === "AssignmentPattern") {
-            this.raise(TSErrors.UnexpectedParameterInitializer, param);
-          }
-        }
+        importNode = super.parseImport(node);
       }
-      return this.finishNode(node, bodilessType);
-    }
-    if (bodilessType && this.state.isAmbientContext) {
-      this.raise(TSErrors.DeclareFunctionHasImplementation, this.state.startLoc);
-      if (bodilessType === "TSDeclareFunction" && node.declare) {
-        return super.parseFunctionBodyAndFinish(node, bodilessType, isMethod);
+      if (importNode.importKind === "type" && importNode.specifiers.length > 1 && importNode.specifiers[0].type === "ImportDefaultSpecifier") {
+        this.raise(TSErrors.TypeImportCannotSpecifyDefaultAndNamed, importNode);
+      } else if (this.scope.inTSNamespace) {
+        this.raise(TSErrors.ImportInTSNamespace, importNode);
       }
+      return importNode;
     }
-    this.tsDisallowOptionalPattern(node);
-    return super.parseFunctionBodyAndFinish(node, type, isMethod);
-  }
-  registerFunctionStatementId(node) {
-    if (!node.body && node.id) {
-      this.checkIdentifier(node.id, 1024);
-    } else {
-      super.registerFunctionStatementId(node);
-    }
-  }
-  tsCheckForInvalidTypeCasts(items) {
-    items.forEach((node) => {
-      if (node?.type === "TSTypeCastExpression") {
-        this.raise(TSErrors.UnexpectedTypeAnnotation, node.typeAnnotation);
-      }
-    });
-  }
-  toReferencedList(exprList, isInParens) {
-    this.tsCheckForInvalidTypeCasts(exprList);
-    return exprList;
-  }
-  parseArrayLike(close, refExpressionErrors) {
-    const node = super.parseArrayLike(close, refExpressionErrors);
-    if (node.type === "ArrayExpression") {
-      this.tsCheckForInvalidTypeCasts(node.elements);
-    }
-    return node;
-  }
-  parseSubscript(base, startLoc, noCalls, state) {
-    if (!this.hasPrecedingLineBreak() && this.match(31)) {
-      this.state.canStartJSXElement = false;
-      this.next();
-      const nonNullExpression = this.startNodeAt(startLoc);
-      nonNullExpression.expression = base;
-      return this.finishNode(nonNullExpression, "TSNonNullExpression");
-    }
-    let isOptionalCall = false;
-    if (this.match(14) && this.lookaheadCharCode() === 60) {
-      if (noCalls) {
-        state.stop = true;
-        return base;
-      }
-      state.optionalChainMember = isOptionalCall = true;
-      this.next();
-    }
-    if (this.match(43) || this.match(47)) {
-      let missingParenErrorLoc;
-      let parsingAsyncArrow = true;
-      const parseAttempt = () => {
-        if (!noCalls && this.atPossibleAsyncArrow(base)) {
-          const asyncArrowFn = this.tsTryParseGenericAsyncArrowFunction(startLoc);
-          if (asyncArrowFn) {
-            state.stop = true;
-            return asyncArrowFn;
-          }
+    parseExport(node, decorators) {
+      if (this.match(79)) {
+        const nodeImportEquals = this.startNode();
+        this.next();
+        let maybeDefaultIdentifier = null;
+        if (this.isContextual(129) && this.isPotentialImportPhase(false)) {
+          maybeDefaultIdentifier = this.parseMaybeImportPhase(nodeImportEquals, false);
+        } else {
+          nodeImportEquals.importKind = "value";
         }
-        parsingAsyncArrow = false;
-        const typeArguments = this.tsParseTypeArgumentsInExpression();
-        if (!typeArguments) return;
-        if (isOptionalCall && !this.match(6)) {
-          missingParenErrorLoc = this.state.curPosition();
-          return;
+        const declaration = this.tsParseImportEqualsDeclaration(nodeImportEquals, maybeDefaultIdentifier, 4096 | 1024);
+        node.attributes = [];
+        node.declaration = declaration;
+        node.exportKind = "value";
+        node.source = null;
+        node.specifiers = [];
+        return this.finishNode(node, "ExportNamedDeclaration");
+      } else if (this.eat(25)) {
+        const assign = node;
+        assign.expression = super.parseExpression();
+        this.semicolon();
+        this.sawUnambiguousESM = true;
+        if (this.scope.inTSNamespace) {
+          this.raise(TSErrors.ExportAssignmentInTSNamespace, assign);
         }
-        if (tokenIsTemplate(this.state.type)) {
-          const result2 = super.parseTaggedTemplateExpression(base, startLoc, state);
-          result2.typeArguments = typeArguments;
-          return result2;
+        return this.finishNode(assign, "TSExportAssignment");
+      } else if (this.eatContextual(90)) {
+        const decl = node;
+        this.expectContextual(127);
+        decl.id = this.parseIdentifier();
+        this.checkIdentifier(decl.id, 8201);
+        this.semicolon();
+        if (this.scope.inTSNamespace) {
+          this.raise(TSErrors.NamespaceExportInTSNamespace, decl);
         }
-        if (!noCalls && this.eat(6)) {
-          const node2 = this.startNodeAt(startLoc);
-          node2.callee = base;
-          node2.arguments = this.parseCallExpressionArguments();
-          this.tsCheckForInvalidTypeCasts(node2.arguments);
-          node2.typeArguments = typeArguments;
-          if (state.optionalChainMember) {
-            node2.optional = isOptionalCall;
-          }
-          return this.finishCallExpression(node2, state.optionalChainMember);
-        }
-        const tokenType = this.state.type;
-        if (tokenType === 44 || tokenType === 48 || tokenType !== 6 && tokenType !== 90 && tokenType !== 119 && tokenCanStartExpression(tokenType) && !this.hasPrecedingLineBreak()) {
-          return;
-        }
-        const node = this.startNodeAt(startLoc);
-        node.expression = base;
-        node.typeArguments = typeArguments;
-        return this.finishNode(node, "TSInstantiationExpression");
-      };
-      const attempt = this.tryParse((abort) => parseAttempt() || abort());
-      if (attempt.thrown && parsingAsyncArrow && this.tsShouldKeepArrowErrorAt(attempt.error, this.offsetToSourcePos(startLoc.index))) {
-        throw attempt.error;
-      }
-      const result = attempt.node;
-      if (result && attempt.error) this.state = attempt.failState;
-      if (missingParenErrorLoc) {
-        this.unexpected(missingParenErrorLoc, 6);
-      }
-      if (result) {
-        if (result.type === "TSInstantiationExpression") {
-          if (this.match(12) || this.match(14) && this.lookaheadCharCode() !== 40) {
-            this.raise(TSErrors.InvalidPropertyAccessAfterInstantiationExpression, this.state.startLoc);
-          }
-          if (!this.match(12) && !this.match(14)) {
-            result.expression = super.stopParseSubscript(base, state);
-          }
+        return this.finishNode(decl, "TSNamespaceExportDeclaration");
+      } else {
+        const result = super.parseExport(node, decorators);
+        if (this.scope.inTSNamespace && (result.type !== "ExportNamedDeclaration" || result.source || !result.declaration && !this.state.isAmbientContext)) {
+          this.raise(TSErrors.ExportInTSNamespace, result);
         }
         return result;
       }
     }
-    return super.parseSubscript(base, startLoc, noCalls, state);
-  }
-  parseNewCallee(node) {
-    super.parseNewCallee(node);
-    const {
-      callee
-    } = node;
-    if (callee.type === "TSInstantiationExpression" && !callee.extra?.parenthesized) {
-      node.typeArguments = callee.typeArguments;
-      node.callee = callee.expression;
+    isAbstractClass() {
+      return this.isContextual(123) && this.isLookaheadContextual("class");
     }
-  }
-  parseExprOp(left, leftStartLoc, minPrec) {
-    let isSatisfies;
-    if (tokenOperatorPrecedence(54) > minPrec && !this.hasPrecedingLineBreak() && (this.isContextual(90) || (isSatisfies = this.isContextual(119)))) {
-      const node = this.startNodeAt(leftStartLoc);
-      node.expression = left;
-      node.typeAnnotation = this.tsInType(() => {
+    parseExportDefaultExpression() {
+      if (this.isAbstractClass()) {
+        const cls = this.startNode();
         this.next();
-        if (this.match(71)) {
-          if (isSatisfies) {
-            this.raise(Errors.UnexpectedKeyword, this.state.startLoc, {
-              keyword: "const"
-            });
+        cls.abstract = true;
+        return this.parseClass(cls, true, true);
+      }
+      if (this.match(128)) {
+        const result = this.tsParseInterfaceDeclaration(this.startNode());
+        if (result) return result;
+      }
+      return super.parseExportDefaultExpression();
+    }
+    parseVarStatement(node, kind, allowMissingInitializer = false) {
+      const {
+        isAmbientContext
+      } = this.state;
+      const declaration = super.parseVarStatement(node, kind, allowMissingInitializer || isAmbientContext);
+      if (isAmbientContext && !node.declare && (kind === "using" || kind === "await using")) {
+        this.raiseOverwrite(TSErrors.UsingDeclarationInAmbientContext, node, kind);
+        return declaration;
+      }
+      for (const declarator of declaration.declarations) {
+        const {
+          id,
+          init,
+          definite
+        } = declarator;
+        if (definite) {
+          if (init) {
+            this.raise(TSErrors.DeclaratorDefiniteAssertionWithInitializer, id);
+          } else if (!id.typeAnnotation) {
+            this.raise(TSErrors.DeclaratorDefiniteAssertionRequiresTypeAnnotation, id);
           }
-          return this.tsParseTypeReference();
         }
-        return this.tsParseType();
-      });
-      const result = this.finishNode(node, isSatisfies ? "TSSatisfiesExpression" : "TSAsExpression");
-      this.reScan_lt_gt();
-      return this.parseExprOp(result, leftStartLoc, minPrec);
-    }
-    return super.parseExprOp(left, leftStartLoc, minPrec);
-  }
-  checkReservedWord(word, startLoc, checkKeywords, isBinding) {
-    if (!this.state.isAmbientContext) {
-      super.checkReservedWord(word, startLoc, checkKeywords, isBinding);
-    }
-  }
-  checkDuplicateExports() {
-  }
-  isPotentialImportPhase(isExport) {
-    if (super.isPotentialImportPhase(isExport)) return true;
-    if (this.isContextual(129)) {
-      const ch = this.lookaheadCharCode();
-      return isExport ? ch === 123 || ch === 42 : ch !== 61;
-    }
-    return !isExport && this.isContextual(83);
-  }
-  applyImportPhase(node, isExport, phase, loc) {
-    super.applyImportPhase(node, isExport, phase, loc);
-    if (isExport) {
-      node.exportKind = phase === "type" ? "type" : "value";
-    } else {
-      node.importKind = phase === "type" || phase === "typeof" ? phase : "value";
-    }
-  }
-  parseImport(node) {
-    if (this.match(133)) {
-      node.importKind = "value";
-      if (this.scope.inTSNamespace) {
-        this.raise(TSErrors.ImportInTSNamespace, node);
-      }
-      return super.parseImport(node);
-    }
-    let importNode;
-    if (tokenIsIdentifier(this.state.type) && this.lookaheadCharCode() === 61) {
-      node.importKind = "value";
-      const result = this.tsParseImportEqualsDeclaration(node);
-      if (this.scope.inTSNamespace && result.moduleReference.type === "TSExternalModuleReference") {
-        this.raise(TSErrors.ImportInTSNamespace, node);
-      }
-      return result;
-    } else if (this.isContextual(129)) {
-      const maybeDefaultIdentifier = this.parseMaybeImportPhase(node, false);
-      if (this.lookaheadCharCode() === 61) {
-        if (this.scope.inTSNamespace) {
-          this.raise(TSErrors.ImportInTSNamespace, node);
+        if (isAmbientContext && init) {
+          if (kind === "var" || kind === "let" || !!id.typeAnnotation) {
+            this.raise(TSErrors.InitializerNotAllowedInAmbientContext, init);
+          } else if (!isValidAmbientConstInitializer(init, this.hasPlugin("estree"))) {
+            this.raise(TSErrors.ConstInitializerMustBeStringOrNumericLiteralOrLiteralEnumReference, init);
+          }
         }
-        return this.tsParseImportEqualsDeclaration(node, maybeDefaultIdentifier);
-      } else {
-        importNode = super.parseImportSpecifiersAndAfter(node, maybeDefaultIdentifier);
       }
-    } else {
-      importNode = super.parseImport(node);
-    }
-    if (importNode.importKind === "type" && importNode.specifiers.length > 1 && importNode.specifiers[0].type === "ImportDefaultSpecifier") {
-      this.raise(TSErrors.TypeImportCannotSpecifyDefaultAndNamed, importNode);
-    } else if (this.scope.inTSNamespace) {
-      this.raise(TSErrors.ImportInTSNamespace, importNode);
-    }
-    return importNode;
-  }
-  parseExport(node, decorators) {
-    if (this.match(79)) {
-      const nodeImportEquals = this.startNode();
-      this.next();
-      let maybeDefaultIdentifier = null;
-      if (this.isContextual(129) && this.isPotentialImportPhase(false)) {
-        maybeDefaultIdentifier = this.parseMaybeImportPhase(nodeImportEquals, false);
-      } else {
-        nodeImportEquals.importKind = "value";
-      }
-      const declaration = this.tsParseImportEqualsDeclaration(nodeImportEquals, maybeDefaultIdentifier);
-      node.attributes = [];
-      node.declaration = declaration;
-      node.exportKind = "value";
-      node.source = null;
-      node.specifiers = [];
-      return this.finishNode(node, "ExportNamedDeclaration");
-    } else if (this.eat(25)) {
-      const assign = node;
-      assign.expression = super.parseExpression();
-      this.semicolon();
-      this.sawUnambiguousESM = true;
-      if (this.scope.inTSNamespace) {
-        this.raise(TSErrors.ExportAssignmentInTSNamespace, assign);
-      }
-      return this.finishNode(assign, "TSExportAssignment");
-    } else if (this.eatContextual(90)) {
-      const decl = node;
-      this.expectContextual(127);
-      decl.id = this.parseIdentifier();
-      this.checkIdentifier(decl.id, 8201);
-      this.semicolon();
-      if (this.scope.inTSNamespace) {
-        this.raise(TSErrors.NamespaceExportInTSNamespace, decl);
-      }
-      return this.finishNode(decl, "TSNamespaceExportDeclaration");
-    } else {
-      const result = super.parseExport(node, decorators);
-      if (this.scope.inTSNamespace && (result.type !== "ExportNamedDeclaration" || result.source || !result.declaration && !this.state.isAmbientContext)) {
-        this.raise(TSErrors.ExportInTSNamespace, result);
-      }
-      return result;
-    }
-  }
-  isAbstractClass() {
-    return this.isContextual(123) && this.isLookaheadContextual("class");
-  }
-  parseExportDefaultExpression() {
-    if (this.isAbstractClass()) {
-      const cls = this.startNode();
-      this.next();
-      cls.abstract = true;
-      return this.parseClass(cls, true, true);
-    }
-    if (this.match(128)) {
-      const result = this.tsParseInterfaceDeclaration(this.startNode());
-      if (result) return result;
-    }
-    return super.parseExportDefaultExpression();
-  }
-  parseVarStatement(node, kind, allowMissingInitializer = false) {
-    const {
-      isAmbientContext
-    } = this.state;
-    const declaration = super.parseVarStatement(node, kind, allowMissingInitializer || isAmbientContext);
-    if (isAmbientContext && !node.declare && (kind === "using" || kind === "await using")) {
-      this.raiseOverwrite(TSErrors.UsingDeclarationInAmbientContext, node, kind);
       return declaration;
     }
-    for (const declarator of declaration.declarations) {
-      const {
-        id,
-        init,
-        definite
-      } = declarator;
-      if (definite) {
-        if (init) {
-          this.raise(TSErrors.DeclaratorDefiniteAssertionWithInitializer, id);
-        } else if (!id.typeAnnotation) {
-          this.raise(TSErrors.DeclaratorDefiniteAssertionRequiresTypeAnnotation, id);
-        }
-      }
-      if (isAmbientContext && init) {
-        if (kind === "var" || kind === "let" || !!id.typeAnnotation) {
-          this.raise(TSErrors.InitializerNotAllowedInAmbientContext, init);
-        } else if (!isValidAmbientConstInitializer(init, this.hasPlugin("estree"))) {
-          this.raise(TSErrors.ConstInitializerMustBeStringOrNumericLiteralOrLiteralEnumReference, init);
-        }
-      }
-    }
-    return declaration;
-  }
-  parseStatementContent(flags, decorators) {
-    const allowDeclaration = !!(flags & 2);
-    if (!this.state.containsEsc) {
-      switch (this.state.type) {
-        case 71: {
-          if (this.isLookaheadContextual("enum")) {
-            const node = this.startNode();
-            this.next();
-            return this.tsParseEnumDeclaration(node, {
-              const: true
-            });
+    parseStatementContent(flags, decorators) {
+      const allowDeclaration = !!(flags & 2);
+      if (!this.state.containsEsc) {
+        switch (this.state.type) {
+          case 71: {
+            if (this.isLookaheadContextual("enum")) {
+              const node = this.startNode();
+              this.next();
+              return this.tsParseEnumDeclaration(node, {
+                const: true
+              });
+            }
+            break;
           }
-          break;
-        }
-        case 123:
-        case 124: {
-          if (this.nextTokenIsIdentifierAndNotTSRelationalOperatorOnSameLine()) {
-            const token = this.state.type;
-            const node = this.startNode();
-            this.next();
-            const declaration = token === 124 ? this.tsTryParseDeclare(node) : this.tsParseAbstractDeclaration(node, decorators);
-            if (declaration) {
-              if (token === 124) {
-                declaration.declare = true;
+          case 123:
+          case 124: {
+            if (this.nextTokenIsIdentifierAndNotTSRelationalOperatorOnSameLine()) {
+              const token = this.state.type;
+              const node = this.startNode();
+              this.next();
+              const declaration = token === 124 ? this.tsTryParseDeclare(node) : this.tsParseAbstractDeclaration(node, decorators);
+              if (declaration) {
+                if (token === 124) {
+                  declaration.declare = true;
+                }
+                return declaration;
+              } else {
+                node.expression = this.createIdentifier(this.startNodeAtNode(node), token === 124 ? "declare" : "abstract");
+                this.semicolon(false);
+                return this.finishNode(node, "ExpressionStatement");
               }
-              return declaration;
-            } else {
-              node.expression = this.createIdentifier(this.startNodeAtNode(node), token === 124 ? "declare" : "abstract");
-              this.semicolon(false);
-              return this.finishNode(node, "ExpressionStatement");
             }
+            break;
           }
-          break;
-        }
-        case 125:
-          return this.tsParseEnumDeclaration(this.startNode());
-        case 111: {
-          const nextCh = this.lookaheadCharCode();
-          if (nextCh === 123) {
-            const node = this.startNode();
-            return this.tsParseAmbientExternalModuleDeclaration(node);
-          }
-          break;
-        }
-        case 128: {
-          const result = this.tsParseInterfaceDeclaration(this.startNode());
-          if (result) {
-            if (!allowDeclaration) {
-              this.raise(TSErrors.UnexpectedTypeDeclaration, result, "interface");
+          case 125:
+            return this.tsParseEnumDeclaration(this.startNode());
+          case 111: {
+            const nextCh = this.lookaheadCharCode();
+            if (nextCh === 123) {
+              const node = this.startNode();
+              return this.tsParseAmbientExternalModuleDeclaration(node);
             }
-            return result;
+            break;
           }
-          break;
-        }
-        case 126: {
-          if (this.nextTokenIsStringLiteralOnSameLine()) {
-            const node = this.startNode();
-            this.next();
-            return this.tsParseDeclaration(node, 126, false, decorators);
-          } else if (this.nextTokenIsIdentifierOnSameLine()) {
-            this.raise(TSErrors.InlineModuleDeclarationMustUseString, this.state.startLoc);
-            const node = this.startNode();
-            this.next();
-            return this.tsParseDeclaration(node, 127, false, decorators);
-          }
-          break;
-        }
-        case 127: {
-          if (this.nextTokenIsIdentifierOnSameLine()) {
-            const node = this.startNode();
-            this.next();
-            return this.tsParseDeclaration(node, 127, false, decorators);
-          }
-          break;
-        }
-        case 129: {
-          if (this.nextTokenIsIdentifierOnSameLine()) {
-            const node = this.startNode();
-            if (!allowDeclaration) {
-              this.raise(TSErrors.UnexpectedTypeDeclaration, node, "type");
+          case 128: {
+            const result = this.tsParseInterfaceDeclaration(this.startNode());
+            if (result) {
+              if (!allowDeclaration) {
+                this.raise(TSErrors.UnexpectedTypeDeclaration, result, "interface");
+              }
+              return result;
             }
-            this.next();
-            return this.tsParseTypeAliasDeclaration(node);
+            break;
           }
-          break;
+          case 126: {
+            if (this.nextTokenIsStringLiteralOnSameLine()) {
+              const node = this.startNode();
+              this.next();
+              return this.tsParseDeclaration(node, 126, false, decorators);
+            } else if (this.nextTokenIsIdentifierOnSameLine()) {
+              this.raise(TSErrors.InlineModuleDeclarationMustUseString, this.state.startLoc);
+              const node = this.startNode();
+              this.next();
+              return this.tsParseDeclaration(node, 127, false, decorators);
+            }
+            break;
+          }
+          case 127: {
+            if (this.nextTokenIsIdentifierOnSameLine()) {
+              const node = this.startNode();
+              this.next();
+              return this.tsParseDeclaration(node, 127, false, decorators);
+            }
+            break;
+          }
+          case 129: {
+            if (this.nextTokenIsIdentifierOnSameLine()) {
+              const node = this.startNode();
+              if (!allowDeclaration) {
+                this.raise(TSErrors.UnexpectedTypeDeclaration, node, "type");
+              }
+              this.next();
+              return this.tsParseTypeAliasDeclaration(node);
+            }
+            break;
+          }
         }
       }
+      return super.parseStatementContent(flags, decorators);
     }
-    return super.parseStatementContent(flags, decorators);
-  }
-  parseAccessModifier() {
-    return this.tsParseModifier(AccessModifiers);
-  }
-  tsHasSomeModifiers(member, modifiers) {
-    return modifiers.some((modifier) => {
-      if (tsIsAccessModifier(modifier)) {
-        return member.accessibility === modifier;
-      }
-      return !!member[modifier];
-    });
-  }
-  tsIsStartOfStaticBlocks() {
-    return this.isContextual(103) && this.lookaheadCharCode() === 123;
-  }
-  parseClassMember(classBody, member, state) {
-    this.tsParseModifiers(ClassMemberModifiers, TSErrors.InvalidModifierOnTypeParameterPositions, member, true);
-    const callParseClassMemberWithIsStatic = () => {
-      if (this.tsIsStartOfStaticBlocks()) {
-        this.next();
-        this.next();
-        if (this.tsHasSomeModifiers(member, ["declare", "private", "public", "protected", "override", "abstract", "readonly", "static"])) {
-          this.raise(TSErrors.StaticBlockCannotHaveModifier, this.state.curPosition());
+    parseAccessModifier() {
+      return this.tsParseModifier(AccessModifiers);
+    }
+    tsHasSomeModifiers(member, modifiers) {
+      return modifiers.some((modifier) => {
+        if (tsIsAccessModifier(modifier)) {
+          return member.accessibility === modifier;
         }
-        super.parseClassStaticBlock(classBody, member);
-      } else {
-        this.parseClassMemberWithIsStatic(classBody, member, state, !!member.static);
-      }
-    };
-    if (member.declare) {
-      this.tsInAmbientContext(callParseClassMemberWithIsStatic);
-    } else {
-      callParseClassMemberWithIsStatic();
+        return !!member[modifier];
+      });
     }
-    if (member.decorators && member.decorators.length > 0 && !this.hasPlugin("decorators-legacy")) {
-      if (member.type === "TSAbstractMethodDefinition" || member.type === "TSDeclareMethod") {
-        this.raise(TSErrors.DecoratorAbstractMethod, member, {
-          kind: "abstract method"
-        });
-      } else if (member.type === "ClassProperty" && member.abstract || member.type === "ClassProperty" && member.declare || member.type === "TSAbstractPropertyDefinition" || member.type === "PropertyDefinition" && member.declare) {
-        this.raise(TSErrors.DecoratorAbstractMethod, member, {
-          kind: member.declare ? "declare field" : "abstract field"
-        });
-      }
+    tsIsStartOfStaticBlocks() {
+      return this.isContextual(103) && this.lookaheadCharCode() === 123;
     }
-  }
-  parseClassMemberWithIsStatic(classBody, member, state, isStatic) {
-    const idx = this.tsTryParseIndexSignature(member);
-    if (idx) {
-      classBody.body.push(idx);
-      if (member.abstract) {
-        this.raise(TSErrors.IndexSignatureHasAbstract, member);
-      }
-      if (member.accessibility) {
-        this.raise(TSErrors.IndexSignatureHasAccessibility, member, {
-          modifier: member.accessibility
-        });
-      }
+    parseClassMember(classBody, member, state) {
+      this.tsParseModifiers(ClassMemberModifiers, TSErrors.InvalidModifierOnTypeParameterPositions, member, true);
+      const callParseClassMemberWithIsStatic = () => {
+        if (this.tsIsStartOfStaticBlocks()) {
+          this.next();
+          this.next();
+          if (this.tsHasSomeModifiers(member, ["declare", "private", "public", "protected", "override", "abstract", "readonly", "static"])) {
+            this.raise(TSErrors.StaticBlockCannotHaveModifier, this.state.curPosition());
+          }
+          super.parseClassStaticBlock(classBody, member);
+        } else {
+          this.parseClassMemberWithIsStatic(classBody, member, state, !!member.static);
+        }
+      };
       if (member.declare) {
-        this.raise(TSErrors.IndexSignatureHasDeclare, member);
-      }
-      if (member.override) {
-        this.raise(TSErrors.IndexSignatureHasOverride, member);
-      }
-      return;
-    }
-    if (!this.state.inAbstractClass && member.abstract) {
-      this.raise(TSErrors.NonAbstractClassHasAbstractMethod, member);
-    }
-    if (member.override) {
-      if (!state.hadSuperClass) {
-        this.raise(TSErrors.OverrideNotInSubClass, member);
-      }
-    }
-    super.parseClassMemberWithIsStatic(classBody, member, state, isStatic);
-  }
-  parsePostMemberNameModifiers(methodOrProp) {
-    const optional = this.eat(13);
-    if (optional) methodOrProp.optional = true;
-    if (methodOrProp.readonly && this.match(6)) {
-      this.raise(TSErrors.ClassMethodHasReadonly, methodOrProp);
-    }
-    if (methodOrProp.declare && this.match(6)) {
-      this.raise(TSErrors.ClassMethodHasDeclare, methodOrProp);
-    }
-  }
-  shouldParseExportDeclaration() {
-    if (this.tsIsDeclarationStart()) return true;
-    return super.shouldParseExportDeclaration();
-  }
-  parseConditional(expr, startLoc, refExpressionErrors) {
-    if (!this.match(13)) return expr;
-    if (refExpressionErrors != null) {
-      const nextCh = this.lookaheadCharCode();
-      if (nextCh === 44 || nextCh === 61 || nextCh === 58 || nextCh === 41) {
-        this.setOptionalParametersError(refExpressionErrors);
-        return expr;
-      }
-    }
-    const startPos = this.offsetToSourcePos(startLoc.index);
-    const isRestricted = this.tsIsArrowReturnTypeRestrictedAt(startPos);
-    const allowsReturnType = isRestricted && this.state.tsArrowReturnTypeAllowed;
-    this.next();
-    const node = this.startNodeAt(startLoc);
-    node.test = expr;
-    node.consequent = this.tsParseWithRestrictedArrowReturnType(() => this.parseMaybeAssignAllowIn());
-    this.expect(10);
-    node.alternate = isRestricted ? this.tsParseWithRestrictedArrowReturnType(() => this.parseMaybeAssign(), allowsReturnType) : this.parseMaybeAssign();
-    return this.finishNode(node, "ConditionalExpression");
-  }
-  tsIsArrowReturnTypeRestrictedAt(sourcePos) {
-    return this.state.tsArrowReturnTypeRestrictionAt === sourcePos;
-  }
-  tsRestrictArrowReturnTypeAt(sourcePos, allowsReturnType, genericParams = false) {
-    this.state.tsArrowReturnTypeRestrictionAt = sourcePos;
-    this.state.tsArrowReturnTypeAllowed = allowsReturnType;
-    this.state.tsGenericArrowParams = genericParams;
-  }
-  tsParseWithRestrictedArrowReturnType(parse2, allowsReturnType = false, genericParams = false) {
-    const oldAllowed = this.state.tsArrowReturnTypeAllowed;
-    const oldGeneric = this.state.tsGenericArrowParams;
-    const oldStart = this.state.tsArrowReturnTypeRestrictionAt;
-    this.tsRestrictArrowReturnTypeAt(this.state.start, allowsReturnType, genericParams);
-    const result = parse2();
-    this.state.tsArrowReturnTypeRestrictionAt = oldStart;
-    this.state.tsArrowReturnTypeAllowed = oldAllowed;
-    this.state.tsGenericArrowParams = oldGeneric;
-    return result;
-  }
-  parseParenItem(node, startLoc) {
-    const newNode = super.parseParenItem(node, startLoc);
-    if (this.eat(13)) {
-      newNode.optional = true;
-      this.resetEndLocation(node);
-    }
-    if (this.match(10)) {
-      const typeCastNode = this.startNodeAt(startLoc);
-      typeCastNode.expression = node;
-      typeCastNode.typeAnnotation = this.tsParseTypeAnnotation();
-      return this.finishNode(typeCastNode, "TSTypeCastExpression");
-    }
-    return node;
-  }
-  parseExportDeclaration(node) {
-    if (!this.state.isAmbientContext && this.isContextual(124)) {
-      return this.tsInAmbientContext(() => this.parseExportDeclaration(node));
-    }
-    const startLoc = this.state.startLoc;
-    const isDeclare = this.eatContextual(124);
-    if (isDeclare && (this.isContextual(124) || !this.shouldParseExportDeclaration())) {
-      throw this.raise(TSErrors.ExpectedAmbientAfterExportDeclare, this.state.startLoc);
-    }
-    const isIdentifier = tokenIsIdentifier(this.state.type);
-    const declaration = isIdentifier && this.tsTryParseExportDeclaration() || super.parseExportDeclaration(node);
-    if (!declaration) return null;
-    if (declaration.type === "TSInterfaceDeclaration" || declaration.type === "TSTypeAliasDeclaration" || isDeclare) {
-      node.exportKind = "type";
-    }
-    if (isDeclare && declaration.type !== "TSImportEqualsDeclaration") {
-      this.resetStartLocation(declaration, startLoc);
-      declaration.declare = true;
-    }
-    return declaration;
-  }
-  parseClassId(node, isStatement, optionalId, bindingType) {
-    if ((!isStatement || optionalId) && this.isContextual(112)) {
-      node.id = null;
-      return;
-    }
-    super.parseClassId(node, isStatement, optionalId, node.declare ? 1024 : 8331);
-    const typeParameters = this.tsTryParseTypeParameters(this.tsParseInOutConstModifiers);
-    if (typeParameters) node.typeParameters = typeParameters;
-  }
-  parseClassPropertyAnnotation(node) {
-    if (!node.optional) {
-      if (this.eat(31)) {
-        node.definite = true;
-      } else if (this.eat(13)) {
-        node.optional = true;
-      }
-    }
-    const type = this.tsTryParseTypeAnnotation();
-    if (type) node.typeAnnotation = type;
-    if (node.definite) {
-      if (this.match(25)) {
-        this.raise(TSErrors.DeclaratorDefiniteAssertionWithInitializer, node);
-      } else if (!type) {
-        this.raise(TSErrors.DeclaratorDefiniteAssertionRequiresTypeAnnotation, node);
-      }
-    }
-  }
-  parseClassProperty(node) {
-    this.parseClassPropertyAnnotation(node);
-    if (this.state.isAmbientContext && !(node.readonly && !node.typeAnnotation) && this.match(25)) {
-      this.raise(TSErrors.DeclareClassFieldHasInitializer, this.state.startLoc);
-    }
-    if (node.abstract && this.match(25)) {
-      const {
-        key
-      } = node;
-      this.raise(TSErrors.AbstractPropertyHasInitializer, this.state.startLoc, {
-        propertyName: key.type === "Identifier" && !node.computed ? key.name : `[${this.input.slice(this.offsetToSourcePos(key.start), this.offsetToSourcePos(key.end))}]`
-      });
-    }
-    return super.parseClassProperty(node);
-  }
-  parseClassPrivateProperty(node) {
-    if (node.abstract) {
-      this.raise(TSErrors.PrivateElementHasAbstract, node);
-    }
-    if (node.accessibility) {
-      this.raise(TSErrors.PrivateElementHasAccessibility, node, {
-        modifier: node.accessibility
-      });
-    }
-    this.parseClassPropertyAnnotation(node);
-    return super.parseClassPrivateProperty(node);
-  }
-  parseClassAccessorProperty(node) {
-    this.parseClassPropertyAnnotation(node);
-    if (node.optional) {
-      this.raise(TSErrors.AccessorCannotBeOptional, node);
-    }
-    return super.parseClassAccessorProperty(node);
-  }
-  pushClassMethod(classBody, method, isGenerator, isAsync, isConstructor, allowsDirectSuper) {
-    const typeParameters = this.tsTryParseTypeParameters(this.tsParseConstModifier);
-    if (typeParameters && isConstructor) {
-      this.raise(TSErrors.ConstructorHasTypeParameters, typeParameters);
-    }
-    const {
-      declare = false,
-      kind
-    } = method;
-    if (declare && (kind === "get" || kind === "set")) {
-      this.raise(TSErrors.DeclareAccessor, method, {
-        kind
-      });
-    }
-    if (typeParameters) method.typeParameters = typeParameters;
-    super.pushClassMethod(classBody, method, isGenerator, isAsync, isConstructor, allowsDirectSuper);
-  }
-  pushClassPrivateMethod(classBody, method, isGenerator, isAsync) {
-    const typeParameters = this.tsTryParseTypeParameters(this.tsParseConstModifier);
-    if (typeParameters) method.typeParameters = typeParameters;
-    super.pushClassPrivateMethod(classBody, method, isGenerator, isAsync);
-  }
-  declareClassPrivateMethodInScope(node, kind) {
-    if (node.type === "TSDeclareMethod") return;
-    if (node.type === "MethodDefinition" && node.value.body == null) {
-      return;
-    }
-    super.declareClassPrivateMethodInScope(node, kind);
-  }
-  parseClassSuper(node) {
-    super.parseClassSuper(node);
-    if (node.superClass) {
-      if (node.superClass.type === "TSInstantiationExpression") {
-        const tsInstantiationExpression = node.superClass;
-        const superClass2 = tsInstantiationExpression.expression;
-        this.takeSurroundingComments(superClass2, superClass2.start, superClass2.end);
-        const superTypeArguments = tsInstantiationExpression.typeArguments;
-        this.takeSurroundingComments(superTypeArguments, superTypeArguments.start, superTypeArguments.end);
-        node.superClass = superClass2;
-        node.superTypeArguments = superTypeArguments;
-      } else if (this.match(43) || this.match(47)) {
-        node.superTypeArguments = this.tsParseTypeArgumentsInExpression();
-      }
-    }
-    if (this.eatContextual(112)) {
-      node.implements = this.tsParseHeritageClause("implements");
-    }
-  }
-  parseObjPropValue(prop, startLoc, isGenerator, isAsync, isPattern, isAccessor, refExpressionErrors) {
-    const typeParameters = this.tsTryParseTypeParameters(this.tsParseConstModifier);
-    if (typeParameters) prop.typeParameters = typeParameters;
-    return super.parseObjPropValue(prop, startLoc, isGenerator, isAsync, isPattern, isAccessor, refExpressionErrors);
-  }
-  parseFunctionParams(node, isConstructor) {
-    const typeParameters = this.tsTryParseTypeParameters(this.tsParseConstModifier);
-    if (typeParameters) node.typeParameters = typeParameters;
-    super.parseFunctionParams(node, isConstructor);
-  }
-  parseVarId(decl, kind) {
-    super.parseVarId(decl, kind);
-    if (decl.id.type === "Identifier" && !this.hasPrecedingLineBreak() && this.eat(31)) {
-      decl.definite = true;
-    }
-    const type = this.tsTryParseTypeAnnotation();
-    if (type) {
-      decl.id.typeAnnotation = type;
-      this.resetEndLocation(decl.id);
-    }
-  }
-  parseMaybeAssign(refExpressionErrors, isParenItem) {
-    const startPos = this.state.start;
-    if (!this.tsIsArrowReturnTypeRestrictedAt(startPos)) {
-      return this.tsParseMaybeAssign(refExpressionErrors, isParenItem);
-    }
-    const oldStart = this.state.tsArrowReturnTypeRestrictionAt;
-    const oldAllowed = this.state.tsArrowReturnTypeAllowed;
-    const oldGeneric = this.state.tsGenericArrowParams;
-    const node = this.match(6) || this.match(43) || this.isContextual(92) ? this.tsParseMaybeArrowWithRestrictedReturnType(startPos, refExpressionErrors, isParenItem) : this.tsParseMaybeAssign(refExpressionErrors, isParenItem);
-    this.state.tsArrowReturnTypeRestrictionAt = oldStart;
-    this.state.tsArrowReturnTypeAllowed = oldAllowed;
-    this.state.tsGenericArrowParams = oldGeneric;
-    return node;
-  }
-  tsParseWithDeferredArrowErrors(parse2) {
-    if (this.optionFlags & 4096) return parse2();
-    this.optionFlags |= 4096;
-    try {
-      return parse2();
-    } finally {
-      this.optionFlags &= -4097;
-    }
-  }
-  tsShouldKeepArrowErrorAt(error, startPos) {
-    if (!this.tsIsArrowReturnTypeRestrictedAt(startPos)) return false;
-    const returnTypeStart = this.tsArrowReturnTypeAt.get(startPos);
-    return returnTypeStart !== void 0 && !tsIsInvalidArrowParamsError(error, returnTypeStart);
-  }
-  tsArrowReturnTypeAt = /* @__PURE__ */ new Map();
-  tsParseMaybeArrowWithRestrictedReturnType(startPos, refExpressionErrors, isParenItem) {
-    if (!this.noArrowAt.has(startPos)) {
-      const allowsReturnType = this.state.tsArrowReturnTypeAllowed;
-      const parse2 = () => this.tsParseMaybeAssign(refExpressionErrors, isParenItem);
-      let state = this.state.clone();
-      const {
-        tokensLength
-      } = state;
-      this.tsArrowReturnTypeAt.delete(startPos);
-      let result = this.tryParse(parse2, state);
-      const returnTypeStart = this.tsArrowReturnTypeAt.get(startPos);
-      if (result.thrown && returnTypeStart !== void 0 && !tsIsInvalidArrowParamsError(result.error, returnTypeStart) && !(this.optionFlags & 4096)) {
-        state = this.state.clone();
-        this.optionFlags |= 4096;
-        try {
-          result = this.tryParse(parse2, state);
-        } finally {
-          this.optionFlags &= -4097;
-        }
-      }
-      if (result.thrown) {
-        if (!this.tsArrowReturnTypeAt.has(startPos)) throw result.error;
+        this.tsInAmbientContext(callParseClassMemberWithIsStatic);
       } else {
-        if (result.error) this.state = result.failState;
-        const node = result.node;
-        if (node.type !== "ArrowFunctionExpression" || !node.returnType || node.extra?.parenthesized) {
-          return node;
-        }
-        const {
-          start
-        } = node.returnType;
-        const hasInvalidParams = result.error != null && this.state.errors.slice(state.errors.length).some((error) => tsIsInvalidArrowParamsError(error, start));
-        const isUnambiguous = node.typeParameters ? this.hasPlugin("jsx") : tsHasUnambiguousArrowParams(node.params);
-        if (!hasInvalidParams && (allowsReturnType || this.match(10)) || isUnambiguous && !(hasInvalidParams && node.async)) {
-          if (result.error && !(this.optionFlags & 4096)) {
-            throw result.error;
-          }
-          return node;
-        }
+        callParseClassMemberWithIsStatic();
       }
-      this.noArrowAt.add(startPos);
-      this.state = state;
-      this.state.tokensLength = tokensLength;
-    }
-    return this.tsParseMaybeAssign(refExpressionErrors, isParenItem);
-  }
-  tsParseMaybeAssign(refExpressionErrors, isParenItem) {
-    let state;
-    let jsx2;
-    let typeCast;
-    if (this.hasPlugin("jsx") && (this.match(141) || this.match(43))) {
-      state = this.state.clone();
-      jsx2 = this.tryParse(() => super.parseMaybeAssign(refExpressionErrors, isParenItem), state);
-      if (!jsx2.error) return jsx2.node;
-      const {
-        context
-      } = this.state;
-      const currentContext = context[context.length - 1];
-      if (currentContext === types.j_oTag || currentContext === types.j_expr) {
-        context.pop();
-      }
-    }
-    if (!jsx2?.error && !this.match(43)) {
-      return super.parseMaybeAssign(refExpressionErrors, isParenItem);
-    }
-    if (!state || state === this.state) state = this.state.clone();
-    let typeParameters;
-    const arrow = this.tryParse((abort) => {
-      const startPos = this.state.start;
-      if (this.noArrowAt.has(startPos)) abort();
-      const allowsReturnType = !this.match(43) || this.state.tsArrowReturnTypeAllowed;
-      const isRestricted = this.tsIsArrowReturnTypeRestrictedAt(startPos);
-      typeParameters = this.tsParseTypeParameters(this.tsParseConstModifier);
-      let expr;
-      if (isRestricted) {
-        const paramsStartPos = this.state.start;
-        this.tsArrowReturnTypeAt.delete(paramsStartPos);
-        try {
-          expr = this.tsParseWithRestrictedArrowReturnType(() => super.parseMaybeAssign(refExpressionErrors, isParenItem), allowsReturnType, true);
-        } finally {
-          const returnTypeStart = this.tsArrowReturnTypeAt.get(paramsStartPos);
-          if (returnTypeStart !== void 0) {
-            this.tsArrowReturnTypeAt.set(startPos, returnTypeStart);
-          }
-        }
-      } else {
-        expr = super.parseMaybeAssign(refExpressionErrors, isParenItem);
-      }
-      if (expr.type !== "ArrowFunctionExpression" || expr.extra?.parenthesized) {
-        abort();
-      }
-      if (typeParameters?.params.length !== 0) {
-        this.resetStartLocationFromNode(expr, typeParameters);
-      }
-      expr.typeParameters = typeParameters;
-      if (this.hasPlugin("jsx") && expr.typeParameters.params.length === 1 && !expr.typeParameters.extra?.trailingComma) {
-        const parameter = expr.typeParameters.params[0];
-        if (!parameter.constraint && !parameter.default) {
-          this.raise(TSErrors.SingleTypeParameterWithoutTrailingComma, this.optionFlags & 256 ? createPositionWithColumnOffset(parameter.loc.end, 1) : parameter, {
-            typeParameterName: parameter.name.name
+      if (member.decorators && member.decorators.length > 0 && !this.hasPlugin("decorators-legacy")) {
+        if (member.type === "TSAbstractMethodDefinition" || member.type === "TSDeclareMethod") {
+          this.raise(TSErrors.DecoratorAbstractMethod, member, {
+            kind: "abstract method"
+          });
+        } else if (member.type === "ClassProperty" && member.abstract || member.type === "ClassProperty" && member.declare || member.type === "TSAbstractPropertyDefinition" || member.type === "PropertyDefinition" && member.declare) {
+          this.raise(TSErrors.DecoratorAbstractMethod, member, {
+            kind: member.declare ? "declare field" : "abstract field"
           });
         }
       }
-      return expr;
-    }, state);
-    if (jsx2 && arrow.node && arrow.error && !(this.optionFlags & 4096)) {
-      throw arrow.error;
     }
-    if (arrow.error && this.tsShouldKeepArrowErrorAt(arrow.error, state.start)) {
-      if (!arrow.node) throw arrow.error;
-      this.state = arrow.failState;
-      if (typeParameters) this.reportReservedArrowTypeParam(typeParameters);
-      return arrow.node;
-    }
-    if (!arrow.error && !arrow.aborted) {
-      if (typeParameters) this.reportReservedArrowTypeParam(typeParameters);
-      return arrow.node;
-    }
-    if (!jsx2) {
-      assert(!this.hasPlugin("jsx"));
-      typeCast = this.tryParse(() => super.parseMaybeAssign(refExpressionErrors, isParenItem), state);
-      if (!typeCast.error) return typeCast.node;
-    }
-    if (jsx2?.node) {
-      this.state = jsx2.failState;
-      return jsx2.node;
-    }
-    if (arrow.node) {
-      this.state = arrow.failState;
-      if (typeParameters) this.reportReservedArrowTypeParam(typeParameters);
-      return arrow.node;
-    }
-    if (typeCast?.node) {
-      this.state = typeCast.failState;
-      return typeCast.node;
-    }
-    throw jsx2?.error || arrow.error || typeCast?.error;
-  }
-  reportReservedArrowTypeParam(node) {
-    if (node.params.length === 1 && !node.params[0].constraint && !node.extra?.trailingComma && this.getPluginOption("typescript", "disallowAmbiguousJSXLike")) {
-      this.raise(TSErrors.ReservedArrowTypeParam, node);
-    }
-  }
-  parseMaybeUnary(refExpressionErrors, sawUnary) {
-    if (!this.hasPlugin("jsx") && this.match(43)) {
-      return this.tsParseTypeAssertion();
-    }
-    return super.parseMaybeUnary(refExpressionErrors, sawUnary);
-  }
-  parseArrow(node) {
-    if (this.match(10)) {
-      const startPos = this.offsetToSourcePos(node.start);
-      if (this.noArrowAt.has(startPos)) return;
-      const returnTypeStart = this.sourceToOffsetPos(this.state.start);
-      const result = this.tryParse((abort) => {
-        const returnType = this.tsParseTypeOrTypePredicateAnnotation(10);
-        if (this.canInsertSemicolon() || !this.match(15)) abort();
-        return returnType;
-      });
-      if (result.aborted) return;
-      if (!result.thrown) {
-        if (result.error) this.state = result.failState;
-        node.returnType = result.node;
-        if (this.tsIsArrowReturnTypeRestrictedAt(startPos)) {
-          this.tsArrowReturnTypeAt.set(startPos, returnTypeStart);
+    parseClassMemberWithIsStatic(classBody, member, state, isStatic) {
+      const idx = this.tsTryParseIndexSignature(member);
+      if (idx) {
+        classBody.body.push(idx);
+        if (member.abstract) {
+          this.raise(TSErrors.IndexSignatureHasAbstract, member);
+        }
+        if (member.accessibility) {
+          this.raise(TSErrors.IndexSignatureHasAccessibility, member, {
+            modifier: member.accessibility
+          });
+        }
+        if (member.declare) {
+          this.raise(TSErrors.IndexSignatureHasDeclare, member);
+        }
+        if (member.override) {
+          this.raise(TSErrors.IndexSignatureHasOverride, member);
+        }
+        return;
+      }
+      if (!this.state.inAbstractClass && member.abstract) {
+        this.raise(TSErrors.NonAbstractClassHasAbstractMethod, member);
+      }
+      if (member.override) {
+        if (!state.hadSuperClass) {
+          this.raise(TSErrors.OverrideNotInSubClass, member);
         }
       }
+      super.parseClassMemberWithIsStatic(classBody, member, state, isStatic);
     }
-    return super.parseArrow(node);
-  }
-  parseFunctionParamType(param) {
-    if (this.eat(13)) {
-      param.optional = true;
-    }
-    const type = this.tsTryParseTypeAnnotation();
-    if (type) param.typeAnnotation = type;
-    this.resetEndLocation(param);
-    return param;
-  }
-  isAssignable(node, isBinding) {
-    switch (node.type) {
-      case "TSTypeCastExpression":
-        return this.isAssignable(node.expression, isBinding);
-      case "TSParameterProperty":
-        return true;
-      default:
-        return super.isAssignable(node, isBinding);
-    }
-  }
-  toAssignable(node, isLHS = false) {
-    if (tsIsTypeCast(node)) {
-      if (isLHS) {
-        this.expressionScope.recordArrowParameterBindingError(TSErrors.UnexpectedTypeCastInParameter, node);
-      } else {
-        this.raiseOnce(TSErrors.UnexpectedTypeCastInParameter, node);
+    parsePostMemberNameModifiers(methodOrProp) {
+      const optional = this.eat(13);
+      if (optional) methodOrProp.optional = true;
+      if (methodOrProp.readonly && this.match(6)) {
+        this.raise(TSErrors.ClassMethodHasReadonly, methodOrProp);
       }
-      this.toAssignable(node.expression, isLHS);
-      return;
+      if (methodOrProp.declare && this.match(6)) {
+        this.raise(TSErrors.ClassMethodHasDeclare, methodOrProp);
+      }
     }
-    switch (node.type) {
-      case "ParenthesizedExpression":
-        this.toAssignableParenthesizedExpression(node, isLHS);
-        break;
-      case "AssignmentExpression":
-        if (!isLHS && node.left.type === "TSTypeCastExpression") {
-          node.left = this.typeCastToParameter(node.left);
+    shouldParseExportDeclaration() {
+      if (this.tsIsDeclarationStart()) return true;
+      return super.shouldParseExportDeclaration();
+    }
+    parseConditional(expr, startLoc, refExpressionErrors) {
+      if (!this.match(13)) return expr;
+      if (refExpressionErrors != null) {
+        const nextCh = this.lookaheadCharCode();
+        if (nextCh === 44 || nextCh === 61 || nextCh === 58 || nextCh === 41) {
+          this.setOptionalParametersError(refExpressionErrors);
+          return expr;
         }
-      default:
-        super.toAssignable(node, isLHS);
-    }
-  }
-  toAssignableParenthesizedExpression(node, isLHS) {
-    if (tsIsTypeCast(node.expression) || node.expression.type === "ParenthesizedExpression") {
-      this.toAssignable(node.expression, isLHS);
-    } else {
-      super.toAssignable(node, isLHS);
-    }
-  }
-  checkToRestConversion(node, allowPattern) {
-    if (tsIsTypeCast(node)) {
-      this.checkToRestConversion(node.expression, false);
-    } else {
-      super.checkToRestConversion(node, allowPattern);
-    }
-  }
-  isValidLVal(type, disallowCallExpression, isUnparenthesizedInAssign, binding) {
-    switch (type) {
-      case "TSTypeCastExpression":
-        return true;
-      case "TSParameterProperty":
-        return "parameter";
-      case "TSNonNullExpression":
-        return "expression";
-      case "TSAsExpression":
-      case "TSSatisfiesExpression":
-      case "TSTypeAssertion":
-        return (binding !== 64 || !isUnparenthesizedInAssign) && ["expression", true];
-      default:
-        return super.isValidLVal(type, disallowCallExpression, isUnparenthesizedInAssign, binding);
-    }
-  }
-  parseBindingAtom() {
-    if (this.state.type === 74) {
-      return this.parseIdentifier(true);
-    }
-    return super.parseBindingAtom();
-  }
-  parseMaybeDecoratorArguments(expr, startLoc) {
-    if (this.match(43) || this.match(47)) {
-      const typeArguments = this.tsParseTypeArgumentsInExpression();
-      if (this.match(6)) {
-        const call = super.parseMaybeDecoratorArguments(expr, startLoc);
-        call.typeArguments = typeArguments;
-        return call;
       }
-      this.unexpected(null, 6);
-    }
-    return super.parseMaybeDecoratorArguments(expr, startLoc);
-  }
-  checkCommaAfterRest(close) {
-    if (this.state.isAmbientContext && this.match(8) && this.lookaheadCharCode() === close) {
+      const startPos = this.offsetToSourcePos(startLoc.index);
+      const isRestricted = this.tsIsArrowReturnTypeRestrictedAt(startPos);
+      const allowsReturnType = isRestricted && this.state.tsArrowReturnTypeAllowed;
       this.next();
-      return false;
+      const node = this.startNodeAt(startLoc);
+      node.test = expr;
+      node.consequent = this.tsParseWithRestrictedArrowReturnType(() => this.parseMaybeAssignAllowIn());
+      this.expect(10);
+      node.alternate = isRestricted ? this.tsParseWithRestrictedArrowReturnType(() => this.parseMaybeAssign(), allowsReturnType) : this.parseMaybeAssign();
+      return this.finishNode(node, "ConditionalExpression");
     }
-    return super.checkCommaAfterRest(close);
-  }
-  isClassMethod() {
-    return this.match(43) || super.isClassMethod();
-  }
-  isClassProperty() {
-    return this.match(31) || this.match(10) || super.isClassProperty();
-  }
-  parseMaybeDefault(startLoc, left) {
-    const node = super.parseMaybeDefault(startLoc, left);
-    if (node.type === "AssignmentPattern" && node.typeAnnotation && node.right.start < node.typeAnnotation.start) {
-      this.raise(TSErrors.TypeAnnotationAfterAssign, node.typeAnnotation);
+    tsIsArrowReturnTypeRestrictedAt(sourcePos) {
+      return this.state.tsArrowReturnTypeRestrictionAt === sourcePos;
     }
-    return node;
-  }
-  getTokenFromCode(code2) {
-    if (this.state.inType) {
-      if (code2 === 62) {
-        this.finishOp(44, 1);
+    tsRestrictArrowReturnTypeAt(sourcePos, allowsReturnType, genericParams = false) {
+      this.state.tsArrowReturnTypeRestrictionAt = sourcePos;
+      this.state.tsArrowReturnTypeAllowed = allowsReturnType;
+      this.state.tsGenericArrowParams = genericParams;
+    }
+    tsParseWithRestrictedArrowReturnType(parse2, allowsReturnType = false, genericParams = false) {
+      const oldAllowed = this.state.tsArrowReturnTypeAllowed;
+      const oldGeneric = this.state.tsGenericArrowParams;
+      const oldStart = this.state.tsArrowReturnTypeRestrictionAt;
+      this.tsRestrictArrowReturnTypeAt(this.state.start, allowsReturnType, genericParams);
+      const result = parse2();
+      this.state.tsArrowReturnTypeRestrictionAt = oldStart;
+      this.state.tsArrowReturnTypeAllowed = oldAllowed;
+      this.state.tsGenericArrowParams = oldGeneric;
+      return result;
+    }
+    parseParenItem(node, startLoc) {
+      const newNode = super.parseParenItem(node, startLoc);
+      if (this.eat(13)) {
+        newNode.optional = true;
+        this.resetEndLocation(node);
+      }
+      if (this.match(10)) {
+        const typeCastNode = this.startNodeAt(startLoc);
+        typeCastNode.expression = node;
+        typeCastNode.typeAnnotation = this.tsParseTypeAnnotation();
+        return this.finishNode(typeCastNode, "TSTypeCastExpression");
+      }
+      return node;
+    }
+    parseExportDeclaration(node) {
+      if (!this.state.isAmbientContext && this.isContextual(124)) {
+        return this.tsInAmbientContext(() => this.parseExportDeclaration(node));
+      }
+      const startLoc = this.state.startLoc;
+      const isDeclare = this.eatContextual(124);
+      if (isDeclare && (this.isContextual(124) || !this.shouldParseExportDeclaration())) {
+        throw this.raise(TSErrors.ExpectedAmbientAfterExportDeclare, this.state.startLoc);
+      }
+      const isIdentifier = tokenIsIdentifier(this.state.type);
+      const declaration = isIdentifier && this.tsTryParseExportDeclaration() || super.parseExportDeclaration(node);
+      if (!declaration) return null;
+      if (declaration.type === "TSInterfaceDeclaration" || declaration.type === "TSTypeAliasDeclaration" || isDeclare) {
+        node.exportKind = "type";
+      }
+      if (isDeclare && declaration.type !== "TSImportEqualsDeclaration") {
+        this.resetStartLocation(declaration, startLoc);
+        declaration.declare = true;
+      }
+      return declaration;
+    }
+    parseClassId(node, isStatement, optionalId, bindingType) {
+      if ((!isStatement || optionalId) && this.isContextual(112)) {
+        node.id = null;
         return;
       }
-      if (code2 === 60) {
-        this.finishOp(43, 1);
-        return;
+      super.parseClassId(node, isStatement, optionalId, node.declare ? 1024 : 8331);
+      const typeParameters = this.tsTryParseTypeParameters(parseInOutConstTypeParameter);
+      if (typeParameters) node.typeParameters = typeParameters;
+    }
+    parseClassPropertyAnnotation(node) {
+      if (!node.optional) {
+        if (this.eat(31)) {
+          node.definite = true;
+        } else if (this.eat(13)) {
+          node.optional = true;
+        }
+      }
+      const type = this.tsTryParseTypeAnnotation();
+      if (type) node.typeAnnotation = type;
+      if (node.definite) {
+        if (this.match(25)) {
+          this.raise(TSErrors.DeclaratorDefiniteAssertionWithInitializer, node);
+        } else if (!type) {
+          this.raise(TSErrors.DeclaratorDefiniteAssertionRequiresTypeAnnotation, node);
+        }
       }
     }
-    super.getTokenFromCode(code2);
-  }
-  reScan_lt_gt() {
-    const {
-      type
-    } = this.state;
-    if (type === 43) {
-      this.state.pos -= 1;
-      this.readToken_lt();
-    } else if (type === 44) {
-      this.state.pos -= 1;
-      this.readToken_gt();
-    }
-  }
-  reScan_lt() {
-    const {
-      type
-    } = this.state;
-    if (type === 47) {
-      this.state.pos -= 2;
-      this.finishOp(43, 1);
-      return 43;
-    }
-    return type;
-  }
-  toAssignableListItem(exprList, index, isLHS) {
-    const node = exprList[index];
-    if (node.type === "TSTypeCastExpression") {
-      exprList[index] = this.typeCastToParameter(node);
-    }
-    super.toAssignableListItem(exprList, index, isLHS);
-  }
-  typeCastToParameter(node) {
-    node.expression.typeAnnotation = node.typeAnnotation;
-    this.resetEndLocationFromNode(node.expression, node.typeAnnotation);
-    return node.expression;
-  }
-  shouldParseArrow(params) {
-    if (this.match(10)) {
-      return params.every((expr) => this.isAssignable(expr, true));
-    }
-    return super.shouldParseArrow(params);
-  }
-  parseAsyncArrowHead(startLoc) {
-    if (!this.match(10)) return super.parseAsyncArrowHead(startLoc);
-    const returnTypeStart = this.sourceToOffsetPos(this.state.start);
-    const result = this.tryParse((abort) => {
-      const returnType = this.tsParseTypeAnnotation();
-      if (!this.match(15)) abort();
-      return returnType;
-    });
-    if (result.aborted || result.thrown) return void 0;
-    if (result.error) this.state = result.failState;
-    const startPos = this.offsetToSourcePos(startLoc.index);
-    if (this.tsIsArrowReturnTypeRestrictedAt(startPos)) {
-      this.tsArrowReturnTypeAt.set(startPos, returnTypeStart);
-    }
-    const node = this.startNodeAt(startLoc);
-    node.returnType = result.node;
-    return node;
-  }
-  atPossibleAsyncArrow(base) {
-    return super.atPossibleAsyncArrow(base) && !this.noArrowAt.has(this.offsetToSourcePos(base.start));
-  }
-  parseMaybeConditional(refExpressionErrors) {
-    if (!this.tsIsArrowReturnTypeRestrictedAt(this.state.start)) {
-      return super.parseMaybeConditional(refExpressionErrors);
-    }
-    const allowsReturnType = this.state.tsArrowReturnTypeAllowed;
-    const expr = super.parseMaybeConditional(refExpressionErrors);
-    if (tokenIsAssignment(this.state.type)) {
-      this.tsRestrictArrowReturnTypeAt(this.nextTokenStart(), allowsReturnType);
-    }
-    return expr;
-  }
-  parseArrowExpression(node, params, isAsync, trailingCommaLoc) {
-    const startPos = this.offsetToSourcePos(node.start);
-    if (this.tsIsArrowReturnTypeRestrictedAt(startPos)) {
-      const genericParams = this.state.tsGenericArrowParams;
-      const parse2 = () => super.parseArrowExpression(node, params, isAsync, trailingCommaLoc);
-      return this.tsParseWithRestrictedArrowReturnType(genericParams && node.returnType ? () => this.tsParseWithDeferredArrowErrors(parse2) : parse2, this.state.tsArrowReturnTypeAllowed || !genericParams && tsHasUnambiguousArrowParams(params));
-    }
-    return super.parseArrowExpression(node, params, isAsync, trailingCommaLoc);
-  }
-  canHaveLeadingDecorator() {
-    return super.canHaveLeadingDecorator() || this.isAbstractClass();
-  }
-  jsxParseOpeningElementAfterName(node) {
-    if (this.match(43) || this.match(47)) {
-      const typeArguments = this.tsTryParseAndCatch(() => this.tsParseTypeArgumentsInExpression());
-      if (typeArguments) {
-        node.typeArguments = typeArguments;
+    parseClassProperty(node) {
+      this.parseClassPropertyAnnotation(node);
+      if (this.state.isAmbientContext && !(node.readonly && !node.typeAnnotation) && this.match(25)) {
+        this.raise(TSErrors.DeclareClassFieldHasInitializer, this.state.startLoc);
       }
-    }
-    return super.jsxParseOpeningElementAfterName(node);
-  }
-  getGetterSetterExpectedParamCount(method) {
-    const baseCount = super.getGetterSetterExpectedParamCount(method);
-    const params = this.getObjectOrClassMethodParams(method);
-    const firstParam = params[0];
-    const hasContextParam = firstParam && this.isThisParam(firstParam);
-    return hasContextParam ? baseCount + 1 : baseCount;
-  }
-  parseCatchClauseParam() {
-    const param = super.parseCatchClauseParam();
-    const type = this.tsTryParseTypeAnnotation();
-    if (type) {
-      param.typeAnnotation = type;
-      this.resetEndLocation(param);
-    }
-    return param;
-  }
-  tsInAmbientContext(cb) {
-    const {
-      isAmbientContext: oldIsAmbientContext,
-      strict: oldStrict
-    } = this.state;
-    this.state.isAmbientContext = true;
-    this.state.strict = false;
-    try {
-      return cb();
-    } finally {
-      this.state.isAmbientContext = oldIsAmbientContext;
-      this.state.strict = oldStrict;
-    }
-  }
-  parseClass(node, isStatement, optionalId) {
-    const oldInAbstractClass = this.state.inAbstractClass;
-    this.state.inAbstractClass = !!node.abstract;
-    try {
-      return super.parseClass(node, isStatement, optionalId);
-    } finally {
-      this.state.inAbstractClass = oldInAbstractClass;
-    }
-  }
-  tsParseAbstractDeclaration(node, decorators) {
-    if (this.match(76)) {
-      node.abstract = true;
-      return this.maybeTakeDecorators(decorators, this.parseClass(node, true, false));
-    } else if (this.isContextual(128)) {
-      if (!this.hasFollowingLineBreak()) {
-        node.abstract = true;
-        this.raise(TSErrors.NonClassMethodPropertyHasAbstractModifier, node);
-        return this.tsParseInterfaceDeclaration(node);
-      } else {
-        return null;
-      }
-    }
-    throw this.unexpected(null, 76);
-  }
-  parseMethod(node, isGenerator, isAsync, isConstructor, allowDirectSuper, type, inClassScope) {
-    const method = super.parseMethod(node, isGenerator, isAsync, isConstructor, allowDirectSuper, type, inClassScope);
-    if (method.abstract || method.type === "TSAbstractMethodDefinition") {
-      const hasEstreePlugin = this.hasPlugin("estree");
-      const methodFn = hasEstreePlugin ? method.value : method;
-      if (methodFn.body) {
+      if (node.abstract && this.match(25)) {
         const {
           key
-        } = method;
-        this.raise(TSErrors.AbstractMethodHasImplementation, method, {
-          methodName: key.type === "Identifier" && !method.computed ? key.name : `[${this.input.slice(this.offsetToSourcePos(key.start), this.offsetToSourcePos(key.end))}]`
+        } = node;
+        this.raise(TSErrors.AbstractPropertyHasInitializer, this.state.startLoc, {
+          propertyName: key.type === "Identifier" && !node.computed ? key.name : `[${this.input.slice(this.offsetToSourcePos(key.start), this.offsetToSourcePos(key.end))}]`
         });
       }
+      return super.parseClassProperty(node);
     }
-    return method;
-  }
-  tsParseTypeParameterName() {
-    return this.parseIdentifier();
-  }
-  shouldParseAsAmbientContext() {
-    return !!this.getPluginOption("typescript", "dts");
-  }
-  parse() {
-    if (this.shouldParseAsAmbientContext()) {
+    parseClassPrivateProperty(node) {
+      if (node.abstract) {
+        this.raise(TSErrors.PrivateElementHasAbstract, node);
+      }
+      if (node.accessibility) {
+        this.raise(TSErrors.PrivateElementHasAccessibility, node, {
+          modifier: node.accessibility
+        });
+      }
+      this.parseClassPropertyAnnotation(node);
+      return super.parseClassPrivateProperty(node);
+    }
+    parseClassAccessorProperty(node) {
+      this.parseClassPropertyAnnotation(node);
+      if (node.optional) {
+        this.raise(TSErrors.AccessorCannotBeOptional, node);
+      }
+      return super.parseClassAccessorProperty(node);
+    }
+    pushClassMethod(classBody, method, isGenerator, isAsync, isConstructor, allowsDirectSuper) {
+      const typeParameters = this.tsTryParseTypeParameters(parseConstTypeParameter);
+      if (typeParameters && isConstructor) {
+        this.raise(TSErrors.ConstructorHasTypeParameters, typeParameters);
+      }
+      const {
+        declare = false,
+        kind
+      } = method;
+      if (declare && (kind === "get" || kind === "set")) {
+        this.raise(TSErrors.DeclareAccessor, method, {
+          kind
+        });
+      }
+      if (typeParameters) method.typeParameters = typeParameters;
+      super.pushClassMethod(classBody, method, isGenerator, isAsync, isConstructor, allowsDirectSuper);
+    }
+    pushClassPrivateMethod(classBody, method, isGenerator, isAsync) {
+      const typeParameters = this.tsTryParseTypeParameters(parseConstTypeParameter);
+      if (typeParameters) method.typeParameters = typeParameters;
+      super.pushClassPrivateMethod(classBody, method, isGenerator, isAsync);
+    }
+    declareClassPrivateMethodInScope(node, kind) {
+      if (node.type === "TSDeclareMethod") return;
+      if (node.type === "MethodDefinition" && node.value.body == null) {
+        return;
+      }
+      super.declareClassPrivateMethodInScope(node, kind);
+    }
+    parseClassSuper(node) {
+      super.parseClassSuper(node);
+      if (node.superClass) {
+        if (node.superClass.type === "TSInstantiationExpression") {
+          const tsInstantiationExpression = node.superClass;
+          const superClass2 = tsInstantiationExpression.expression;
+          this.takeSurroundingComments(superClass2, superClass2.start, superClass2.end);
+          const superTypeArguments = tsInstantiationExpression.typeArguments;
+          this.takeSurroundingComments(superTypeArguments, superTypeArguments.start, superTypeArguments.end);
+          node.superClass = superClass2;
+          node.superTypeArguments = superTypeArguments;
+        } else if (this.match(43) || this.match(47)) {
+          node.superTypeArguments = this.tsParseTypeArgumentsInExpression();
+        }
+      }
+      if (this.eatContextual(112)) {
+        node.implements = this.tsParseHeritageClause("implements");
+      }
+    }
+    parseObjPropValue(prop, startLoc, isGenerator, isAsync, isPattern, isAccessor, refExpressionErrors) {
+      const typeParameters = this.tsTryParseTypeParameters(parseConstTypeParameter);
+      if (typeParameters) prop.typeParameters = typeParameters;
+      return super.parseObjPropValue(prop, startLoc, isGenerator, isAsync, isPattern, isAccessor, refExpressionErrors);
+    }
+    parseFunctionParams(node, isConstructor) {
+      const typeParameters = this.tsTryParseTypeParameters(parseConstTypeParameter);
+      if (typeParameters) node.typeParameters = typeParameters;
+      super.parseFunctionParams(node, isConstructor);
+    }
+    parseVarId(decl, kind) {
+      super.parseVarId(decl, kind);
+      if (decl.id.type === "Identifier" && !this.hasPrecedingLineBreak() && this.eat(31)) {
+        decl.definite = true;
+      }
+      const type = this.tsTryParseTypeAnnotation();
+      if (type) {
+        decl.id.typeAnnotation = type;
+        this.resetEndLocation(decl.id);
+      }
+    }
+    parseMaybeAssign(refExpressionErrors, isParenItem) {
+      const startPos = this.state.start;
+      if (!this.tsIsArrowReturnTypeRestrictedAt(startPos)) {
+        return this.tsParseMaybeAssign(refExpressionErrors, isParenItem);
+      }
+      const oldStart = this.state.tsArrowReturnTypeRestrictionAt;
+      const oldAllowed = this.state.tsArrowReturnTypeAllowed;
+      const oldGeneric = this.state.tsGenericArrowParams;
+      const node = this.match(6) || this.match(43) || this.isContextual(92) ? this.tsParseMaybeArrowWithRestrictedReturnType(startPos, refExpressionErrors, isParenItem) : this.tsParseMaybeAssign(refExpressionErrors, isParenItem);
+      this.state.tsArrowReturnTypeRestrictionAt = oldStart;
+      this.state.tsArrowReturnTypeAllowed = oldAllowed;
+      this.state.tsGenericArrowParams = oldGeneric;
+      return node;
+    }
+    tsParseWithDeferredArrowErrors(parse2) {
+      if (this.optionFlags & 4096) return parse2();
+      this.optionFlags |= 4096;
+      try {
+        return parse2();
+      } finally {
+        this.optionFlags &= -4097;
+      }
+    }
+    tsShouldKeepArrowErrorAt(error, startPos) {
+      if (!this.tsIsArrowReturnTypeRestrictedAt(startPos)) return false;
+      const returnTypeStart = this.tsArrowReturnTypeAt.get(startPos);
+      return returnTypeStart !== void 0 && !tsIsInvalidArrowParamsError(error, returnTypeStart);
+    }
+    tsArrowReturnTypeAt = /* @__PURE__ */ new Map();
+    tsParseMaybeArrowWithRestrictedReturnType(startPos, refExpressionErrors, isParenItem) {
+      if (!this.noArrowAt.has(startPos)) {
+        const allowsReturnType = this.state.tsArrowReturnTypeAllowed;
+        const parse2 = () => this.tsParseMaybeAssign(refExpressionErrors, isParenItem);
+        let state = this.state.clone();
+        const {
+          tokensLength
+        } = state;
+        this.tsArrowReturnTypeAt.delete(startPos);
+        let result = this.tryParse(parse2, state);
+        const returnTypeStart = this.tsArrowReturnTypeAt.get(startPos);
+        if (result.thrown && returnTypeStart !== void 0 && !tsIsInvalidArrowParamsError(result.error, returnTypeStart) && !(this.optionFlags & 4096)) {
+          state = this.state.clone();
+          this.optionFlags |= 4096;
+          try {
+            result = this.tryParse(parse2, state);
+          } finally {
+            this.optionFlags &= -4097;
+          }
+        }
+        if (result.thrown) {
+          if (!this.tsArrowReturnTypeAt.has(startPos)) throw result.error;
+        } else {
+          if (result.error) this.state = result.failState;
+          const node = result.node;
+          if (node.type !== "ArrowFunctionExpression" || !node.returnType || node.extra?.parenthesized) {
+            return node;
+          }
+          const {
+            start
+          } = node.returnType;
+          const hasInvalidParams = result.error != null && this.state.errors.slice(state.errors.length).some((error) => tsIsInvalidArrowParamsError(error, start));
+          const isUnambiguous = node.typeParameters ? this.hasPlugin("jsx") : tsHasUnambiguousArrowParams(node.params);
+          if (!hasInvalidParams && (allowsReturnType || this.match(10)) || isUnambiguous && !(hasInvalidParams && node.async)) {
+            if (result.error && !(this.optionFlags & 4096)) {
+              throw result.error;
+            }
+            return node;
+          }
+        }
+        this.noArrowAt.add(startPos);
+        this.state = state;
+        this.state.tokensLength = tokensLength;
+      }
+      return this.tsParseMaybeAssign(refExpressionErrors, isParenItem);
+    }
+    tsParseMaybeAssign(refExpressionErrors, isParenItem) {
+      let state;
+      let jsx2;
+      let typeCast;
+      if (this.hasPlugin("jsx") && (this.match(141) || this.match(43))) {
+        state = this.state.clone();
+        jsx2 = this.tryParse(() => super.parseMaybeAssign(refExpressionErrors, isParenItem), state);
+        if (!jsx2.error) return jsx2.node;
+        const {
+          context
+        } = this.state;
+        const currentContext = context[context.length - 1];
+        if (currentContext === types.j_oTag || currentContext === types.j_expr) {
+          context.pop();
+        }
+      }
+      if (!jsx2?.error && !this.match(43)) {
+        return super.parseMaybeAssign(refExpressionErrors, isParenItem);
+      }
+      if (!state || state === this.state) state = this.state.clone();
+      let typeParameters;
+      const arrow = this.tryParse((abort) => {
+        const startPos = this.state.start;
+        if (this.noArrowAt.has(startPos)) abort();
+        const allowsReturnType = !this.match(43) || this.state.tsArrowReturnTypeAllowed;
+        const isRestricted = this.tsIsArrowReturnTypeRestrictedAt(startPos);
+        typeParameters = this.tsParseTypeParameters(parseConstTypeParameter);
+        let expr;
+        if (isRestricted) {
+          const paramsStartPos = this.state.start;
+          this.tsArrowReturnTypeAt.delete(paramsStartPos);
+          try {
+            expr = this.tsParseWithRestrictedArrowReturnType(() => super.parseMaybeAssign(refExpressionErrors, isParenItem), allowsReturnType, true);
+          } finally {
+            const returnTypeStart = this.tsArrowReturnTypeAt.get(paramsStartPos);
+            if (returnTypeStart !== void 0) {
+              this.tsArrowReturnTypeAt.set(startPos, returnTypeStart);
+            }
+          }
+        } else {
+          expr = super.parseMaybeAssign(refExpressionErrors, isParenItem);
+        }
+        if (expr.type !== "ArrowFunctionExpression" || expr.extra?.parenthesized) {
+          abort();
+        }
+        if (typeParameters?.params.length !== 0) {
+          this.resetStartLocationFromNode(expr, typeParameters);
+        }
+        expr.typeParameters = typeParameters;
+        if (this.hasPlugin("jsx") && expr.typeParameters.params.length === 1 && !expr.typeParameters.extra?.trailingComma) {
+          const parameter = expr.typeParameters.params[0];
+          if (!parameter.constraint && !parameter.default) {
+            this.raise(TSErrors.SingleTypeParameterWithoutTrailingComma, this.optionFlags & 256 ? createPositionWithColumnOffset(parameter.loc.end, 1) : parameter, {
+              typeParameterName: parameter.name.name
+            });
+          }
+        }
+        return expr;
+      }, state);
+      if (jsx2 && arrow.node && arrow.error && !(this.optionFlags & 4096)) {
+        throw arrow.error;
+      }
+      if (arrow.error && this.tsShouldKeepArrowErrorAt(arrow.error, state.start)) {
+        if (!arrow.node) throw arrow.error;
+        this.state = arrow.failState;
+        if (typeParameters) this.reportReservedArrowTypeParam(typeParameters);
+        return arrow.node;
+      }
+      if (!arrow.error && !arrow.aborted) {
+        if (typeParameters) this.reportReservedArrowTypeParam(typeParameters);
+        return arrow.node;
+      }
+      if (!jsx2) {
+        assert(!this.hasPlugin("jsx"));
+        typeCast = this.tryParse(() => super.parseMaybeAssign(refExpressionErrors, isParenItem), state);
+        if (!typeCast.error) return typeCast.node;
+      }
+      if (jsx2?.node) {
+        this.state = jsx2.failState;
+        return jsx2.node;
+      }
+      if (arrow.node) {
+        this.state = arrow.failState;
+        if (typeParameters) this.reportReservedArrowTypeParam(typeParameters);
+        return arrow.node;
+      }
+      if (typeCast?.node) {
+        this.state = typeCast.failState;
+        return typeCast.node;
+      }
+      throw jsx2?.error || arrow.error || typeCast?.error;
+    }
+    reportReservedArrowTypeParam(node) {
+      if (node.params.length === 1 && !node.params[0].constraint && !node.extra?.trailingComma && this.getPluginOption("typescript", "disallowAmbiguousJSXLike")) {
+        this.raise(TSErrors.ReservedArrowTypeParam, node);
+      }
+    }
+    parseMaybeUnary(refExpressionErrors, sawUnary) {
+      if (!this.hasPlugin("jsx") && this.match(43)) {
+        return this.tsParseTypeAssertion();
+      }
+      return super.parseMaybeUnary(refExpressionErrors, sawUnary);
+    }
+    parseArrow(node) {
+      if (this.match(10)) {
+        const startPos = this.offsetToSourcePos(node.start);
+        if (this.noArrowAt.has(startPos)) return;
+        const returnTypeStart = this.sourceToOffsetPos(this.state.start);
+        const result = this.tryParse((abort) => {
+          const returnType = this.tsParseTypeOrTypePredicateAnnotation(10);
+          if (this.canInsertSemicolon() || !this.match(15)) abort();
+          return returnType;
+        });
+        if (result.aborted) return;
+        if (!result.thrown) {
+          if (result.error) this.state = result.failState;
+          node.returnType = result.node;
+          if (this.tsIsArrowReturnTypeRestrictedAt(startPos)) {
+            this.tsArrowReturnTypeAt.set(startPos, returnTypeStart);
+          }
+        }
+      }
+      return super.parseArrow(node);
+    }
+    parseFunctionParamType(param) {
+      if (this.eat(13)) {
+        param.optional = true;
+      }
+      const type = this.tsTryParseTypeAnnotation();
+      if (type) param.typeAnnotation = type;
+      this.resetEndLocation(param);
+      return param;
+    }
+    isAssignable(node, isBinding) {
+      switch (node.type) {
+        case "TSTypeCastExpression":
+          return this.isAssignable(node.expression, isBinding);
+        case "TSParameterProperty":
+          return true;
+        default:
+          return super.isAssignable(node, isBinding);
+      }
+    }
+    toAssignable(node, isLHS = false) {
+      if (tsIsTypeCast(node)) {
+        if (isLHS) {
+          this.expressionScope.recordArrowParameterBindingError(TSErrors.UnexpectedTypeCastInParameter, node);
+        } else {
+          this.raiseOnce(TSErrors.UnexpectedTypeCastInParameter, node);
+        }
+        this.toAssignable(node.expression, isLHS);
+        return;
+      }
+      switch (node.type) {
+        case "ParenthesizedExpression":
+          this.toAssignableParenthesizedExpression(node, isLHS);
+          break;
+        case "AssignmentExpression":
+          if (!isLHS && node.left.type === "TSTypeCastExpression") {
+            node.left = this.typeCastToParameter(node.left);
+          }
+        default:
+          super.toAssignable(node, isLHS);
+      }
+    }
+    toAssignableParenthesizedExpression(node, isLHS) {
+      if (tsIsTypeCast(node.expression) || node.expression.type === "ParenthesizedExpression") {
+        this.toAssignable(node.expression, isLHS);
+      } else {
+        super.toAssignable(node, isLHS);
+      }
+    }
+    checkToRestConversion(node, allowPattern) {
+      if (tsIsTypeCast(node)) {
+        this.checkToRestConversion(node.expression, false);
+      } else {
+        super.checkToRestConversion(node, allowPattern);
+      }
+    }
+    isValidLVal(type, disallowCallExpression, isUnparenthesizedInAssign, binding) {
+      switch (type) {
+        case "TSTypeCastExpression":
+          return true;
+        case "TSParameterProperty":
+          return "parameter";
+        case "TSNonNullExpression":
+          return "expression";
+        case "TSAsExpression":
+        case "TSSatisfiesExpression":
+        case "TSTypeAssertion":
+          return (binding !== 64 || !isUnparenthesizedInAssign) && ["expression", true];
+        default:
+          return super.isValidLVal(type, disallowCallExpression, isUnparenthesizedInAssign, binding);
+      }
+    }
+    parseBindingAtom() {
+      if (this.state.type === 74) {
+        return this.parseIdentifier(true);
+      }
+      return super.parseBindingAtom();
+    }
+    parseMaybeDecoratorArguments(expr, startLoc) {
+      if (this.match(43) || this.match(47)) {
+        const typeArguments = this.tsParseTypeArgumentsInExpression();
+        if (this.match(6)) {
+          const call = super.parseMaybeDecoratorArguments(expr, startLoc);
+          call.typeArguments = typeArguments;
+          return call;
+        }
+        this.unexpected(null, 6);
+      }
+      return super.parseMaybeDecoratorArguments(expr, startLoc);
+    }
+    checkCommaAfterRest(close) {
+      if (this.state.isAmbientContext && this.match(8) && this.lookaheadCharCode() === close) {
+        this.next();
+        return false;
+      }
+      return super.checkCommaAfterRest(close);
+    }
+    isClassMethod() {
+      return this.match(43) || super.isClassMethod();
+    }
+    isClassProperty() {
+      return this.match(31) || this.match(10) || super.isClassProperty();
+    }
+    parseMaybeDefault(startLoc, left) {
+      const node = super.parseMaybeDefault(startLoc, left);
+      if (node.type === "AssignmentPattern" && node.typeAnnotation && node.right.start < node.typeAnnotation.start) {
+        this.raise(TSErrors.TypeAnnotationAfterAssign, node.typeAnnotation);
+      }
+      return node;
+    }
+    getTokenFromCode(code2) {
+      if (this.state.inType) {
+        if (code2 === 62) {
+          this.finishOp(44, 1);
+          return;
+        }
+        if (code2 === 60) {
+          this.finishOp(43, 1);
+          return;
+        }
+      }
+      super.getTokenFromCode(code2);
+    }
+    reScan_lt_gt() {
+      const {
+        type
+      } = this.state;
+      if (type === 43) {
+        this.state.pos -= 1;
+        this.readToken_lt();
+      } else if (type === 44) {
+        this.state.pos -= 1;
+        this.readToken_gt();
+      }
+    }
+    reScan_lt() {
+      const {
+        type
+      } = this.state;
+      if (type === 47) {
+        this.state.pos -= 2;
+        this.finishOp(43, 1);
+        return 43;
+      }
+      return type;
+    }
+    toAssignableListItem(exprList, index, isLHS) {
+      const node = exprList[index];
+      if (node.type === "TSTypeCastExpression") {
+        exprList[index] = this.typeCastToParameter(node);
+      }
+      super.toAssignableListItem(exprList, index, isLHS);
+    }
+    typeCastToParameter(node) {
+      node.expression.typeAnnotation = node.typeAnnotation;
+      this.resetEndLocationFromNode(node.expression, node.typeAnnotation);
+      return node.expression;
+    }
+    shouldParseArrow(params) {
+      if (this.match(10)) {
+        return params.every((expr) => this.isAssignable(expr, true));
+      }
+      return super.shouldParseArrow(params);
+    }
+    parseAsyncArrowHead(startLoc) {
+      if (!this.match(10)) return super.parseAsyncArrowHead(startLoc);
+      const returnTypeStart = this.sourceToOffsetPos(this.state.start);
+      const result = this.tryParse((abort) => {
+        const returnType = this.tsParseTypeAnnotation();
+        if (!this.match(15)) abort();
+        return returnType;
+      });
+      if (result.aborted || result.thrown) return void 0;
+      if (result.error) this.state = result.failState;
+      const startPos = this.offsetToSourcePos(startLoc.index);
+      if (this.tsIsArrowReturnTypeRestrictedAt(startPos)) {
+        this.tsArrowReturnTypeAt.set(startPos, returnTypeStart);
+      }
+      const node = this.startNodeAt(startLoc);
+      node.returnType = result.node;
+      return node;
+    }
+    atPossibleAsyncArrow(base) {
+      return super.atPossibleAsyncArrow(base) && !this.noArrowAt.has(this.offsetToSourcePos(base.start));
+    }
+    parseMaybeConditional(refExpressionErrors) {
+      if (!this.tsIsArrowReturnTypeRestrictedAt(this.state.start)) {
+        return super.parseMaybeConditional(refExpressionErrors);
+      }
+      const allowsReturnType = this.state.tsArrowReturnTypeAllowed;
+      const expr = super.parseMaybeConditional(refExpressionErrors);
+      if (tokenIsAssignment(this.state.type)) {
+        this.tsRestrictArrowReturnTypeAt(this.nextTokenStart(), allowsReturnType);
+      }
+      return expr;
+    }
+    parseArrowExpression(node, params, isAsync, trailingCommaLoc) {
+      const startPos = this.offsetToSourcePos(node.start);
+      if (this.tsIsArrowReturnTypeRestrictedAt(startPos)) {
+        const genericParams = this.state.tsGenericArrowParams;
+        const parse2 = () => super.parseArrowExpression(node, params, isAsync, trailingCommaLoc);
+        return this.tsParseWithRestrictedArrowReturnType(genericParams && node.returnType ? () => this.tsParseWithDeferredArrowErrors(parse2) : parse2, this.state.tsArrowReturnTypeAllowed || !genericParams && tsHasUnambiguousArrowParams(params));
+      }
+      return super.parseArrowExpression(node, params, isAsync, trailingCommaLoc);
+    }
+    canHaveLeadingDecorator() {
+      return super.canHaveLeadingDecorator() || this.isAbstractClass();
+    }
+    jsxParseOpeningElementAfterName(node) {
+      if (this.match(43) || this.match(47)) {
+        const typeArguments = this.tsTryParseAndCatch(() => this.tsParseTypeArgumentsInExpression());
+        if (typeArguments) {
+          node.typeArguments = typeArguments;
+        }
+      }
+      return super.jsxParseOpeningElementAfterName(node);
+    }
+    getGetterSetterExpectedParamCount(method) {
+      const baseCount = super.getGetterSetterExpectedParamCount(method);
+      const params = this.getObjectOrClassMethodParams(method);
+      const firstParam = params[0];
+      const hasContextParam = firstParam && this.isThisParam(firstParam);
+      return hasContextParam ? baseCount + 1 : baseCount;
+    }
+    parseCatchClauseParam() {
+      const param = super.parseCatchClauseParam();
+      const type = this.tsTryParseTypeAnnotation();
+      if (type) {
+        param.typeAnnotation = type;
+        this.resetEndLocation(param);
+      }
+      return param;
+    }
+    tsInAmbientContext(cb) {
+      const {
+        isAmbientContext: oldIsAmbientContext,
+        strict: oldStrict
+      } = this.state;
       this.state.isAmbientContext = true;
+      this.state.strict = false;
+      try {
+        return cb();
+      } finally {
+        this.state.isAmbientContext = oldIsAmbientContext;
+        this.state.strict = oldStrict;
+      }
     }
-    return super.parse();
-  }
-  getExpression() {
-    if (this.shouldParseAsAmbientContext()) {
-      this.state.isAmbientContext = true;
+    parseClass(node, isStatement, optionalId) {
+      const oldInAbstractClass = this.state.inAbstractClass;
+      this.state.inAbstractClass = !!node.abstract;
+      try {
+        return super.parseClass(node, isStatement, optionalId);
+      } finally {
+        this.state.inAbstractClass = oldInAbstractClass;
+      }
     }
-    return super.getExpression();
-  }
-  parseExportSpecifier(node, isString, isInTypeExport, isMaybeTypeOnly) {
-    if (!isString && isMaybeTypeOnly) {
-      this.parseTypeOnlyExportSpecifier(node, isInTypeExport);
-      return this.finishNode(node, "ExportSpecifier");
+    tsParseAbstractDeclaration(node, decorators) {
+      if (this.match(76)) {
+        node.abstract = true;
+        return this.maybeTakeDecorators(decorators, this.parseClass(node, true, false));
+      } else if (this.isContextual(128)) {
+        if (!this.hasFollowingLineBreak()) {
+          node.abstract = true;
+          this.raise(TSErrors.NonClassMethodPropertyHasAbstractModifier, node);
+          return this.tsParseInterfaceDeclaration(node);
+        } else {
+          return null;
+        }
+      }
+      throw this.unexpected(null, 76);
     }
-    node.exportKind = "value";
-    return super.parseExportSpecifier(node, isString, isInTypeExport, isMaybeTypeOnly);
-  }
-  parseImportSpecifier(specifier, importedIsString, isInTypeOnlyImport, isMaybeTypeOnly) {
-    if (!importedIsString && isMaybeTypeOnly) {
-      this.parseTypeOnlyImportSpecifier(specifier);
-      return this.finishNode(specifier, "ImportSpecifier");
+    parseMethod(node, isGenerator, isAsync, isConstructor, allowDirectSuper, type, inClassScope) {
+      const method = super.parseMethod(node, isGenerator, isAsync, isConstructor, allowDirectSuper, type, inClassScope);
+      if (method.abstract || method.type === "TSAbstractMethodDefinition") {
+        const hasEstreePlugin = this.hasPlugin("estree");
+        const methodFn = hasEstreePlugin ? method.value : method;
+        if (methodFn.body) {
+          const {
+            key
+          } = method;
+          this.raise(TSErrors.AbstractMethodHasImplementation, method, {
+            methodName: key.type === "Identifier" && !method.computed ? key.name : `[${this.input.slice(this.offsetToSourcePos(key.start), this.offsetToSourcePos(key.end))}]`
+          });
+        }
+      }
+      return method;
     }
-    specifier.importKind = "value";
-    return super.parseImportSpecifier(specifier, importedIsString, isInTypeOnlyImport, isMaybeTypeOnly);
-  }
-  checkImportSpecifier(specifier, isInTypeOnlyImport) {
-    const hasTypeSpecifier = specifier.importKind === "type";
-    if (hasTypeSpecifier && isInTypeOnlyImport) {
-      this.raise(TSErrors.TypeModifierIsUsedInTypeImports, specifier);
+    tsParseTypeParameterName() {
+      return this.parseIdentifier();
     }
-    super.checkImportSpecifier(specifier, isInTypeOnlyImport, hasTypeSpecifier || isInTypeOnlyImport ? 4098 : 4096);
-  }
-  parseTypeOnlyImportSpecifier(node) {
-    let leftOfAs = node.imported;
-    let hasTypeSpecifier = false;
-    if (this.isContextual(90)) {
-      const firstAs = this.parseIdentifier();
+    shouldParseAsAmbientContext() {
+      return !!this.getPluginOption("typescript", "dts");
+    }
+    parse() {
+      if (this.shouldParseAsAmbientContext()) {
+        this.state.isAmbientContext = true;
+      }
+      return super.parse();
+    }
+    getExpression() {
+      if (this.shouldParseAsAmbientContext()) {
+        this.state.isAmbientContext = true;
+      }
+      return super.getExpression();
+    }
+    parseExportSpecifier(node, isString, isInTypeExport, isMaybeTypeOnly) {
+      if (!isString && isMaybeTypeOnly) {
+        this.parseTypeOnlyExportSpecifier(node, isInTypeExport);
+        return this.finishNode(node, "ExportSpecifier");
+      }
+      node.exportKind = "value";
+      return super.parseExportSpecifier(node, isString, isInTypeExport, isMaybeTypeOnly);
+    }
+    parseImportSpecifier(specifier, importedIsString, isInTypeOnlyImport, isMaybeTypeOnly) {
+      if (!importedIsString && isMaybeTypeOnly) {
+        this.parseTypeOnlyImportSpecifier(specifier);
+        return this.finishNode(specifier, "ImportSpecifier");
+      }
+      specifier.importKind = "value";
+      return super.parseImportSpecifier(specifier, importedIsString, isInTypeOnlyImport, isMaybeTypeOnly);
+    }
+    checkImportSpecifier(specifier, isInTypeOnlyImport) {
+      const hasTypeSpecifier = specifier.importKind === "type";
+      if (hasTypeSpecifier && isInTypeOnlyImport) {
+        this.raise(TSErrors.TypeModifierIsUsedInTypeImports, specifier);
+      }
+      super.checkImportSpecifier(specifier, isInTypeOnlyImport, hasTypeSpecifier || isInTypeOnlyImport ? 4098 : 4096);
+    }
+    parseTypeOnlyImportSpecifier(node) {
+      let leftOfAs = node.imported;
+      let hasTypeSpecifier = false;
       if (this.isContextual(90)) {
-        const secondAs = this.parseIdentifier();
-        if (tokenIsKeywordOrIdentifier(this.state.type)) {
-          hasTypeSpecifier = true;
-          leftOfAs = firstAs;
+        const firstAs = this.parseIdentifier();
+        if (this.isContextual(90)) {
+          const secondAs = this.parseIdentifier();
+          if (tokenIsKeywordOrIdentifier(this.state.type)) {
+            hasTypeSpecifier = true;
+            leftOfAs = firstAs;
+            node.local = this.parseIdentifier();
+          } else {
+            node.local = secondAs;
+          }
+        } else if (tokenIsKeywordOrIdentifier(this.state.type)) {
           node.local = this.parseIdentifier();
         } else {
-          node.local = secondAs;
-        }
-      } else if (tokenIsKeywordOrIdentifier(this.state.type)) {
-        node.local = this.parseIdentifier();
-      } else {
-        hasTypeSpecifier = true;
-        leftOfAs = firstAs;
-      }
-    } else if (this.tsIsStartOfModuleExportName()) {
-      hasTypeSpecifier = true;
-      leftOfAs = this.parseModuleExportName();
-    }
-    node.imported = leftOfAs;
-    node.importKind = hasTypeSpecifier ? "type" : "value";
-    node.local ??= this.eatContextual(90) ? this.parseIdentifier() : this.cloneIdentifier(node.imported);
-  }
-  parseTypeOnlyExportSpecifier(node, isInTypeOnly) {
-    const local = node.local;
-    let hasTypeSpecifier = false;
-    if (this.isContextual(90)) {
-      const firstAs = this.parseIdentifier();
-      if (this.isContextual(90)) {
-        const secondAs = this.parseIdentifier();
-        if (this.tsIsStartOfModuleExportName()) {
           hasTypeSpecifier = true;
-          node.local = firstAs;
-          node.exported = this.parseModuleExportName();
-        } else {
-          node.exported = secondAs;
+          leftOfAs = firstAs;
         }
       } else if (this.tsIsStartOfModuleExportName()) {
-        node.exported = this.parseModuleExportName();
-      } else {
         hasTypeSpecifier = true;
-        node.local = firstAs;
+        leftOfAs = this.parseModuleExportName();
       }
-    } else if (this.tsIsStartOfModuleExportName()) {
-      hasTypeSpecifier = true;
-      node.local = this.parseModuleExportName();
+      node.imported = leftOfAs;
+      node.importKind = hasTypeSpecifier ? "type" : "value";
+      node.local ??= this.eatContextual(90) ? this.parseIdentifier() : this.cloneIdentifier(node.imported);
     }
-    if (hasTypeSpecifier && isInTypeOnly) {
-      this.raise(TSErrors.TypeModifierIsUsedInTypeExports, local);
-    }
-    node.exportKind = hasTypeSpecifier ? "type" : "value";
-    node.exported ??= this.eatContextual(90) ? this.parseModuleExportName() : this.isStringModuleExportName(node.local) ? this.cloneStringLiteral(node.local) : this.cloneIdentifier(node.local);
-  }
-  tsIsStartOfModuleExportName() {
-    return tokenIsKeywordOrIdentifier(this.state.type) || this.match(133);
-  }
-  fillOptionalPropertiesForTSESLint(node) {
-    switch (node.type) {
-      case "ImportDeclaration":
-        node.phase ??= null;
-        return;
-      case "ExpressionStatement":
-        node.directive ??= void 0;
-        return;
-      case "RestElement":
-        node.value = void 0;
-      case "Identifier":
-      case "ArrayPattern":
-      case "AssignmentPattern":
-      case "ObjectPattern":
-        node.decorators ??= [];
-        node.optional ??= false;
-        node.typeAnnotation ??= void 0;
-        return;
-      case "TSParameterProperty":
-        node.accessibility ??= void 0;
-        node.decorators ??= [];
-        node.override ??= false;
-        node.readonly ??= false;
-        node.static ??= false;
-        return;
-      case "TSEmptyBodyFunctionExpression":
-        node.body = null;
-      case "TSDeclareFunction":
-      case "FunctionDeclaration":
-      case "FunctionExpression":
-      case "ClassMethod":
-      case "ClassPrivateMethod":
-        node.declare ??= false;
-        node.returnType ??= void 0;
-        node.typeParameters ??= void 0;
-        return;
-      case "Property":
-        node.optional ??= false;
-        return;
-      case "TSMethodSignature":
-      case "TSPropertySignature":
-        node.optional ??= false;
-      case "TSIndexSignature":
-        node.accessibility ??= void 0;
-        node.readonly ??= false;
-        node.static ??= false;
-        return;
-      case "TSAbstractPropertyDefinition":
-      case "PropertyDefinition":
-      case "TSAbstractAccessorProperty":
-      case "AccessorProperty":
-        node.declare ??= false;
-        node.definite ??= false;
-        node.readonly ??= false;
-        node.typeAnnotation ??= void 0;
-      case "TSAbstractMethodDefinition":
-      case "MethodDefinition":
-        node.accessibility ??= void 0;
-        node.decorators ??= [];
-        node.override ??= false;
-        node.optional ??= false;
-        return;
-      case "ClassExpression":
-        node.id ??= null;
-      case "ClassDeclaration":
-        node.abstract ??= false;
-        node.declare ??= false;
-        node.decorators ??= [];
-        node.implements ??= [];
-        node.superTypeArguments ??= void 0;
-        node.typeParameters ??= void 0;
-        return;
-      case "TSTypeAliasDeclaration":
-      case "VariableDeclaration":
-        node.declare ??= false;
-        return;
-      case "VariableDeclarator":
-        node.definite ??= false;
-        return;
-      case "TSEnumDeclaration":
-        node.const ??= false;
-        node.declare ??= false;
-        return;
-      case "TSEnumMember":
-        node.computed ??= false;
-        return;
-      case "TSImportType":
-        node.qualifier ??= null;
-        node.options ??= null;
-        node.typeArguments ??= null;
-        return;
-      case "TSInterfaceDeclaration":
-        node.declare ??= false;
-        node.extends ??= [];
-        return;
-      case "TSMappedType":
-        node.optional ??= false;
-        node.readonly ??= void 0;
-        return;
-      case "TSModuleDeclaration":
-        node.declare ??= false;
-        node.global ??= node.kind === "global";
-        return;
-      case "TSTypeParameter":
-        node.const ??= false;
-        node.in ??= false;
-        node.out ??= false;
-        return;
-    }
-  }
-  chStartsBindingIdentifierAndNotRelationalOperator(ch, pos) {
-    if (isIdentifierStart(ch)) {
-      keywordAndTSRelationalOperator.lastIndex = pos;
-      if (keywordAndTSRelationalOperator.test(this.input)) {
-        const endCh = this.codePointAtPos(keywordAndTSRelationalOperator.lastIndex);
-        if (!isIdentifierChar(endCh) && endCh !== 92) {
-          return false;
+    parseTypeOnlyExportSpecifier(node, isInTypeOnly) {
+      const local = node.local;
+      let hasTypeSpecifier = false;
+      if (this.isContextual(90)) {
+        const firstAs = this.parseIdentifier();
+        if (this.isContextual(90)) {
+          const secondAs = this.parseIdentifier();
+          if (this.tsIsStartOfModuleExportName()) {
+            hasTypeSpecifier = true;
+            node.local = firstAs;
+            node.exported = this.parseModuleExportName();
+          } else {
+            node.exported = secondAs;
+          }
+        } else if (this.tsIsStartOfModuleExportName()) {
+          node.exported = this.parseModuleExportName();
+        } else {
+          hasTypeSpecifier = true;
+          node.local = firstAs;
         }
+      } else if (this.tsIsStartOfModuleExportName()) {
+        hasTypeSpecifier = true;
+        node.local = this.parseModuleExportName();
       }
-      return true;
-    } else if (ch === 92) {
-      return true;
-    } else {
-      return false;
+      if (hasTypeSpecifier && isInTypeOnly) {
+        this.raise(TSErrors.TypeModifierIsUsedInTypeExports, local);
+      }
+      node.exportKind = hasTypeSpecifier ? "type" : "value";
+      node.exported ??= this.eatContextual(90) ? this.parseModuleExportName() : this.isStringModuleExportName(node.local) ? this.cloneStringLiteral(node.local) : this.cloneIdentifier(node.local);
     }
-  }
-  nextTokenIsIdentifierAndNotTSRelationalOperatorOnSameLine() {
-    const next = this.nextTokenInLineStart();
-    const nextCh = this.codePointAtPos(next);
-    return this.chStartsBindingIdentifierAndNotRelationalOperator(nextCh, next);
-  }
-  nextTokenIsStringLiteralOnSameLine() {
-    const next = this.nextTokenInLineStart();
-    const nextCh = this.codePointAtPos(next);
-    return nextCh === 34 || nextCh === 39;
-  }
-};
+    tsIsStartOfModuleExportName() {
+      return tokenIsKeywordOrIdentifier(this.state.type) || this.match(133);
+    }
+    fillOptionalPropertiesForTSESLint(node) {
+      switch (node.type) {
+        case "ImportDeclaration":
+          node.phase ??= null;
+          return;
+        case "ExpressionStatement":
+          node.directive ??= void 0;
+          return;
+        case "RestElement":
+          node.value = void 0;
+        case "Identifier":
+        case "ArrayPattern":
+        case "AssignmentPattern":
+        case "ObjectPattern":
+          node.decorators ??= [];
+          node.optional ??= false;
+          node.typeAnnotation ??= void 0;
+          return;
+        case "TSParameterProperty":
+          node.accessibility ??= void 0;
+          node.decorators ??= [];
+          node.override ??= false;
+          node.readonly ??= false;
+          node.static ??= false;
+          return;
+        case "TSEmptyBodyFunctionExpression":
+          node.body = null;
+        case "TSDeclareFunction":
+        case "FunctionDeclaration":
+        case "FunctionExpression":
+        case "ClassMethod":
+        case "ClassPrivateMethod":
+          node.declare ??= false;
+          node.returnType ??= void 0;
+          node.typeParameters ??= void 0;
+          return;
+        case "Property":
+          node.optional ??= false;
+          return;
+        case "TSMethodSignature":
+        case "TSPropertySignature":
+          node.optional ??= false;
+        case "TSIndexSignature":
+          node.accessibility ??= void 0;
+          node.readonly ??= false;
+          node.static ??= false;
+          return;
+        case "TSAbstractPropertyDefinition":
+        case "PropertyDefinition":
+        case "TSAbstractAccessorProperty":
+        case "AccessorProperty":
+          node.declare ??= false;
+          node.definite ??= false;
+          node.readonly ??= false;
+          node.typeAnnotation ??= void 0;
+        case "TSAbstractMethodDefinition":
+        case "MethodDefinition":
+          node.accessibility ??= void 0;
+          node.decorators ??= [];
+          node.override ??= false;
+          node.optional ??= false;
+          return;
+        case "ClassExpression":
+          node.id ??= null;
+        case "ClassDeclaration":
+          node.abstract ??= false;
+          node.declare ??= false;
+          node.decorators ??= [];
+          node.implements ??= [];
+          node.superTypeArguments ??= void 0;
+          node.typeParameters ??= void 0;
+          return;
+        case "TSTypeAliasDeclaration":
+        case "VariableDeclaration":
+          node.declare ??= false;
+          return;
+        case "VariableDeclarator":
+          node.definite ??= false;
+          return;
+        case "TSEnumDeclaration":
+          node.const ??= false;
+          node.declare ??= false;
+          return;
+        case "TSEnumMember":
+          node.computed ??= false;
+          return;
+        case "TSImportType":
+          node.qualifier ??= null;
+          node.options ??= null;
+          node.typeArguments ??= null;
+          return;
+        case "TSInterfaceDeclaration":
+          node.declare ??= false;
+          node.extends ??= [];
+          return;
+        case "TSMappedType":
+          node.optional ??= false;
+          node.readonly ??= void 0;
+          return;
+        case "TSModuleDeclaration":
+          node.declare ??= false;
+          node.global ??= node.kind === "global";
+          return;
+        case "TSTypeParameter":
+          node.const ??= false;
+          node.in ??= false;
+          node.out ??= false;
+          return;
+      }
+    }
+    chStartsBindingIdentifierAndNotRelationalOperator(ch, pos) {
+      if (isIdentifierStart(ch)) {
+        keywordAndTSRelationalOperator.lastIndex = pos;
+        if (keywordAndTSRelationalOperator.test(this.input)) {
+          const endCh = this.codePointAtPos(keywordAndTSRelationalOperator.lastIndex);
+          if (!isIdentifierChar(endCh) && endCh !== 92) {
+            return false;
+          }
+        }
+        return true;
+      } else if (ch === 92) {
+        return true;
+      } else {
+        return false;
+      }
+    }
+    nextTokenIsIdentifierAndNotTSRelationalOperatorOnSameLine() {
+      const next = this.nextTokenInLineStart();
+      const nextCh = this.codePointAtPos(next);
+      return this.chStartsBindingIdentifierAndNotRelationalOperator(nextCh, next);
+    }
+    nextTokenIsStringLiteralOnSameLine() {
+      const next = this.nextTokenInLineStart();
+      const nextCh = this.codePointAtPos(next);
+      return nextCh === 34 || nextCh === 39;
+    }
+  };
+}
 function isPossiblyLiteralEnum(expression) {
   if (expression.type !== "MemberExpression") return false;
   const {
