@@ -2749,9 +2749,22 @@ def _transition_target(repo: str, pr: int, head: str, run_comment_id: int) -> Pa
     return approvals_dir(repo) / f"transition-{pr}-{run_comment_id}-{head}.json"
 
 
+def transition_phrase(pr: int, run_comment_id: int, from_actor: str, to_actor: str, head: str,
+                      supersedes: str | None = None) -> str:
+    """The exact words the user types; a superseding approval names what it replaces."""
+    phrase = f"transition {pr} {run_comment_id} {from_actor} to {to_actor} at {head}"
+    return phrase if supersedes is None else f"{phrase} superseding {supersedes}"
+
+
 def approve_transition(repo: str, pr: int, head: str, run_id: str, run_comment_id: int,
-                       from_actor: str, to_actor: str, ttl_hours: int, confirm: str) -> dict[str, Any]:
-    """Record only a human-approved ownership transition, never restart authority."""
+                       from_actor: str, to_actor: str, ttl_hours: int, confirm: str,
+                       supersedes: str | None = None) -> dict[str, Any]:
+    """Record only a human-approved ownership transition, never restart authority.
+
+    `supersedes` names a published transition that no run has consumed yet and
+    whose head the PR has since left; the ledger accepts the replacement only
+    for that pending transition, its source run and its new owner.
+    """
     target = _transition_target(repo, pr, head, run_comment_id)
     on_gitlab = False
     try:
@@ -2761,9 +2774,11 @@ def approve_transition(repo: str, pr: int, head: str, run_id: str, run_comment_i
     login = r"[A-Za-z0-9_.][A-Za-z0-9_.-]{0,254}" if on_gitlab else r"[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:\[bot\])?"
     if not re.fullmatch(r"[0-9a-f]{64}", run_id) or not all(re.fullmatch(login, value) for value in (from_actor, to_actor)) or from_actor == to_actor:
         raise UsageError("invalid transition run or actors")
+    if supersedes is not None and not re.fullmatch(r"[0-9a-f]{64}", supersedes):
+        raise UsageError("--supersedes must be a full transition digest")
     if not 1 <= ttl_hours <= APPROVAL_MAX_TTL_HOURS:
         raise UsageError("transition TTL out of range")
-    expected = f"transition {pr} {run_comment_id} {from_actor} to {to_actor} at {head}"
+    expected = transition_phrase(pr, run_comment_id, from_actor, to_actor, head, supersedes)
     if confirm.strip() != expected:
         raise UsageError("transition confirmation did not match; nothing written")
     now = _now()
@@ -2771,6 +2786,8 @@ def approve_transition(repo: str, pr: int, head: str, run_id: str, run_comment_i
     binding = dict(version=1, approval_id=identifier, repo=repo, pr=pr, head=head,
                    run_id=run_id, run_comment_id=run_comment_id, from_actor=from_actor,
                    to_actor=to_actor, created=_iso(now), expires=_iso(now + timedelta(hours=ttl_hours)))
+    if supersedes is not None:
+        binding["supersedes"] = supersedes
     with _approval_lock(target):
         if target.exists() or target.is_symlink():
             scope = {key: binding[key] for key in ("repo", "pr", "head", "run_id", "run_comment_id", "from_actor", "to_actor")}
@@ -2800,8 +2817,12 @@ def _load_transition(target: Path, scope: dict[str, Any], approval_id: str | Non
         raise ApprovalError("transition approval ID or schema mismatch")
     binding = record.get("binding")
     binding_keys = {"version", "approval_id", "repo", "pr", "head", "run_id", "run_comment_id", "from_actor", "to_actor", "created", "expires"}
+    if isinstance(binding, dict) and "supersedes" in binding:
+        binding_keys.add("supersedes")
     if (not isinstance(binding, dict) or set(binding) != binding_keys or binding.get("version") != 1 or
-        any(binding.get(key) != value for key, value in scope.items()) or binding.get("approval_id") != record["id"]):
+        any(binding.get(key) != value for key, value in scope.items()) or binding.get("approval_id") != record["id"] or
+        ("supersedes" in binding and not (isinstance(binding["supersedes"], str) and
+                                          re.fullmatch(r"[0-9a-f]{64}", binding["supersedes"])))):
         raise ApprovalError("transition approval scope mismatch")
     if record.get("used") is not None:
         _parse_moment(target, record["used"])
@@ -3566,6 +3587,7 @@ def main(argv: list[str] | None = None) -> int:
     transition.add_argument("--pr", type=int, required=True)
     transition.add_argument("--run-comment-id", type=int, required=True)
     transition.add_argument("--ttl-hours", type=int, default=4)
+    transition.add_argument("--supersedes", help="the pending, unconsumed transition digest a moved head replaces")
 
     plan = commands.add_parser("split-plan", help="persist a scope split's partition plan (identical replan resumes)")
     plan.add_argument("--plan-file", required=True, type=Path,
@@ -3591,10 +3613,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "approve-transition":
             if not sys.stdin.isatty():
                 raise UsageError("approve-transition requires the user's interactive terminal; nothing written")
-            expected = f"transition {args.pr} {args.run_comment_id} {args.from_actor} to {args.to_actor} at {args.head}"
+            expected = transition_phrase(args.pr, args.run_comment_id, args.from_actor, args.to_actor, args.head,
+                                         args.supersedes)
             print(f"Authorize abandonment/ownership transition only for {args.repo}; no restart or coverage is granted. Type '{expected}': ", end="", file=sys.stderr, flush=True)
             _emit(approve_transition(args.repo, args.pr, args.head, args.run_id, args.run_comment_id,
-                                     args.from_actor, args.to_actor, args.ttl_hours, sys.stdin.readline()))
+                                     args.from_actor, args.to_actor, args.ttl_hours, sys.stdin.readline(),
+                                     args.supersedes))
             return 0
         if args.command == "policy":
             _emit(policy_report(args.repo, args.pr))
