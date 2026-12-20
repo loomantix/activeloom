@@ -319,8 +319,8 @@ The report carries two gate answers that never hold together. `skip` is true
 when no file is review-significant. `smallChange` is true when the range is
 review-significant but changes fewer than `smallChangeLimit` (20) non-blank
 `app` lines, reported as `smallChangeLines`. It fails closed: a lockfile, a
-dependency manifest, a submodule gitlink, or a review-significant file with no
-line churn keeps a range out, and comment lines count until a lexer can exclude
+dependency manifest, a submodule gitlink, the derived-artifact manifest, or a
+review-significant file with no line churn keeps a range out, and comment lines count until a lexer can exclude
 them. Test lines are outside the limit, so a test-only range of any size is
 small; a caller reports `linesChanged.test` beside `smallChangeLines`.
 
@@ -335,6 +335,38 @@ changed lines and is a best-effort heuristic, not a parser: a manifest with
 any non-version edit, a workflow with any line other than a `uses:` or `image:`
 pin, or a file of an unknown kind keeps the range on the normal route, but a
 line pattern cannot prove that a change is dependency-only.
+
+A dependency bump can also regenerate files this repository builds from its
+own sources, such as a vendored bundle. A repository declares those in
+`.review/derived-artifacts.json`:
+
+```json
+{
+  "version": 1,
+  "artifacts": [
+    {
+      "name": "bundle",
+      "paths": ["vendor/tool.js", "vendor/tool.integrity"],
+      "sources": ["packages/tool/src/", "packages/tool/build.config.ts"],
+      "checks": ["Build and compare the vendored tool"]
+    }
+  ]
+}
+```
+
+`paths` are exact files; `sources` are exact files or directory prefixes ending
+in `/`; `checks` are the CI check-run names that rebuild the files and compare
+them with the committed bytes. `commitPin: true` marks files that each hold one
+full commit SHA; such a file counts as derived only when that commit is in the
+classified range and nothing but commit-pin files differs between it and the
+head, so the pin names the commit just before the pin was written. `classifyRange` reads the manifest from both ends of the range.
+A declared file beside the pins keeps `dependencyUpdate` true only when the
+manifest is present and identical at both ends, no declared source changed
+(a rename's source path counts), and the file was not renamed, copied or
+re-moded. The report then lists the files in `derivedPaths` and their checks
+in `derivedChecks`. Otherwise both are empty and the files count as any other.
+A range of derived files with no pin is never a dependency update.
+`--diff-file` input reads no manifest.
 
 For `package.json`, classification also compares parsed before/after documents
 from the pinned Git range. Existing `pnpm.overrides` entries support string

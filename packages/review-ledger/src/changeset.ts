@@ -3,6 +3,11 @@ import {
   isDependencyPinChange,
   isDockerfileName,
 } from './dependency.js';
+import {
+  DERIVED_MANIFEST_PATH,
+  isUnderSource,
+  resolveDerivedArtifacts,
+} from './derived.js';
 import { runGit } from './github.js';
 import { fail } from './errors.js';
 import { requireSha } from './hash.js';
@@ -12,6 +17,7 @@ import type {
   ChangesetClass,
   ChangesetReport,
   ClassifyOptions,
+  DerivedArtifactEntry,
   FileClassification,
 } from './types.js';
 
@@ -507,9 +513,10 @@ function emptyChangeset(): Changeset {
  * with a guess.
  *
  * `smallChange` is a second gate answer beside `skip`, and the two never hold
- * together. It fails closed: a dependency file, a submodule gitlink, or a
- * review-significant file with no line churn (binary, mode-only, pure rename)
- * cannot be sized by its lines and keeps the range out. Comment churn counts
+ * together. It fails closed: a dependency file, a submodule gitlink, the
+ * derived-artifact manifest, or a review-significant file with no line churn
+ * (binary, mode-only, pure rename) cannot be sized by its lines and keeps the
+ * range out. Comment churn counts
  * toward the limit until a lexer can exclude it, which errs toward running the
  * chain. Test churn is deliberately outside the limit, so a caller that
  * reports `smallChangeLines` reports `linesChanged.test` beside it. The
@@ -523,6 +530,13 @@ function emptyChangeset(): Changeset {
  * Recognition is a best-effort heuristic over changed lines, not a parse, so
  * `forceReview` exists to put a dependency-only range back on the review
  * route; `dependencyPaths` is kept, so the analysis still runs.
+ *
+ * A declared derived artifact (`options.derivedArtifacts`) may sit beside the
+ * pins without breaking `dependencyUpdate`, but only when no declared source
+ * changed, the manifest itself did not change, the file is not renamed, copied
+ * or re-moded, and a `commitPin` path was verified against the range. Its CI
+ * checks, not a reviewer, prove it, so `derivedChecks` names them. Otherwise
+ * it counts like any other file.
  */
 export function classifyFiles(
   files: readonly ChangedFile[],
@@ -535,6 +549,15 @@ export function classifyFiles(
   const dependencyPaths: string[] = [];
   let otherSignificantFiles = 0;
   const promptSurfaces = options?.promptSurfaces ?? DEFAULT_PROMPT_SURFACES;
+  const derivedEntries = new Map<string, DerivedArtifactEntry>();
+  for (const entry of options?.derivedArtifacts?.manifest.artifacts ?? []) {
+    for (const path of entry.paths) derivedEntries.set(path, entry);
+  }
+  const verifiedPins = new Set(options?.derivedArtifacts?.verifiedPins ?? []);
+  const derivedCandidates: Array<{
+    path: string;
+    entry: DerivedArtifactEntry;
+  }> = [];
   for (const file of files) {
     const classification = classifyPath(file.path, options);
     const name = basename(classification.path).toLowerCase();
@@ -562,8 +585,24 @@ export function classifyFiles(
       classification.reviewSignificant &&
       (!underTestOrFixture || testRunnerImage) &&
       isDependencyPinChange(file);
+    // Match the raw path: normalizing would let a literal backslash filename
+    // alias a declared path whose real file the CI compare leaves unchanged.
+    const derivedEntry =
+      file.path === classification.path
+        ? derivedEntries.get(file.path)
+        : undefined;
     if (dependencyPin) {
       dependencyPaths.push(classification.path);
+    } else if (
+      derivedEntry !== undefined &&
+      file.metadataChanged !== true &&
+      file.submodule !== true &&
+      (derivedEntry.commitPin !== true || verifiedPins.has(classification.path))
+    ) {
+      derivedCandidates.push({
+        path: classification.path,
+        entry: derivedEntry,
+      });
     } else {
       // The dependency analysis reads only the pins, so any other file beside
       // one keeps the range off that route — including docs/config, which
@@ -594,8 +633,15 @@ export function classifyFiles(
     // comment lexer lands it partitions the same total further, which is what
     // `classifierVersion` exists to record.
     const counted = churn - blank;
+    // The derived-artifact manifest decides which files may skip review, so
+    // an edit to it is never glance-sized, whatever its line count.
+    const derivedManifest = [file.path, file.previousPath].some(
+      (path) =>
+        path !== undefined && normalizePath(path) === DERIVED_MANIFEST_PATH,
+    );
     if (
       dependencyPin ||
+      derivedManifest ||
       isDependencyFile(file.path) ||
       file.submodule === true ||
       (classification.reviewSignificant && churn === 0)
@@ -619,10 +665,31 @@ export function classifyFiles(
     }
   }
 
+  // A changed source, or a changed manifest, means the derived files are not a
+  // pure rebuild of reviewed code, so each counts like any other file. A
+  // rename's source path counts too: the destination alone would hide it.
+  const derivedSources = [
+    ...new Set(derivedCandidates.map((c) => c.entry)),
+  ].flatMap((entry) => entry.sources);
+  const derivedExcused =
+    derivedCandidates.length > 0 &&
+    !files.some((file) =>
+      [file.path, file.previousPath].some(
+        (path) =>
+          path !== undefined &&
+          (normalizePath(path) === DERIVED_MANIFEST_PATH ||
+            isUnderSource(normalizePath(path), derivedSources)),
+      ),
+    );
+  if (!derivedExcused) {
+    otherSignificantFiles += derivedCandidates.length;
+  }
+
   const skip = changeset.reviewSignificantFiles === 0;
   const dependencyOnly =
     !skip && dependencyPaths.length > 0 && otherSignificantFiles === 0;
   const forceReview = options?.forceReview === true;
+  const dependencyUpdate = dependencyOnly && !forceReview;
   return {
     changeset,
     classifications,
@@ -633,9 +700,19 @@ export function classifyFiles(
       unsizedFiles === 0 &&
       smallChangeLines < SMALL_CHANGE_LINE_LIMIT,
     smallChangeLines,
-    dependencyUpdate: dependencyOnly && !forceReview,
+    dependencyUpdate,
     dependencyReviewForced: dependencyOnly && forceReview,
     dependencyPaths,
+    derivedPaths: dependencyUpdate
+      ? derivedCandidates.map((candidate) => candidate.path)
+      : [],
+    derivedChecks: dependencyUpdate
+      ? [
+          ...new Set(
+            derivedCandidates.flatMap((candidate) => candidate.entry.checks),
+          ),
+        ].sort()
+      : [],
   };
 }
 
@@ -650,6 +727,10 @@ function unquotePath(raw: string): string {
   const inner = raw.slice(1, -1);
   const bytes: number[] = [];
   const simple: Record<string, number> = {
+    a: 0x07,
+    b: 0x08,
+    f: 0x0c,
+    v: 0x0b,
     n: 0x0a,
     t: 0x09,
     r: 0x0d,
@@ -718,12 +799,12 @@ function stripSide(raw: string): string | null {
 }
 
 function markerPath(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (trimmed.startsWith('"')) {
-    const quoted = /^("(?:[^"\\]|\\.)*")/.exec(trimmed);
+  if (raw.startsWith('"')) {
+    const quoted = /^("(?:[^"\\]|\\.)*")/.exec(raw);
     return quoted ? stripSide(quoted[1]!) : null;
   }
-  return stripSide(trimmed.split('\t', 1)[0]!);
+  // Only a tab separates a timestamp. Spaces can belong to the filename.
+  return stripSide(raw.split('\t', 1)[0]!);
 }
 
 /**
@@ -761,7 +842,7 @@ export function parseDiffPatch(patch: string): ChangedFile[] {
     if (rawLine.startsWith('diff --git ')) {
       push();
       current = {
-        path: headerPath(rawLine.slice('diff --git '.length).trim()) ?? '',
+        path: headerPath(rawLine.slice('diff --git '.length)) ?? '',
         added: 0,
         deleted: 0,
         blank: 0,
@@ -801,12 +882,18 @@ export function parseDiffPatch(patch: string): ChangedFile[] {
     ) {
       current.metadataChanged = true;
     }
+    if (!inHunk) {
+      const moved = /^(?:rename|copy) from (.+)$/.exec(rawLine);
+      if (moved) {
+        current.previousPath = unquotePath(moved[1]!);
+      }
+    }
     if (!inHunk && GITLINK_HEADER.test(rawLine)) {
       current.submodule = true;
       continue;
     }
     if (!inHunk && rawLine.startsWith('--- ')) {
-      const left = stripSide(rawLine.slice(4).trim());
+      const left = markerPath(rawLine.slice(4));
       if (left !== null) {
         current.path = left;
       }
@@ -916,5 +1003,10 @@ export function classifyRange(params: {
       // Missing or unreadable content cannot prove a pin-only change.
     }
   }
-  return classifyFiles(files, params.options);
+  const derivedArtifacts = resolveDerivedArtifacts(
+    params.base,
+    params.head,
+    files,
+  );
+  return classifyFiles(files, { ...params.options, derivedArtifacts });
 }

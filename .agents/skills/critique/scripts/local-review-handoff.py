@@ -779,6 +779,78 @@ def _run_end(rows: list[dict[str, Any]], run_id: str) -> dict[str, Any] | None:
     return matches[0] if matches else None
 
 
+DERIVED_MANIFEST = ".review/derived-artifacts.json"
+
+
+def _manifest_strings(value: object) -> bool:
+    return (
+        isinstance(value, list) and bool(value)
+        and all(isinstance(item, str) and item for item in value)
+        and len(set(value)) == len(value)
+    )
+
+
+def _manifest_path(path: str, directory: bool = False) -> bool:
+    body = path.removesuffix("/") if directory else path
+    return "\\" not in body and all(part not in ("", ".", "..") for part in body.split("/"))
+
+
+def _declared_derived_paths(base_sha: object) -> set[str]:
+    """Paths the base commit's derived-artifact manifest declares.
+
+    A declared derived file, such as a vendored bundle, is rebuilt and compared
+    by a named CI check, so a missing patch on it hides nothing a reviewer
+    could read. The manifest is read from the base commit in the local clone;
+    an unreadable or malformed manifest declares nothing, which keeps the
+    checkpoint firing.
+    """
+    if not isinstance(base_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", base_sha):
+        return set()
+    result = subprocess.run(
+        ["git", "show", f"{base_sha}:{DERIVED_MANIFEST}"],
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        return set()
+    try:
+        manifest = json.loads(result.stdout.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return set()
+    if not isinstance(manifest, dict) or set(manifest) != {"version", "artifacts"}:
+        return set()
+    artifacts = manifest["artifacts"]
+    if type(manifest["version"]) is not int or manifest["version"] != 1:
+        return set()
+    if not isinstance(artifacts, list) or not artifacts:
+        return set()
+    paths: set[str] = set()
+    # Keep the exemption as strict as parseDerivedManifest in src/derived.ts.
+    for entry in artifacts:
+        if (
+            not isinstance(entry, dict)
+            or set(entry) - {"name", "paths", "sources", "checks", "commitPin"}
+            or not isinstance(entry.get("name"), str)
+            or not entry["name"].strip()
+            or not isinstance(entry.get("commitPin", False), bool)
+            or not all(_manifest_strings(entry.get(key)) for key in ("paths", "sources", "checks"))
+        ):
+            return set()
+        sources = entry["sources"]
+        if any(not _manifest_path(source, directory=True) for source in sources):
+            return set()
+        if any(check.strip() != check for check in entry["checks"]):
+            return set()
+        for path in entry["paths"]:
+            if (
+                not _manifest_path(path) or path == DERIVED_MANIFEST or path in paths
+                or any(path.startswith(s) if s.endswith("/") else path == s for s in sources)
+            ):
+                return set()
+            paths.add(path)
+    return paths
+
+
 def _scope_signals(repo: str, pr: int) -> dict[str, Any]:
     """Count what the scope checkpoint reads: behaviour commits and patchless files.
 
@@ -792,6 +864,9 @@ def _scope_signals(repo: str, pr: int) -> dict[str, Any]:
     checked against the total the PR itself reports. Truncation is unknown
     scope, not zero scope, and the largest changesets are the ones that reach
     the caps.
+
+    On GitHub, files the base commit declares in `DERIVED_MANIFEST` are left out
+    of the patchless count, unless the PR changes that manifest.
     """
     if _on_gitlab():
         return _gitlab_scope_signals(repo, pr)
@@ -833,6 +908,16 @@ def _scope_signals(repo: str, pr: int) -> dict[str, Any]:
             "could not read the whole PR for the scope checkpoint: GitHub reported "
             f"{file_total} changed files but returned {len(files)}"
         )
+    manifest_changed = any(
+        DERIVED_MANIFEST in (row.get("filename"), row.get("previous_filename"))
+        for row in files
+    )
+    base = pull.get("base")
+    derived = (
+        set()
+        if manifest_changed
+        else _declared_derived_paths(base.get("sha") if isinstance(base, dict) else None)
+    )
     missing: list[str] = []
     for row in files:
         name = row.get("filename")
@@ -844,7 +929,12 @@ def _scope_signals(repo: str, pr: int) -> dict[str, Any]:
             or type(deletions) is not int
         ):
             _fail("GitHub returned malformed PR files")
-        if row.get("status") != "removed" and not row.get("patch") and additions + deletions > 0:
+        if (
+            row.get("status") != "removed"
+            and not row.get("patch")
+            and additions + deletions > 0
+            and name not in derived
+        ):
             missing.append(name)
     return {"behaviour_commits": behaviour, "missing_patch_files": sorted(missing)}
 

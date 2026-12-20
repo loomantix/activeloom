@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CHECK = ROOT / "scripts/check-agy-surface.py"
 LEDGER = "skills/critique/scripts/review-ledger.version"
 INTEGRITY = "skills/critique/scripts/review-ledger.integrity"
+PIN = "skills/critique/scripts/agy-surface.sha"
 
 
 def git(repo: Path, *args: str) -> str:
@@ -37,9 +38,7 @@ def repo(tmp_path: Path) -> Path:
     git(tmp_path, "-c", "commit.gpgsign=false", "commit", "-qm", "ledger")
     pin = git(tmp_path, "rev-parse", "HEAD")
     for root in (".claude", ".codex"):
-        (tmp_path / root / "skills/critique/scripts/run-agy-review.sh").write_text(
-            f'agy_surface_sha="{pin}"\n'
-        )
+        (tmp_path / root / PIN).write_text(f"{pin}\n")
     git(tmp_path, "add", ".")
     git(tmp_path, "-c", "commit.gpgsign=false", "commit", "-qm", "pin")
     return tmp_path
@@ -96,9 +95,7 @@ def test_empty_integrity_at_pinned_surface_fails(repo: Path) -> None:
     git(repo, "-c", "commit.gpgsign=false", "commit", "-qm", "empty")
     pin = git(repo, "rev-parse", "HEAD")
     for root in (".claude", ".codex"):
-        (repo / root / "skills/critique/scripts/run-agy-review.sh").write_text(
-            f'agy_surface_sha="{pin}"\n'
-        )
+        (repo / root / PIN).write_text(f"{pin}\n")
     (repo / ".agents" / INTEGRITY).write_text("sha512-old==\n")
     result = run(repo)
     assert result.returncode == 1
@@ -126,17 +123,13 @@ def test_each_engine_is_checked(repo: Path, root: str) -> None:
 
 
 def test_disagreeing_pins(repo: Path) -> None:
-    (repo / ".codex/skills/critique/scripts/run-agy-review.sh").write_text(
-        f'agy_surface_sha="{"f" * 40}"\n'
-    )
+    (repo / ".codex" / PIN).write_text("f" * 40 + "\n")
     assert "pins differ" in run(repo).stderr
 
 
 def test_missing_pin_fails_with_fetch_guidance(repo: Path) -> None:
     for root in (".claude", ".codex"):
-        (repo / root / "skills/critique/scripts/run-agy-review.sh").write_text(
-            f'agy_surface_sha="{"f" * 40}"\n'
-        )
+        (repo / root / PIN).write_text("f" * 40 + "\n")
     result = run(repo)
     assert result.returncode == 1
     assert "fetch-depth: 0" in result.stderr
@@ -165,3 +158,30 @@ def test_workflow_gates_run_before_distribution() -> None:
     assert publish.index("scripts/check-agy-surface.py") < publish.index("- name: Pack publish artifact")
     ci = (ROOT / ".github/workflows/ci.yml").read_text().split("  python-types-and-tests:")[1]
     assert ci.index("fetch-depth: 0") < ci.index("scripts/check-agy-surface.py")
+
+
+def test_ref_in_the_inline_launcher_layout_passes(repo: Path) -> None:
+    # A release from before the pin moved out of the launcher stays checkable,
+    # so a distribution tag can still move back to it.
+    pin = git(repo, "rev-parse", "HEAD~1")
+    for root in (".claude", ".codex"):
+        (repo / root / PIN).unlink()
+        (repo / root / "skills/critique/scripts/run-agy-review.sh").write_text(
+            f'#!/usr/bin/env bash\nagy_surface_sha="{pin}"\n'
+        )
+    git(repo, "add", "-A")
+    git(repo, "-c", "commit.gpgsign=false", "commit", "-qm", "inline layout")
+    result = run(repo, "--ref", "HEAD")
+    assert result.returncode == 0, result.stderr
+    assert f"Agy surface {pin}" in result.stdout
+
+
+def test_ref_with_neither_pin_layout_fails(repo: Path) -> None:
+    for root in (".claude", ".codex"):
+        (repo / root / PIN).unlink()
+        (repo / root / "skills/critique/scripts/run-agy-review.sh").write_text("#!/bin/sh\n")
+    git(repo, "add", "-A")
+    git(repo, "-c", "commit.gpgsign=false", "commit", "-qm", "no pin")
+    result = run(repo, "--ref", "HEAD")
+    assert result.returncode == 1
+    assert "expected exactly one full commit pin" in result.stderr
