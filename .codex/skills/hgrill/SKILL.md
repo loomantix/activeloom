@@ -52,11 +52,11 @@ A grill is not a review-chain pass: no ledger, no launcher, interactive sessions
 2. Pick issues.
    - Named: use them as given.
    - `next <k>`: `python3 .codex/skills/backlog-refinement/scripts/candidates.py --grill --json`, highest priority first, filtered by `--kind` if given. Walk that list and take the first `k` issues no skip below removes.
-   - Skip, and say why, any issue that is closed, assigned, already carries the hold label (it waits on the user), or has a held lock (step 4).
-   - Skip by sign-off state: `python3 -I $S state <n> --repo $repo --hold-label "<hold label>"`, which reads the block's callout and the labels. A non-zero exit skips the issue with its error.
+   - Check sign-off before applying the hold-label skip. Run `python3 -I $S state <n> --repo $repo --hold-label "<hold label>"` for each candidate. A non-zero exit skips the issue with its error.
      - `accepted`: the owner signed it off on `accepted_on`. Skip it whatever `needs:` labels remain, and report `#<n>: signed off on <accepted_on>; chain it again with hgrill <n> --rechain`. Only a named issue with `--rechain` passes this skip; `next` never does.
      - `half-recorded` or `unrecognised`: the callout and the hold label disagree, or the callout is in neither template form. Skip it, `--rechain` included, and report `#<n>: sign-off needs repair: <repair>`.
-     - `held` is the hold-label skip above; `none` passes.
+     - Skip `held` and any `none` issue with the hold label. They wait on the user.
+   - Skip, and say why, any issue that is closed, assigned, or has a held lock (step 4). These skips apply even with `--rechain`.
    - Skip any issue that `python3 .codex/skills/backlog-refinement/scripts/apply-plan.py --preflight-parent <n>` refuses, and report its one remediation line. It refuses a split parent carrying `agent-bail: epic` plus another bail, which no existing-child handback can repair. This runs before the lock, so a refused issue takes no lock and spends no pass.
 3. Kind per issue: `--kind` if given; else `needs: product-grill` → `product-grill`, `needs: grill` → `grill`; else `grill`. The kind is fixed for the whole chain, so every engine stress-tests the same interview.
 4. Lock: `python3 -I $C lock --repo $repo --skill hgrill --key issue-<n>`. Exit 3 means the issue is chained or was left mid-chain: skip it and report the lock path. The driver releases the lock when its chain ends cleanly; a block leaves it for the user.
@@ -228,7 +228,7 @@ Then rename the tab `G<n> ✓`, notify `grill chain done; assumptions need your 
 
 ## Sign-off
 
-When the user says they have checked an issue and accept it, any session may record it in one step: `python3 -I $S record <n> --repo <repo> --hold-label "<hold label>"`. It replaces the block's `> [!IMPORTANT]` callout with `> [!NOTE]` and `**Automated grill — checked and accepted by the issue owner on <yyyy-mm-dd>.**` followed by the same sentence about the passes, keeps the lists, removes the hold label and `needs: grill` / `needs: product-grill`, then re-reads the issue. Exit 0 means the three agree. A non-zero exit names the part that failed: rerun `record`, which is idempotent, and report the issue as needing repair if it fails again. Do not make these edits by hand. If the user rejects some calls, leave the hold and the callout and start a correction run with `--owner`.
+When the user says they have checked an issue and accept it, any session may record it in one step: `python3 -I $S record <n> --repo <repo> --hold-label "<hold label>"`. It replaces the block's `> [!IMPORTANT]` callout with `> [!NOTE]` and `**Automated grill — checked and accepted by the issue owner on <yyyy-mm-dd>.**` followed by the same sentence about the passes, keeps the lists, removes the hold label and `needs: grill` / `needs: product-grill`, then re-reads the issue. Exit 0 means the three agree. On failure, check that the block still matches what the owner accepted before retrying `record`. If it changed or the retry fails, report the issue as needing repair. Do not make these edits by hand. If the user rejects some calls, leave the hold and the callout and start a correction run with `--owner`.
 
 ## Blocks
 

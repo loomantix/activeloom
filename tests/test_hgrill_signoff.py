@@ -1110,6 +1110,23 @@ def test_record_reports_the_part_that_failed(monkeypatch: pytest.MonkeyPatch) ->
     assert so.signoff_state(gh.body, gh.labels, HOLD)["state"] == "half-recorded"
 
 
+@pytest.mark.parametrize("dropped", [True, False])
+def test_record_verifies_the_accepted_block_before_releasing_labels(monkeypatch: pytest.MonkeyPatch, dropped: bool) -> None:
+    gh = FakeGh(fixture_body(), [HOLD, "needs: grill"])
+
+    def replace_body(args: list[str]) -> str:
+        result = gh(args)
+        if "--body-file" in args:
+            gh.body = fixture_body() if dropped else gh.body.replace(so.END, "Changed assumption\n" + so.END)
+        return result
+
+    monkeypatch.setattr(so, "run_gh", replace_body)
+    with pytest.raises(so.SignoffError, match="accepted block did not match"):
+        so.record_signoff(REPO, 7, HOLD, "2026-02-03")
+    assert gh.labels == [HOLD, "needs: grill"]
+    assert len(gh.edits()) == 1
+
+
 def test_record_stops_before_labels_when_the_body_edit_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     gh = FakeGh(fixture_body(), [HOLD, "needs: grill"], fail_on="body")
     monkeypatch.setattr(so, "run_gh", gh)

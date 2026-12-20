@@ -984,6 +984,9 @@ def record_signoff(repo: str, issue: int, hold_label: str, date: str) -> dict[st
             run_gh(["issue", "edit", str(issue), "--repo", repo, "--body-file", tmp])
         finally:
             Path(tmp).unlink(missing_ok=True)
+        recorded, labels = fetch_signoff_inputs(repo, issue)
+        if extract_block(recorded) != extract_block(new_body):
+            raise SignoffError(f"{repo}#{issue}: accepted block did not match on readback; check the block before retrying")
         steps.append("callout")
     remove = [name for name in (hold_label, *NEEDS_LABELS) if name in labels]
     if remove:
