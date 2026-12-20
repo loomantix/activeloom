@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import shutil
 import stat
@@ -36,7 +37,8 @@ SYNC_TARGETS = ROOT / "scripts/sync-targets.yml"
 LEDGER_VERSION_FILE = ROOT / ".claude/skills/critique/scripts/review-ledger.version"
 HEAD = "a" * 40
 OTHER_HEAD = "b" * 40
-AGY_SURFACE_SHA = "e0c0cedca04c8c2deb128a5441b4d67c5dbc383a"
+AGY_SURFACE_FILE = ROOT / ".claude/skills/critique/scripts/agy-surface.sha"
+AGY_SURFACE_SHA = AGY_SURFACE_FILE.read_text(encoding="utf-8").strip()
 LEDGER_VERSION = LEDGER_VERSION_FILE.read_text(encoding="utf-8").strip()
 
 # Continuation flags start a fresh one-shot only by their absence, so the
@@ -649,11 +651,37 @@ def test_launcher_rejects_file_hidden_by_global_excludes(tmp_path: Path) -> None
 
 
 @pytest.mark.parametrize("harness", [".claude", ".codex"])
-def test_launcher_pin_matches_the_launcher_source(harness: str) -> None:
-    # The launcher comment promises this constant moves in lockstep with the pin,
-    # so assert it rather than mirroring the value by hand.
-    launcher = ROOT / harness / "skills/critique/scripts/run-agy-review.sh"
-    assert f'agy_surface_sha="{AGY_SURFACE_SHA}"' in launcher.read_text(encoding="utf-8")
+def test_launcher_reads_the_pin_from_its_own_file(harness: str) -> None:
+    # The pin is one derived file per harness, so a ledger upgrade moves no
+    # launcher or test source.
+    scripts = ROOT / harness / "skills/critique/scripts"
+    assert (scripts / "agy-surface.sha").read_text(encoding="utf-8") == f"{AGY_SURFACE_SHA}\n"
+    source = (scripts / "run-agy-review.sh").read_text(encoding="utf-8")
+    assert 'agy_surface_file="$script_dir/agy-surface.sha"' in source
+    assert not re.search(r'^agy_surface_sha="[0-9a-f]{40}"$', source, re.MULTILINE)
+
+
+@pytest.mark.parametrize("content", ["", "not-a-sha\n", "a" * 40 + "\n" + "b" * 40 + "\n"])
+def test_launcher_refuses_a_malformed_pin_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: str
+) -> None:
+    scripts = tmp_path / "launcher"
+    scripts.mkdir()
+    copied_launcher = scripts / "run-agy-review.sh"
+    copied_launcher.write_bytes(LAUNCHER.read_bytes())
+    copied_launcher.chmod(0o755)
+    for name in ("review-launch-state.py", "review-profile.py", "review-profile.defaults.json"):
+        (scripts / name).write_bytes((LAUNCHER.parent / name).read_bytes())
+    (scripts / "review-ledger.version").write_text(LEDGER_VERSION, encoding="utf-8")
+    (scripts / "agy-surface.sha").write_text(content, encoding="utf-8")
+    monkeypatch.setitem(globals(), "LAUNCHER", copied_launcher)
+    fake_agy, _ = _fake_agy(tmp_path)
+    environment = {**_trusted_environment(tmp_path), "AGY_REVIEW_CLI": str(fake_agy)}
+
+    result = _run(environment)
+
+    assert result.returncode == 1
+    assert "agy-surface.sha must hold one full commit SHA" in result.stderr
 
 
 @pytest.mark.parametrize("harness", [".claude", ".codex"])
@@ -712,6 +740,7 @@ def _managed_launch(
     for name in ("review-launch-state.py", "review-profile.py", "review-profile.defaults.json"):
         (scripts / name).write_bytes((ROOT / ".codex/skills/critique/scripts" / name).read_bytes())
     (scripts / "review-ledger.version").write_text(LEDGER_VERSION, encoding="utf-8")
+    (scripts / "agy-surface.sha").write_text(f"{AGY_SURFACE_SHA}\n", encoding="utf-8")
     (scripts / "local-review-handoff.py").write_text(
         '"""Run admission is outside these surface tests."""\n', encoding="utf-8"
     )
@@ -927,6 +956,7 @@ def test_both_launchers_require_the_canonical_activeloom_surface(
     for name in ("review-launch-state.py", "review-profile.py", "review-profile.defaults.json"):
         (scripts / name).write_bytes((ROOT / ".codex/skills/critique/scripts" / name).read_bytes())
     (scripts / "review-ledger.version").write_text(LEDGER_VERSION, encoding="utf-8")
+    (scripts / "agy-surface.sha").write_text(f"{AGY_SURFACE_SHA}\n", encoding="utf-8")
     (scripts / "local-review-handoff.py").write_text(
         '"""Run admission is outside this surface-provenance test."""\n', encoding="utf-8"
     )
@@ -980,6 +1010,7 @@ def test_nominated_surface_prompt_reaches_argv_with_the_turn_instruction(
     for name in ("review-launch-state.py", "review-profile.py", "review-profile.defaults.json"):
         (scripts / name).write_bytes((ROOT / ".codex/skills/critique/scripts" / name).read_bytes())
     (scripts / "review-ledger.version").write_text(LEDGER_VERSION, encoding="utf-8")
+    (scripts / "agy-surface.sha").write_text(f"{AGY_SURFACE_SHA}\n", encoding="utf-8")
     (scripts / "local-review-handoff.py").write_text(
         '"""Run admission is outside this prompt-delivery test."""\n', encoding="utf-8"
     )
@@ -1064,6 +1095,7 @@ def test_launcher_failure_directs_the_caller_to_the_ledger(
     for name in ("review-launch-state.py", "review-profile.py", "review-profile.defaults.json"):
         (scripts / name).write_bytes((LAUNCHER.parent / name).read_bytes())
     (scripts / "review-ledger.version").write_text(LEDGER_VERSION, encoding="utf-8")
+    (scripts / "agy-surface.sha").write_text(f"{AGY_SURFACE_SHA}\n", encoding="utf-8")
     (scripts / "local-review-handoff.py").write_text(
         '"""Run admission is outside this envelope-diagnostic test."""\n', encoding="utf-8"
     )
@@ -1398,6 +1430,7 @@ def test_race_coverage_fails_when_the_jobs_table_fallback_is_removed(tmp_path: P
     (mutant_dir / "review-ledger.version").write_text(
         LEDGER_VERSION_FILE.read_text(encoding="utf-8"), encoding="utf-8"
     )
+    (mutant_dir / "agy-surface.sha").write_text(f"{AGY_SURFACE_SHA}\n", encoding="utf-8")
     for name in ("review-launch-state.py", "review-profile.py", "review-profile.defaults.json"):
         (mutant_dir / name).write_bytes((ROOT / ".claude/skills/critique/scripts" / name).read_bytes())
     mutated = mutant_dir / "run-agy-review.sh"
@@ -1603,6 +1636,7 @@ def _policy_launcher(
         (ROOT / harness / "skills/critique/scripts/review-launch-state.py").read_bytes()
     )
     (scripts / "review-ledger.version").write_text(LEDGER_VERSION, encoding="utf-8")
+    (scripts / "agy-surface.sha").write_text(f"{AGY_SURFACE_SHA}\n", encoding="utf-8")
     (scripts / "local-review-handoff.py").write_text(
         '"""Run admission is outside these gate tests."""\n', encoding="utf-8"
     )

@@ -53,10 +53,17 @@ for tool in git gh python3 setsid timeout; do
     command -v "$tool" >/dev/null 2>&1 || { echo "$tool is required" >&2; exit 1; }
 done
 
-# Pinned loomantix/activeloom commit whose `.agents` tree is the only
-# relay surface this launcher exposes to the unattended reviewer. Bumping it
-# also requires updating AGY_SURFACE_SHA in tests/test_agy_review_launcher.py.
-agy_surface_sha="e0c0cedca04c8c2deb128a5441b4d67c5dbc383a"
+# Pinned loomantix/activeloom commit whose `.agents` tree is the only relay
+# surface this launcher exposes to the unattended reviewer. It lives in its own
+# file beside this script so a ledger upgrade moves one derived file (see
+# `.review/derived-artifacts.json` and CONTRIBUTING.md).
+agy_surface_file="$script_dir/agy-surface.sha"
+[ -f "$agy_surface_file" ] || { echo "vendored agy-surface.sha is missing" >&2; exit 1; }
+agy_surface_sha="$(tr -d '[:space:]' <"$agy_surface_file")"
+[[ "$agy_surface_sha" =~ ^[0-9a-f]{40}$ ]] || {
+    echo "agy-surface.sha must hold one full commit SHA" >&2
+    exit 1
+}
 
 # The companion surface must speak this engine's ledger protocol. Reading the
 # expectation from the vendored version file beside this script keeps the two

@@ -281,8 +281,12 @@ range.
 
 The file and size rules above are executable: `review-ledger classify-changeset
 --base <sha> --head <sha>` returns `skip`, `smallChange`, and `dependencyUpdate`
-with `dependencyPaths` alongside per-file classifications, and every entry point
-uses those flags for the file, size, and dependency gates. A file is a dependency
+with `dependencyPaths`, `derivedPaths` and `derivedChecks` alongside per-file
+classifications, and every entry point uses those flags for the file, size, and
+dependency gates. `derivedPaths` lists declared derived artifacts (from the
+repository's unchanged `.review/derived-artifacts.json`, with no declared source
+changed) that a dependency update carries; `derivedChecks` names the CI checks
+that must pass at the exact head in their place. A file is a dependency
 pin change only when its kind is known and every changed line is a recognised
 version, pin, tag, or digest line, with complete pinned before/after contents
 proving that non-pin fields and structure stayed unchanged. Missing context or

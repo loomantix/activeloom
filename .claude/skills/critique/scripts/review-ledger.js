@@ -44,7 +44,7 @@ import { createHash } from "crypto";
 
 // src/constants.ts
 var PROTOCOL_VERSION = 3;
-var PACKAGE_VERSION = true ? "1.24.0" : "0.0.0-dev";
+var PACKAGE_VERSION = true ? "1.25.0" : "0.0.0-dev";
 var SUBPROCESS_MAX_BUFFER = 256 * 1024 * 1024;
 var EXPECTED_ACTOR_ENV = "AGENT_LOOP_REVIEW_ACTOR";
 var EXPECTED_THREADS_SHA256_ENV = "AGENT_LOOP_REVIEW_THREADS_SHA256";
@@ -21493,6 +21493,134 @@ function isDependencyPinChange(file) {
   return before !== null && before === after && file.beforeContent !== file.afterContent;
 }
 
+// src/derived.ts
+var DERIVED_MANIFEST_PATH = ".review/derived-artifacts.json";
+var ENTRY_KEYS = /* @__PURE__ */ new Set(["name", "paths", "sources", "checks", "commitPin"]);
+var FULL_SHA = /^[0-9a-f]{40}$/;
+function isRepoPath2(value, allowDirectory) {
+  if (value === "" || value.startsWith("/") || value.includes("\\")) {
+    return false;
+  }
+  const body = allowDirectory && value.endsWith("/") ? value.slice(0, -1) : value;
+  return body !== "" && body.split("/").every((part) => part !== "" && part !== "." && part !== "..");
+}
+function stringList2(value, label, check) {
+  if (!Array.isArray(value) || value.length === 0 || !value.every(
+    (item) => typeof item === "string" && check(item)
+  )) {
+    fail(
+      `derived-artifact manifest: ${label} must be a non-empty list of valid strings`
+    );
+  }
+  if (new Set(value).size !== value.length) {
+    fail(`derived-artifact manifest: ${label} lists a value twice`);
+  }
+  return [...value];
+}
+function isUnderSource(path2, sources) {
+  return sources.some(
+    (source) => source.endsWith("/") ? path2.startsWith(source) : path2 === source
+  );
+}
+function parseDerivedManifest(text) {
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    fail(
+      `derived-artifact manifest ${DERIVED_MANIFEST_PATH} is not valid JSON`
+    );
+  }
+  const root = value;
+  if (typeof root !== "object" || root === null || Array.isArray(root) || Object.keys(root).sort().join(",") !== "artifacts,version" || root.version !== 1 || !Array.isArray(root.artifacts) || root.artifacts.length === 0) {
+    fail(
+      'derived-artifact manifest must be {"version": 1, "artifacts": [...]} with at least one artifact'
+    );
+  }
+  const artifacts = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const raw of root.artifacts) {
+    const entry = raw;
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry) || !Object.keys(entry).every((key) => ENTRY_KEYS.has(key)) || typeof entry.name !== "string" || entry.name.trim() === "" || entry.commitPin !== void 0 && typeof entry.commitPin !== "boolean") {
+      fail(
+        "derived-artifact manifest: each artifact needs a name, paths, sources and checks, and an optional boolean commitPin"
+      );
+    }
+    const name = entry.name;
+    const paths = stringList2(
+      entry.paths,
+      `${name} paths`,
+      (item) => isRepoPath2(item, false)
+    );
+    const sources = stringList2(
+      entry.sources,
+      `${name} sources`,
+      (item) => isRepoPath2(item, true)
+    );
+    const checks = stringList2(
+      entry.checks,
+      `${name} checks`,
+      (item) => item.trim() !== "" && item === item.trim()
+    );
+    for (const path2 of paths) {
+      if (path2 === DERIVED_MANIFEST_PATH || isUnderSource(path2, sources)) {
+        fail(
+          `derived-artifact manifest: ${path2} cannot be both derived and a source`
+        );
+      }
+      if (seen.has(path2)) {
+        fail(`derived-artifact manifest: ${path2} is declared twice`);
+      }
+      seen.add(path2);
+    }
+    artifacts.push({
+      name,
+      paths,
+      sources,
+      checks,
+      ...entry.commitPin === true ? { commitPin: true } : {}
+    });
+  }
+  return { version: 1, artifacts };
+}
+function showBlob(commit, path2) {
+  try {
+    return runGit(["show", `${commit}:${path2}`]);
+  } catch {
+    return null;
+  }
+}
+function resolveDerivedArtifacts(base, head, files) {
+  const before = showBlob(base, DERIVED_MANIFEST_PATH);
+  const after = showBlob(head, DERIVED_MANIFEST_PATH);
+  if (before === null || after === null || before !== after) {
+    return void 0;
+  }
+  const manifest = parseDerivedManifest(after);
+  const changed = new Set(files.map((file) => file.path));
+  const verifiedPins = [];
+  const pinPaths = new Set(
+    manifest.artifacts.filter((entry) => entry.commitPin === true).flatMap((entry) => entry.paths)
+  );
+  for (const entry of manifest.artifacts) {
+    if (entry.commitPin !== true) continue;
+    for (const path2 of entry.paths) {
+      if (!changed.has(path2)) continue;
+      const pin = (showBlob(head, path2) ?? "").trim();
+      if (!FULL_SHA.test(pin)) continue;
+      try {
+        if (isAncestor(pin, head) && !isAncestor(pin, base) && runGit(["diff", "--name-only", "--no-renames", "-z", pin, head]).split("\0").every(
+          (changedPath) => changedPath === "" || pinPaths.has(changedPath)
+        )) {
+          verifiedPins.push(path2);
+        }
+      } catch {
+      }
+    }
+  }
+  return { manifest, verifiedPins };
+}
+
 // src/changeset.ts
 var CHANGESET_CLASSIFIER_VERSION = 1;
 var SMALL_CHANGE_LINE_LIMIT = 20;
@@ -21795,6 +21923,12 @@ function classifyFiles(files, options) {
   const dependencyPaths = [];
   let otherSignificantFiles = 0;
   const promptSurfaces = options?.promptSurfaces ?? DEFAULT_PROMPT_SURFACES;
+  const derivedEntries = /* @__PURE__ */ new Map();
+  for (const entry of options?.derivedArtifacts?.manifest.artifacts ?? []) {
+    for (const path2 of entry.paths) derivedEntries.set(path2, entry);
+  }
+  const verifiedPins = new Set(options?.derivedArtifacts?.verifiedPins ?? []);
+  const derivedCandidates = [];
   for (const file of files) {
     const classification = classifyPath(file.path, options);
     const name = basename(classification.path).toLowerCase();
@@ -21808,8 +21942,14 @@ function classifyFiles(files, options) {
     }
     const testRunnerImage = isDockerfileName(name) && !isFixture(classification.path, name);
     const dependencyPin = classification.reviewSignificant && (!underTestOrFixture || testRunnerImage) && isDependencyPinChange(file);
+    const derivedEntry = derivedEntries.get(classification.path);
     if (dependencyPin) {
       dependencyPaths.push(classification.path);
+    } else if (derivedEntry !== void 0 && file.metadataChanged !== true && file.submodule !== true && (derivedEntry.commitPin !== true || verifiedPins.has(classification.path))) {
+      derivedCandidates.push({
+        path: classification.path,
+        entry: derivedEntry
+      });
     } else {
       otherSignificantFiles += 1;
     }
@@ -21839,9 +21979,21 @@ function classifyFiles(files, options) {
       changeset.linesByLanguage[key] = (changeset.linesByLanguage[key] ?? 0) + counted;
     }
   }
+  const derivedSources = [
+    ...new Set(derivedCandidates.map((c) => c.entry))
+  ].flatMap((entry) => entry.sources);
+  const derivedExcused = derivedCandidates.length > 0 && !files.some(
+    (file) => [file.path, file.previousPath].some(
+      (path2) => path2 !== void 0 && (normalizePath(path2) === DERIVED_MANIFEST_PATH || isUnderSource(normalizePath(path2), derivedSources))
+    )
+  );
+  if (!derivedExcused) {
+    otherSignificantFiles += derivedCandidates.length;
+  }
   const skip = changeset.reviewSignificantFiles === 0;
   const dependencyOnly = !skip && dependencyPaths.length > 0 && otherSignificantFiles === 0;
   const forceReview = options?.forceReview === true;
+  const dependencyUpdate = dependencyOnly && !forceReview;
   return {
     changeset,
     classifications,
@@ -21849,9 +22001,15 @@ function classifyFiles(files, options) {
     skip,
     smallChange: changeset.reviewSignificantFiles > 0 && unsizedFiles === 0 && smallChangeLines < SMALL_CHANGE_LINE_LIMIT,
     smallChangeLines,
-    dependencyUpdate: dependencyOnly && !forceReview,
+    dependencyUpdate,
     dependencyReviewForced: dependencyOnly && forceReview,
-    dependencyPaths
+    dependencyPaths,
+    derivedPaths: dependencyUpdate ? derivedCandidates.map((candidate) => candidate.path) : [],
+    derivedChecks: dependencyUpdate ? [
+      ...new Set(
+        derivedCandidates.flatMap((candidate) => candidate.entry.checks)
+      )
+    ].sort() : []
   };
 }
 function unquotePath(raw) {
@@ -21979,6 +22137,12 @@ function parseDiffPatch(patch) {
     )) {
       current.metadataChanged = true;
     }
+    if (!inHunk) {
+      const moved = /^(?:rename|copy) from (.+)$/.exec(rawLine);
+      if (moved) {
+        current.previousPath = unquotePath(moved[1]);
+      }
+    }
     if (!inHunk && GITLINK_HEADER.test(rawLine)) {
       current.submodule = true;
       continue;
@@ -22075,7 +22239,12 @@ function classifyRange(params) {
     } catch {
     }
   }
-  return classifyFiles(files, params.options);
+  const derivedArtifacts = resolveDerivedArtifacts(
+    params.base,
+    params.head,
+    files
+  );
+  return classifyFiles(files, { ...params.options, derivedArtifacts });
 }
 
 // src/telemetry.ts
@@ -28004,6 +28173,8 @@ function runCliCommand(argv) {
         dependencyUpdate: report2.dependencyUpdate,
         dependencyPaths: report2.dependencyPaths,
         dependencyReviewForced: report2.dependencyReviewForced,
+        derivedChecks: report2.derivedChecks,
+        derivedPaths: report2.derivedPaths,
         reviewSignificantFiles: report2.reviewSignificantFiles,
         classifications: report2.classifications
       });

@@ -15,7 +15,7 @@ It writes no ledger run, roster, tier marker, attestation, or review telemetry r
 
 `L` = `.codex/skills/critique/scripts/review-ledger.js`.
 
-- **Dependency update** — `classify-changeset` reports `"dependencyUpdate": true`. The whole range is analysed.
+- **Dependency update** — `classify-changeset` reports `"dependencyUpdate": true`. The whole range is analysed. A non-empty `derivedPaths` lists declared derived artifacts the bump regenerated (a vendored bundle, its integrity and version files, a commit pin). They are not dependencies: step 2 skips them, and the CI checks in `derivedChecks` stand in for their review.
 - **Mixed range** — `dependencyUpdate` is false and `dependencyPaths` is non-empty. The code part follows the normal review tier; this analysis covers only `dependencyPaths`. Run it after the chain converges, at the head the chain converged on, so the result names the head that ships.
 - **Neither** — no dependency pin in the range: say so, hand back to the review entry point, and stop.
 
@@ -34,7 +34,7 @@ node $L classify-changeset --base "$base_sha" --head <head>
 
 Resolve the workflow's dependency review override from the direct human request, current labels, complete paginated label-event history, and matching always-Deep repository tier extensions. A previously applied `review: full` label remains effective after removal; a matching extension is a standing human request for Deep under trigger 6. Missing history blocks readiness. Under the override, add `--force-review` to that classification: the result reports `"dependencyReviewForced": true` and `"dependencyUpdate": false`, and the range is treated as mixed from here on.
 
-Done when the scope above is settled, the override is known, local `HEAD` equals `<head>`, and the list of files under analysis is fixed.
+Done when the scope above is settled, the override is known, local `HEAD` equals `<head>`, the list of files under analysis is fixed, and any `derivedPaths` and `derivedChecks` are recorded.
 
 ### 2. What could break
 
@@ -68,7 +68,7 @@ Done when each consumer path has a named signal or is recorded as a gap.
 
 Pick the verdict:
 
-- `clear` — no provenance change, required first-party review evidence established, no unaddressed breaking change, every consumer path is exercised by a test that passed at the head, and each has a named signal.
+- `clear` — no provenance change, required first-party review evidence established, no unaddressed breaking change, every consumer path is exercised by a test that passed at the head, and each has a named signal. When `derivedPaths` is non-empty, also every check run named in `derivedChecks` has completed with conclusion `success` at the exact head (`gh api "repos/<owner>/<repo>/commits/<head>/check-runs?per_page=100" --paginate`, matched on `name`); a missing, pending, skipped or failed one is not `clear`. Wait for a pending one to finish.
 - `gaps` — nothing failed, but a consumer path has no exercising test or no signal, or the analysis reproduced an upstream defect that the base already carries. [Fix test gaps](#6-fix-test-gaps) opens an issue documenting each gap, to close before merge.
 - `broken` — a test failed, or an upstream breaking change reaches a consumer here without a fix in the range.
 - `blocked` — the analysis could not finish: tests could not run, upstream notes could not be read, or required first-party review evidence was missing; or it found a provenance change, which a human must accept (name it), or a misrouted file.
@@ -79,7 +79,7 @@ Post one PR comment, under 400 words, written to a scratch file and posted with 
 <!-- dependency-analysis:v1 head=<head sha> verdict=<clear|gaps|broken|blocked> -->
 ```
 
-Then: the verdict in one line; per dependency, from → to, the breaking changes and security fixes that matter, first-party review evidence where required, and its consumers by tier; the test commands with their results; the named signals; and, for `gaps`, the gap list worded so it can be pasted into the issue that step 6 opens. Publish corrections as new comments, never edit a report: consumers reject edited evidence using GraphQL `lastEditedAt`.
+Then: the verdict in one line; for a non-empty `derivedPaths`, each check in `derivedChecks` with its conclusion at the head; per dependency, from → to, the breaking changes and security fixes that matter, first-party review evidence where required, and its consumers by tier; the test commands with their results; the named signals; and, for `gaps`, the gap list worded so it can be pasted into the issue that step 6 opens. Publish corrections as new comments, never edit a report: consumers reject edited evidence using GraphQL `lastEditedAt`.
 
 Without a PR, print the same report in the session instead of posting it.
 

@@ -70,6 +70,8 @@ CONTROL_FILES = [
     "review-profile.defaults.json",
     "review-settings.py",
     "telemetry-pass-key.js",
+    # The Agy launcher's trusted relay-surface commit pin.
+    "agy-surface.sha",
     *LAUNCHERS.values(),
 ]
 # The ledger resolves its metrics destination from this file beside the bundle
@@ -1957,11 +1959,18 @@ class Runner:
         )
         if engine == "gemini":
             checkout = installation / "agy"
-            match = re.search(
-                r'^agy_surface_sha="([0-9a-f]{40})"$',
-                (self.control / LAUNCHERS[engine]).read_text(),
-                re.M,
-            )
+            pin_file = self.control / "agy-surface.sha"
+            if pin_file.exists() or pin_file.is_symlink():
+                digest(pin_file)
+                match = re.fullmatch(r"([0-9a-f]{40})\s*", pin_file.read_text())
+            else:
+                # A checkpoint snapshotted before the pin moved into its own
+                # file keeps it inline in its pinned launcher.
+                match = re.search(
+                    r'^agy_surface_sha="([0-9a-f]{40})"$',
+                    (self.control / LAUNCHERS[engine]).read_text(),
+                    re.M,
+                )
             if not match:
                 raise Blocked("Agy launcher lacks a trusted surface pin")
             if not checkout.exists():

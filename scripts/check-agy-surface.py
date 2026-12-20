@@ -12,12 +12,13 @@ import sys
 ROOTS = (".agents", ".claude", ".codex")
 LEDGER = "skills/critique/scripts/review-ledger.version"
 INTEGRITY = "skills/critique/scripts/review-ledger.integrity"
+PIN = "skills/critique/scripts/agy-surface.sha"
 # A rebuilt bundle can keep its version while its integrity hash changes, so
 # both files must agree across harnesses and with the pinned surface.
 FIELDS = ((LEDGER, "ledger version"), (INTEGRITY, "ledger integrity"))
 REPAIR = (
-    "Commit A must bump and vendor the ledger; commit B must pin A in both "
-    "pinned launchers and AGY_SURFACE_SHA in tests/test_agy_review_launcher.py. "
+    "Commit A must bump and vendor the ledger; commit B must write A to "
+    "agy-surface.sha in both the .claude and .codex critique scripts. "
     "Land both commits together with a merge commit to preserve A; do not squash "
     "or split the upgrade across PRs. See CONTRIBUTING.md."
 )
@@ -42,11 +43,11 @@ def check(repo: Path, ref: str | None = None) -> str:
         # The native .agents agent-loop launcher trusts the fetched base, not
         # a companion pin. Its ledger must still agree with the relay surface.
         if root != ".agents":
-            path = f"{root}/skills/critique/scripts/run-agy-review.sh"
-            matches = re.findall(r'^agy_surface_sha="([0-9a-f]{40})"$', read(path), re.MULTILINE)
-            if len(matches) != 1:
+            path = f"{root}/{PIN}"
+            pin = read(path).strip()
+            if not re.fullmatch(r"[0-9a-f]{40}", pin):
                 raise ValueError(f"{path}: expected exactly one full commit pin")
-            pins.add(matches[0])
+            pins.add(pin)
         for path, label in FIELDS:
             value = read(f"{root}/{path}")
             if not value:

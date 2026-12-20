@@ -612,6 +612,48 @@ export interface ClassifyOptions {
    * covers `dependencyPaths`.
    */
   forceReview?: boolean | undefined;
+  /**
+   * Declared derived artifacts, resolved from the range by `classifyRange`.
+   * Absent means no derived path is excused from review.
+   */
+  derivedArtifacts?: ResolvedDerivedArtifacts | undefined;
+}
+
+/**
+ * One group of derived files in the checked-in manifest: files rebuilt from
+ * `sources` and compared with a fresh build by every CI check in `checks`.
+ */
+export interface DerivedArtifactEntry {
+  /** Short label for messages. */
+  name: string;
+  /** Exact repository paths of the derived files. */
+  paths: string[];
+  /** Exact paths, or directory prefixes ending in `/`, the files derive from. */
+  sources: string[];
+  /** CI check-run names that rebuild the files and compare them. */
+  checks: string[];
+  /**
+   * Each path holds one full commit SHA. It counts as derived only when that
+   * commit lies inside the classified range and nothing but commit-pin files
+   * differs between it and the head, so the pin names the commit the same
+   * change made just before writing the pin.
+   */
+  commitPin?: boolean | undefined;
+}
+
+export interface DerivedArtifactManifest {
+  version: 1;
+  artifacts: DerivedArtifactEntry[];
+}
+
+/**
+ * The manifest as it applies to one range: present and unchanged at both
+ * ends, with the commit pins already checked against the range's history.
+ */
+export interface ResolvedDerivedArtifacts {
+  manifest: DerivedArtifactManifest;
+  /** `commitPin` paths whose new value names a commit inside the range. */
+  verifiedPins: string[];
 }
 
 /** One changed file and its churn over the pinned review range. */
@@ -634,6 +676,8 @@ export interface ChangedFile {
   afterContent?: string | undefined;
   /** A rename, copy, or file-mode transition needs the normal review route. */
   metadataChanged?: boolean | undefined;
+  /** The source path of a rename or copy, which a destination alone hides. */
+  previousPath?: string | undefined;
 }
 
 /** How one path classified, on both the value axis and the review axis. */
@@ -689,6 +733,7 @@ export interface ChangesetReport {
    * or digest, or a submodule gitlink. The range gets a dependency analysis,
    * not a review chain. Never true together with `skip` or `smallChange`, and
    * never true under `forceReview`. Recognition is a best-effort heuristic.
+   * Declared derived artifacts in `derivedPaths` may sit beside the pins.
    */
   dependencyUpdate: boolean;
   /**
@@ -702,6 +747,14 @@ export interface ChangesetReport {
    * the code follows the normal tier and these files get the analysis.
    */
   dependencyPaths: string[];
+  /**
+   * Declared derived artifacts that a dependency update carries in place of
+   * review. Empty unless `dependencyUpdate` is true. Each must be proven by
+   * the CI checks in `derivedChecks` at the exact head.
+   */
+  derivedPaths: string[];
+  /** CI check-run names that rebuild and compare `derivedPaths`, sorted. */
+  derivedChecks: string[];
 }
 
 /** What kind of pass spent the tokens. */

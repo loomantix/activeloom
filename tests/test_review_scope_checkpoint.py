@@ -620,3 +620,71 @@ def test_unreadable_installed_policy_reserves_the_scope(
 ) -> None:
     helper = SimpleNamespace(_policy_report=lambda: report)
     assert controller._scope_reserved_for_user(helper) is reserved
+
+
+def _derived_base(tmp_path: Path, manifest: str) -> str:
+    import subprocess
+
+    repo = tmp_path / "clone"
+    (repo / ".review").mkdir(parents=True)
+    (repo / ".review/derived-artifacts.json").write_text(manifest)
+    for args in (
+        ["init", "-q"],
+        ["add", "-A"],
+        ["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+         "-c", "commit.gpgsign=false", "commit", "-qm", "base"],
+    ):
+        subprocess.run(["git", "-C", str(repo), *args], check=True)
+    return subprocess.check_output(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True
+    ).strip()
+
+
+@pytest.mark.parametrize(
+    ("manifest_changed", "manifest", "expected"),
+    [
+        (False, "declared", ["scripts/large.sh"]),
+        (True, "declared", ["scripts/large.sh", "vendor-bundle.js"]),
+        (False, "malformed", ["scripts/large.sh", "vendor-bundle.js"]),
+    ],
+)
+def test_signals_leave_out_declared_derived_paths(
+    controller: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    manifest_changed: bool,
+    manifest: str,
+    expected: list[str],
+) -> None:
+    text = (
+        json.dumps({
+            "version": 1,
+            "artifacts": [{
+                "name": "bundle", "paths": ["vendor-bundle.js"],
+                "sources": ["src/"], "checks": ["Build"],
+            }],
+        })
+        if manifest == "declared"
+        else "{not json"
+    )
+    base_sha = _derived_base(tmp_path, text)
+    monkeypatch.chdir(tmp_path / "clone")
+    files = [
+        {"filename": "scripts/large.sh", "status": "modified", "additions": 900, "deletions": 0},
+        {"filename": "vendor-bundle.js", "status": "modified", "additions": 900, "deletions": 900},
+    ]
+    if manifest_changed:
+        files.append({
+            "filename": ".review/derived-artifacts.json", "status": "modified",
+            "additions": 1, "deletions": 1, "patch": "@@",
+        })
+
+    def output(args: list[str], payload: Any = None) -> Any:
+        if "/commits?" in args[-1]:
+            return [[]]
+        if "/files?" in args[-1]:
+            return [files]
+        return {"commits": 0, "changed_files": len(files), "base": {"sha": base_sha}}
+
+    monkeypatch.setattr(controller, "_json_output", output)
+    assert controller._scope_signals("example/repo", 1)["missing_patch_files"] == expected

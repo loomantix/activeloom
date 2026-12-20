@@ -144,9 +144,9 @@ For public documentation changes, keep the root README, [agent entry guide](docs
 ### Keep the Agy relay pin compatible
 
 After a ledger bump, use two commits: A builds and vendors the ledger into all
-three harness roots; B sets `agy_surface_sha` in both `.claude` and `.codex`
-critique launchers and `AGY_SURFACE_SHA` in `tests/test_agy_review_launcher.py`
-to A. Land both commits together with a merge commit so A remains reachable.
+three harness roots; B writes A to `skills/critique/scripts/agy-surface.sha` in
+both `.claude` and `.codex`. The launchers and tests read the pin from that
+file. Land both commits together with a merge commit so A remains reachable.
 Do not squash this upgrade or split it across PRs: the ledger bump alone fails
 the compatibility check until the pin is updated.
 The `.agents` agent-loop launcher instead trusts `AGENT_LOOP_TRUSTED_BASE_REF`;
@@ -157,6 +157,14 @@ It compares the pinned `.agents` ledger version and integrity hash with all
 three installed harness ledgers, so a rebuild that keeps the version still
 needs the pin moved. CI, npm publication, and the distribution regression preflight run
 this check; `--ref <commit>` checks the exact proposed release commit.
+
+The vendored ledger files and both pin files are declared in
+`.review/derived-artifacts.json`. A dependency bump whose only other changes
+are those files routes as a dependency update: `dep-analysis` runs instead of a
+review chain, and gives `clear` only when the CI checks the manifest names pass
+at the head. B must stay the branch's last commit: after merging the base branch
+or re-vendoring, redo A and B. A change to the manifest or to a declared source
+takes the normal review route.
 
 ## Skill-edit conventions
 

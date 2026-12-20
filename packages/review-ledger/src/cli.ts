@@ -1500,6 +1500,8 @@ function runCliCommand(argv: string[]): number | Promise<number> {
         dependencyUpdate: report.dependencyUpdate,
         dependencyPaths: report.dependencyPaths,
         dependencyReviewForced: report.dependencyReviewForced,
+        derivedChecks: report.derivedChecks,
+        derivedPaths: report.derivedPaths,
         reviewSignificantFiles: report.reviewSignificantFiles,
         classifications: report.classifications,
       });

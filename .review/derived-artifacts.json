@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "artifacts": [
+    {
+      "name": "review-ledger bundle",
+      "paths": [
+        ".agents/skills/critique/scripts/review-ledger.integrity",
+        ".agents/skills/critique/scripts/review-ledger.js",
+        ".agents/skills/critique/scripts/review-ledger.version",
+        ".claude/skills/critique/scripts/review-ledger.integrity",
+        ".claude/skills/critique/scripts/review-ledger.js",
+        ".claude/skills/critique/scripts/review-ledger.version",
+        ".codex/skills/critique/scripts/review-ledger.integrity",
+        ".codex/skills/critique/scripts/review-ledger.js",
+        ".codex/skills/critique/scripts/review-ledger.version"
+      ],
+      "sources": [
+        "packages/review-ledger/src/",
+        "packages/review-ledger/tsconfig.json",
+        "packages/review-ledger/tsup.config.ts"
+      ],
+      "checks": ["Review-ledger package"]
+    },
+    {
+      "name": "Agy relay-surface pin",
+      "paths": [
+        ".claude/skills/critique/scripts/agy-surface.sha",
+        ".codex/skills/critique/scripts/agy-surface.sha"
+      ],
+      "sources": ["scripts/check-agy-surface.py"],
+      "checks": ["Python types + tests"],
+      "commitPin": true
+    }
+  ]
+}

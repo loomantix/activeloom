@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CHECK = ROOT / "scripts/check-agy-surface.py"
 LEDGER = "skills/critique/scripts/review-ledger.version"
 INTEGRITY = "skills/critique/scripts/review-ledger.integrity"
+PIN = "skills/critique/scripts/agy-surface.sha"
 
 
 def git(repo: Path, *args: str) -> str:
@@ -37,9 +38,7 @@ def repo(tmp_path: Path) -> Path:
     git(tmp_path, "-c", "commit.gpgsign=false", "commit", "-qm", "ledger")
     pin = git(tmp_path, "rev-parse", "HEAD")
     for root in (".claude", ".codex"):
-        (tmp_path / root / "skills/critique/scripts/run-agy-review.sh").write_text(
-            f'agy_surface_sha="{pin}"\n'
-        )
+        (tmp_path / root / PIN).write_text(f"{pin}\n")
     git(tmp_path, "add", ".")
     git(tmp_path, "-c", "commit.gpgsign=false", "commit", "-qm", "pin")
     return tmp_path
@@ -96,9 +95,7 @@ def test_empty_integrity_at_pinned_surface_fails(repo: Path) -> None:
     git(repo, "-c", "commit.gpgsign=false", "commit", "-qm", "empty")
     pin = git(repo, "rev-parse", "HEAD")
     for root in (".claude", ".codex"):
-        (repo / root / "skills/critique/scripts/run-agy-review.sh").write_text(
-            f'agy_surface_sha="{pin}"\n'
-        )
+        (repo / root / PIN).write_text(f"{pin}\n")
     (repo / ".agents" / INTEGRITY).write_text("sha512-old==\n")
     result = run(repo)
     assert result.returncode == 1
@@ -126,17 +123,13 @@ def test_each_engine_is_checked(repo: Path, root: str) -> None:
 
 
 def test_disagreeing_pins(repo: Path) -> None:
-    (repo / ".codex/skills/critique/scripts/run-agy-review.sh").write_text(
-        f'agy_surface_sha="{"f" * 40}"\n'
-    )
+    (repo / ".codex" / PIN).write_text("f" * 40 + "\n")
     assert "pins differ" in run(repo).stderr
 
 
 def test_missing_pin_fails_with_fetch_guidance(repo: Path) -> None:
     for root in (".claude", ".codex"):
-        (repo / root / "skills/critique/scripts/run-agy-review.sh").write_text(
-            f'agy_surface_sha="{"f" * 40}"\n'
-        )
+        (repo / root / PIN).write_text("f" * 40 + "\n")
     result = run(repo)
     assert result.returncode == 1
     assert "fetch-depth: 0" in result.stderr

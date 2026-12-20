@@ -198,6 +198,12 @@ export {
 } from './changeset.js';
 
 export {
+  DERIVED_MANIFEST_PATH,
+  parseDerivedManifest,
+  resolveDerivedArtifacts,
+} from './derived.js';
+
+export {
   buildTelemetryBody,
   buildTelemetryRecord,
   emitTelemetry,
@@ -279,6 +285,9 @@ export type {
   ChangesetLines,
   Changeset,
   ChangesetReport,
+  DerivedArtifactEntry,
+  DerivedArtifactManifest,
+  ResolvedDerivedArtifacts,
   TelemetryPassType,
   TelemetryReviewTier,
   TelemetryTrigger,

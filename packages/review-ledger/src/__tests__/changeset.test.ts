@@ -567,6 +567,10 @@ describe('classifyRange', () => {
       throw new Error('classifyRange must not touch GitHub');
     }
     runGit(args: string[]): string {
+      if (args[0] === 'show') {
+        // No derived-artifact manifest exists in this fake repository.
+        throw new Error(`fatal: path does not exist: ${args[1]}`);
+      }
       this.lastArgs = args;
       return [
         'diff --git a/src/a.ts b/src/a.ts',

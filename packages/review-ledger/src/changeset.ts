@@ -3,6 +3,11 @@ import {
   isDependencyPinChange,
   isDockerfileName,
 } from './dependency.js';
+import {
+  DERIVED_MANIFEST_PATH,
+  isUnderSource,
+  resolveDerivedArtifacts,
+} from './derived.js';
 import { runGit } from './github.js';
 import { fail } from './errors.js';
 import { requireSha } from './hash.js';
@@ -12,6 +17,7 @@ import type {
   ChangesetClass,
   ChangesetReport,
   ClassifyOptions,
+  DerivedArtifactEntry,
   FileClassification,
 } from './types.js';
 
@@ -523,6 +529,13 @@ function emptyChangeset(): Changeset {
  * Recognition is a best-effort heuristic over changed lines, not a parse, so
  * `forceReview` exists to put a dependency-only range back on the review
  * route; `dependencyPaths` is kept, so the analysis still runs.
+ *
+ * A declared derived artifact (`options.derivedArtifacts`) may sit beside the
+ * pins without breaking `dependencyUpdate`, but only when no declared source
+ * changed, the manifest itself did not change, the file is not renamed, copied
+ * or re-moded, and a `commitPin` path was verified against the range. Its CI
+ * checks, not a reviewer, prove it, so `derivedChecks` names them. Otherwise
+ * it counts like any other file.
  */
 export function classifyFiles(
   files: readonly ChangedFile[],
@@ -535,6 +548,15 @@ export function classifyFiles(
   const dependencyPaths: string[] = [];
   let otherSignificantFiles = 0;
   const promptSurfaces = options?.promptSurfaces ?? DEFAULT_PROMPT_SURFACES;
+  const derivedEntries = new Map<string, DerivedArtifactEntry>();
+  for (const entry of options?.derivedArtifacts?.manifest.artifacts ?? []) {
+    for (const path of entry.paths) derivedEntries.set(path, entry);
+  }
+  const verifiedPins = new Set(options?.derivedArtifacts?.verifiedPins ?? []);
+  const derivedCandidates: Array<{
+    path: string;
+    entry: DerivedArtifactEntry;
+  }> = [];
   for (const file of files) {
     const classification = classifyPath(file.path, options);
     const name = basename(classification.path).toLowerCase();
@@ -562,8 +584,19 @@ export function classifyFiles(
       classification.reviewSignificant &&
       (!underTestOrFixture || testRunnerImage) &&
       isDependencyPinChange(file);
+    const derivedEntry = derivedEntries.get(classification.path);
     if (dependencyPin) {
       dependencyPaths.push(classification.path);
+    } else if (
+      derivedEntry !== undefined &&
+      file.metadataChanged !== true &&
+      file.submodule !== true &&
+      (derivedEntry.commitPin !== true || verifiedPins.has(classification.path))
+    ) {
+      derivedCandidates.push({
+        path: classification.path,
+        entry: derivedEntry,
+      });
     } else {
       // The dependency analysis reads only the pins, so any other file beside
       // one keeps the range off that route — including docs/config, which
@@ -619,10 +652,31 @@ export function classifyFiles(
     }
   }
 
+  // A changed source, or a changed manifest, means the derived files are not a
+  // pure rebuild of reviewed code, so each counts like any other file. A
+  // rename's source path counts too: the destination alone would hide it.
+  const derivedSources = [
+    ...new Set(derivedCandidates.map((c) => c.entry)),
+  ].flatMap((entry) => entry.sources);
+  const derivedExcused =
+    derivedCandidates.length > 0 &&
+    !files.some((file) =>
+      [file.path, file.previousPath].some(
+        (path) =>
+          path !== undefined &&
+          (normalizePath(path) === DERIVED_MANIFEST_PATH ||
+            isUnderSource(normalizePath(path), derivedSources)),
+      ),
+    );
+  if (!derivedExcused) {
+    otherSignificantFiles += derivedCandidates.length;
+  }
+
   const skip = changeset.reviewSignificantFiles === 0;
   const dependencyOnly =
     !skip && dependencyPaths.length > 0 && otherSignificantFiles === 0;
   const forceReview = options?.forceReview === true;
+  const dependencyUpdate = dependencyOnly && !forceReview;
   return {
     changeset,
     classifications,
@@ -633,9 +687,19 @@ export function classifyFiles(
       unsizedFiles === 0 &&
       smallChangeLines < SMALL_CHANGE_LINE_LIMIT,
     smallChangeLines,
-    dependencyUpdate: dependencyOnly && !forceReview,
+    dependencyUpdate,
     dependencyReviewForced: dependencyOnly && forceReview,
     dependencyPaths,
+    derivedPaths: dependencyUpdate
+      ? derivedCandidates.map((candidate) => candidate.path)
+      : [],
+    derivedChecks: dependencyUpdate
+      ? [
+          ...new Set(
+            derivedCandidates.flatMap((candidate) => candidate.entry.checks),
+          ),
+        ].sort()
+      : [],
   };
 }
 
@@ -801,6 +865,12 @@ export function parseDiffPatch(patch: string): ChangedFile[] {
     ) {
       current.metadataChanged = true;
     }
+    if (!inHunk) {
+      const moved = /^(?:rename|copy) from (.+)$/.exec(rawLine);
+      if (moved) {
+        current.previousPath = unquotePath(moved[1]!);
+      }
+    }
     if (!inHunk && GITLINK_HEADER.test(rawLine)) {
       current.submodule = true;
       continue;
@@ -916,5 +986,10 @@ export function classifyRange(params: {
       // Missing or unreadable content cannot prove a pin-only change.
     }
   }
-  return classifyFiles(files, params.options);
+  const derivedArtifacts = resolveDerivedArtifacts(
+    params.base,
+    params.head,
+    files,
+  );
+  return classifyFiles(files, { ...params.options, derivedArtifacts });
 }

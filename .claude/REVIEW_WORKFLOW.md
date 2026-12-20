@@ -215,8 +215,13 @@ Human glance recommended: N changed lines of code or config and T of tests in M 
 **Dependency updates.** When the output has `"dependencyUpdate": true`, every
 review-significant file in the range is a dependency pin change: a lockfile, a
 manifest or workspace-catalog version line, a GitHub Actions version or SHA pin,
-a container image tag or digest, or a submodule gitlink. No review chain runs
-on it — not Lean, not Deep, not a human-glance recommendation, on any engine —
+a container image tag or digest, or a submodule gitlink. Beside the pins it may
+carry only declared derived artifacts (`derivedPaths`): files the repository's
+`.review/derived-artifacts.json` maps to a source and to a CI check that
+rebuilds and compares them. The classifier accepts them only when no declared
+source and not the manifest changed in the range, and the analysis gives
+`clear` only when every check in `derivedChecks` passed at the exact head. No
+review chain runs on it — not Lean, not Deep, not a human-glance recommendation, on any engine —
 unless the dependency review override below applies. Its risk is upstream code this
 repository does not contain, so it gets a dependency analysis instead: what
 could break, the existing tests that exercise it (run), the signal that would
