@@ -26,6 +26,7 @@ import { fail } from './errors.js';
 import { forgeSettings, onGitLab } from './forges/config.js';
 import {
   evaluatePipelineGate,
+  getGeneralNote,
   gitlabOperations,
   labelHistory,
   mergeRequestState,
@@ -842,9 +843,8 @@ function runCliCommand(argv: string[]): number | Promise<number> {
         failUsage('mr-note requires --repo, --pr, and --comment-id');
       requireGitLab(args.command);
       process.stdout.write(
-        JSON.stringify(
-          gitlabOperations.getNote(args.repo, args.pr, args.commentId),
-        ) + '\n',
+        JSON.stringify(getGeneralNote(args.repo, args.pr, args.commentId)) +
+          '\n',
       );
       break;
     }

@@ -11,7 +11,7 @@ import importlib.util
 import json
 import subprocess
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -310,16 +310,131 @@ def test_herd_state_reads_a_gitlab_merge_request(monkeypatch: pytest.MonkeyPatch
     )
     monkeypatch.setattr(fake, "FORGE_KIND", "gitlab")
     views = iter([{"state": "MERGED"}, {"state": "LOCKED"}])
-    monkeypatch.setattr(fake, "_ledger_json", lambda _args: next(views))
+    seen_timeouts: list[float | None] = []
+
+    def fake_ledger(_args: list[str], *, cwd: Path | None = None, timeout: float | None = None) -> Any:
+        seen_timeouts.append(timeout)
+        return next(views)
+
+    monkeypatch.setattr(fake, "_ledger_json", fake_ledger)
     monkeypatch.setattr(herd, "_review_controller", lambda: fake)
     assert herd._github_state(REPO, 7) == "MERGED"
     assert herd._github_state(REPO, 7) is None
+    assert seen_timeouts == [30, 30]
 
-    def refuse(_args: list[str]) -> Any:
+    def refuse(_args: list[str], **_kwargs: Any) -> Any:
         raise fake.HandoffError("GitLab operation failed")
 
     monkeypatch.setattr(fake, "_ledger_json", refuse)
     assert herd._github_state(REPO, 7) is None
+
+
+def test_approve_transition_accepts_gitlab_usernames(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    herd = load(ROOT / "prompts/skills/hreview/scripts/herd-config.py", "gitlab_herd_transition")
+    fake = load(
+        ROOT / "packages/review-ledger/protocol/local-review-handoff.py", "herd_transition_ctrl"
+    )
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setattr(fake, "FORGE_KIND", "gitlab")
+    monkeypatch.setattr(herd, "_review_controller", lambda: fake)
+    run_id = "a" * 64
+    from_actor = "first.last"
+    to_actor = "project_42_bot_deadbeef"
+    phrase = f"transition 7 101 {from_actor} to {to_actor} at {HEAD}"
+    result = herd.approve_transition("example/dogfood", 7, HEAD, run_id, 101, from_actor, to_actor, 4, phrase)
+    assert result["binding"]["from_actor"] == from_actor
+    assert result["binding"]["to_actor"] == to_actor
+
+    monkeypatch.setattr(fake, "FORGE_KIND", "github")
+    with pytest.raises(herd.UsageError, match="invalid transition run or actors"):
+        herd.approve_transition("example/dogfood", 7, HEAD, run_id, 102, from_actor, to_actor, 4, phrase)
+
+
+def test_herd_gc_uses_each_units_snapshot_forge_not_cwd(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    herd = load(ROOT / "prompts/skills/hreview/scripts/herd-config.py", "gitlab_herd_gc")
+    fake = load(
+        ROOT / "packages/review-ledger/protocol/local-review-handoff.py", "herd_gc_ctrl"
+    )
+    snap_dir = tmp_path / "snap"
+    snap_dir.mkdir()
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    (scratch / "snapshots.json").write_text(
+        json.dumps({"policy": {"sha": HEAD, "path": str(snap_dir), "lease": str(tmp_path / "l")}})
+    )
+    # CWD is cached as GitHub, but the scratch unit's snapshot is on GitLab.
+    monkeypatch.setattr(fake, "FORGE_KIND", "github")
+    monkeypatch.setattr(fake, "_forge_kind_at", lambda cwd, timeout=None: "gitlab" if cwd == snap_dir else "github")
+    ledger_calls: list[tuple[list[str], Path | None, float | None]] = []
+
+    def fake_ledger(args: list[str], *, cwd: Path | None = None, timeout: float | None = None) -> Any:
+        ledger_calls.append((args, cwd, timeout))
+        return {"state": "MERGED"}
+
+    monkeypatch.setattr(fake, "_ledger_json", fake_ledger)
+    monkeypatch.setattr(herd, "_review_controller", lambda: fake)
+    token = herd._SCRATCH_TREE.set(scratch)
+    try:
+        assert herd._github_state(REPO, 7) == "MERGED"
+    finally:
+        herd._SCRATCH_TREE.reset(token)
+    assert ledger_calls == [(["mr-view", "--repo", REPO, "--pr", "7"], snap_dir, 30)]
+
+    # Without a snapshot, a GitLab CWD does not query GitLab for an unrelated repo.
+    monkeypatch.setattr(fake, "FORGE_KIND", "gitlab")
+    monkeypatch.setattr(herd, "_cwd_origin_matches_repo", lambda _repo: False)
+    no_snap = tmp_path / "no-snap"
+    no_snap.mkdir()
+    token = herd._SCRATCH_TREE.set(no_snap)
+    try:
+        assert herd._github_state("other/repo", 7) is None
+    finally:
+        herd._SCRATCH_TREE.reset(token)
+
+
+def test_controller_ledger_json_and_on_gitlab_resolution(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    ctrl = load(
+        ROOT / "packages/review-ledger/protocol/local-review-handoff.py", "gitlab_ctrl_wiring"
+    )
+    monkeypatch.setattr(ctrl, "FORGE_KIND", None)
+    monkeypatch.setattr(ctrl, "_may_be_gitlab", lambda cwd=None: True)
+
+    def fake_run(cmd: list[str], **_kw: Any) -> Any:
+        return SimpleNamespace(returncode=0, stdout='{"kind": "gitlab"}', stderr="")
+
+    monkeypatch.setattr(ctrl.subprocess, "run", fake_run)
+    assert ctrl._on_gitlab() is True
+
+    monkeypatch.setattr(ctrl, "FORGE_KIND", None)
+    monkeypatch.setattr(
+        ctrl.subprocess,
+        "run",
+        lambda *_a, **_kw: SimpleNamespace(returncode=0, stdout='{"kind": "other"}', stderr=""),
+    )
+    with pytest.raises(ctrl.HandoffError, match="unknown forge"):
+        ctrl._on_gitlab()
+
+    monkeypatch.setattr(
+        ctrl.subprocess,
+        "run",
+        lambda *_a, **_kw: SimpleNamespace(returncode=1, stdout="", stderr="boom"),
+    )
+    with pytest.raises(ctrl.HandoffError, match="boom"):
+        ctrl._ledger_json(["forge"])
+
+    monkeypatch.setattr(
+        ctrl.subprocess,
+        "run",
+        lambda *_a, **_kw: SimpleNamespace(returncode=0, stdout="not-json", stderr=""),
+    )
+    with pytest.raises(ctrl.HandoffError, match="invalid JSON"):
+        ctrl._ledger_json(["forge"])
 
 
 @pytest.fixture(params=[".codex", ".agents"])
@@ -390,6 +505,52 @@ def test_ship_gate_fails_closed_when_gitlab_ledger_is_missing(
 
     monkeypatch.setattr(gate, "_may_be_gitlab", lambda: False)
     assert gate.on_gitlab() is False
+
+
+def test_ship_gate_forge_detection_and_main_gitlab_dispatch(
+    gate: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # _may_be_gitlab() checks .activeloom-config.yml and origin URL.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / ".activeloom-config.yml").write_text("forge: gitlab\n")
+    monkeypatch.setattr(
+        gate.subprocess,
+        "run",
+        lambda cmd, **_kw: SimpleNamespace(
+            returncode=0,
+            stdout=str(repo) if "rev-parse" in cmd else "https://github.com/a/b.git",
+            stderr="",
+        ),
+    )
+    assert gate._may_be_gitlab() is True
+
+    (repo / ".activeloom-config.yml").write_text("review_tier: lean\n")
+    assert gate._may_be_gitlab() is False
+
+    # on_gitlab() resolves via ledger("forge") and refuses unknown kinds.
+    fake_ledger = tmp_path / "review-ledger.js"
+    fake_ledger.write_text("// stub\n")
+    monkeypatch.setattr(gate, "LEDGER", fake_ledger)
+    monkeypatch.setattr(gate, "_may_be_gitlab", lambda: True)
+    monkeypatch.setattr(gate, "ledger", lambda *_args: {"kind": "gitlab"})
+    assert gate.on_gitlab() is True
+    monkeypatch.setattr(gate, "ledger", lambda *_args: {"kind": "unknown"})
+    with pytest.raises(ValueError, match="Could not resolve the repository forge"):
+        gate.on_gitlab()
+
+    # main() dispatches to verify_gitlab when on_gitlab() is True.
+    monkeypatch.setattr(gate, "on_gitlab", lambda: True)
+    monkeypatch.setattr(gate, "ledger", lambda *_args: pipeline_gate("green"))
+    monkeypatch.setattr(
+        "sys.argv", ["check-pr-checks.py", "--repo", REPO, "--pr", "7", "--head", HEAD, "--job", "test"]
+    )
+    assert gate.main() == 0
+    assert json.loads(capsys.readouterr().out)["verdict"] == "green"
+
+    monkeypatch.setattr(gate, "ledger", lambda *_args: pipeline_gate("red"))
+    assert gate.main() == 1
+    assert "not acceptable for merge" in capsys.readouterr().err
 
 
 def test_ship_gate_copies_match() -> None:

@@ -1140,13 +1140,17 @@ function threadNode(repo, iid, discussion) {
     }
   };
 }
-function restNoteRow(value, what) {
+function restNoteRow(value, what, options = { allowDiff: true }) {
   const note = object(value, what);
   if (note["system"] === true || note["internal"] === true || note["confidential"] === true) {
     fail(`GitLab ${what} is not a user note`);
   }
-  if (typeof note["body"] !== "string")
+  if (!options.allowDiff && (note["type"] === "DiffNote" || note["position"] != null)) {
+    fail(`GitLab ${what} is a diff note, not a general merge request note`);
+  }
+  if (typeof note["body"] !== "string" || note["created_at"] !== void 0 && typeof note["created_at"] !== "string" || note["updated_at"] !== void 0 && typeof note["updated_at"] !== "string") {
     fail(`GitLab returned a malformed ${what}`);
+  }
   return {
     id: positiveId(note["id"], what),
     body: note["body"],
@@ -1239,6 +1243,16 @@ function findDiscussion(repo, iid, threadId) {
   }
   return matches[0];
 }
+function getGeneralNote(repo, iid, noteId) {
+  return restNoteRow(
+    api(
+      "GET",
+      `${mrEndpoint(repo, iid)}/notes/${positiveId(noteId, "note id")}`
+    ),
+    "note",
+    { allowDiff: false }
+  );
+}
 var gitlabOperations = {
   kind: "gitlab",
   authenticatedUser() {
@@ -1287,10 +1301,13 @@ var gitlabOperations = {
     ).sort((a, b) => Number(a.id) - Number(b.id));
   },
   getInlineComment(repo, iid, commentId) {
-    return gitlabOperations.getNote(
-      repo,
-      iid,
-      commentId
+    return restNoteRow(
+      api(
+        "GET",
+        `${mrEndpoint(repo, iid)}/notes/${positiveId(commentId, "note id")}`
+      ),
+      "inline comment",
+      { allowDiff: true }
     );
   },
   postInlineComment(repo, iid, request) {
@@ -1343,7 +1360,9 @@ var gitlabOperations = {
         "GitLab stored the inline finding as a note without a diff position"
       );
     }
-    return restNoteRow(first, "note");
+    return restNoteRow(first, "note", {
+      allowDiff: true
+    });
   },
   replyToInlineComment(repo, iid, commentId, body) {
     noteBody(body);
@@ -1361,7 +1380,8 @@ var gitlabOperations = {
         `${mrEndpoint(repo, iid)}/discussions/${owning[0].id}/notes`,
         { body }
       ),
-      "note"
+      "note",
+      { allowDiff: true }
     );
     return {
       ...row,
@@ -1684,6 +1704,10 @@ function scopeInputs(repo, iid) {
     fail(
       `could not read the whole merge request for the scope checkpoint: GitLab reported ${count} changed files but returned ${files.length}`
     );
+  }
+  const after = viewMr(repo, iid);
+  if (after["sha"] !== mr["sha"]) {
+    fail("MR head mismatch while reading scope inputs; check again");
   }
   return { commits, files };
 }
@@ -27380,9 +27404,7 @@ function runCliCommand(argv) {
         failUsage("mr-note requires --repo, --pr, and --comment-id");
       requireGitLab(args.command);
       process.stdout.write(
-        JSON.stringify(
-          gitlabOperations.getNote(args.repo, args.pr, args.commentId)
-        ) + "\n"
+        JSON.stringify(getGeneralNote(args.repo, args.pr, args.commentId)) + "\n"
       );
       break;
     }

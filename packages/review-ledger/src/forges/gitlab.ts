@@ -435,7 +435,11 @@ function threadNode(
   };
 }
 
-function restNoteRow(value: unknown, what: string): NoteRow {
+function restNoteRow(
+  value: unknown,
+  what: string,
+  options: { allowDiff?: boolean } = { allowDiff: true },
+): NoteRow {
   const note = object(value, what);
   if (
     note['system'] === true ||
@@ -444,8 +448,20 @@ function restNoteRow(value: unknown, what: string): NoteRow {
   ) {
     fail(`GitLab ${what} is not a user note`);
   }
-  if (typeof note['body'] !== 'string')
+  if (
+    !options.allowDiff &&
+    (note['type'] === 'DiffNote' || note['position'] != null)
+  ) {
+    fail(`GitLab ${what} is a diff note, not a general merge request note`);
+  }
+  if (
+    typeof note['body'] !== 'string' ||
+    (note['created_at'] !== undefined &&
+      typeof note['created_at'] !== 'string') ||
+    (note['updated_at'] !== undefined && typeof note['updated_at'] !== 'string')
+  ) {
     fail(`GitLab returned a malformed ${what}`);
+  }
   return {
     id: positiveId(note['id'], what),
     body: note['body'],
@@ -570,6 +586,22 @@ function findDiscussion(
   return matches[0]!;
 }
 
+/** Read one general merge request note, refusing inline diff notes. */
+export function getGeneralNote(
+  repo: string,
+  iid: number,
+  noteId: number,
+): NoteRow {
+  return restNoteRow(
+    api(
+      'GET',
+      `${mrEndpoint(repo, iid)}/notes/${positiveId(noteId, 'note id')}`,
+    ),
+    'note',
+    { allowDiff: false },
+  );
+}
+
 /** GitLab implementation of the forge operations. */
 export const gitlabOperations: ForgeOperations = {
   kind: 'gitlab',
@@ -638,10 +670,13 @@ export const gitlabOperations: ForgeOperations = {
     iid: number,
     commentId: number,
   ): GitHubReviewCommentNode {
-    return gitlabOperations.getNote(
-      repo,
-      iid,
-      commentId,
+    return restNoteRow(
+      api(
+        'GET',
+        `${mrEndpoint(repo, iid)}/notes/${positiveId(commentId, 'note id')}`,
+      ),
+      'inline comment',
+      { allowDiff: true },
     ) as GitHubReviewCommentNode;
   },
 
@@ -699,7 +734,9 @@ export const gitlabOperations: ForgeOperations = {
         'GitLab stored the inline finding as a note without a diff position',
       );
     }
-    return restNoteRow(first, 'note') as GitHubReviewCommentNode;
+    return restNoteRow(first, 'note', {
+      allowDiff: true,
+    }) as GitHubReviewCommentNode;
   },
 
   replyToInlineComment(
@@ -726,6 +763,7 @@ export const gitlabOperations: ForgeOperations = {
         { body },
       ),
       'note',
+      { allowDiff: true },
     );
     return {
       ...row,
@@ -1198,6 +1236,10 @@ export function scopeInputs(repo: string, iid: number): ScopeInputs {
     fail(
       `could not read the whole merge request for the scope checkpoint: GitLab reported ${count} changed files but returned ${files.length}`,
     );
+  }
+  const after = viewMr(repo, iid);
+  if (after['sha'] !== mr['sha']) {
+    fail('MR head mismatch while reading scope inputs; check again');
   }
   return { commits, files };
 }

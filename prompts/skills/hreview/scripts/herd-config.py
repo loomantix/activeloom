@@ -71,6 +71,7 @@ import importlib.util
 import fcntl
 import hashlib
 from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 import json
 import math
 import os
@@ -1651,12 +1652,55 @@ def _write_atomic(path: Path, value: Any) -> None:
     os.replace(temp, path)
 
 
+_SCRATCH_TREE: ContextVar[Path | None] = ContextVar("_SCRATCH_TREE", default=None)
+
+
+def _scratch_snapshot_dir(tree: Path) -> Path | None:
+    record = _read_json(tree / "snapshots.json")
+    if not isinstance(record, dict):
+        return None
+    for entry in record.values():
+        if isinstance(entry, dict) and isinstance(entry.get("path"), str):
+            candidate = Path(entry["path"])
+            if candidate.is_dir():
+                return candidate
+    return None
+
+
+def _cwd_origin_matches_repo(repo: str) -> bool:
+    try:
+        origin = subprocess.run(
+            ["git", "remote", "get-url", "origin"],
+            capture_output=True, text=True, check=False, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if origin.returncode != 0:
+        return False
+    url = origin.stdout.strip().removesuffix(".git").rstrip("/")
+    return url.lower().endswith(f"/{repo.lower()}") or url.lower().endswith(f":{repo.lower()}")
+
+
 def _github_state(repo: str, pr: int) -> str | None:
     """OPEN, CLOSED or MERGED from the forge; None when it cannot be read."""
+    tree = _SCRATCH_TREE.get()
+    snap = _scratch_snapshot_dir(tree) if tree is not None else None
     try:
         controller = _review_controller()
-        if controller._on_gitlab():
-            view = controller._ledger_json(["mr-view", "--repo", repo, "--pr", str(pr)])
+        if snap is not None:
+            kind = controller._forge_kind_at(snap, timeout=30)
+            if kind == "gitlab":
+                view = controller._ledger_json(
+                    ["mr-view", "--repo", repo, "--pr", str(pr)], cwd=snap, timeout=30,
+                )
+                state = view.get("state") if isinstance(view, dict) else None
+                return state if state in ("OPEN", "CLOSED", "MERGED") else None
+        elif controller._on_gitlab():
+            if tree is not None and not _cwd_origin_matches_repo(repo):
+                return None
+            view = controller._ledger_json(
+                ["mr-view", "--repo", repo, "--pr", str(pr)], timeout=30,
+            )
             state = view.get("state") if isinstance(view, dict) else None
             return state if state in ("OPEN", "CLOSED", "MERGED") else None
     except (OSError, subprocess.SubprocessError, ImportError, ApprovalError, RuntimeError):
@@ -1723,7 +1767,11 @@ def check_inactive(repo: str, skill: str, key: str | None, tree: Path, idle_hour
                           "remove its private-*.md files once they are disclosed")
     match = PR_KEY_RE.match(key or "")
     if match:
-        state = _github_state(repo, int(match.group(1)))
+        token = _SCRATCH_TREE.set(tree)
+        try:
+            state = _github_state(repo, int(match.group(1)))
+        finally:
+            _SCRATCH_TREE.reset(token)
         if state is None:
             raise ActiveError("state-unknown", f"could not read the state of {repo}#{match.group(1)}")
         if state == "OPEN":
@@ -2705,7 +2753,12 @@ def approve_transition(repo: str, pr: int, head: str, run_id: str, run_comment_i
                        from_actor: str, to_actor: str, ttl_hours: int, confirm: str) -> dict[str, Any]:
     """Record only a human-approved ownership transition, never restart authority."""
     target = _transition_target(repo, pr, head, run_comment_id)
-    login = r"[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:\[bot\])?"
+    on_gitlab = False
+    try:
+        on_gitlab = _review_controller()._on_gitlab()
+    except (OSError, subprocess.SubprocessError, ImportError, ApprovalError, RuntimeError):
+        on_gitlab = False
+    login = r"[A-Za-z0-9_.][A-Za-z0-9_.-]{0,254}" if on_gitlab else r"[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:\[bot\])?"
     if not re.fullmatch(r"[0-9a-f]{64}", run_id) or not all(re.fullmatch(login, value) for value in (from_actor, to_actor)) or from_actor == to_actor:
         raise UsageError("invalid transition run or actors")
     if not 1 <= ttl_hours <= APPROVAL_MAX_TTL_HOURS:

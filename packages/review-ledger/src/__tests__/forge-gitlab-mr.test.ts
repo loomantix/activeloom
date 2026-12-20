@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -685,6 +685,158 @@ describe('forge identity and notes for the run controller', () => {
       host: 'gitlab.example.com',
       source: 'override',
     });
+  });
+
+  it('fails when the head moves while reading scope inputs', () => {
+    mrReads(mr(), { ...mr(), sha: 'd'.repeat(40) });
+    expect(() => scopeInputs(project, 7)).toThrow(/MR head mismatch/);
+  });
+
+  it('prints whoami, mr-notes, mr-note, mr-scope-inputs, and mr-post-note via runCli', () => {
+    glab.responses['GET user'] = { username: 'reviewer.one' };
+    expect(captureStdout(() => runCli(['whoami']))).toEqual({
+      login: 'reviewer.one',
+    });
+
+    glab.responses['POST graphql'] = {
+      data: {
+        project: {
+          fullPath: project,
+          mergeRequest: {
+            iid: '7',
+            discussions: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [
+                {
+                  id: `gid://gitlab/Discussion/${'1'.repeat(40)}`,
+                  resolvable: false,
+                  resolved: false,
+                  notes: {
+                    pageInfo: { hasNextPage: false, endCursor: null },
+                    nodes: [
+                      {
+                        id: 'gid://gitlab/Note/41',
+                        body: 'general note',
+                        createdAt: '2026-01-01T00:00:00Z',
+                        updatedAt: '2026-01-01T00:00:00Z',
+                        lastEditedAt: null,
+                        lastEditedBy: null,
+                        system: false,
+                        internal: false,
+                        confidential: false,
+                        author: { username: 'reviewer.one' },
+                        position: null,
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    };
+    const notes = captureStdout(() =>
+      runCli(['mr-notes', '--repo', project, '--pr', '7']),
+    );
+    expect(notes).toHaveLength(1);
+    expect(notes[0].id).toBe(41);
+
+    glab.responses['GET projects/example%2Fdogfood/merge_requests/7/notes/41'] =
+      {
+        id: 41,
+        body: 'general note',
+        author: { username: 'reviewer.one' },
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:00:00Z',
+        system: false,
+        internal: false,
+        confidential: false,
+        type: null,
+        position: null,
+      };
+    const note = captureStdout(() =>
+      runCli(['mr-note', '--repo', project, '--pr', '7', '--comment-id', '41']),
+    );
+    expect(note.id).toBe(41);
+    expect(note.body).toBe('general note');
+
+    glab.responses['GET projects/example%2Fdogfood/merge_requests/7/notes/42'] =
+      {
+        id: 42,
+        body: 'inline diff note',
+        author: { username: 'reviewer.one' },
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:00:00Z',
+        system: false,
+        internal: false,
+        confidential: false,
+        type: 'DiffNote',
+        position: { new_path: 'src/app.ts', new_line: 1 },
+      };
+    expect(() =>
+      runCli(['mr-note', '--repo', project, '--pr', '7', '--comment-id', '42']),
+    ).toThrow(/diff note/);
+
+    const scope = captureStdout(() =>
+      runCli(['mr-scope-inputs', '--repo', project, '--pr', '7']),
+    );
+    expect(scope.commits).toHaveLength(2);
+    expect(scope.files).toHaveLength(2);
+
+    const dir = mkdtempSync(path.join(tmpdir(), 'mr-note-'));
+    const bodyFile = path.join(dir, 'body.md');
+    writeFileSync(bodyFile, 'Plain MR note\n');
+    glab.responses['POST projects/example%2Fdogfood/merge_requests/7/notes'] = {
+      id: 99,
+      body: 'Plain MR note\n',
+      author: { username: 'reviewer.one' },
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+      system: false,
+      internal: false,
+      confidential: false,
+    };
+    const posted = captureStdout(() =>
+      runCli([
+        'mr-post-note',
+        '--repo',
+        project,
+        '--pr',
+        '7',
+        '--body-file',
+        bodyFile,
+      ]),
+    );
+    expect(posted.id).toBe(99);
+
+    const emptyFile = path.join(dir, 'empty.md');
+    writeFileSync(emptyFile, '   \n');
+    expect(() =>
+      runCli([
+        'mr-post-note',
+        '--repo',
+        project,
+        '--pr',
+        '7',
+        '--body-file',
+        emptyFile,
+      ]),
+    ).toThrow(/--body-file is empty/);
+
+    const linkFile = path.join(dir, 'link.md');
+    symlinkSync(bodyFile, linkFile);
+    expect(() =>
+      runCli([
+        'mr-post-note',
+        '--repo',
+        project,
+        '--pr',
+        '7',
+        '--body-file',
+        linkFile,
+      ]),
+    ).toThrow(/--body-file must be a regular file/);
   });
 
   it('refuses a note body GitLab would run as a quick action', () => {

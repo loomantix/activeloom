@@ -135,10 +135,13 @@ def _ledger_helper() -> str:
     return str(Path(__file__).with_name("review-ledger.js"))
 
 
-def _ledger_json(args: list[str]) -> Any:
+def _ledger_json(
+    args: list[str], *, cwd: Path | None = None, timeout: float | None = None
+) -> Any:
     """Run one ledger helper command and return its JSON output."""
     result = subprocess.run(
-        ["node", _ledger_helper(), *args], capture_output=True, text=True, check=False,
+        ["node", _ledger_helper(), *args],
+        capture_output=True, text=True, check=False, cwd=cwd, timeout=timeout,
     )
     if result.returncode != 0:
         detail = result.stderr.strip() or "no diagnostic returned"
@@ -149,7 +152,7 @@ def _ledger_json(args: list[str]) -> Any:
         raise HandoffError("the ledger helper returned invalid JSON") from error
 
 
-def _may_be_gitlab() -> bool:
+def _may_be_gitlab(cwd: Path | None = None) -> bool:
     """Cheap pre-check: False only when nothing could select GitLab.
 
     The ledger helper owns forge resolution. It reads `forge:` from the
@@ -158,7 +161,8 @@ def _may_be_gitlab() -> bool:
     is GitHub and needs no helper call.
     """
     root = subprocess.run(
-        ["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, check=False,
+        ["git", "rev-parse", "--show-toplevel"],
+        capture_output=True, text=True, check=False, cwd=cwd,
     )
     if root.returncode != 0:
         return True
@@ -171,9 +175,21 @@ def _may_be_gitlab() -> bool:
     except (OSError, UnicodeError):
         return True
     origin = subprocess.run(
-        ["git", "remote", "get-url", "origin"], capture_output=True, text=True, check=False,
+        ["git", "remote", "get-url", "origin"],
+        capture_output=True, text=True, check=False, cwd=cwd,
     )
     return origin.returncode == 0 and FORGE_DEFAULT_HOSTS["gitlab"] in origin.stdout.lower()
+
+
+def _forge_kind_at(cwd: Path, *, timeout: float | None = None) -> str:
+    """Resolve the forge kind for a specific checkout without mutating CWD cache."""
+    if not _may_be_gitlab(cwd=cwd):
+        return "github"
+    forge = _ledger_json(["forge"], cwd=cwd, timeout=timeout)
+    kind = forge.get("kind") if isinstance(forge, dict) else None
+    if kind not in ("github", "gitlab"):
+        _fail("the ledger helper resolved an unknown forge")
+    return kind
 
 
 def _on_gitlab() -> bool:
