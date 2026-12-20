@@ -136,7 +136,7 @@ Submit the configuration through the repository's normal PR process. Validation 
 
 If you use herdr on more than one machine, run each repository's herd on one host at a time and set each host up separately; see [Multiple machines](herd-orchestration.md#multiple-machines).
 
-On herdr, an optional plugin keeps each workspace's `horch` session at the top of the Agents list: see [Keep horch at the top of the Agents list](herd-orchestration.md#optional-keep-horch-at-the-top-of-the-agents-list).
+To run the herd skills, use herdr with `horch`, the recommended way to run ActiveLoom's herd workflow. When herdr is installed, setup offers to pin `horch` sessions and add the waiting-decisions badge to the Agents list. Say yes, or see [Recommended herdr setup](herd-orchestration.md#recommended-herdr-setup) to do it by hand.
 
 **When to move up:** when re-running `init` by hand starts getting forgotten.
 

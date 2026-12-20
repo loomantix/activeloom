@@ -9,6 +9,16 @@ released from the signed tag `activeloom-v<version>`; see
 
 ## [Unreleased]
 
+### Added
+
+- `add` (when a herd skill is installed or already present) and `init` offer
+  the recommended herdr setup on a terminal when herdr is installed: the
+  `activeloom.pin-horch` plugin at the same `--ref`, and the `$horch_waiting`
+  badge added to your `[ui.sidebar.agents]` rows after a timestamped backup,
+  followed by `herdr config check` and `herdr server reload-config`. It writes
+  nothing without a yes. `--yes`, `--dry-run`, a session without a terminal
+  and the new `--no-herdr-setup` flag skip it.
+
 ## [0.2.0] - 2026-12-03
 
 Tagged as `activeloom-v0.2.0` (commit `3f9ae848`) and published to npm on

@@ -1643,3 +1643,47 @@ for (const dangling of [false, true]) {
     }
   });
 }
+
+test('add offers the herdr setup only when a herd skill is present', async (t) => {
+  const upstream = fs.mkdtempSync(path.join(os.tmpdir(), 'activeloom-up-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'activeloom-home-'));
+  t.mock.method(console, 'log', () => {});
+  t.mock.method(console, 'error', () => {});
+  try {
+    for (const name of ['issues', 'horch']) {
+      const skill = path.join(upstream, '.claude', 'skills', name);
+      fs.mkdirSync(skill, { recursive: true });
+      fs.writeFileSync(path.join(skill, 'SKILL.md'), `# ${name}\n`);
+    }
+    let offers = 0;
+    const run = (skills, extra = {}) =>
+      addLib.add({
+        skills,
+        upstreamDir: upstream,
+        facts: facts({ homeDir: home }),
+        harnesses: ['claude'],
+        dryRun: false,
+        force: false,
+        herdrSetup: () => {
+          offers += 1;
+          return 0;
+        },
+        ...extra,
+      });
+    assert.strictEqual(await run(['issues']), 0);
+    assert.strictEqual(offers, 0, 'no herd skill, no offer');
+    assert.strictEqual(await run(['horch'], { dryRun: true }), 0);
+    assert.strictEqual(offers, 0, 'a dry run never offers');
+    assert.strictEqual(await run(['horch']), 0);
+    assert.strictEqual(offers, 1);
+    // Already installed still counts: the user is setting up a herd skill.
+    assert.strictEqual(await run(['horch']), 0);
+    assert.strictEqual(offers, 2);
+    assert.strictEqual(await run(['horch'], { noHerdrSetup: true }), 0);
+    assert.strictEqual(offers, 2);
+  } finally {
+    t.mock.restoreAll();
+    fs.rmSync(upstream, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
