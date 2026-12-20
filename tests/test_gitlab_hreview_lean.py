@@ -208,12 +208,13 @@ def test_gitlab_reviewer_binding(monkeypatch: pytest.MonkeyPatch) -> None:
     mr = {"head": HEAD, "baseRef": "main", "state": "OPEN", "crossProject": False}
     ledger = Path("ledger")
     origin = f"git@forge.example:{REPO}.git"
+    remote = {"line": MOVED + "\trefs/heads/main"}
 
     def run(*cmd: Any) -> str:
         return {
             ("git", "remote", "get-url", "origin"): origin,
             ("git", "check-ref-format", "refs/heads/main"): "",
-            ("git", "ls-remote", "--exit-code", "origin", "refs/heads/main"): MOVED + "\trefs/heads/main",
+            ("git", "ls-remote", "--exit-code", "origin", "refs/heads/main"): remote["line"],
             ("node", ledger, "mr-view", "--repo", REPO, "--pr", "7"): json.dumps(mr),
             ("node", ledger, "whoami"): '{"login":"review-bot"}',
         }[cmd]
@@ -222,9 +223,18 @@ def test_gitlab_reviewer_binding(monkeypatch: pytest.MonkeyPatch) -> None:
     assert entry.gitlab_binding(ledger, "forge.example", args) == ("main", MOVED, "review-bot")
     with pytest.raises(ValueError, match="origin"):
         entry.gitlab_binding(ledger, "other.example", args)
-    mr["crossProject"] = True
-    with pytest.raises(ValueError, match="same-project"):
-        entry.gitlab_binding(ledger, "forge.example", args)
+    # Each refusal clause on its own: a moved head, a non-open MR, a fork MR.
+    open_mr = dict(mr)
+    for change in ({"head": MOVED}, {"state": "CLOSED"}, {"crossProject": True}):
+        mr.update(open_mr, **change)
+        with pytest.raises(ValueError, match="same-project MR and exact candidate head"):
+            entry.gitlab_binding(ledger, "forge.example", args)
+    mr.update(open_mr)
+    # The live target tip must name the requested ref and be a full SHA.
+    for line in (MOVED + "\trefs/heads/other", "not-a-sha\trefs/heads/main"):
+        remote["line"] = line
+        with pytest.raises(ValueError, match="target branch"):
+            entry.gitlab_binding(ledger, "forge.example", args)
 
 
 @pytest.mark.parametrize(
