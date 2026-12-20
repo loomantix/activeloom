@@ -29,6 +29,7 @@
 .agents/skills/horch/references/evidence-reuse.md
 .agents/skills/horch/scripts/completion-events.py
 .agents/skills/horch/scripts/evidence-reuse.py
+.agents/skills/horch/scripts/waiting.py
 .agents/skills/hpromote/SKILL.md
 .agents/skills/hred-team/SKILL.md
 .agents/skills/hreview/SKILL.md
@@ -95,6 +96,7 @@
 .claude/skills/horch/references/evidence-reuse.md
 .claude/skills/horch/scripts/completion-events.py
 .claude/skills/horch/scripts/evidence-reuse.py
+.claude/skills/horch/scripts/waiting.py
 .claude/skills/hpromote/SKILL.md
 .claude/skills/hred-team/SKILL.md
 .claude/skills/hreview/SKILL.md
@@ -159,6 +161,7 @@
 .codex/skills/horch/references/evidence-reuse.md
 .codex/skills/horch/scripts/completion-events.py
 .codex/skills/horch/scripts/evidence-reuse.py
+.codex/skills/horch/scripts/waiting.py
 .codex/skills/hpromote/SKILL.md
 .codex/skills/hred-team/SKILL.md
 .codex/skills/hreview/SKILL.md
