@@ -1273,6 +1273,10 @@ def _check_question(item: dict[str, Any], live: dict[str, Any] | None, ev: Evide
 
 def _check_user_pass(item: dict[str, Any], live: dict[str, Any] | None, ev: Evidence) -> Verdict:
     verdict = pane_rule(item, ev)
+    if verdict[1] == "working-again":
+        # The herder's own background wait wakes it while the pass is still the user's: horch reads the pane.
+        verdict = _v(ACTIVITY, "pane-activity", revision=item["revision"], observed_seq=observed_seq(
+            live_row(ev.agents, item["pane_id"], item["source"], ev.workspace_id)[1]))
     if verdict[0] == SETTLED or item["run_id"] is None:
         return verdict
     status, state = ev.run_state(item["target"])

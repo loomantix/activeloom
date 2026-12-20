@@ -393,6 +393,11 @@ def test_transition_agy_and_user_pass_checks(env: Env, helpers: Helpers) -> None
     helpers.set(handoff_run_state=run_state("run-1", transition_required=True), config_user_args=(6, None))
     result = reconcile(env, *helpers.args())
     assert [outcome(result, i)[0] for i in (transition, agy, user_pass)] == ["open", "open", "open"]
+    # The herder's own background wait wakes it while the pass is still the user's: a pane read, never a clear.
+    env.set_agents([HORCH, agent(6, "working")])
+    helpers.set(handoff_run_state=run_state("run-1", "active", transition_required=True), config_user_args=(6, None))
+    assert outcome(reconcile(env, *helpers.args()), user_pass) == ("activity", "pane-activity")
+    assert user_pass in [item["id"] for item in ledger(env)["items"]]
     helpers.set(handoff_run_state=run_state("run-1", "ended"), config_user_args=(0, []))
     result = reconcile(env, *helpers.args())
     assert outcome(result, transition) == ("resolved", "transition-cleared")
