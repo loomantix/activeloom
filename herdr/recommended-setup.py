@@ -29,11 +29,14 @@ import re
 import shutil
 import subprocess
 import sys
-import tomllib
+import tempfile
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+if sys.version_info >= (3, 11):
+    import tomllib
 
 PLUGIN_ID = "activeloom.pin-horch"
 PROTOTYPE_ID = "local.pin-horch"
@@ -263,9 +266,10 @@ def _extend_first_row(text: str, scan: _Scan, outer: int, end: int) -> str:
 # --- herdr ------------------------------------------------------------------
 
 
-def _run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+def _run(cmd: list[str], *, config: Path | None = None) -> subprocess.CompletedProcess[str]:
+    env = None if config is None else {**os.environ, "HERDR_CONFIG_PATH": str(config)}
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT, check=False)
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT, check=False, env=env)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return subprocess.CompletedProcess(cmd, 127, "", str(exc))
 
@@ -289,27 +293,59 @@ def installed_plugins(herdr: str) -> dict[str, bool] | None:
 
 
 def default_config() -> Path:
+    if override := os.environ.get("HERDR_CONFIG_PATH"):
+        return Path(override)
     return Path.home() / ".config" / "herdr" / "config.toml"
 
 
-def write_config(path: Path, new: str) -> Path | None:
+def _read_config(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def _replace_config(path: Path, original: bytes | None, new: bytes | None, mode: int) -> None:
+    """Check for intervening edits immediately before publishing or undoing a change."""
+    tmp = None
+    try:
+        if new is not None:
+            with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+                tmp = Path(stream.name)
+                stream.write(new)
+            tmp.chmod(mode)
+        if path.is_symlink() or _read_config(path) != original:
+            raise OSError("config changed during setup, leaving the latest version alone")
+        if tmp is None:
+            path.unlink()
+        else:
+            os.replace(tmp, path)
+            tmp = None
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+
+
+def write_config(path: Path, original: bytes | None, new: str) -> Path | None:
     """Back up ``path`` (if it exists) and replace it atomically."""
     backup = None
-    mode = 0o644
-    if path.exists():
-        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    mode = 0o600
+    if original is not None:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         backup = path.with_name(f"{path.name}.bak-{stamp}")
         n = 1
-        while backup.exists():
-            backup = path.with_name(f"{path.name}.bak-{stamp}-{n}")
-            n += 1
-        shutil.copy2(path, backup)
         mode = path.stat().st_mode & 0o777
+        while True:
+            try:
+                fd = os.open(backup, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                break
+            except FileExistsError:
+                backup = path.with_name(f"{path.name}.bak-{stamp}-{n}")
+                n += 1
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(original)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.activeloom-tmp")
-    tmp.write_text(new, encoding="utf-8")
-    os.chmod(tmp, mode)
-    os.replace(tmp, path)
+    _replace_config(path, original, new.encode("utf-8"), mode)
     return backup
 
 
@@ -323,15 +359,19 @@ def setup(args: argparse.Namespace, herdr: str) -> int:
 
     plugins = installed_plugins(herdr)
     try:
-        text = config.read_text(encoding="utf-8") if config.exists() else ""
-        new_text = add_badge(text)
+        config = config.resolve()
+        original = _read_config(config)
+        new_text = add_badge((original or b"").decode("utf-8"))
         config_error = None
-    except (EditError, OSError, UnicodeDecodeError) as exc:
+    except (EditError, OSError, RuntimeError, UnicodeDecodeError) as exc:
         new_text, config_error = None, str(exc)
 
     plugin_done = plugins is not None and PLUGIN_ID in plugins
+    disabled = plugins is not None and plugins.get(PLUGIN_ID) is False
+    if disabled:
+        _say(f"herdr: {PLUGIN_ID} is disabled. To enable pinning, run `herdr plugin enable {PLUGIN_ID}`.")
     if plugin_done and new_text is None and config_error is None:
-        if not args.quiet_when_done:
+        if not disabled and not args.quiet_when_done:
             _say("herdr: recommended setup already in place (pin-horch plugin, $horch_waiting badge).")
         return 0
 
@@ -376,7 +416,7 @@ def setup(args: argparse.Namespace, herdr: str) -> int:
         _say(f"herdr: a {PROTOTYPE_ID} prototype is also installed; remove it with `herdr plugin unlink {PROTOTYPE_ID}`.")
 
     # 2. Sidebar row.
-    backup = None
+    wrote_config = False
     if config_error is not None:
         failed = True
         _say(f"herdr: left {config} unchanged: {config_error}. Add \"{TOKEN}\" to an Agents row by hand ({DOCS}).")
@@ -384,7 +424,8 @@ def setup(args: argparse.Namespace, herdr: str) -> int:
         _say(f"herdr: {config} already shows {TOKEN}.")
     else:
         try:
-            backup = write_config(config, new_text)
+            backup = write_config(config, original, new_text)
+            wrote_config = True
         except OSError as exc:
             failed = True
             _say(f"herdr: could not write {config}: {exc}")
@@ -393,17 +434,19 @@ def setup(args: argparse.Namespace, herdr: str) -> int:
             _say(f"herdr: added {TOKEN} to the Agents row in {config}{where}.")
 
     # 3. Validate and reload.
-    check = _run([herdr, "config", "check"])
+    check = _run([herdr, "config", "check"], config=config)
     if check.returncode != 0:
-        failed = True
-        if backup is not None:
-            shutil.copy2(backup, config)
-            _say(f"herdr: config check failed ({_detail(check)}); restored {config} from {backup}.")
-        else:
-            _say(f"herdr: config check failed: {_detail(check)}")
+        _say(f"herdr: config check failed: {_detail(check)}")
+        if wrote_config and new_text is not None:
+            try:
+                _replace_config(config, new_text.encode("utf-8"), original, config.stat().st_mode & 0o777)
+            except OSError as exc:
+                _say(f"herdr: could not undo the edit to {config}: {exc}")
+            else:
+                _say(f"herdr: restored {config}." if original is not None else f"herdr: removed new {config}.")
         return 1
     _say("herdr: config check ok.")
-    reload = _run([herdr, "server", "reload-config"])
+    reload = _run([herdr, "server", "reload-config"], config=config)
     if reload.returncode == 0:
         _say("herdr: server reloaded the config.")
     else:
@@ -423,7 +466,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
     parser.add_argument("--ref", help="install the plugin from GitHub at this ref instead of linking it")
     parser.add_argument("--repo", default=DEFAULT_REPO, help="GitHub repository the plugin installs from")
-    parser.add_argument("--config", type=Path, default=None, help="herdr config.toml (default ~/.config/herdr/config.toml)")
+    parser.add_argument("--config", type=Path, default=None, help="herdr config.toml (default HERDR_CONFIG_PATH or ~/.config/herdr/config.toml)")
     parser.add_argument("--herdr", default=None, help="herdr executable (default: herdr on PATH)")
     parser.add_argument("--yes", action="store_true", help="consent without asking (explicit, scripted use only)")
     parser.add_argument("--no-herdr-setup", action="store_true", help="skip the offer")
@@ -441,6 +484,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if not args.yes and not sys.stdin.isatty():
         _say(f"herdr: recommended setup not offered (not a terminal). To set it up: {_later(args)}")
+        return 0
+    if sys.version_info < (3, 11):
+        _say(f"herdr: automatic setup needs Python 3.11 or later. For manual setup see {DOCS}")
         return 0
     return setup(args, herdr)
 

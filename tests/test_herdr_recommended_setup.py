@@ -138,7 +138,10 @@ with open(os.environ["FAKE_HERDR_LOG"], "a") as fh:
 state = json.load(open(os.environ["FAKE_HERDR_STATE"]))
 key = " ".join(args[:2])
 if key == "plugin list":
-    print(json.dumps({{"result": {{"plugins": [{{"plugin_id": p, "enabled": True}} for p in state["plugins"]]}}}}))
+    print(json.dumps({{"result": {{"plugins": [{{"plugin_id": p, "enabled": not state.get("disabled")}} for p in state["plugins"]]}}}}))
+if key == "config check":
+    with open(os.environ["FAKE_HERDR_STATE"] + ".checked", "w") as fh:
+        fh.write(os.environ["HERDR_CONFIG_PATH"])
 sys.exit(state.get("rc", {{}}).get(key, 0))
 """
 
@@ -155,8 +158,8 @@ def fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setenv("FAKE_HERDR_STATE", str(state))
     config = tmp_path / "herdr" / "config.toml"
 
-    def set_state(plugins: list[str] | None = None, rc: dict[str, int] | None = None) -> None:
-        state.write_text(json.dumps({"plugins": plugins or [], "rc": rc or {}}))
+    def set_state(plugins: list[str] | None = None, rc: dict[str, int] | None = None, disabled: bool = False) -> None:
+        state.write_text(json.dumps({"plugins": plugins or [], "rc": rc or {}, "disabled": disabled}))
 
     def calls() -> list[list[str]]:
         return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
@@ -253,6 +256,95 @@ def test_plugin_present_only_edits_config(fake: dict[str, Any], monkeypatch: pyt
     fake["set_state"](plugins=["activeloom.pin-horch", "local.pin-horch"])
     assert run(fake, monkeypatch, answer="") == 0
     assert mutating(fake["calls"]()) == [["config", "check"], ["server", "reload-config"]]
+
+
+def test_disabled_plugin_is_reported_even_when_quiet(
+    fake: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake["set_state"](plugins=[rs.PLUGIN_ID], disabled=True)
+    config = fake["config"]
+    config.parent.mkdir()
+    config.write_text(f'[ui.sidebar.agents]\nrows = [["{TOKEN}"]]\n')
+    assert run(fake, monkeypatch, "--quiet-when-done") == 0
+    out = capsys.readouterr().out
+    assert "herdr plugin enable" in out and "already in place" not in out
+    assert not mutating(fake["calls"]())
+
+
+def test_old_python_skips_with_hint(
+    fake: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(sys, "version_info", (3, 10))
+    assert run(fake, monkeypatch, answer="y") == 0
+    assert "Python 3.11" in capsys.readouterr().out
+    assert not fake["calls"]()
+
+
+def test_config_override_and_explicit_path_are_checked(
+    fake: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    override = tmp_path / "custom.toml"
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HERDR_CONFIG_PATH", str(override))
+    checked = tmp_path / "state.json.checked"
+    assert rs.main(["--herdr", fake["exe"], "--yes"]) == 0
+    assert TOKEN in override.read_text() and checked.read_text() == str(override)
+    assert not (tmp_path / ".config").exists()
+    assert run(fake, monkeypatch, answer="y") == 0
+    assert checked.read_text() == str(fake["config"])
+
+
+@pytest.mark.parametrize("status", [0, 1])
+def test_symlink_survives_edit_and_rollback(
+    fake: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, status: int
+) -> None:
+    fake["set_state"](plugins=[rs.PLUGIN_ID], rc={"config check": status})
+    config = fake["config"]
+    config.parent.mkdir()
+    target = tmp_path / "managed.toml"
+    original = b"# managed\r\n"
+    target.write_bytes(original)
+    config.symlink_to(target)
+    assert run(fake, monkeypatch, answer="y") == status
+    assert config.is_symlink()
+    assert next(tmp_path.glob("managed.toml.bak-*")).read_bytes() == original
+    if status:
+        assert target.read_bytes() == original
+    else:
+        assert TOKEN in target.read_text()
+
+
+def test_failed_check_removes_new_file(fake: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    fake["set_state"](plugins=[rs.PLUGIN_ID], rc={"config check": 1})
+    assert run(fake, monkeypatch, answer="y") == 1
+    assert not fake["config"].exists()
+    assert ["server", "reload-config"] not in fake["calls"]()
+
+
+@pytest.mark.parametrize("during", ["prompt", "check"])
+def test_intervening_edits_survive_setup(
+    fake: dict[str, Any], monkeypatch: pytest.MonkeyPatch, during: str
+) -> None:
+    config = fake["config"]
+    config.parent.mkdir()
+    config.write_text("# original")
+    fake["set_state"](plugins=[rs.PLUGIN_ID], rc={"config check": 1 if during == "check" else 0})
+    run_command = rs._run
+
+    def answer(question: str) -> str:
+        if during == "prompt":
+            config.write_text("# edited")
+        return "y"
+
+    def command(cmd: list[str], **kwargs: Any) -> Any:
+        if during == "check" and cmd[1:] == ["config", "check"]:
+            config.write_text("# edited")
+        return run_command(cmd, **kwargs)
+
+    monkeypatch.setattr("builtins.input", answer)
+    monkeypatch.setattr(rs, "_run", command)
+    assert run(fake, monkeypatch) == 1
+    assert config.read_text() == "# edited"
 
 
 def test_failed_config_check_restores_backup(fake: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
