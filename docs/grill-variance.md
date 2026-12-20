@@ -9,7 +9,7 @@ An `hgrill` chain runs `grill` or `product-grill` on each configured engine in t
 - **Coded sample.** 12 reconciled chains: the replicates above plus a same-day batch of re-grills. Every disputed call in those 12 reconciles was coded by which passes held which position, and by whether the reconcile or the driver flagged a wrong premise.
 - **Pass order.** Every chain used the default order: Claude ran pass 1, Codex pass 2, Gemini pass 3.
 - **Coder.** One person coded every disputed call, from the 12 reconcile comments only.
-- **Supplementary evidence.** Three findings below also draw on material outside those reconciles: the aborted chain's pass-1 decision comment (it never reached a reconcile), one session watched live, and a driver refusal before pass 1. Each such finding says where its evidence comes from; none of it is counted in the 62 coded disputes.
+- **Supplementary evidence.** Four findings below also draw on material outside those reconciles: the aborted chain's pass-1 decision comment (it never reached a reconcile), one session watched live, and a driver refusal before pass 1. Each such finding says where its evidence comes from; none of it is counted in the 62 coded disputes.
 
 ## The main confound: engine and pass position are the same thing here
 
@@ -32,7 +32,7 @@ Caveat: these are disputes as the reconcile comments report them. The driver wri
 
 ### Replicates returned pass 1's earlier position
 
-On one issue's data-attribution call, pass 1 proposed the weaker option in **3 of 3** separate chains, two of them with the same position. In both chains where the later passes ran, they overturned it, and the owner kept the stricter option both times. On a prerequisite call (whether to drop a blocking dependency), pass 1 dropped it in **2 of 2** chains where it came up; the later passes restored it the first time, and the second chain was aborted before they ran.
+On one issue's data-attribution call, pass 1 proposed the weaker option in **3 of 3** separate chains, two of them with the same position. In both chains where the later passes ran, they overturned it, and the owner kept the stricter option both times. On a prerequisite call (whether to drop a blocking dependency), pass 1 dropped it in **2 of 2** chains where it came up; the later passes restored it the first time, and the second chain was aborted before they ran. Both counts include the aborted chain's pass-1 decision comment.
 
 So on these contested calls, re-running the chain returned pass 1's earlier position rather than a fresh one. That is a recurrence, not a measure of dependence: whether replicate chains are independent samples is unresolved. n is 3 chains on one issue, and because of the confound above, "pass 1's priors" could be "Claude's priors" or "the first pass's priors".
 
@@ -45,7 +45,7 @@ Re-runs added new calls; they did not reverse old ones. n is 2 issues.
 
 ### Briefing can lead a pass to propose reversing an owner call with no new fact
 
-The aborted third chain's pass 1 argued for reversing an owner decision. The chain was aborted before any later pass or reconcile ran, so the owner decision stood; this is a proposed reversal, not a completed one, and it is consistent with the 0 reversals above. The argument it used had already appeared in the earlier reconcile as the "strongest case" for the option the owner then rejected. Two things in the setup pushed it there: the brief told each pass to treat earlier decisions as proposals and to reopen any call it disagreed with, without singling out owner sign-offs; and the driver's standing reply, "accept all recommendations as given", would have turned pass 1's proposals into decisions had the chain continued. One case, taken from that pass's decision comment.
+The aborted third chain's pass 1 argued for reversing an owner decision. The chain was aborted before any later pass or reconcile ran, so the owner decision stood; this is a proposed reversal, not a completed one, and it is consistent with the 0 reversals above. The argument it used had already appeared in the earlier reconcile as the "strongest case" for the option the owner then rejected. Two things in the setup left room for it, though this one case cannot show either caused it: the brief tells each pass to treat earlier passes' decisions in the chain as proposals and to reopen any call it disagrees with, and says nothing about owner sign-offs from an earlier chain, so it neither invites nor forbids reopening them; and the driver's standing reply, "accept all recommendations as given", would have turned pass 1's proposals into decisions had the chain continued. One case, taken from that pass's decision comment.
 
 ### One challenge question moved every call it touched
 
@@ -58,7 +58,7 @@ The reconcile treats the two kinds of dispute differently: it re-decides a techn
 - **Technical disputes:** the reconcile changed the applied call, the last pass's, in **0 of 33**.
 - **Product disputes:** the reconcile recommended an option other than the applied one in **0 of 29**. The owner's later choice is not part of this count.
 
-The 62 disputes include the 21 calls (34%) where pass 3 stood alone or all three differed. Either the last pass, which sees every earlier proposal, really is the best informed, or the reconcile anchors on whatever is already applied. This data cannot tell the two apart.
+The 62 disputes include the 21 calls (34%) where pass 3 stood alone or all three differed. Several explanations fit, and they can coexist: the last pass, which sees every earlier proposal, may be the best informed; the reconcile may anchor on whatever is already applied; or the driver and the last pass may apply the same decision criteria independently. This data cannot tell them apart.
 
 ### Most disputes were judgment, not fact
 
@@ -96,4 +96,4 @@ These are proposals, not settled practice:
 4. **Test whether the chain works as a three-engine vote.** The hypothesis: calls where passes 2 and 3 agree against pass 1 (65% here) need less owner attention, and calls where all three differ or pass 3 alone changed the call (34%) belong at the top of the sign-off. This study measured how often each pattern occurred, not how often each pattern was right, and passes 2 and 3 see earlier answers, so their agreement is not independent confirmation. Validate against owner outcomes before triaging by pattern. Re-running whole chains for more votes also looks like poor value, since in the replicates here pass 1 repeated its earlier position.
 5. **Make the reconcile blind to order.** Present positions without engine, pass or "applied" labels, then check each outcome separately: whether technical calls are still never changed (0 of 33 here), and whether product recommendations still never differ from the applied option (0 of 29 here).
 6. **Record the challenge question, and repeat it.** The driver already asks it at each pass's first summary. Record the exchange and every call it re-picked in the pass's decision comment, and ask it again before each revised summary, not only the first.
-7. **Have pass 1 cite a source location for each premise it relies on.** Most wrong premises were pass 1's, and nothing in the chain asks later passes to check the code a premise rests on; a cited location makes each premise checkable. The coding did not track which code later passes read.
+7. **Have pass 1 cite a source location for each premise it relies on.** Most wrong premises were pass 1's. The grill skill already tells every pass to look facts up and to check stated behavior against the code, but no pass is required to re-check each premise it inherits from an earlier pass; a cited location makes that check cheap. The coding did not track which code later passes read.
