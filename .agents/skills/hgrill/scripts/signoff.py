@@ -20,8 +20,22 @@ Commands:
       (unless --keep-open), on timeout, or on SIGINT, printing a second JSON
       line with the stop reason and received issues.
 
-This script never edits an issue, a label or a comment. Exit codes: 0 ok, 1
-invalid input or block, 2 usage or `gh` error.
+  state <ref>... --hold-label <label> [--repo <owner/name>]
+      Read-only. Prints each issue's sign-off state from its block's callout
+      and its labels: `none` (no block), `held` (unchecked callout, hold on),
+      `accepted` (accepted callout, hold off), `half-recorded` (the two
+      disagree) or `unrecognised` (a callout in neither template form), with a
+      `repair` line for the last two and any leftover `needs:` grill labels.
+
+  record <ref> --hold-label <label> [--repo <owner/name>] [--date YYYY-MM-DD]
+      Records the owner's acceptance in one idempotent step: flips the block's
+      `[!IMPORTANT]` callout to the accepted `[!NOTE]` form, removes the hold
+      label and `needs: grill` / `needs: product-grill`, then re-reads the
+      issue and exits 1 naming any part that is still inconsistent. It decides
+      nothing: run it only once the owner has accepted the whole block.
+
+Only `record` edits an issue: its body and labels, never a comment. Exit codes:
+0 ok, 1 invalid input, block or inconsistent result, 2 usage or `gh` error.
 
 The `hgrill-assumptions:v1` JSON copy sits inside the block markers as
 `<!-- hgrill-assumptions:v1 {json} -->`. Its object:
@@ -830,6 +844,210 @@ def cmd_render(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
+# --- sign-off state and record -------------------------------------------------------
+
+NEEDS_LABELS = ("needs: grill", "needs: product-grill")
+CALLOUT_UNCHECKED = "> [!IMPORTANT]"
+CALLOUT_ACCEPTED = "> [!NOTE]"
+UNCHECKED_LEAD = "**Automated grill — needs a human check.**"
+ACCEPTED_LEAD_RE = re.compile(r"^\*\*Automated grill — checked and accepted by the issue owner on (\d{4}-\d{2}-\d{2})\.\*\*")
+PASSES_SENTENCE_RE = re.compile(r"\S.*?\bgrilled this issue on \d{4}-\d{2}-\d{2} and accepted every recommendation\.", re.S)
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\Z")
+
+
+@dataclass
+class Callout:
+    """The callout that opens the block: its kind and the lines it spans in the block."""
+
+    kind: str  # "accepted" | "unchecked" | "unknown"
+    start: int
+    end: int
+    text: str
+    accepted_on: str | None = None
+
+
+def _first_content_line(lines: list[str]) -> int | None:
+    """Index of the first line that is neither blank nor inside a leading `<!-- ... -->` comment."""
+    i = 0
+    while i < len(lines):
+        stripped = lines[i].strip()
+        if not stripped:
+            i += 1
+        elif stripped.startswith("<!--"):
+            while i < len(lines) and "-->" not in lines[i]:
+                i += 1
+            if i == len(lines):
+                return None
+            if lines[i].split("-->", 1)[1].strip():
+                return None  # content after a comment on the same line is not a template callout
+            i += 1
+        else:
+            return i
+    return None
+
+
+def read_callout(inner: str) -> Callout:
+    lines = inner.split("\n")
+    start = _first_content_line(lines)
+    if start is None or not lines[start].lstrip().startswith(">"):
+        return Callout("unknown", 0, 0, "")
+    end = start
+    while end < len(lines) and lines[end].lstrip().startswith(">"):
+        end += 1
+    head = lines[start].strip()
+    text = " ".join(line.strip()[1:].strip() for line in lines[start + 1 : end]).strip()
+    if head == CALLOUT_UNCHECKED and text.startswith(UNCHECKED_LEAD):
+        return Callout("unchecked", start, end, text)
+    m = ACCEPTED_LEAD_RE.match(text)
+    if head == CALLOUT_ACCEPTED and m:
+        return Callout("accepted", start, end, text, m.group(1))
+    return Callout("unknown", start, end, text)
+
+
+def signoff_state(body: str, labels: list[str], hold_label: str) -> dict[str, Any]:
+    """Classify an issue's sign-off from its block's callout and its labels.
+
+    `none` (no block), `held` (unchecked callout, hold on), `accepted` (accepted
+    callout, hold off), `half-recorded` (the two disagree) or `unrecognised`
+    (a block whose callout is neither template form).
+    """
+    hold = hold_label in labels
+    needs = [n for n in NEEDS_LABELS if n in labels]
+    out: dict[str, Any] = {"callout": "none", "hold": hold, "needs": needs, "accepted_on": None}
+    try:
+        inner = extract_block(body)
+    except SignoffError as exc:
+        if START not in body and END not in body:
+            return {**out, "state": "none", "repair": None}
+        return {**out, "callout": "unknown", "state": "unrecognised", "repair": str(exc)}
+    callout = read_callout(inner)
+    out["callout"], out["accepted_on"] = callout.kind, callout.accepted_on
+    if callout.kind == "unknown":
+        repair = "the block's callout is in neither the unchecked nor the accepted form; fix the callout by hand"
+        return {**out, "state": "unrecognised", "repair": repair}
+    if callout.kind == "unchecked" and hold:
+        return {**out, "state": "held", "repair": None}
+    if callout.kind == "accepted" and not hold:
+        return {**out, "state": "accepted", "repair": None}
+    if callout.kind == "unchecked":
+        repair = (
+            f"the callout is unchecked but `{hold_label}` is off: re-add the hold; only if the owner has accepted this block "
+            "(for example by removing the hold as an older callout told them to), record it with `signoff.py record`"
+        )
+    else:
+        repair = f"the callout is accepted but `{hold_label}` is still on: finish the sign-off with `signoff.py record`"
+    return {**out, "state": "half-recorded", "repair": repair}
+
+
+def accept_callout(body: str, date: str) -> str:
+    """Return the body with the block's unchecked callout replaced by the accepted one."""
+    body = body.replace("\r\n", "\n")
+    inner = extract_block(body)
+    callout = read_callout(inner)
+    if callout.kind == "accepted":
+        return body
+    if callout.kind != "unchecked":
+        raise SignoffError("the block's callout is not in the unchecked template form; flip it by hand")
+    m = PASSES_SENTENCE_RE.search(callout.text[len(UNCHECKED_LEAD) :])
+    if not m:
+        raise SignoffError("the callout has no '<engines> grilled this issue on <date> and accepted every recommendation.' sentence")
+    sentence = " ".join(m.group(0).split())
+    lines = inner.split("\n")
+    lines[callout.start : callout.end] = [
+        CALLOUT_ACCEPTED,
+        f"> **Automated grill — checked and accepted by the issue owner on {date}.** {sentence}",
+    ]
+    head, _, rest = body.partition(START)
+    _, _, tail = rest.partition(END)
+    return f"{head}{START}{chr(10).join(lines)}{END}{tail}"
+
+
+def run_gh(args: list[str]) -> str:
+    """Run `gh` and return stdout; a failure is a UsageError. Tests replace this."""
+    try:
+        proc = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=60, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise UsageError(f"gh {args[0]} {args[1]}: {exc}") from None
+    if proc.returncode != 0:
+        raise UsageError(f"gh {' '.join(args[:3])} failed: {proc.stderr.strip()[:300]}")
+    return proc.stdout
+
+
+def fetch_signoff_inputs(repo: str, issue: int) -> tuple[str, list[str]]:
+    try:
+        data = json.loads(run_gh(["issue", "view", str(issue), "--repo", repo, "--json", "body,labels"]))
+        return data.get("body") or "", [label["name"] for label in data.get("labels") or []]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise UsageError(f"gh issue view {repo}#{issue}: unreadable output ({exc})") from None
+
+
+def issue_state(repo: str, issue: int, hold_label: str) -> dict[str, Any]:
+    body, labels = fetch_signoff_inputs(repo, issue)
+    return {"repo": repo, "issue": issue, **signoff_state(body, labels, hold_label)}
+
+
+def record_signoff(repo: str, issue: int, hold_label: str, date: str) -> dict[str, Any]:
+    """Record an owner's acceptance in one idempotent step, then verify it.
+
+    Flips the callout first, so a failure after it leaves the hold on and the
+    issue out of every queue; then removes the hold and `needs:` grill labels.
+    Raises SignoffError naming the part that is not consistent afterwards.
+    """
+    body, labels = fetch_signoff_inputs(repo, issue)
+    before = signoff_state(body, labels, hold_label)
+    if before["state"] in ("none", "unrecognised"):
+        raise SignoffError(f"{repo}#{issue}: {before['repair'] or 'no hgrill-assumptions block to sign off'}")
+    steps: list[str] = []
+    new_body = accept_callout(body, date)
+    if new_body != body.replace("\r\n", "\n"):
+        fd, tmp = tempfile.mkstemp(prefix=".hgrill-signoff-body.", suffix=".md")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(new_body)
+            try:
+                run_gh(["issue", "edit", str(issue), "--repo", repo, "--body-file", tmp])
+            except UsageError as exc:
+                raise UsageError(f"{repo}#{issue}: writing the accepted callout failed: {exc}") from None
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+        recorded, labels = fetch_signoff_inputs(repo, issue)
+        if extract_block(recorded) != extract_block(new_body):
+            raise SignoffError(f"{repo}#{issue}: accepted block did not match on readback; check the block before retrying")
+        steps.append("callout")
+    remove = [name for name in (hold_label, *NEEDS_LABELS) if name in labels]
+    if remove:
+        args = ["issue", "edit", str(issue), "--repo", repo]
+        for name in remove:
+            args += ["--remove-label", name]
+        try:
+            run_gh(args)
+        except UsageError as exc:
+            raise UsageError(f"{repo}#{issue}: removing labels {', '.join(remove)} failed: {exc}") from None
+    after = issue_state(repo, issue, hold_label)
+    problems = []
+    if after["callout"] != "accepted":
+        problems.append("the callout is not in the accepted form")
+    if after["hold"]:
+        problems.append(f"`{hold_label}` is still on")
+    if after["needs"]:
+        problems.append("still labelled " + ", ".join(f"`{n}`" for n in after["needs"]))
+    if problems:
+        raise SignoffError(f"{repo}#{issue}: sign-off not recorded: " + "; ".join(problems) + "; rerun `record`")
+    return {**after, "changed": steps + (["labels"] if remove else []), "removed_labels": remove}
+
+
+def cmd_state(args: argparse.Namespace) -> dict[str, Any]:
+    refs = [parse_ref(r, args.repo) for r in args.refs]
+    return {"issues": [issue_state(repo, issue, args.hold_label) for repo, issue in refs]}
+
+
+def cmd_record(args: argparse.Namespace) -> dict[str, Any]:
+    if not DATE_RE.match(args.date):
+        raise UsageError(f"--date must be YYYY-MM-DD, got {args.date!r}")
+    repo, issue = parse_ref(args.ref, args.repo)
+    return record_signoff(repo, issue, args.hold_label, args.date)
+
+
 # --- serve ---------------------------------------------------------------------------
 
 
@@ -1067,13 +1285,23 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--port", type=int, default=0)
     serve.add_argument("--timeout", type=float, default=4 * 3600)
     serve.add_argument("--keep-open", action="store_true")
+    state = sub.add_parser("state", help="report each issue's sign-off state (read-only)")
+    state.add_argument("refs", nargs="+", metavar="ref")
+    state.add_argument("--repo")
+    state.add_argument("--hold-label", required=True)
+    record = sub.add_parser("record", help="record the owner's acceptance of one issue's block")
+    record.add_argument("ref")
+    record.add_argument("--repo")
+    record.add_argument("--hold-label", required=True)
+    record.add_argument("--date", default=time.strftime("%Y-%m-%d"))
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        result = cmd_render(args) if args.command == "render" else cmd_serve(args)
+        commands = {"render": cmd_render, "serve": cmd_serve, "state": cmd_state, "record": cmd_record}
+        result = commands[args.command](args)
     except SignoffError as exc:
         print(json.dumps({"error": str(exc)}), file=sys.stderr)
         return 1

@@ -4186,8 +4186,9 @@ def test_legacy_moved_worktree_recovery_keeps_completed_passes(
     assert (folder / "before-threads.json").read_bytes() == threads
 
 
+@pytest.mark.parametrize("pin_layout", ["file", "legacy-inline"])
 def test_managed_gemini_installation_survives_upstream_clone_move(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pin_layout: str
 ) -> None:
     module = load("review-chain-runner")
     upstream = tmp_path / "upstream"
@@ -4218,7 +4219,12 @@ def test_managed_gemini_installation_survives_upstream_clone_move(
     control = directory / "control"
     control.mkdir(parents=True)
     (directory / "installation").mkdir()
-    (control / "run-agy-review.sh").write_text(f'agy_surface_sha="{pin}"\n')
+    if pin_layout == "file":
+        (control / "agy-surface.sha").write_text(f"{pin}\n")
+        (control / "run-agy-review.sh").write_text("# pin read from agy-surface.sha\n")
+    else:
+        # A checkpoint snapshotted before the pin moved out of the launcher.
+        (control / "run-agy-review.sh").write_text(f'agy_surface_sha="{pin}"\n')
     runner = module.Runner(SimpleNamespace(repo="example/repo"), directory)
     runner.state = {
         "installation": {"manifest_sha256": "d" * 64},

@@ -7,7 +7,7 @@ description: Automated grill chain on herdr — one tab per issue runs grill or 
 
 Usage:
 
-- `hgrill <n> [<m> ...] [--kind grill|product-grill]` — chain each named issue.
+- `hgrill <n> [<m> ...] [--kind grill|product-grill] [--rechain]` — chain each named issue. `--rechain` is the explicit request to chain again an issue whose block the owner already accepted (Dispatch step 2); give it `--kind`, because sign-off removed the `needs:` label step 3 reads.
 - `hgrill next <k> [--kind grill|product-grill]` — chain the top `k` issues of the grill queue.
 - `hgrill run <n> --kind <kind>` — internal: the driver inside one issue's tab. The dispatcher sends it.
 - `hgrill run <n> --kind <kind> --from correction --owner <file>` — internal: the owner's sign-off rejected or amended some calls; `<file>` holds the corrections. Run [Correction pass](#correction-pass) with those corrections as its input, introduced as "The issue owner reviewed the assumptions block and made these corrections; they are decisions, not proposals", then redo [Assumptions](#assumptions) and post with the hold still on. The pass applies the owner's corrections and works out their consequences; it does not re-argue them.
@@ -42,6 +42,7 @@ The driver relays this approval to the engine sessions; that relay is the design
 - Model and effort per engine: `python3 -I $P launch-args --engine <e> --repo <repo>`; extra arguments from `python3 -I $C user-args --engine <e>`.
 - Interviewee: `grill.persona`, or `the issue owner` when it is null.
 - Hold label: `grill.hold_label`. Verify-first label: `grill.verify_first_label` (skip that step when null).
+- `S` = `.agents/skills/hgrill/scripts/signoff.py`.
 
 A grill is not a review-chain pass: no ledger, no launcher, interactive sessions on every engine.
 
@@ -50,10 +51,14 @@ A grill is not a review-chain pass: no ledger, no launcher, interactive sessions
 1. `test "${HERDR_ENV:-}" = 1`, or stop. `repo=$(gh repo view --json nameWithOwner -q .nameWithOwner)`. `python3 -I $C repo` failing is a block. Then the permissions preflight and its Claude auto-mode check (herdr.md) for this session's engine and every grill engine.
 2. Pick issues.
    - Named: use them as given.
-   - `next <k>`: `python3 .agents/skills/backlog-refinement/scripts/candidates.py --grill --json`, highest priority first, filtered by `--kind` if given.
-   - Skip, and say why, any issue that is closed, assigned, already carries the hold label (it waits on the user), or has a held lock (step 4).
+   - `next <k>`: `python3 .agents/skills/backlog-refinement/scripts/candidates.py --grill --json`, highest priority first, filtered by `--kind` if given. Walk that list and take the first `k` issues no skip below removes.
+   - Check sign-off before applying the hold-label skip. Run `python3 -I $S state <n> --repo $repo --hold-label "<hold label>"` for each candidate. A non-zero exit skips the issue with its error.
+     - `accepted`: the owner signed it off on `accepted_on`. Skip it whatever `needs:` labels remain, and report `#<n>: signed off on <accepted_on>; chain it again with hgrill <n> --rechain --kind <kind>`. Only a named issue with `--rechain` passes this skip; `next` never does.
+     - `half-recorded` or `unrecognised`: the callout and the hold label disagree, or the callout is in neither template form. Skip it, `--rechain` included, and report `#<n>: sign-off needs repair: <repair>`.
+     - Skip `held` and any `none` issue with the hold label. They wait on the user.
+   - Skip, and say why, any issue that is closed, assigned, or has a held lock (step 4). These skips apply even with `--rechain`.
    - Skip any issue that `python3 .agents/skills/backlog-refinement/scripts/apply-plan.py --preflight-parent <n>` refuses, and report its one remediation line. It refuses a split parent carrying `agent-bail: epic` plus another bail, which no existing-child handback can repair. This runs before the lock, so a refused issue takes no lock and spends no pass.
-3. Kind per issue: `--kind` if given; else `needs: product-grill` → `product-grill`, `needs: grill` → `grill`; else `grill`. The kind is fixed for the whole chain, so every engine stress-tests the same interview.
+3. Kind per issue: `--kind` if given; else `needs: product-grill` → `product-grill`, `needs: grill` → `grill`; else `grill`. A `--rechain` issue with no `--kind` and no `needs:` grill label is skipped with `#<n>: give --kind to re-chain a signed-off issue`. The kind is fixed for the whole chain, so every engine stress-tests the same interview.
 4. Lock: `python3 -I $C lock --repo $repo --skill hgrill --key issue-<n>`. Exit 3 means the issue is chained or was left mid-chain: skip it and report the lock path. The driver releases the lock when its chain ends cleanly; a block leaves it for the user.
 5. Open a `G<n>` tab with the primary checkout as `--cwd` (grills read the repo and write nothing to it), start the driver there as `g<n>-driver` on this session's engine (`gemini`, with its profile model and effort; in an agy session, the engine herdr.md's agy driver rule gives, or, when that rule leaves none, release the issue's lock with `python3 -I $C unlock --repo $repo --skill hgrill --key issue-<n>`, open no tab, and report the issue as blocked with the reason), and prompt it `run <n> --kind <kind>` through this skill, addressed the way herdr.md's Engines table gives for that engine. At most 3 chain tabs at once.
 6. Watch each tab's **label**, not its driver's state: a driver ends its turn whenever it waits in the background, so `idle` or `done` mid-chain is normal. Poll the tab list until the label is `G<n> ✓` or `G<n> ⚠`, then start the next queued issue. Report a short table at the end: issue, kind, outcome per pass, final state, tab.
@@ -152,7 +157,7 @@ After reconcile, the driver does this itself.
    <!-- hgrill-assumptions:start -->
 
    > [!IMPORTANT]
-   > **Automated grill — needs a human check.** <engines with model and effort> grilled this issue on <yyyy-mm-dd> and accepted every recommendation. Check the product calls first: they are yours to make, and the passes made them for you. Remove `<hold label>` once you have checked this block.
+   > **Automated grill — needs a human check.** <engines with model and effort> grilled this issue on <yyyy-mm-dd> and accepted every recommendation. Check the product calls first: they are yours to make, and the passes made them for you. Once you have checked this block, tell any session you accept it, which records the sign-off (hgrill, Sign-off); removing `<hold label>` by hand leaves it half recorded.
 
    **Refuted and not resolved — a decision still rests on this:**
 
@@ -183,7 +188,7 @@ After reconcile, the driver does this itself.
 
    `gh issue edit <n> --body-file <scratch file>`.
 
-5. Add the hold label, whatever state the chain ended in, closed issues included: `gh issue edit <n> --add-label "<hold label>"`. Create it first if missing (`gh label create "<hold label>" --description "Automated grill done; a human must check the assumptions block"`). Keep `dev: agent` if the last handback set it, so sign-off is removing one label.
+5. Add the hold label, whatever state the chain ended in, closed issues included: `gh issue edit <n> --add-label "<hold label>"`. Create it first if missing (`gh label create "<hold label>" --description "Automated grill done; a human must check the assumptions block"`). Keep `dev: agent` if the last handback set it: sign-off removes only the hold and the `needs:` grill labels.
 6. If `grill.verify_first_label` is set and the issue carries it, remove it: the passes are the verification it asked for. This is the one label removal the chain makes.
 
 ### Correction pass
@@ -223,7 +228,7 @@ Then rename the tab `G<n> ✓`, notify `grill chain done; assumptions need your 
 
 ## Sign-off
 
-When the user says they have checked an issue and accept it, any session may record it: in the block, replace the `> [!IMPORTANT]` callout with `> [!NOTE]` and `**Automated grill — checked and accepted by the issue owner on <yyyy-mm-dd>.**` followed by the same sentence about the passes; keep the lists; remove the hold label. If they reject some calls, leave the hold and the callout and start a correction run with `--owner`.
+When the user says they have checked an issue and accept it, any session may record it in one step: `python3 -I $S record <n> --repo <repo> --hold-label "<hold label>"`. It replaces the block's `> [!IMPORTANT]` callout with `> [!NOTE]` and `**Automated grill — checked and accepted by the issue owner on <yyyy-mm-dd>.**` followed by the same sentence about the passes, keeps the lists, removes the hold label and `needs: grill` / `needs: product-grill`, then re-reads the issue. Exit 0 means the three agree. On failure, check that the block still matches what the owner accepted before retrying `record`. If it changed or the retry fails, report the issue as needing repair. Do not make these edits by hand. If the user rejects some calls, leave the hold and the callout and start a correction run with `--owner`.
 
 ## Blocks
 
