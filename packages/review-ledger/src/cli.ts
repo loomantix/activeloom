@@ -23,7 +23,18 @@ import {
   TOKEN_RE,
 } from './constants.js';
 import { fail } from './errors.js';
-import { onGitLab } from './forges/config.js';
+import { forgeSettings, onGitLab } from './forges/config.js';
+import {
+  evaluatePipelineGate,
+  getGeneralNote,
+  gitlabOperations,
+  labelHistory,
+  mergeRequestState,
+  pipelinePolicy,
+  pipelineSnapshot,
+  scopeInputs,
+  setMergeRequestDraft,
+} from './forges/gitlab.js';
 import {
   UsageError,
   commandHelp,
@@ -99,6 +110,7 @@ import type { ExportLine } from './export.js';
 import { formatFindings } from './format.js';
 import {
   DefaultGitHubRunner,
+  currentActor,
   fetchReviewThreadPages,
   fetchReviewThreads,
   getAllIssueComments,
@@ -215,6 +227,10 @@ interface CliArgs {
   rule?: string | undefined;
   ship?: boolean | undefined;
   rerun?: boolean | undefined;
+  /** `mr-set-draft --state`. */
+  draftState?: 'draft' | 'ready' | undefined;
+  /** `pipeline-gate --job`, repeatable. */
+  jobs?: string[] | undefined;
 }
 
 function writeSortedJson(value: unknown): void {
@@ -644,6 +660,15 @@ export function parseCliArgs(argv: string[]): CliArgs {
       case '--rule':
         args.rule = parseVal(arg);
         break;
+      case '--state':
+        args.draftState = parseEnum(arg, parseVal(arg), [
+          'draft',
+          'ready',
+        ] as const);
+        break;
+      case '--job':
+        (args.jobs ??= []).push(parseVal(arg));
+        break;
       default:
         failUsage(`unknown argument: ${arg}`);
     }
@@ -743,6 +768,15 @@ function telemetryFailure(error: unknown): EmitTelemetryResult {
   };
 }
 
+/** The commands that read GitLab merge request state have no GitHub path. */
+function requireGitLab(command: string): void {
+  if (!onGitLab()) {
+    fail(
+      `${command} reads GitLab merge requests; this repository is not on GitLab`,
+    );
+  }
+}
+
 function runCliCommand(argv: string[]): number | Promise<number> {
   const args = parseCliArgs(argv);
 
@@ -778,6 +812,87 @@ function runCliCommand(argv: string[]): number | Promise<number> {
       // The source branch may have advanced while we fetched pipeline jobs.
       verifyHead(args.repo, args.pr, head);
       writeSortedJson({ ...pipeline, head });
+      break;
+    }
+    case 'forge': {
+      writeSortedJson({ ...forgeSettings() });
+      break;
+    }
+    case 'whoami': {
+      process.stdout.write(JSON.stringify({ login: currentActor() }) + '\n');
+      break;
+    }
+    case 'mr-view':
+    case 'mr-label-history':
+    case 'mr-scope-inputs':
+    case 'mr-notes': {
+      if (!args.repo || args.pr === undefined)
+        failUsage(`${args.command} requires --repo and --pr`);
+      requireGitLab(args.command);
+      const read = {
+        'mr-view': mergeRequestState,
+        'mr-label-history': labelHistory,
+        'mr-scope-inputs': scopeInputs,
+        'mr-notes': gitlabOperations.listNotes,
+      }[args.command];
+      process.stdout.write(JSON.stringify(read(args.repo, args.pr)) + '\n');
+      break;
+    }
+    case 'mr-note': {
+      if (!args.repo || args.pr === undefined || args.commentId === undefined)
+        failUsage('mr-note requires --repo, --pr, and --comment-id');
+      requireGitLab(args.command);
+      process.stdout.write(
+        JSON.stringify(getGeneralNote(args.repo, args.pr, args.commentId)) +
+          '\n',
+      );
+      break;
+    }
+    case 'mr-post-note': {
+      if (!args.repo || args.pr === undefined || !args.bodyFile)
+        failUsage('mr-post-note requires --repo, --pr, and --body-file');
+      requireGitLab(args.command);
+      assertRegularFile(args.bodyFile, '--body-file must be a regular file');
+      const body = readFileSync(args.bodyFile, 'utf8');
+      if (!body.trim()) fail('--body-file is empty');
+      process.stdout.write(
+        JSON.stringify(gitlabOperations.postNote(args.repo, args.pr, body)) +
+          '\n',
+      );
+      break;
+    }
+    case 'mr-set-draft': {
+      if (!args.repo || args.pr === undefined || !args.head || !args.draftState)
+        failUsage('mr-set-draft requires --repo, --pr, --head, and --state');
+      requireGitLab(args.command);
+      writeSortedJson(
+        setMergeRequestDraft(
+          args.repo,
+          args.pr,
+          args.head,
+          args.draftState === 'draft',
+        ),
+      );
+      break;
+    }
+    case 'pipeline-gate': {
+      if (!args.repo || args.pr === undefined || !args.head)
+        failUsage('pipeline-gate requires --repo, --pr, and --head');
+      requireGitLab(args.command);
+      const policy = pipelinePolicy(args.repo);
+      const { mr, pipeline } = pipelineSnapshot(args.repo, args.pr, args.head);
+      const decision = evaluatePipelineGate(pipeline, args.head, {
+        ...policy,
+        jobs: args.jobs,
+      });
+      writeSortedJson({
+        ...decision,
+        head: args.head,
+        jobs: args.jobs ?? [],
+        mergeStatus: mr.mergeStatus,
+        pipeline,
+        policy,
+      });
       break;
     }
     case 'preflight-fix': {

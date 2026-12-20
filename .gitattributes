@@ -1,6 +1,8 @@
 # BEGIN render-prompts: generated Markdown, collapsed in PR diffs. Edit prompts/, not this block.
 /.agents/REVIEW_WORKFLOW.md linguist-generated=true
+/.agents/forges/gitlab/references/herdr.md linguist-generated=true
 /.agents/forges/gitlab/skills/critique/SKILL.md linguist-generated=true
+/.agents/forges/gitlab/skills/hreview/SKILL.md linguist-generated=true
 /.agents/references/herdr.md linguist-generated=true
 /.agents/references/local-review-ledger.md linguist-generated=true
 /.agents/skills/auto-glance/SKILL.md linguist-generated=true
@@ -37,7 +39,9 @@
 /.agents/skills/reviewit/SKILL.md linguist-generated=true
 /.agents/skills/simplify-comments/SKILL.md linguist-generated=true
 /.claude/REVIEW_WORKFLOW.md linguist-generated=true
+/.claude/forges/gitlab/references/herdr.md linguist-generated=true
 /.claude/forges/gitlab/skills/critique/SKILL.md linguist-generated=true
+/.claude/forges/gitlab/skills/hreview/SKILL.md linguist-generated=true
 /.claude/references/herdr.md linguist-generated=true
 /.claude/references/local-review-ledger.md linguist-generated=true
 /.claude/skills/auto-glance/SKILL.md linguist-generated=true
@@ -74,7 +78,9 @@
 /.claude/skills/reviewit/SKILL.md linguist-generated=true
 /.claude/skills/simplify-comments/SKILL.md linguist-generated=true
 /.codex/REVIEW_WORKFLOW.md linguist-generated=true
+/.codex/forges/gitlab/references/herdr.md linguist-generated=true
 /.codex/forges/gitlab/skills/critique/SKILL.md linguist-generated=true
+/.codex/forges/gitlab/skills/hreview/SKILL.md linguist-generated=true
 /.codex/references/herdr.md linguist-generated=true
 /.codex/references/local-review-ledger.md linguist-generated=true
 /.codex/skills/auto-glance/SKILL.md linguist-generated=true

@@ -44,7 +44,7 @@ import { createHash } from "crypto";
 
 // src/constants.ts
 var PROTOCOL_VERSION = 3;
-var PACKAGE_VERSION = true ? "1.23.0" : "0.0.0-dev";
+var PACKAGE_VERSION = true ? "1.24.0" : "0.0.0-dev";
 var SUBPROCESS_MAX_BUFFER = 256 * 1024 * 1024;
 var EXPECTED_ACTOR_ENV = "AGENT_LOOP_REVIEW_ACTOR";
 var EXPECTED_THREADS_SHA256_ENV = "AGENT_LOOP_REVIEW_THREADS_SHA256";
@@ -1140,13 +1140,17 @@ function threadNode(repo, iid, discussion) {
     }
   };
 }
-function restNoteRow(value, what) {
+function restNoteRow(value, what, options = { allowDiff: true }) {
   const note = object(value, what);
   if (note["system"] === true || note["internal"] === true || note["confidential"] === true) {
     fail(`GitLab ${what} is not a user note`);
   }
-  if (typeof note["body"] !== "string")
+  if (!options.allowDiff && (note["type"] === "DiffNote" || note["position"] != null)) {
+    fail(`GitLab ${what} is a diff note, not a general merge request note`);
+  }
+  if (typeof note["body"] !== "string" || note["created_at"] !== void 0 && typeof note["created_at"] !== "string" || note["updated_at"] !== void 0 && typeof note["updated_at"] !== "string") {
     fail(`GitLab returned a malformed ${what}`);
+  }
   return {
     id: positiveId(note["id"], what),
     body: note["body"],
@@ -1239,6 +1243,16 @@ function findDiscussion(repo, iid, threadId) {
   }
   return matches[0];
 }
+function getGeneralNote(repo, iid, noteId) {
+  return restNoteRow(
+    api(
+      "GET",
+      `${mrEndpoint(repo, iid)}/notes/${positiveId(noteId, "note id")}`
+    ),
+    "note",
+    { allowDiff: false }
+  );
+}
 var gitlabOperations = {
   kind: "gitlab",
   authenticatedUser() {
@@ -1287,10 +1301,13 @@ var gitlabOperations = {
     ).sort((a, b) => Number(a.id) - Number(b.id));
   },
   getInlineComment(repo, iid, commentId) {
-    return gitlabOperations.getNote(
-      repo,
-      iid,
-      commentId
+    return restNoteRow(
+      api(
+        "GET",
+        `${mrEndpoint(repo, iid)}/notes/${positiveId(commentId, "note id")}`
+      ),
+      "inline comment",
+      { allowDiff: true }
     );
   },
   postInlineComment(repo, iid, request) {
@@ -1343,7 +1360,9 @@ var gitlabOperations = {
         "GitLab stored the inline finding as a note without a diff position"
       );
     }
-    return restNoteRow(first, "note");
+    return restNoteRow(first, "note", {
+      allowDiff: true
+    });
   },
   replyToInlineComment(repo, iid, commentId, body) {
     noteBody(body);
@@ -1361,7 +1380,8 @@ var gitlabOperations = {
         `${mrEndpoint(repo, iid)}/discussions/${owning[0].id}/notes`,
         { body }
       ),
-      "note"
+      "note",
+      { allowDiff: true }
     );
     return {
       ...row,
@@ -1412,29 +1432,385 @@ var gitlabOperations = {
     return threadNode(repo, iid, discussion);
   },
   headPipeline(repo, iid) {
-    const mr = viewMr(repo, iid);
-    const pipeline = mr["head_pipeline"];
-    if (pipeline === null || pipeline === void 0) {
-      return { sha: null, status: "none", rawStatus: null, jobs: [] };
-    }
-    const head = object(pipeline, "head pipeline");
-    const sha = head["sha"];
-    const status = head["status"];
-    if (typeof sha !== "string" || !SHA_RE.test(sha) || typeof status !== "string") {
-      fail("GitLab head pipeline has an unexpected shape");
-    }
-    const id = positiveId(head["id"], "pipeline id");
-    const jobs = list(`${projectEndpoint(repo)}/pipelines/${id}/jobs`).map(
-      (job) => {
-        if (typeof job["name"] !== "string" || typeof job["status"] !== "string") {
-          fail("GitLab pipeline job has an unexpected shape");
-        }
-        return { name: job["name"], status: job["status"] };
-      }
-    );
-    return { sha, status: pipelineStatus(status), rawStatus: status, jobs };
+    return readPipeline(repo, viewMr(repo, iid));
   }
 };
+function readPipeline(repo, mr) {
+  const pipeline = mr["head_pipeline"];
+  if (pipeline === null || pipeline === void 0) {
+    return { sha: null, status: "none", rawStatus: null, jobs: [] };
+  }
+  const head = object(pipeline, "head pipeline");
+  const sha = head["sha"];
+  const status = head["status"];
+  if (typeof sha !== "string" || !SHA_RE.test(sha) || typeof status !== "string") {
+    fail("GitLab head pipeline has an unexpected shape");
+  }
+  const id = positiveId(head["id"], "pipeline id");
+  const jobs = list(`${projectEndpoint(repo)}/pipelines/${id}/jobs`).map(
+    (job) => {
+      if (typeof job["name"] !== "string" || typeof job["status"] !== "string") {
+        fail("GitLab pipeline job has an unexpected shape");
+      }
+      return { name: job["name"], status: job["status"] };
+    }
+  );
+  return { sha, status: pipelineStatus(status), rawStatus: status, jobs };
+}
+function pipelineSnapshot(repo, iid, head) {
+  const before = viewMr(repo, iid);
+  const pipeline = readPipeline(repo, before);
+  const after = viewMr(repo, iid);
+  const mr = mergeRequestFrom(after);
+  if (mr.head !== head || before["sha"] !== head) {
+    fail("MR head mismatch while reading the pipeline");
+  }
+  const identity2 = (row) => {
+    if (row["head_pipeline"] == null) return null;
+    const p = object(row["head_pipeline"], "head pipeline");
+    return JSON.stringify([p["id"], p["sha"], p["status"]]);
+  };
+  if (identity2(before) !== identity2(after)) {
+    fail("GitLab head pipeline changed while reading jobs; check again");
+  }
+  return { mr, pipeline };
+}
+var MR_STATES = {
+  opened: "OPEN",
+  closed: "CLOSED",
+  merged: "MERGED",
+  locked: "LOCKED"
+};
+function stringList(value, what) {
+  if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
+    fail(`GitLab returned malformed ${what}`);
+  }
+  return value;
+}
+function optionalStartSha(mr) {
+  const raw = mr["diff_refs"];
+  if (raw === null || raw === void 0) return null;
+  const refs = object(raw, "merge request diff refs");
+  const start = refs["start_sha"];
+  if (start === null || start === void 0) return null;
+  if (typeof start !== "string" || !SHA_RE.test(start)) {
+    fail("GitLab merge request diff refs are incomplete");
+  }
+  return start;
+}
+function mergeRequestFrom(mr) {
+  const state = MR_STATES[String(mr["state"])];
+  const head = mr["sha"];
+  const title2 = mr["title"];
+  const description = mr["description"];
+  const count = mr["changes_count"];
+  const headRef = mr["source_branch"];
+  const baseRef = mr["target_branch"];
+  if (state === void 0 || typeof mr["draft"] !== "boolean" || typeof title2 !== "string" || description !== null && typeof description !== "string" || typeof head !== "string" || !SHA_RE.test(head) || typeof headRef !== "string" || !headRef || typeof baseRef !== "string" || !baseRef) {
+    fail("GitLab merge request has an unexpected shape");
+  }
+  const mergeStatus = mr["detailed_merge_status"];
+  const sourceProject = positiveId(
+    mr["source_project_id"],
+    "source project id"
+  );
+  const targetProject = positiveId(
+    mr["target_project_id"],
+    "target project id"
+  );
+  return {
+    iid: Number(mr["iid"]),
+    state,
+    draft: mr["draft"],
+    title: title2,
+    description,
+    changesCount: typeof count === "string" ? count : null,
+    head,
+    base: optionalStartSha(mr),
+    headRef,
+    baseRef,
+    author: username(mr["author"], "merge request author"),
+    labels: stringList(mr["labels"] ?? [], "merge request labels"),
+    crossProject: sourceProject !== targetProject,
+    mergeStatus: typeof mergeStatus === "string" ? mergeStatus : null
+  };
+}
+function mergeRequestState(repo, iid) {
+  return mergeRequestFrom(viewMr(repo, iid));
+}
+var DRAFT_PREFIX = /^\s*(?:\[draft\]|\(draft\)|draft:)\s*/i;
+function draftTitle(title2, draft) {
+  let bare = title2;
+  while (DRAFT_PREFIX.test(bare)) bare = bare.replace(DRAFT_PREFIX, "");
+  return draft ? `Draft: ${bare}` : bare;
+}
+function putTitle(repo, iid, title2) {
+  object(api("PUT", mrEndpoint(repo, iid), { title: title2 }), "merge request");
+}
+function setMergeRequestDraft(repo, iid, head, draft) {
+  const before = mergeRequestState(repo, iid);
+  if (before.state !== "OPEN") {
+    fail(`merge request !${iid} is ${before.state}, not open`);
+  }
+  if (before.head !== head) {
+    fail(`MR head mismatch: expected ${head}, found ${before.head}`);
+  }
+  if (before.draft === draft) return { ...before, changed: false };
+  const title2 = draftTitle(before.title, draft);
+  if (!title2.trim()) {
+    fail(
+      "the merge request title is only a draft prefix; give it a title first"
+    );
+  }
+  putTitle(repo, iid, title2);
+  const after = mergeRequestState(repo, iid);
+  if (after.state !== "OPEN") {
+    if (after.head !== head) {
+      fail(
+        `MR head moved to ${after.head} and merge request !${iid} is now ${after.state}, not open`
+      );
+    }
+    fail(`merge request !${iid} became ${after.state}, not open`);
+  }
+  if (after.head !== head) {
+    if (!draft) {
+      let restored;
+      try {
+        putTitle(repo, iid, draftTitle(after.title, true));
+        restored = mergeRequestState(repo, iid);
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        fail(
+          `MR head moved to ${after.head} during the ready flip and draft restoration failed: ${detail}`
+        );
+      }
+      if (!restored.draft) {
+        fail(
+          `MR head moved to ${after.head} during the ready flip and GitLab could not confirm draft restoration`
+        );
+      }
+    }
+    fail(
+      `MR head moved to ${after.head} during the ${draft ? "draft" : "ready"} flip` + (draft ? "" : "; it was put back to draft")
+    );
+  }
+  if (after.draft !== draft) {
+    fail(
+      `GitLab did not record the merge request as ${draft ? "draft" : "ready"}`
+    );
+  }
+  return { ...after, changed: true };
+}
+function labelHistory(repo, iid) {
+  const rows = list(`${mrEndpoint(repo, iid)}/resource_label_events`);
+  const seen = /* @__PURE__ */ new Set();
+  const events = rows.map((row) => {
+    const id = positiveId(row["id"], "label event id");
+    if (seen.has(id))
+      fail("GitLab label event pages overlap; history is incomplete");
+    seen.add(id);
+    const action = row["action"];
+    if (action !== "add" && action !== "remove") {
+      fail("GitLab label event has an unexpected action");
+    }
+    if (row["label"] === null || row["label"] === void 0) {
+      fail(
+        "a GitLab label event refers to a deleted label; the label history is incomplete"
+      );
+    }
+    const name = object(row["label"], "label event label")["name"];
+    const createdAt2 = row["created_at"];
+    if (typeof name !== "string" || !name || typeof createdAt2 !== "string") {
+      fail("GitLab label event has an unexpected shape");
+    }
+    return {
+      id,
+      label: name,
+      action,
+      createdAt: createdAt2,
+      user: username(row["user"], "label event user")
+    };
+  });
+  events.sort((a, b) => a.id - b.id);
+  const replayed = /* @__PURE__ */ new Set();
+  const everApplied = /* @__PURE__ */ new Set();
+  for (const event of events) {
+    if (replayed.has(event.label) === (event.action === "add")) {
+      fail("GitLab label history is incomplete: inconsistent label transition");
+    }
+    if (event.action === "add") {
+      replayed.add(event.label);
+      everApplied.add(event.label);
+    } else {
+      replayed.delete(event.label);
+    }
+  }
+  const current = mergeRequestState(repo, iid).labels;
+  const unexplained = [
+    ...current.filter((label) => !replayed.has(label)),
+    ...[...replayed].filter((label) => !current.includes(label))
+  ];
+  if (unexplained.length) {
+    fail(
+      `GitLab label history does not account for the current labels (${unexplained.sort().join(", ")}); history is incomplete`
+    );
+  }
+  for (const label of current) everApplied.add(label);
+  return {
+    events,
+    current: [...current].sort(),
+    everApplied: [...everApplied].sort()
+  };
+}
+function scopeInputs(repo, iid) {
+  const mr = viewMr(repo, iid);
+  const count = mr["changes_count"];
+  if (typeof count !== "string" || !/^(0|[1-9][0-9]*)$/.test(count)) {
+    fail(
+      "could not read the whole merge request for the scope checkpoint: GitLab reported an incomplete changed-file count"
+    );
+  }
+  const commits = list(`${mrEndpoint(repo, iid)}/commits`).map((row) => {
+    const sha = row["id"];
+    const parents = row["parent_ids"];
+    const title2 = row["title"];
+    if (typeof sha !== "string" || !SHA_RE.test(sha) || !Array.isArray(parents) || typeof title2 !== "string") {
+      fail("GitLab returned malformed merge request commits");
+    }
+    return { sha, parents: parents.length, headline: title2 };
+  });
+  const files = list(`${mrEndpoint(repo, iid)}/diffs`).map((row) => {
+    const path2 = row["new_path"];
+    if (typeof path2 !== "string" || typeof row["deleted_file"] !== "boolean") {
+      fail("GitLab merge request diff has an unexpected shape");
+    }
+    const truncated = row["too_large"] === true || row["collapsed"] === true;
+    const diff = row["diff"];
+    const old = row["old_path"];
+    if (row["renamed_file"] === true && (typeof old !== "string" || !old)) {
+      fail("GitLab rename lacks its original path");
+    }
+    return {
+      path: path2,
+      ...typeof old === "string" && old !== path2 ? { previousPath: old } : {},
+      deleted: row["deleted_file"],
+      // An empty diff GitLab did not truncate is a file with no changed
+      // lines (a pure rename, a mode change, an empty or binary file), which
+      // the GitHub path does not count as missing a patch either.
+      patch: !truncated && typeof diff === "string"
+    };
+  });
+  if (files.length !== Number(count)) {
+    fail(
+      `could not read the whole merge request for the scope checkpoint: GitLab reported ${count} changed files but returned ${files.length}`
+    );
+  }
+  const after = viewMr(repo, iid);
+  if (after["sha"] !== mr["sha"]) {
+    fail("MR head mismatch while reading scope inputs; check again");
+  }
+  return { commits, files };
+}
+function pipelinePolicy(repo) {
+  const project = object(api("GET", projectEndpoint(repo)), "project");
+  const mustSucceed = project["only_allow_merge_if_pipeline_succeeds"];
+  const skipped = project["allow_merge_on_skipped_pipeline"];
+  if (typeof mustSucceed !== "boolean") {
+    fail("GitLab project merge settings are unreadable");
+  }
+  return { pipelineMustSucceed: mustSucceed, skippedPasses: skipped === true };
+}
+var JOB_RUNNING = /* @__PURE__ */ new Set([
+  "created",
+  "waiting_for_resource",
+  "preparing",
+  "waiting_for_callback",
+  "pending",
+  "running",
+  "scheduled"
+]);
+function evaluatePipelineGate(pipeline, head, options) {
+  if (pipeline.sha === null) {
+    return { verdict: "none", reason: "the merge request has no pipeline" };
+  }
+  if (pipeline.sha !== head) {
+    return {
+      verdict: "stale",
+      reason: `the head pipeline ran on ${pipeline.sha}, not ${head}`
+    };
+  }
+  const required = options.jobs ?? [];
+  if (required.length) {
+    let pending = false;
+    for (const name of required) {
+      const matches = pipeline.jobs.filter((job) => job.name === name);
+      if (matches.length === 0) {
+        if (pipeline.rawStatus === "created" || pipeline.rawStatus === "preparing") {
+          pending = true;
+          continue;
+        }
+        return {
+          verdict: "red",
+          reason: `required job ${name} is not in the head pipeline`
+        };
+      }
+      if (matches.length !== 1) {
+        return {
+          verdict: "red",
+          reason: `required job ${name} appears ${matches.length} times in the head pipeline`
+        };
+      }
+      const status = matches[0].status;
+      if (status === "success") continue;
+      if (JOB_RUNNING.has(status)) {
+        pending = true;
+        continue;
+      }
+      return { verdict: "red", reason: `required job ${name} is ${status}` };
+    }
+    if (options.pipelineMustSucceed) {
+      const overall = pipelineVerdict(pipeline, options);
+      if (overall.verdict !== "green") return overall;
+    }
+    return pending ? { verdict: "pending", reason: "required jobs are still running" } : { verdict: "green", reason: "every required job succeeded" };
+  }
+  return pipelineVerdict(pipeline, options);
+}
+function pipelineVerdict(pipeline, options) {
+  switch (pipeline.status) {
+    case "success":
+      return { verdict: "green", reason: "the head pipeline succeeded" };
+    case "skipped":
+      return options.skippedPasses ? {
+        verdict: "green",
+        reason: "the head pipeline was skipped, which the project counts as success"
+      } : { verdict: "red", reason: "the head pipeline was skipped" };
+    case "pending":
+      if (pipeline.rawStatus === "manual") {
+        return {
+          verdict: "red",
+          reason: "the head pipeline waits for a manual action"
+        };
+      }
+      if (pipeline.rawStatus !== null && JOB_RUNNING.has(pipeline.rawStatus)) {
+        return {
+          verdict: "pending",
+          reason: "the head pipeline is still running"
+        };
+      }
+      return {
+        verdict: "red",
+        reason: `the head pipeline is ${pipeline.rawStatus ?? pipeline.status}`
+      };
+    case "none":
+      return { verdict: "none", reason: "the merge request has no pipeline" };
+    default:
+      return {
+        verdict: "red",
+        reason: `the head pipeline is ${pipeline.rawStatus ?? pipeline.status}`
+      };
+  }
+}
 
 // src/github.ts
 var defaultActor = null;
@@ -2892,6 +3268,59 @@ var COMMANDS = {
   "head-pipeline": {
     summary: "Print the CI pipeline (or check rollup) state at the exact reviewed head.",
     synopsis: `${SCOPE} --head ${SHA}`
+  },
+  forge: {
+    summary: "Print the forge this repository resolves to (kind, host, and where it came from).",
+    synopsis: ""
+  },
+  whoami: {
+    summary: "Print the authenticated forge login, honouring the actor pin.",
+    synopsis: ""
+  },
+  "mr-view": {
+    summary: "GitLab: print a merge request state, draft flag, head, branches, author and labels.",
+    synopsis: SCOPE
+  },
+  "mr-set-draft": {
+    summary: "GitLab: mark an open merge request draft or ready at the exact head, read back.",
+    synopsis: `${SCOPE} --head ${SHA} --state <draft|ready>`,
+    notes: [
+      "Rewrites the Draft: title prefix as glab mr update does, then requires GitLab to report the requested state at the same head. A ready flip whose head moved is put back to draft before failing."
+    ]
+  },
+  "mr-label-history": {
+    summary: "GitLab: print the complete label-event history; fails when it cannot be proven complete.",
+    synopsis: SCOPE,
+    notes: [
+      "Reads every resource_label_events page. A deleted label, overlapping pages, or current labels the events do not explain fail the read."
+    ]
+  },
+  "mr-scope-inputs": {
+    summary: "GitLab: print merge request commits and changed files for the scope checkpoint, refusing a truncated read.",
+    synopsis: SCOPE
+  },
+  "mr-notes": {
+    summary: "GitLab: print general merge request notes in the ledger row shape (no system, internal or diff notes).",
+    synopsis: SCOPE
+  },
+  "mr-note": {
+    summary: "GitLab: print one general merge request note.",
+    synopsis: `${SCOPE} --comment-id <note-id>`
+  },
+  "mr-post-note": {
+    summary: "GitLab: post a general merge request note.",
+    synopsis: `${SCOPE} --body-file <file>`,
+    notes: [
+      "A body with a line GitLab would run as a quick action is refused."
+    ]
+  },
+  "pipeline-gate": {
+    summary: "GitLab: decide the exact-head pipeline gate (green, red, pending, stale or none).",
+    synopsis: `${SCOPE} --head ${SHA} [--job <name>]...`,
+    notes: [
+      "Exit 0 whenever the gate was read; act on `verdict`. Only green passes. stale means the head pipeline ran on another commit; none means there is no pipeline. Each --job must run once and succeed. Project requirements for overall pipeline success still apply.",
+      "A skipped pipeline is green only when the project counts skipped pipelines as successful. A pipeline waiting on a manual action is red. Fails when the MR head moves during the read."
+    ]
   },
   "preflight-anchor": {
     summary: "Check that a finding can anchor on the PR diff.",
@@ -26907,6 +27336,15 @@ function parseCliArgs(argv) {
       case "--rule":
         args.rule = parseVal(arg);
         break;
+      case "--state":
+        args.draftState = parseEnum(arg, parseVal(arg), [
+          "draft",
+          "ready"
+        ]);
+        break;
+      case "--job":
+        (args.jobs ??= []).push(parseVal(arg));
+        break;
       default:
         failUsage(`unknown argument: ${arg}`);
     }
@@ -26976,6 +27414,13 @@ function telemetryFailure(error) {
     error: error instanceof Error ? error.message : String(error)
   };
 }
+function requireGitLab(command) {
+  if (!onGitLab()) {
+    fail(
+      `${command} reads GitLab merge requests; this repository is not on GitLab`
+    );
+  }
+}
 function runCliCommand(argv) {
   const args = parseCliArgs(argv);
   if (args.version) {
@@ -27008,6 +27453,85 @@ function runCliCommand(argv) {
       }
       verifyHead(args.repo, args.pr, head);
       writeSortedJson({ ...pipeline, head });
+      break;
+    }
+    case "forge": {
+      writeSortedJson({ ...forgeSettings() });
+      break;
+    }
+    case "whoami": {
+      process.stdout.write(JSON.stringify({ login: currentActor() }) + "\n");
+      break;
+    }
+    case "mr-view":
+    case "mr-label-history":
+    case "mr-scope-inputs":
+    case "mr-notes": {
+      if (!args.repo || args.pr === void 0)
+        failUsage(`${args.command} requires --repo and --pr`);
+      requireGitLab(args.command);
+      const read = {
+        "mr-view": mergeRequestState,
+        "mr-label-history": labelHistory,
+        "mr-scope-inputs": scopeInputs,
+        "mr-notes": gitlabOperations.listNotes
+      }[args.command];
+      process.stdout.write(JSON.stringify(read(args.repo, args.pr)) + "\n");
+      break;
+    }
+    case "mr-note": {
+      if (!args.repo || args.pr === void 0 || args.commentId === void 0)
+        failUsage("mr-note requires --repo, --pr, and --comment-id");
+      requireGitLab(args.command);
+      process.stdout.write(
+        JSON.stringify(getGeneralNote(args.repo, args.pr, args.commentId)) + "\n"
+      );
+      break;
+    }
+    case "mr-post-note": {
+      if (!args.repo || args.pr === void 0 || !args.bodyFile)
+        failUsage("mr-post-note requires --repo, --pr, and --body-file");
+      requireGitLab(args.command);
+      assertRegularFile(args.bodyFile, "--body-file must be a regular file");
+      const body = readFileSync9(args.bodyFile, "utf8");
+      if (!body.trim()) fail("--body-file is empty");
+      process.stdout.write(
+        JSON.stringify(gitlabOperations.postNote(args.repo, args.pr, body)) + "\n"
+      );
+      break;
+    }
+    case "mr-set-draft": {
+      if (!args.repo || args.pr === void 0 || !args.head || !args.draftState)
+        failUsage("mr-set-draft requires --repo, --pr, --head, and --state");
+      requireGitLab(args.command);
+      writeSortedJson(
+        setMergeRequestDraft(
+          args.repo,
+          args.pr,
+          args.head,
+          args.draftState === "draft"
+        )
+      );
+      break;
+    }
+    case "pipeline-gate": {
+      if (!args.repo || args.pr === void 0 || !args.head)
+        failUsage("pipeline-gate requires --repo, --pr, and --head");
+      requireGitLab(args.command);
+      const policy = pipelinePolicy(args.repo);
+      const { mr, pipeline } = pipelineSnapshot(args.repo, args.pr, args.head);
+      const decision = evaluatePipelineGate(pipeline, args.head, {
+        ...policy,
+        jobs: args.jobs
+      });
+      writeSortedJson({
+        ...decision,
+        head: args.head,
+        jobs: args.jobs ?? [],
+        mergeStatus: mr.mergeStatus,
+        pipeline,
+        policy
+      });
       break;
     }
     case "preflight-fix": {

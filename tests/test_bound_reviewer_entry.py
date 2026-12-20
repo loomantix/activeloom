@@ -1,4 +1,4 @@
-"""Exercise the command a herder gives an interactive reviewer, with offline GitHub."""
+"""Exercise the command a herder gives an interactive reviewer with offline forges."""
 
 import base64
 import hashlib
@@ -86,6 +86,56 @@ else: sys.exit('unexpected synthetic gh request: ' + str(a))
     return dict(os.environ, PATH=str(tmp) + os.pathsep + os.environ["PATH"], TEST_HEAD=head, TEST_BASE=base,
                 ACTIVELOOM_SILENT_ROOT=str(tmp / "state"), ACTIVELOOM_REVIEW_SILENT="0",
                 ACTIVELOOM_REVIEW_PROFILE=str(tmp / "profile"), PUBLIC_STORE=str(tmp / "public"))
+
+
+def test_gitlab_entry_context(tmp_path: Path) -> None:
+    tools, policy, candidate = (tmp_path / name for name in ("tools", "policy", "candidate"))
+    tools.mkdir()
+    git(tools, "init", "-q", "-b", "main")
+    shutil.copytree(ROOT / HARNESS, tools / HARNESS)
+    (tools / ".activeloom-config.yml").write_text("forge: gitlab\nforge_host: forge.example\n")
+    base = commit(tools, "tooling and policy")
+    git(tools, "worktree", "add", "--detach", str(policy), base)
+    git(tools, "worktree", "add", "--detach", str(candidate), base)
+    git(candidate, "remote", "add", "origin", "git@forge.example:example/dogfood.git")
+    (candidate / "subject.py").write_text("x = 1\n")
+    head = commit(candidate, "candidate")
+    fixture = ROOT / "tests/fixtures/forge-contract/gitlab-merge-request-lifecycle.json"
+    responses = json.loads(fixture.read_text())["responses"]
+    responses["GET projects/example%2Fdogfood/merge_requests/7"]["sha"] = head
+    responses["GET user"] = {"username": "review-bot"}
+    (tmp_path / "gh").write_text("#!/bin/sh\nexit 99\n")
+    (tmp_path / "ssh").write_text('#!/bin/sh\nexec git upload-pack "$TEST_PROJECT"\n')
+    (tmp_path / "glab").write_text(
+        "#!/usr/bin/env python3\nimport json, sys\n"
+        "assert sys.argv[1:5] == ['api', '--hostname', 'forge.example', '-X']\n"
+        f"print(json.dumps({responses!r}[' '.join(sys.argv[5:])]))\n"
+    )
+    for name in ("gh", "ssh", "glab"):
+        (tmp_path / name).chmod(0o755)
+    env = dict(os.environ, PATH=str(tmp_path) + os.pathsep + os.environ["PATH"],
+               GIT_SSH_COMMAND='sh "$TEST_SSH"', TEST_SSH=str(tmp_path / "ssh"),
+               GIT_SSH_VARIANT="ssh", TEST_PROJECT=str(tools),
+               ACTIVELOOM_SILENT_ROOT=str(tmp_path / "state"), ACTIVELOOM_REVIEW_SILENT="0",
+               ACTIVELOOM_REVIEW_PROFILE=str(tmp_path / "profile"))
+    result = subprocess.run(
+        ["python3", "-IB", str(tools / ENTRY), "context", "--tool-revision", base,
+         "--policy-tree", str(policy), "--policy-revision", base, "--head", head,
+         "--repo", "example/dogfood", "--pr", "7", "--engine", "gemini"],
+        cwd=candidate, env=env, text=True, capture_output=True)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["silent"] is False
+
+    # Candidate tampering with .activeloom-config.yml must be refused against pinned policy.
+    (candidate / ".activeloom-config.yml").write_text("forge: github\n")
+    tampered = commit(candidate, "tamper forge config")
+    tampered_res = subprocess.run(
+        ["python3", "-IB", str(tools / ENTRY), "context", "--tool-revision", base,
+         "--policy-tree", str(policy), "--policy-revision", base, "--head", tampered,
+         "--repo", "example/dogfood", "--pr", "7", "--engine", "gemini"],
+        cwd=candidate, env=env, text=True, capture_output=True)
+    assert tampered_res.returncode != 0
+    assert "candidate forge configuration differs" in tampered_res.stderr
 
 
 @pytest.mark.parametrize(("legacy", "silent"), [(True, True), (True, False), (False, False)])

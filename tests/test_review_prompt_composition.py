@@ -305,3 +305,78 @@ def test_real_forge_variants_are_composed_and_synced(render_prompts: ModuleType)
         assert "GitLab" not in default
         assert "## GitLab merge requests" in variant
         assert variant.splitlines()[:4] == default.splitlines()[:4]
+
+
+@pytest.fixture
+def appended(
+    composed: Harness, render_prompts: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> Harness:
+    monkeypatch.setattr(
+        render_prompts,
+        "FORGE_APPENDIX_DOCUMENTS",
+        {"skills/demo/SKILL.md": ("demo", "demo"), "references/doc.md": ("doc", "")},
+    )
+    composed.write_source("demo/SKILL.md", "# demo for <<ENGINE>>\n\nBody.\n")
+    composed.vendor_document("prompts/references/doc.md", "references/doc.md", "# doc\n")
+    for forge, demo, doc in (
+        ("github", "", ""),
+        ("gitlab", "\n## On GitLab\n\nUse glab for <<ENGINE>>.\n", "## GitLab\n\nPlain.\n"),
+    ):
+        write(composed.root, f"prompts/partials/forge/{forge}/demo.hbs", demo)
+        write(composed.root, f"prompts/partials/forge/{forge}/doc.hbs", doc)
+    write(composed.root, "prompts/partials/forge/github/critique.hbs", "")
+    write(composed.root, "prompts/partials/forge/gitlab/critique.hbs", "")
+    return composed
+
+
+def test_forge_appendix_extends_the_default_render(appended: Harness) -> None:
+    output, written = appended.render()
+    for engine in ("claude", "codex"):
+        default = output / f".{engine}/skills/demo/SKILL.md"
+        variant = output / f".{engine}/forges/gitlab/skills/demo/SKILL.md"
+        assert default.read_text() == f"# demo for {engine}\n\nBody.\n"
+        assert variant.read_text() == (
+            f"# demo for {engine}\n\nBody.\n\n## On GitLab\n\nUse glab for {engine}.\n"
+        )
+        assert Path(f".{engine}/forges/gitlab/skills/demo/SKILL.md") in written
+        assert (output / f".{engine}/forges/gitlab/references/doc.md").read_text() == (
+            "# doc\n\n## GitLab\n\nPlain.\n"
+        )
+
+
+def test_default_forge_appendix_must_be_empty(appended: Harness) -> None:
+    write(appended.root, "prompts/partials/forge/github/demo.hbs", "GitHub text\n")
+    with pytest.raises(ValueError, match="github forge appendix 'demo' must be empty"):
+        appended.render()
+
+
+def test_vendored_document_appendix_refuses_placeholders(appended: Harness) -> None:
+    write(appended.root, "prompts/partials/forge/gitlab/doc.hbs", "For <<ENGINE>>.\n")
+    with pytest.raises(ValueError, match="may hold no placeholders"):
+        appended.render()
+
+
+def test_forge_appendix_needs_a_rendered_target(
+    appended: Harness, render_prompts: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(
+        render_prompts.FORGE_APPENDIX_DOCUMENTS, "skills/missing/SKILL.md", ("demo", "demo")
+    )
+    with pytest.raises(ValueError, match="forge appendix target was not rendered"):
+        appended.render()
+
+
+def test_real_forge_appendices_extend_their_default_and_are_synced(
+    render_prompts: ModuleType,
+) -> None:
+    root = Path(__file__).resolve().parent.parent
+    targets = (root / "scripts/sync-targets.yml").read_text(encoding="utf-8")
+    for relative in render_prompts.FORGE_APPENDIX_DOCUMENTS:
+        for profile_root in (".claude", ".codex", ".agents"):
+            document = f"{profile_root}/{relative}"
+            variant_path = render_prompts.forge_variant_destination(document, "gitlab")
+            default = (root / document).read_text(encoding="utf-8")
+            variant = (root / variant_path).read_text(encoding="utf-8")
+            assert variant.startswith(default.rstrip("\n") + "\n\n## GitLab ")
+            assert f"gitlab: {variant_path}\n" in targets
+            assert variant_path in render_prompts.FORGE_VARIANT_DESTINATIONS

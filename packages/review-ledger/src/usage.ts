@@ -63,6 +63,66 @@ const COMMANDS: Record<string, CommandUsage> = {
       'Print the CI pipeline (or check rollup) state at the exact reviewed head.',
     synopsis: `${SCOPE} --head ${SHA}`,
   },
+  forge: {
+    summary:
+      'Print the forge this repository resolves to (kind, host, and where it came from).',
+    synopsis: '',
+  },
+  whoami: {
+    summary: 'Print the authenticated forge login, honouring the actor pin.',
+    synopsis: '',
+  },
+  'mr-view': {
+    summary:
+      'GitLab: print a merge request state, draft flag, head, branches, author and labels.',
+    synopsis: SCOPE,
+  },
+  'mr-set-draft': {
+    summary:
+      'GitLab: mark an open merge request draft or ready at the exact head, read back.',
+    synopsis: `${SCOPE} --head ${SHA} --state <draft|ready>`,
+    notes: [
+      'Rewrites the Draft: title prefix as glab mr update does, then requires GitLab to report the requested state at the same head. A ready flip whose head moved is put back to draft before failing.',
+    ],
+  },
+  'mr-label-history': {
+    summary:
+      'GitLab: print the complete label-event history; fails when it cannot be proven complete.',
+    synopsis: SCOPE,
+    notes: [
+      'Reads every resource_label_events page. A deleted label, overlapping pages, or current labels the events do not explain fail the read.',
+    ],
+  },
+  'mr-scope-inputs': {
+    summary:
+      'GitLab: print merge request commits and changed files for the scope checkpoint, refusing a truncated read.',
+    synopsis: SCOPE,
+  },
+  'mr-notes': {
+    summary:
+      'GitLab: print general merge request notes in the ledger row shape (no system, internal or diff notes).',
+    synopsis: SCOPE,
+  },
+  'mr-note': {
+    summary: 'GitLab: print one general merge request note.',
+    synopsis: `${SCOPE} --comment-id <note-id>`,
+  },
+  'mr-post-note': {
+    summary: 'GitLab: post a general merge request note.',
+    synopsis: `${SCOPE} --body-file <file>`,
+    notes: [
+      'A body with a line GitLab would run as a quick action is refused.',
+    ],
+  },
+  'pipeline-gate': {
+    summary:
+      'GitLab: decide the exact-head pipeline gate (green, red, pending, stale or none).',
+    synopsis: `${SCOPE} --head ${SHA} [--job <name>]...`,
+    notes: [
+      'Exit 0 whenever the gate was read; act on `verdict`. Only green passes. stale means the head pipeline ran on another commit; none means there is no pipeline. Each --job must run once and succeed. Project requirements for overall pipeline success still apply.',
+      'A skipped pipeline is green only when the project counts skipped pipelines as successful. A pipeline waiting on a manual action is red. Fails when the MR head moves during the read.',
+    ],
+  },
   'preflight-anchor': {
     summary: 'Check that a finding can anchor on the PR diff.',
     synopsis: `${SCOPE} --head ${SHA} --path <file> (--line <n> | --file-level) [--side <${oneOf(SUPPORTED_SIDES)}>]`,

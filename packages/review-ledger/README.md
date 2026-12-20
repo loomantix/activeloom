@@ -652,6 +652,29 @@ It prints the forge-neutral status (`success`, `failed`, `pending`, `canceled`,
 `skipped`, or `none`) with each job, and fails when the pipeline ran on another
 commit.
 
+`hreview` Lean and its run controller use these GitLab-only commands; each
+refuses a repository that is not on GitLab:
+
+- `mr-view` prints the MR state (`OPEN`, `CLOSED`, `MERGED`, `LOCKED`), draft
+  flag, head, branches, author, labels, whether it comes from a fork
+  (`crossProject`) and GitLab's `detailed_merge_status` as `mergeStatus`.
+- `mr-set-draft --head <sha> --state draft|ready` rewrites the `Draft:` title
+  prefix, as `glab mr update --draft/--ready` does, and reads the flip back. A
+  ready flip whose head moved meanwhile is put back to draft before failing.
+- `mr-label-history` reads every `resource_label_events` page. It fails when
+  the history cannot be proven complete: an event for a deleted label,
+  overlapping pages, or current labels the events do not explain.
+- `pipeline-gate --head <sha> [--job <name>]...` decides the exact-head gate
+  as `green`, `red`, `pending`, `stale` (the head pipeline ran on another
+  commit) or `none` (no pipeline). Only `green` passes. A skipped pipeline is
+  green only when the project counts skipped pipelines as successful; a
+  pipeline waiting on a manual action is red. With `--job`, each named job must
+  run once and succeed. The overall pipeline must also pass when the project
+  requires successful pipelines.
+- `mr-scope-inputs`, `mr-notes`, `mr-note` and `mr-post-note` serve the run
+  controller (`local-review-handoff.py`); `forge` and `whoami` work on either
+  forge.
+
 ### Trust model
 
 Three inputs are assertions the ledger checks, never values it takes on trust:
