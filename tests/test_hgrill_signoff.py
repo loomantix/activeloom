@@ -958,3 +958,186 @@ if (mode === 'file') {
     assert fres["afterBulkProgress"] == "6 of 8 answered"
     assert fres["fetches"] == 0
     assert fres["copyVisible"] is True
+
+
+# --- sign-off state and record (#773, #780) ------------------------------------------
+
+HOLD = "grill: hold"
+ACCEPTED_CALLOUT = (
+    "> [!NOTE]\n"
+    "> **Automated grill — checked and accepted by the issue owner on 2026-02-03.** "
+    "Engine A and Engine B grilled this issue on 2026-01-02 and accepted every recommendation."
+)
+
+
+def fixture_body() -> str:
+    return FIXTURE.read_text(encoding="utf-8")
+
+
+def accepted_body() -> str:
+    body: str = so.accept_callout(fixture_body(), "2026-02-03")
+    return body
+
+
+class FakeGh:
+    """A stubbed `gh` holding one issue's body and labels."""
+
+    def __init__(self, body: str, labels: list[str], fail_on: str | None = None) -> None:
+        self.body, self.labels, self.fail_on = body, list(labels), fail_on
+        self.calls: list[list[str]] = []
+
+    def __call__(self, args: list[str]) -> str:
+        self.calls.append(args)
+        if args[:2] == ["issue", "view"]:
+            return json.dumps({"body": self.body, "labels": [{"name": n} for n in self.labels]})
+        assert args[:2] == ["issue", "edit"]
+        if "--body-file" in args:
+            if self.fail_on == "body":
+                raise so.UsageError("gh issue edit failed: synthetic")
+            self.body = Path(args[args.index("--body-file") + 1]).read_text(encoding="utf-8")
+        else:
+            if self.fail_on == "labels":
+                raise so.UsageError("gh issue edit failed: synthetic")
+            removed = [args[i + 1] for i, a in enumerate(args) if a == "--remove-label"]
+            self.labels = [n for n in self.labels if n not in removed]
+        return ""
+
+    def edits(self) -> list[list[str]]:
+        return [c for c in self.calls if c[:2] == ["issue", "edit"]]
+
+
+def test_accept_callout_flips_only_the_callout_and_keeps_the_passes_sentence() -> None:
+    body = fixture_body()
+    flipped = so.accept_callout(body, "2026-02-03")
+    assert ACCEPTED_CALLOUT in flipped
+    assert "[!IMPORTANT]" not in flipped and "Remove `grill: hold`" not in flipped
+    # Everything outside the callout lines is unchanged, lists and trailing body included.
+    def outside(text: str) -> list[str]:
+        return [line for line in text.split("\n") if not line.startswith(">")]
+
+    assert outside(flipped) == outside(body)
+    assert so.accept_callout(flipped, "2026-09-09") == flipped  # idempotent; the first date stands
+    assert so.read_callout(so.extract_block(flipped)).accepted_on == "2026-02-03"
+
+
+def test_accept_callout_handles_a_wrapped_callout_and_model_names_with_dots() -> None:
+    body = (
+        f"{so.START}\n> [!IMPORTANT]\n> **Automated grill — needs a human check.** Claude (Opus 5.5, medium)\n"
+        "> and Codex (gpt-6.1, medium) grilled this issue on 2026-01-02 and accepted every\n"
+        "> recommendation. Check the product calls first.\n\n**Assumptions:**\n1. **x** — a.\n"
+        f"{so.END}\n"
+    )
+    flipped = so.accept_callout(body, "2026-02-03")
+    assert (
+        "> **Automated grill — checked and accepted by the issue owner on 2026-02-03.** Claude (Opus 5.5, medium) "
+        "and Codex (gpt-6.1, medium) grilled this issue on 2026-01-02 and accepted every recommendation.\n\n"
+    ) in flipped
+
+
+@pytest.mark.parametrize(
+    "callout",
+    [
+        "> [!WARNING]\n> **Automated grill — needs a human check.** A grilled this issue on 2026-01-02 and accepted every recommendation.",
+        "> [!IMPORTANT]\n> Someone else's note.",
+        "> [!IMPORTANT]\n> **Automated grill — needs a human check.** No passes sentence here.",
+    ],
+)
+def test_accept_callout_fails_closed_on_a_non_template_callout(callout: str) -> None:
+    with pytest.raises(so.SignoffError):
+        so.accept_callout(f"{so.START}\n{callout}\n\n**Assumptions:**\n1. **x** — a.\n{so.END}\n", "2026-02-03")
+
+
+@pytest.mark.parametrize(
+    ("body", "labels", "state"),
+    [
+        ("plain body", ["needs: grill"], "none"),
+        (None, [HOLD, "needs: grill"], "held"),
+        ("accepted", ["needs: grill", "needs: product-grill"], "accepted"),
+        ("accepted", [], "accepted"),
+        (None, ["needs: grill"], "half-recorded"),  # hold removed, callout never flipped
+        ("accepted", [HOLD], "half-recorded"),  # callout flipped, hold left on
+        (f"{so.START}\n> [!TIP]\n> other\n{so.END}", [], "unrecognised"),
+        (f"{so.START}\nno end marker", [], "unrecognised"),
+    ],
+)
+def test_signoff_state(body: str | None, labels: list[str], state: str) -> None:
+    text = fixture_body() if body is None else accepted_body() if body == "accepted" else body
+    result = so.signoff_state(text, labels, HOLD)
+    assert result["state"] == state
+    assert result["needs"] == [n for n in so.NEEDS_LABELS if n in labels]
+    assert (result["repair"] is not None) == (state in ("half-recorded", "unrecognised"))
+    if state == "accepted":
+        assert result["accepted_on"] == "2026-02-03"
+
+
+def test_record_flips_callout_then_clears_hold_and_needs_labels(monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = FakeGh(fixture_body(), [HOLD, "needs: grill", "needs: product-grill", "priority: high"])
+    monkeypatch.setattr(so, "run_gh", gh)
+    result = so.record_signoff(REPO, 7, HOLD, "2026-02-03")
+    assert result["state"] == "accepted" and result["needs"] == [] and not result["hold"]
+    assert result["removed_labels"] == [HOLD, "needs: grill", "needs: product-grill"]
+    assert gh.labels == ["priority: high"]
+    assert ACCEPTED_CALLOUT in gh.body
+    edits = gh.edits()
+    assert "--body-file" in edits[0] and "--remove-label" in edits[1]  # callout first, hold stays on if labels fail
+
+
+def test_record_is_idempotent_and_repairs_a_half_record(monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = FakeGh(accepted_body(), [HOLD])
+    monkeypatch.setattr(so, "run_gh", gh)
+    result = so.record_signoff(REPO, 7, HOLD, "2026-09-09")
+    assert result["changed"] == ["labels"] and result["accepted_on"] == "2026-02-03"
+    gh.calls.clear()
+    again = so.record_signoff(REPO, 7, HOLD, "2026-09-09")
+    assert again["changed"] == [] and gh.edits() == []
+
+
+def test_record_reports_the_part_that_failed(monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = FakeGh(fixture_body(), [HOLD, "needs: grill"])
+    monkeypatch.setattr(so, "run_gh", gh)
+    real_edit = gh.__call__
+
+    def drop_label_edit(args: list[str]) -> str:
+        if "--remove-label" in args:
+            gh.calls.append(args)
+            return ""  # gh says yes, labels unchanged
+        return real_edit(args)
+
+    monkeypatch.setattr(so, "run_gh", drop_label_edit)
+    with pytest.raises(so.SignoffError, match=r"`grill: hold` is still on; still labelled `needs: grill`"):
+        so.record_signoff(REPO, 7, HOLD, "2026-02-03")
+    # The callout landed; the issue now reads half-recorded, which dispatch refuses.
+    assert so.signoff_state(gh.body, gh.labels, HOLD)["state"] == "half-recorded"
+
+
+def test_record_stops_before_labels_when_the_body_edit_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = FakeGh(fixture_body(), [HOLD, "needs: grill"], fail_on="body")
+    monkeypatch.setattr(so, "run_gh", gh)
+    with pytest.raises(so.UsageError):
+        so.record_signoff(REPO, 7, HOLD, "2026-02-03")
+    assert gh.labels == [HOLD, "needs: grill"]
+    assert so.signoff_state(gh.body, gh.labels, HOLD)["state"] == "held"
+
+
+@pytest.mark.parametrize("body", ["plain body", f"{so.START}\n> [!TIP]\n> other\n{so.END}"])
+def test_record_refuses_without_a_template_block(monkeypatch: pytest.MonkeyPatch, body: str) -> None:
+    gh = FakeGh(body, [HOLD])
+    monkeypatch.setattr(so, "run_gh", gh)
+    with pytest.raises(so.SignoffError):
+        so.record_signoff(REPO, 7, HOLD, "2026-02-03")
+    assert gh.edits() == []
+
+
+def test_state_and_record_cli(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    gh = FakeGh(fixture_body(), [HOLD, "needs: grill"])
+    monkeypatch.setattr(so, "run_gh", gh)
+    assert so.main(["state", "7", "--repo", REPO, "--hold-label", HOLD]) == 0
+    assert json.loads(capsys.readouterr().out)["issues"][0]["state"] == "held"
+    assert so.main(["record", f"{REPO}#7", "--hold-label", HOLD, "--date", "2026-02-03"]) == 0
+    assert json.loads(capsys.readouterr().out)["state"] == "accepted"
+    assert so.main(["record", "7", "--repo", REPO, "--hold-label", HOLD, "--date", "02/03/2026"]) == 2
+    capsys.readouterr()
+    gh.body = fixture_body()
+    gh.labels = []
+    assert so.main(["state", "7", "--repo", REPO, "--hold-label", HOLD]) == 0
+    assert json.loads(capsys.readouterr().out)["issues"][0]["state"] == "half-recorded"

@@ -317,7 +317,7 @@ What appears: one `G<n>` tab per issue, at most three at once. In each, a driver
 
 After the last pass the driver itself reconciles the disputes (technical ones re-decided on merit, product ones left to you with a recommendation), checks the easy assumptions against the code and documentation, and runs a correction pass if one turns out to be false. It then puts an **assumptions block** at the top of the issue: the product calls the passes made for you, the assumptions they rest on, what was checked, and work owed to other issues. It adds the hold label so nothing picks the issue up until you have read it.
 
-To sign off, tell any session you accept the block; it flips the callout and removes the hold. To reject calls, say which, and a correction run applies your decisions.
+To sign off, tell any session you accept the block. It records the sign-off in one step with `signoff.py record`: it flips the callout, removes the hold and the `needs: grill` / `needs: product-grill` labels, and checks that all three agree. Don't remove the hold label by hand: an issue whose callout and hold disagree is reported as needing repair and is never chained. Once signed off, an issue stays out of the grill queue whatever labels remain; `/hgrill 17 --rechain` chains it again. To reject calls, say which, and a correction run applies your decisions.
 
 It touches only the chained issue and its children.
 
