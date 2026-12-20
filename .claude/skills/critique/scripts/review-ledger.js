@@ -44,7 +44,7 @@ import { createHash } from "crypto";
 
 // src/constants.ts
 var PROTOCOL_VERSION = 3;
-var PACKAGE_VERSION = true ? "1.25.0" : "0.0.0-dev";
+var PACKAGE_VERSION = true ? "1.26.0" : "0.0.0-dev";
 var SUBPROCESS_MAX_BUFFER = 256 * 1024 * 1024;
 var EXPECTED_ACTOR_ENV = "AGENT_LOOP_REVIEW_ACTOR";
 var EXPECTED_THREADS_SHA256_ENV = "AGENT_LOOP_REVIEW_THREADS_SHA256";
@@ -708,8 +708,11 @@ function parseTransition(value) {
     "to_actor",
     "version"
   ];
-  if (JSON.stringify(Object.keys(row).sort()) !== JSON.stringify(keys))
+  const superseding = Object.hasOwn(row, "supersedes");
+  if (JSON.stringify(Object.keys(row).sort()) !== JSON.stringify((superseding ? [...keys, "supersedes"] : keys).sort()))
     fail("transition fields differ");
+  if (superseding && (typeof row["supersedes"] !== "string" || !/^[0-9a-f]{64}$/.test(row["supersedes"])))
+    fail("invalid transition identity");
   if (row["version"] !== 1 || typeof row["approval_id"] !== "string" || !/^[0-9a-f]{16}$/.test(row["approval_id"]) || typeof row["repo"] !== "string" || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(row["repo"]) || !Number.isSafeInteger(row["pr"]) || Number(row["pr"]) < 1 || !Number.isSafeInteger(row["run_comment_id"]) || Number(row["run_comment_id"]) < 1 || typeof row["head"] !== "string" || !/^[0-9a-f]{40}$/.test(row["head"]) || typeof row["run_id"] !== "string" || !/^[0-9a-f]{64}$/.test(row["run_id"]) || typeof row["from_actor"] !== "string" || !loginPattern().test(row["from_actor"]) || typeof row["to_actor"] !== "string" || !loginPattern().test(row["to_actor"]) || row["from_actor"] === row["to_actor"])
     fail("invalid transition identity");
   for (const field of ["created", "expires"]) {
@@ -731,7 +734,8 @@ function parseTransition(value) {
     repo: String(row["repo"]),
     pr: Number(row["pr"]),
     run_id: String(row["run_id"]),
-    run_comment_id: Number(row["run_comment_id"])
+    run_comment_id: Number(row["run_comment_id"]),
+    ...superseding ? { supersedes: String(row["supersedes"]) } : {}
   };
 }
 function identity(row) {
@@ -836,7 +840,15 @@ Review ${match2[2]} at \`${match2[3].slice(0, 12)}\`.${suffix}`)
       if (duplicate !== entry.body) fail("conflicting transition replay");
       continue;
     }
-    if (pending || !current || current.actor !== binding.from_actor || current.commentId !== binding.run_comment_id || current.id !== binding.run_id)
+    if (!current || current.actor !== binding.from_actor || current.commentId !== binding.run_comment_id || current.id !== binding.run_id)
+      fail("competing or stale owner transition");
+    if (binding.supersedes === void 0) {
+      if (pending) fail("competing or stale owner transition");
+    } else if (
+      // Only the pending, unconsumed transition's own new owner may replace it,
+      // for the same source run, at a different head the user approved anew.
+      !pending || pending.id !== binding.supersedes || pending.binding.to_actor !== binding.to_actor || pending.binding.head === binding.head
+    )
       fail("competing or stale owner transition");
     pending = { id: match[1], commentId: entry.id, binding };
     transitions.push(pending);

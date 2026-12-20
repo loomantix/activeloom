@@ -1,6 +1,6 @@
 {
   "manifestVersion": 1,
-  "promptStackVersion": "4.48.0",
+  "promptStackVersion": "4.49.0",
   "engine": "codex",
   "root": ".codex",
   "files": [

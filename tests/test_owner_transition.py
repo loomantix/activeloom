@@ -172,3 +172,129 @@ def test_controller_reconciles_transition_after_uncertain_write(
     assert result["replayed"] is True and result["restart_authorized"] is False
     assert len(writes) == 1
     assert json.loads(Path(record["path"]).read_text())["used"]
+
+
+MOVED = "d" * 40
+PENDING = "c" * 64
+
+
+def approve_superseding(helper: ModuleType, supersedes: str = PENDING) -> dict[str, Any]:
+    phrase = f"transition 7 10 old-owner to new-owner at {MOVED} superseding {supersedes}"
+    return helper.approve_transition(**{**SCOPE, "head": MOVED}, ttl_hours=4, confirm=phrase,  # type: ignore[no-any-return]
+                                     supersedes=supersedes)
+
+
+def transitioned_state(head: str = HEAD, to_actor: str = "new-owner") -> dict[str, Any]:
+    pending = {"id": PENDING, "commentId": 20,
+               "binding": {**SCOPE, "head": head, "to_actor": to_actor, "version": 1}}
+    return {"state": "transitioned", "actor": "new-owner",
+            "run": {"id": RUN, "commentId": 10, "actor": "old-owner"},
+            "transition": pending, "transitions": [pending]}
+
+
+def test_superseding_approval_names_what_it_replaces(helpers: tuple[ModuleType, ModuleType]) -> None:
+    _, helper = helpers
+    plain = f"transition 7 10 old-owner to new-owner at {MOVED}"
+    with pytest.raises(helper.UsageError, match="confirmation"):
+        helper.approve_transition(**{**SCOPE, "head": MOVED}, ttl_hours=4, confirm=plain, supersedes=PENDING)
+    with pytest.raises(helper.UsageError, match="digest"):
+        helper.approve_transition(**{**SCOPE, "head": MOVED}, ttl_hours=4, confirm=plain, supersedes="c" * 12)
+    record = approve_superseding(helper)
+    assert record["binding"]["supersedes"] == PENDING and record["binding"]["head"] == MOVED
+    scope = {**SCOPE, "head": MOVED}
+    # A superseding approval is not a first transition, and a plain one never supersedes.
+    with pytest.raises(helper.ApprovalError, match="scope"):
+        helper.transition_transaction({**scope, "supersedes": None}, record["id"], lambda *_: None)
+    with pytest.raises(helper.ApprovalError, match="scope"):
+        helper.transition_transaction({**scope, "supersedes": "f" * 64}, record["id"], lambda *_: None)
+    assert json.loads(Path(record["path"]).read_text())["intent"] is None
+
+
+def test_superseding_approval_can_revisit_a_published_head(helpers: tuple[ModuleType, ModuleType]) -> None:
+    _, helper = helpers
+    first = approve(helper)
+    helper.transition_transaction(SCOPE, first["id"], lambda _, reserve: reserve(PENDING))
+    original = Path(first["path"]).read_bytes()
+
+    second = approve_superseding(helper)
+    moved_scope = {**SCOPE, "head": MOVED, "supersedes": PENDING}
+    digest = "e" * 64
+    helper.transition_transaction(moved_scope, second["id"], lambda _, reserve: reserve(digest))
+
+    phrase = f"transition 7 10 old-owner to new-owner at {HEAD} superseding {digest}"
+    third = helper.approve_transition(**SCOPE, ttl_hours=4, confirm=phrase, supersedes=digest)
+    assert third["path"] != first["path"]
+    helper.transition_transaction({**SCOPE, "supersedes": digest}, third["id"], lambda _, reserve: reserve("f" * 64))
+    assert Path(first["path"]).read_bytes() == original
+    assert helper.transition_transaction(SCOPE, first["id"], lambda *_: "existing") == "existing"
+    with pytest.raises(helper.ApprovalError, match="already exists"):
+        helper.approve_transition(**SCOPE, ttl_hours=4, confirm=phrase, supersedes=digest)
+
+
+def _transition_args(record: dict[str, Any], supersedes: str | None) -> argparse.Namespace:
+    return argparse.Namespace(**{**SCOPE, "head": MOVED}, approval_id=record["id"], supersedes=supersedes)
+
+
+def _wire(controller: ModuleType, monkeypatch: pytest.MonkeyPatch, state: dict[str, Any]) -> list[str]:
+    monkeypatch.setattr(controller, "_current_actor", lambda: "new-owner")
+    monkeypatch.setattr(controller, "_verify_live_head", lambda *_: None)
+    monkeypatch.setattr(controller, "_verify_issue_comment", lambda *_: None)
+    monkeypatch.setattr(controller, "_lifecycle", lambda *_: json.loads(json.dumps(state)))
+    writes: list[str] = []
+
+    def publish(repo: str, pr: int, marker: str, body: str, **kwargs: Any) -> tuple[int, bool]:
+        identifier = marker.split("id=", 1)[1].split(" ", 1)[0]
+        transition = {"id": identifier, "commentId": 21, "binding": json.loads(body.split("\n", 1)[1])}
+        state.update(transition=transition, transitions=[*state["transitions"], transition])
+        writes.append(body)
+        return 21, False
+
+    monkeypatch.setattr(controller, "_post_issue_comment", publish)
+    return writes
+
+
+def test_moved_head_reaches_a_fresh_run_through_superseding_transition(
+    helpers: tuple[ModuleType, ModuleType], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    controller, helper = helpers
+    state = transitioned_state()
+    writes = _wire(controller, monkeypatch, state)
+    start = dict(repo=SCOPE["repo"], pr=7, head=MOVED, restart=True, scope_decision="keep", owner_transition_id=PENDING)
+    with pytest.raises(controller.HandoffError, match="superseding transition"):
+        controller._start_lifecycle(argparse.Namespace(**start))
+    record = approve_superseding(helper)
+    controller._transition_run(_transition_args(record, PENDING))
+    result = json.loads(capsys.readouterr().out)
+    assert result["restart_authorized"] is False and len(writes) == 1
+    binding = json.loads(writes[0].split("\n", 1)[1])
+    assert binding["supersedes"] == PENDING and binding["head"] == MOVED
+    assert json.loads(Path(record["path"]).read_text())["used"]
+    new_id = result["transition_id"]
+    with pytest.raises(controller.HandoffError):
+        controller._start_lifecycle(argparse.Namespace(**start))
+    assert controller._start_lifecycle(argparse.Namespace(**{**start, "owner_transition_id": new_id}))[1] == new_id
+    with pytest.raises(controller.HandoffError):
+        controller._start_lifecycle(argparse.Namespace(**{**start, "owner_transition_id": new_id, "head": HEAD}))
+
+
+@pytest.mark.parametrize("case", ["plain", "wrong-pending", "same-head", "other-owner", "consumed"])
+def test_transition_run_keeps_refusing_without_a_matching_superseding_approval(
+    helpers: tuple[ModuleType, ModuleType], monkeypatch: pytest.MonkeyPatch, case: str,
+) -> None:
+    controller, helper = helpers
+    state = transitioned_state(head=MOVED if case == "same-head" else HEAD,
+                               to_actor="other-owner" if case == "other-owner" else "new-owner")
+    if case == "consumed":
+        state.update(state="active", transition=None, run={"id": "e" * 64, "commentId": 30, "actor": "new-owner"})
+    writes = _wire(controller, monkeypatch, state)
+    if case == "plain":
+        phrase = f"transition 7 10 old-owner to new-owner at {MOVED}"
+        record = helper.approve_transition(**{**SCOPE, "head": MOVED}, ttl_hours=4, confirm=phrase)
+        args = _transition_args(record, None)
+    else:
+        record = approve_superseding(helper, "f" * 64 if case == "wrong-pending" else PENDING)
+        args = _transition_args(record, "f" * 64 if case == "wrong-pending" else PENDING)
+    with pytest.raises(controller.HandoffError, match="stale, competing or unrelated"):
+        controller._transition_run(args)
+    assert writes == []
+    assert json.loads(Path(record["path"]).read_text())["intent"] is None

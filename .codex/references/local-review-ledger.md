@@ -106,6 +106,19 @@ deterministic intent before writing. Retry uncertain publication with the identi
 saved command. Expired or consumed approvals can reconcile existing publication
 only; they cannot authorize another transition. Conflicts remain explicit blocks.
 
+If the PR head moves after the transition but before the new owner's first run,
+the pending transition no longer binds the current head. The user approves a
+superseding transition at the exact new head for the same old run and actors,
+adding `--supersedes <pending-transition-digest>`; the confirmation phrase then
+ends with `superseding <digest>`. `transition-run` takes the same
+`--supersedes` value. Its hashed binding carries `supersedes`, and the ledger
+then treats it as the pending transition. The ledger accepts it only while the
+named transition is pending and unconsumed, from that transition's new owner,
+for the same source run, at a different head. It refuses a superseding record
+from another actor, one naming a consumed or older transition, and a second
+plain transition. A run must bind the newest pending transition at its head.
+Without a superseding approval, `start-run` at a moved head still refuses.
+
 After verified transition, obtain a separate explicit restart authorization and
 scope decision. `start-run --restart --owner-transition-id <transition-digest>
 --scope-decision keep` also needs the ordinary authorization file, tier, head,

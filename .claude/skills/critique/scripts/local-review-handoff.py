@@ -1038,8 +1038,11 @@ def _start_lifecycle(args: argparse.Namespace) -> tuple[dict[str, Any], str | No
     identifier = getattr(args, "owner_transition_id", None)
     if state["state"] == "transitioned":
         transition = state["transition"]
-        if not args.restart or getattr(args, "scope_decision", None) != "keep" or identifier != transition["id"] or args.head != transition["binding"]["head"]:
+        if not args.restart or getattr(args, "scope_decision", None) != "keep" or identifier != transition["id"]:
             _fail("owner transition requires separate explicit restart, scope keep, exact head and --owner-transition-id")
+        if args.head != transition["binding"]["head"]:
+            _fail("owner transition requires separate explicit restart, scope keep, exact head and --owner-transition-id; "
+                  "the head moved since the transition, so the user must approve a superseding transition at this head")
     elif state["state"] in ("none", "active", "ended"):
         if identifier is not None and not (state["state"] == "active" and state["run"].get("ownerTransition") == identifier):
             _fail("owner transition is absent, consumed or belongs to another run")
@@ -1058,7 +1061,13 @@ def _transition_run(args: argparse.Namespace) -> None:
         _fail("transition approval helper is unavailable")
     helper = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(helper)
+    supersedes = getattr(args, "supersedes", None)
+    if supersedes is not None and not re.fullmatch(r"[0-9a-f]{64}", supersedes):
+        _fail("--supersedes must be a full transition digest")
     scope = {key: getattr(args, key) for key in ("repo", "pr", "head", "run_id", "run_comment_id", "from_actor", "to_actor")}
+    # Always in scope: an approval with no `supersedes` cannot replace a pending
+    # transition, and a superseding approval cannot open a first one.
+    scope["supersedes"] = supersedes
 
     def operation(binding: dict[str, Any], reserve: Any) -> dict[str, Any]:
         canonical = json.dumps(binding, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
@@ -1077,7 +1086,15 @@ def _transition_run(args: argparse.Namespace) -> None:
                 _fail("lifecycle changed while reconciling transition")
             return dict(verified=True, replayed=True, transition_id=identifier, restart_authorized=False)
         source = state.get("run")
-        if (state["state"] not in ("foreign-active", "foreign-ended") or source is None or
+        pending = state.get("transition")
+        if supersedes is None:
+            admitted = state["state"] in ("foreign-active", "foreign-ended")
+        else:
+            # A moved head before the first run: only this actor's own pending,
+            # unconsumed transition of the same source run, at another head.
+            admitted = (state["state"] == "transitioned" and pending is not None and pending["id"] == supersedes
+                        and pending["binding"]["to_actor"] == args.to_actor and pending["binding"]["head"] != args.head)
+        if (not admitted or source is None or
             source["actor"] != args.from_actor or source["commentId"] != args.run_comment_id or source["id"] != args.run_id):
             _fail("transition names a stale, competing or unrelated run")
         if _lifecycle(args.repo, args.pr) != state:
@@ -2437,6 +2454,7 @@ def _parser() -> argparse.ArgumentParser:
     transition.add_argument("--head", required=True, type=_sha)
     transition.add_argument("--pr", required=True, type=int)
     transition.add_argument("--run-comment-id", required=True, type=int)
+    transition.add_argument("--supersedes", help="the pending transition digest the approval names as replaced")
     transition.set_defaults(handler=_transition_run)
 
     authorize = commands.add_parser("authorize-pass")

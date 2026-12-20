@@ -9,6 +9,7 @@ import { sha256Text } from '../hash.js';
 
 const repo = 'example/project';
 const head = 'a'.repeat(40);
+const moved = 'd'.repeat(40);
 const base = 'b'.repeat(40);
 const timestamp = '2026-01-01T01:00:00Z';
 
@@ -31,13 +32,14 @@ function run(
   actor: string,
   content = 'Explicit synthetic review authorization.',
   supersedes: number | null = null,
+  startHead = head,
 ) {
   const digest = sha256Text(
     JSON.stringify({
       base,
       content,
       max_rounds: 2,
-      start_head: head,
+      start_head: startHead,
       supersedes,
       tier: 'lean',
     }),
@@ -46,13 +48,18 @@ function run(
     ...comment(
       id,
       actor,
-      `<!-- local-review-run:v1 id=${digest} tier=lean max-rounds=2 base=${base} start-head=${head} supersedes=${supersedes ?? 'none'} content-sha256=${digest} -->\n${content}`,
+      `<!-- local-review-run:v1 id=${digest} tier=lean max-rounds=2 base=${base} start-head=${startHead} supersedes=${supersedes ?? 'none'} content-sha256=${digest} -->\n${content}`,
     ),
     digest,
   };
 }
 
-function transfer(id = 20, to = 'new-owner', source = run(10, 'old-owner')) {
+function transfer(
+  id = 20,
+  to = 'new-owner',
+  source = run(10, 'old-owner'),
+  extra: Partial<OwnerTransition> = {},
+) {
   const binding: OwnerTransition = {
     version: 1,
     approval_id: 'c'.repeat(16),
@@ -65,6 +72,7 @@ function transfer(id = 20, to = 'new-owner', source = run(10, 'old-owner')) {
     head,
     run_comment_id: 10,
     run_id: source.digest,
+    ...extra,
   };
   const json = transitionJson(binding);
   const digest = sha256Text(json);
@@ -251,5 +259,169 @@ describe('PR-wide lifecycle with actor-owned evidence', () => {
         'new-owner',
       ),
     ).toThrow();
+  });
+
+  describe('a head that moved before the first run', () => {
+    const first = run(10, 'old-owner');
+    const transition = transfer();
+    const superseding = (
+      id = 21,
+      extra: Partial<OwnerTransition> = {},
+      to = 'new-owner',
+    ) =>
+      transfer(id, to, first, {
+        approval_id: 'e'.repeat(16),
+        head: moved,
+        supersedes: transition.digest,
+        ...extra,
+      });
+    const bound = (id: number, digest: string, startHead: string) =>
+      run(
+        id,
+        'new-owner',
+        `<!-- local-review-owner-transition:v1 id=${digest} -->\nSeparate restart authorization.`,
+        null,
+        startHead,
+      );
+
+    it('makes the superseding transition pending and binds a run at the new head', () => {
+      const replacement = superseding();
+      const state = lifecycleState(
+        [first, transition, replacement],
+        repo,
+        7,
+        'new-owner',
+      );
+      expect(state.state).toBe('transitioned');
+      expect(state.transition?.id).toBe(replacement.digest);
+      expect(state.transition?.binding.head).toBe(moved);
+      expect(state.transitions.map((item) => item.id)).toEqual([
+        transition.digest,
+        replacement.digest,
+      ]);
+      expect(
+        lifecycleState([first, transition, replacement], repo, 7, 'old-owner')
+          .state,
+      ).toBe('foreign-transition');
+      const active = lifecycleState(
+        [first, transition, replacement, bound(30, replacement.digest, moved)],
+        repo,
+        7,
+        'new-owner',
+      );
+      expect(active.state).toBe('active');
+      expect(active.run?.startHead).toBe(moved);
+    });
+
+    it('lets a chain of superseding transitions follow the head', () => {
+      const second = superseding();
+      const third = transfer(22, 'new-owner', first, {
+        approval_id: 'f'.repeat(16),
+        head: 'e'.repeat(40),
+        supersedes: second.digest,
+      });
+      expect(
+        lifecycleState([first, transition, second, third], repo, 7, 'new-owner')
+          .transition?.id,
+      ).toBe(third.digest);
+    });
+
+    it('rejects a run bound to the superseded transition or at its old head', () => {
+      const replacement = superseding();
+      for (const late of [
+        bound(30, transition.digest, head),
+        bound(30, replacement.digest, head),
+      ])
+        expect(() =>
+          lifecycleState(
+            [first, transition, replacement, late],
+            repo,
+            7,
+            'new-owner',
+          ),
+        ).toThrow(/bind/);
+    });
+
+    it('still requires a superseding approval for a moved head', () => {
+      expect(() =>
+        lifecycleState(
+          [first, transition, bound(30, transition.digest, moved)],
+          repo,
+          7,
+          'new-owner',
+        ),
+      ).toThrow(/bind/);
+      const plain = transfer(21, 'new-owner', first, {
+        approval_id: 'e'.repeat(16),
+        head: moved,
+      });
+      expect(() =>
+        lifecycleState([first, transition, plain], repo, 7, 'new-owner'),
+      ).toThrow(/competing or stale/);
+    });
+
+    it('refuses a superseding transition by another actor', () => {
+      expect(() =>
+        lifecycleState(
+          [first, transition, superseding(21, {}, 'other-owner')],
+          repo,
+          7,
+          'new-owner',
+        ),
+      ).toThrow(/competing or stale/);
+      expect(() =>
+        lifecycleState(
+          [
+            first,
+            transition,
+            { ...superseding(), user: { login: 'third-party' } },
+          ],
+          repo,
+          7,
+          'new-owner',
+        ),
+      ).toThrow(/authorship/);
+    });
+
+    it('refuses a superseding transition after the pending one was consumed', () => {
+      const next = bound(30, transition.digest, head);
+      expect(() =>
+        lifecycleState(
+          [first, transition, next, superseding(31)],
+          repo,
+          7,
+          'new-owner',
+        ),
+      ).toThrow(/competing or stale/);
+    });
+
+    it('refuses to supersede an older, unknown or same-head transition, or with no pending one', () => {
+      const second = superseding();
+      const stale = transfer(22, 'new-owner', first, {
+        approval_id: 'f'.repeat(16),
+        head: 'e'.repeat(40),
+        supersedes: transition.digest,
+      });
+      for (const rows of [
+        [first, transition, second, stale],
+        [first, transition, superseding(21, { supersedes: 'f'.repeat(64) })],
+        [first, transition, superseding(21, { head })],
+        [first, superseding(21)],
+      ])
+        expect(() => lifecycleState(rows, repo, 7, 'new-owner')).toThrow(
+          /competing or stale/,
+        );
+    });
+
+    it('rejects a malformed supersedes value', () => {
+      expect(() =>
+        lifecycleState(
+          [first, transition, superseding(21, { supersedes: 'not-a-digest' })],
+          repo,
+          7,
+          'new-owner',
+        ),
+      ).toThrow(/identity/);
+    });
   });
 });

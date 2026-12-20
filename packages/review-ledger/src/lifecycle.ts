@@ -8,7 +8,11 @@ const OWNER = /^<!-- local-review-owner-transition:v1 id=([0-9a-f]{64}) -->\n/;
 const END =
   /^<!-- local-review-run-end:v1 id=([0-9a-f]{64}) outcome=(converged|exhausted|aborted) head=([0-9a-f]{40}) -->/;
 
-/** The user's transition approval never authorizes a new review budget. */
+/**
+ * The user's transition approval never authorizes a new review budget.
+ * `supersedes` names the still-pending transition this one replaces after the
+ * PR head moved; it is absent on a first transition.
+ */
 export interface OwnerTransition {
   approval_id: string;
   created: string;
@@ -19,6 +23,7 @@ export interface OwnerTransition {
   repo: string;
   run_comment_id: number;
   run_id: string;
+  supersedes?: string;
   to_actor: string;
   version: 1;
 }
@@ -78,8 +83,18 @@ export function parseTransition(value: unknown): OwnerTransition {
     'to_actor',
     'version',
   ];
-  if (JSON.stringify(Object.keys(row).sort()) !== JSON.stringify(keys))
+  const superseding = Object.hasOwn(row, 'supersedes');
+  if (
+    JSON.stringify(Object.keys(row).sort()) !==
+    JSON.stringify((superseding ? [...keys, 'supersedes'] : keys).sort())
+  )
     fail('transition fields differ');
+  if (
+    superseding &&
+    (typeof row['supersedes'] !== 'string' ||
+      !/^[0-9a-f]{64}$/.test(row['supersedes']))
+  )
+    fail('invalid transition identity');
   if (
     row['version'] !== 1 ||
     typeof row['approval_id'] !== 'string' ||
@@ -129,6 +144,7 @@ export function parseTransition(value: unknown): OwnerTransition {
     pr: Number(row['pr']),
     run_id: String(row['run_id']),
     run_comment_id: Number(row['run_comment_id']),
+    ...(superseding ? { supersedes: String(row['supersedes']) } : {}),
   };
 }
 
@@ -287,11 +303,21 @@ export function lifecycleState(
       continue;
     }
     if (
-      pending ||
       !current ||
       current.actor !== binding.from_actor ||
       current.commentId !== binding.run_comment_id ||
       current.id !== binding.run_id
+    )
+      fail('competing or stale owner transition');
+    if (binding.supersedes === undefined) {
+      if (pending) fail('competing or stale owner transition');
+    } else if (
+      // Only the pending, unconsumed transition's own new owner may replace it,
+      // for the same source run, at a different head the user approved anew.
+      !pending ||
+      pending.id !== binding.supersedes ||
+      pending.binding.to_actor !== binding.to_actor ||
+      pending.binding.head === binding.head
     )
       fail('competing or stale owner transition');
     pending = { id: match[1]!, commentId: entry.id, binding };
