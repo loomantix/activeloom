@@ -346,6 +346,19 @@ describe('classifyRange with a derived-artifact manifest', () => {
     ]);
   });
 
+  it.each(['text', 'binary'])(
+    'preserves a trailing space on a %s file beside a bump',
+    (content) => {
+      const base = repository();
+      const path = BUNDLE + ' ';
+      write(path, content === 'binary' ? '\0' : 'text');
+      const { head } = bumpAndPin();
+      const report = classifyRange({ base, head });
+      expect(report.dependencyUpdate).toBe(false);
+      expect(report.classifications.map((file) => file.path)).toContain(path);
+    },
+  );
+
   it('does not excuse a pin naming a commit outside the range', () => {
     const base = repository();
     write(

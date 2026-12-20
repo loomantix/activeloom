@@ -719,6 +719,10 @@ function unquotePath(raw: string): string {
   const inner = raw.slice(1, -1);
   const bytes: number[] = [];
   const simple: Record<string, number> = {
+    a: 0x07,
+    b: 0x08,
+    f: 0x0c,
+    v: 0x0b,
     n: 0x0a,
     t: 0x09,
     r: 0x0d,
@@ -787,12 +791,12 @@ function stripSide(raw: string): string | null {
 }
 
 function markerPath(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (trimmed.startsWith('"')) {
-    const quoted = /^("(?:[^"\\]|\\.)*")/.exec(trimmed);
+  if (raw.startsWith('"')) {
+    const quoted = /^("(?:[^"\\]|\\.)*")/.exec(raw);
     return quoted ? stripSide(quoted[1]!) : null;
   }
-  return stripSide(trimmed.split('\t', 1)[0]!);
+  // Only a tab separates a timestamp. Spaces can belong to the filename.
+  return stripSide(raw.split('\t', 1)[0]!);
 }
 
 /**
@@ -830,7 +834,7 @@ export function parseDiffPatch(patch: string): ChangedFile[] {
     if (rawLine.startsWith('diff --git ')) {
       push();
       current = {
-        path: headerPath(rawLine.slice('diff --git '.length).trim()) ?? '',
+        path: headerPath(rawLine.slice('diff --git '.length)) ?? '',
         added: 0,
         deleted: 0,
         blank: 0,
@@ -881,7 +885,7 @@ export function parseDiffPatch(patch: string): ChangedFile[] {
       continue;
     }
     if (!inHunk && rawLine.startsWith('--- ')) {
-      const left = stripSide(rawLine.slice(4).trim());
+      const left = markerPath(rawLine.slice(4));
       if (left !== null) {
         current.path = left;
       }

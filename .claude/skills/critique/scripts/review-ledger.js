@@ -22019,6 +22019,10 @@ function unquotePath(raw) {
   const inner = raw.slice(1, -1);
   const bytes = [];
   const simple = {
+    a: 7,
+    b: 8,
+    f: 12,
+    v: 11,
     n: 10,
     t: 9,
     r: 13,
@@ -22076,12 +22080,11 @@ function stripSide(raw) {
   return unquoted.replace(/^[ab]\//, "");
 }
 function markerPath(raw) {
-  const trimmed = raw.trim();
-  if (trimmed.startsWith('"')) {
-    const quoted = /^("(?:[^"\\]|\\.)*")/.exec(trimmed);
+  if (raw.startsWith('"')) {
+    const quoted = /^("(?:[^"\\]|\\.)*")/.exec(raw);
     return quoted ? stripSide(quoted[1]) : null;
   }
-  return stripSide(trimmed.split("	", 1)[0]);
+  return stripSide(raw.split("	", 1)[0]);
 }
 function parseDiffPatch(patch) {
   const files = [];
@@ -22105,7 +22108,7 @@ function parseDiffPatch(patch) {
     if (rawLine.startsWith("diff --git ")) {
       push();
       current = {
-        path: headerPath(rawLine.slice("diff --git ".length).trim()) ?? "",
+        path: headerPath(rawLine.slice("diff --git ".length)) ?? "",
         added: 0,
         deleted: 0,
         blank: 0
@@ -22148,7 +22151,7 @@ function parseDiffPatch(patch) {
       continue;
     }
     if (!inHunk && rawLine.startsWith("--- ")) {
-      const left = stripSide(rawLine.slice(4).trim());
+      const left = markerPath(rawLine.slice(4));
       if (left !== null) {
         current.path = left;
       }

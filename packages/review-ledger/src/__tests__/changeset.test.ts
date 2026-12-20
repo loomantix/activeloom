@@ -506,6 +506,11 @@ describe('parseDiffPatch', () => {
     expect(() => parseDiffPatch(patch)).toThrow(/no readable path/);
   });
 
+  it('keeps Git control escapes distinct from ordinary letters', () => {
+    const patch = 'diff --git "a/\\a\\b\\f\\v.js" "b/\\a\\b\\f\\v.js"';
+    expect(parseDiffPatch(patch)[0]?.path).toBe('\x07\b\f\v.js');
+  });
+
   it('decodes a quoted path', () => {
     const patch = [
       'diff --git "a/src/od\\303\\251.ts" "b/src/od\\303\\251.ts"',
