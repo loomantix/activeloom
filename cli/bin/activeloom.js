@@ -40,6 +40,7 @@ ${ui.bold('Options')}
   --yes, -y          accept detected harnesses without asking
   --dry-run          report what would happen, write nothing
   --force            replace files that already exist
+  --no-herdr-setup   don't offer the recommended herdr setup (add, init)
   -h, --help         this message
 
 ${ui.dim(`Content is fetched from ${DEFAULT_UPSTREAM} at the pinned ref — the same gate`)}
@@ -64,6 +65,7 @@ function parseArgs(argv) {
     dryRun: false,
     assumeYes: false,
     force: false,
+    noHerdrSetup: false,
     sync: false,
     app: false,
     help: false,
@@ -117,6 +119,9 @@ function parseArgs(argv) {
       case '--force':
         opts.force = true;
         break;
+      case '--no-herdr-setup':
+        opts.noHerdrSetup = true;
+        break;
       case '--harness':
         opts.harnesses.push(needsValue(arg, argv[(i += 1)]));
         break;
@@ -153,6 +158,7 @@ const COMMAND_OPTIONS = Object.freeze({
     '--consumer-dir',
     '--dry-run',
     '--force',
+    '--no-herdr-setup',
   ]),
   init: new Set([
     '--harness',
@@ -167,6 +173,7 @@ const COMMAND_OPTIONS = Object.freeze({
     '--force',
     '--sync',
     '--app',
+    '--no-herdr-setup',
   ]),
   detect: new Set(['--consumer-dir', '--python']),
   tiers: new Set(),
@@ -339,6 +346,15 @@ async function main(argv) {
     return 1;
   }
 
+  const { offerHerdrSetup } = require('../lib/herdr-setup');
+  const herdrSetup = () =>
+    offerHerdrSetup({
+      upstreamDir: upstream.dir,
+      ref: upstream.ref,
+      python: opts.python,
+      repo: DEFAULT_UPSTREAM,
+    });
+
   try {
     if (opts.command === 'review-config') {
       const { reviewConfig } = require('../lib/review-config');
@@ -358,6 +374,8 @@ async function main(argv) {
         harnesses: opts.harnesses,
         dryRun: opts.dryRun,
         force: opts.force,
+        noHerdrSetup: opts.noHerdrSetup,
+        herdrSetup,
       });
     }
 
@@ -375,6 +393,8 @@ async function main(argv) {
       python: opts.python,
       baseBranch: opts.baseBranch,
       upstreamRepo: DEFAULT_UPSTREAM,
+      noHerdrSetup: opts.noHerdrSetup,
+      herdrSetup,
     });
   } catch (err) {
     ui.fail(err.message);

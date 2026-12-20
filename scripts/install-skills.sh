@@ -11,6 +11,7 @@
 #   ./scripts/install-skills.sh --dry-run         # report only, write nothing
 #   ./scripts/install-skills.sh --check           # is the install complete?
 #   ./scripts/install-skills.sh --dest gemini=DIR # install a harness elsewhere
+#   ./scripts/install-skills.sh --no-herdr-setup  # don't offer the herdr setup
 #
 # Harnesses come from the `harnesses:` block in scripts/sync-targets.yml:
 # each one's `root` tree (`<root>/skills`) is linked into `$HOME/<skills>`.
@@ -26,6 +27,12 @@
 #   --check            write nothing; list every skill not installed (and the
 #                      skills that require it), stale copy, and missing support
 #                      file, with the command that fixes it; exit 1 if any
+#   --no-herdr-setup   don't offer the recommended herdr setup
+#
+# After an install on a terminal with herdr on PATH, it offers the recommended
+# herdr setup for the herd skills (herdr/recommended-setup.py): the pin-horch
+# plugin linked from this checkout and the $horch_waiting sidebar badge. It
+# writes herdr config only on a yes.
 #
 # Each harness also gets the support files skills read beside their skills
 # directory (`references/`, `agents/`, `REVIEW_WORKFLOW.md`, ...), linked one
@@ -60,12 +67,14 @@ usage() {
 FORCE=0
 DRY_RUN=0
 CHECK=0
+NO_HERDR_SETUP=0
 REQUESTED=""
 DESTS=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --force) FORCE=1 ;;
     --dry-run) DRY_RUN=1 ;;
+    --no-herdr-setup) NO_HERDR_SETUP=1 ;;
     --check)
       CHECK=1
       DRY_RUN=1
@@ -517,6 +526,14 @@ else
   fi
   echo 'Next: run review-setup for personal review settings and the repository auto-glance choice (one local non-author reviewer for small changes).'
   echo 'glance.auto is opt-in in each repository, not a personal setting; setup asks before writing it.'
+  HERDR_SETUP="$UPSTREAM_ROOT/herdr/recommended-setup.py"
+  if [ -f "$HERDR_SETUP" ] && command -v python3 >/dev/null 2>&1; then
+    echo ""
+    herdr_args=(--quiet-when-done)
+    if [ "$NO_HERDR_SETUP" -eq 1 ]; then herdr_args+=(--no-herdr-setup); fi
+    # The offer is advice: its failure is reported but never fails the install.
+    python3 -I "$HERDR_SETUP" "${herdr_args[@]}" || true
+  fi
 fi
 
 if [ "$missing_src" -gt 0 ]; then

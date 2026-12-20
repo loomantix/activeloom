@@ -4,6 +4,8 @@ The herd skills let one agent session drive other agent sessions in visible term
 
 They run on [herdr](https://herdr.dev), a terminal workspace manager for coding agents. Any of the three harnesses (Claude Code, Codex, Gemini/Agy) can drive, and any of them can be driven.
 
+**herdr with `horch` is the recommended way to run ActiveLoom's herd workflow.** Run one `horch` per workspace and let it start review chains, builds, grills and promotions in tabs beside it. Set up herdr as described in [Recommended herdr setup](#recommended-herdr-setup) below. herdr is needed only for the herd skills. The ordinary review skills (`critique`, `deepcritique`, the [automatic review chain](workflows.md#the-automatic-review-chain)) and the other everyday skills run without it.
+
 | Skill         | What it does                                                                                                            | Stops for you when                                                                   |
 | ------------- | ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
 | `hreview`     | Runs the ordinary review chain on a PR, one engine per pane, until it converges or runs out of rounds.                  | It converged (merge is yours), or it is blocked                                      |
@@ -20,7 +22,7 @@ These are orchestration tools, not a second evidence system. Each review pass is
 
 You need:
 
-- **herdr 0.9.0 or later**, and to run the driving session inside it. Every herd skill checks `HERDR_ENV=1` first and stops if it is not set.
+- **herdr 0.9.0 or later** (0.9.5 or later for the [recommended setup](#recommended-herdr-setup)), and to run the driving session inside it. Every herd skill checks `HERDR_ENV=1` first and stops if it is not set.
 - **ActiveLoom installed in the repository** with the harnesses you use, plus the **Codex harness** even if you never drive from Codex: the review run controller lives at `.codex/skills/critique/scripts/local-review-handoff.py`, the path the review workflow already names. See [Getting started](getting-started.md).
 - **The review profile** set up (`review-setup`). The herd skills take every model, effort and engine order from it.
 - **An authenticated `gh`**, plus `git`, `jq` and Python 3.
@@ -37,23 +39,38 @@ python3 -I .codex/skills/hreview/scripts/herd-config.py repo
 
 Herd sessions also invoke skills from your personal skills directories, so those must be complete too. With a clone install, run `scripts/install-skills.sh --check` in the clone after every pull; with `activeloom add`, install the herd skill you drive and its required skills come with it (`npx activeloom add hreview horch --harness claude`).
 
-### Recommended herdr agents sidebar
+## Recommended herdr setup
 
-When several workspaces and herd tabs are running at once, herdr's default two-line agent row (`machine · workspace · tab` over `agent`) can crowd the sidebar and truncate tab names. To keep each active agent on a single compact line showing its status icon, workspace, and tab name, add this to `~/.config/herdr/config.toml`:
+Set up two things in herdr before your first `horch`:
 
-```toml
-[ui.sidebar.agents]
-rows = [["state_icon", "workspace", { token = "tab", fg = "#A6D8FF", dim = false }]]
+- **The `activeloom.pin-horch` plugin.** It keeps each workspace's `horch` session at the top of the Agents list. Without it the orchestrators get mixed in with their workers.
+- **The `$horch_waiting` badge in your Agents rows.** `horch` puts the number of decisions waiting on you on its own pane (for example `⏳2`). herdr shows a custom pane token only when a sidebar row names it with a `$` prefix. A row without `$horch_waiting` hides the badge even though it is set.
+
+**Let setup do it.** `npx activeloom add` (when you install a herd skill), `npx activeloom init` and `scripts/install-skills.sh` offer this on a terminal when herdr is installed:
+
+```text
+Strongly recommended: pin horch sessions in herdr and add the waiting-decisions badge to each session row. Set that up now? [Y/n]
 ```
 
-Adjust `fg` to fit your theme (or replace the inline table with `"tab"` to use your theme's default foreground), then validate and reload:
+On yes, setup installs the plugin at the same release ref as the skills (a clone links it from the checkout). It backs up herdr's `config.toml` with a timestamp and adds `$horch_waiting` to the first row of `[ui.sidebar.agents]`, keeping the rest of each row. It then runs `herdr config check` and `herdr server reload-config` and reports the result. If the check fails, setup restores the backup. Setup stops asking once both pieces are in place. Until then, each run offers again, so pass `--no-herdr-setup` to skip it. It never writes herdr config without a yes. `init --yes`, a session without a terminal and `--no-herdr-setup` all skip it with a one-line hint. To run the offer again later, run `python3 -I herdr/recommended-setup.py` from a clone, with `--ref <release tag>` to install from GitHub instead of linking. In that helper, `--yes` accepts the offer without asking.
+
+Automatic setup requires Python 3.11 or later. It uses `HERDR_CONFIG_PATH` when set, otherwise `~/.config/herdr/config.toml`. If validation fails on a newly created file, setup removes it. If you edit the file during setup, check the result before retrying. Setup leaves a disabled plugin disabled.
+
+**Or do it by hand.** Use the same ref you installed the skills from (the CLI defaults to `sync-v2`). In the editor, add `"$horch_waiting"` to your existing Agents row or insert the two example lines below without the leading comment signs. Save and close the editor to validate and reload.
 
 ```bash
-herdr config check
-herdr server reload-config
+ref=sync-v2
+config="${HERDR_CONFIG_PATH:-$HOME/.config/herdr/config.toml}"
+#   [ui.sidebar.agents]
+#   rows = [["state_icon", "workspace", { token = "tab", fg = "#A6D8FF", dim = false }, "$horch_waiting"]]
+herdr plugin install loomantix/activeloom/herdr/plugins/pin-horch --ref "$ref" &&
+  mkdir -p "$(dirname "$config")" &&
+  "${EDITOR:-vi}" "$config" &&
+  herdr config check && herdr server reload-config &&
+  herdr plugin action invoke sync --plugin activeloom.pin-horch
 ```
 
-If an attached client does not refresh immediately, reload the client config (`Ctrl+B`, then `Shift+R`).
+The example row keeps each agent on one compact line, so the sidebar doesn't crowd or truncate tab names when several workspaces are running. It shows the status icon, workspace, tab name and badge. Change `fg` to suit your theme, or replace the inline table with `"tab"` to use your theme's default colour. If an attached client does not refresh, reload its config with `Ctrl+B`, then `Shift+R`. Label each orchestrator's tab `horch` so the plugin recognises it. See [Pinning horch: the pin-horch plugin](#pinning-horch-the-pin-horch-plugin) for requirements, recognition rules, manual pins and turning it off, and [the cross-workspace inbox](#waiting-on-you-the-cross-workspace-inbox) for what the badge counts.
 
 ## Three layers of configuration
 
@@ -701,20 +718,13 @@ The inbox is read-only. `focus` switches herdr to the item's session, or else it
 
 **Cleaning up after an orchestrator that is gone.** A new `horch` in the same workspace adopts the ledger once it has confirmed the old one is gone, then reconciles it. To drop a ledger yourself, run `python3 -I $H clear --repo <owner/name> --workspace <label>`. It refuses while the recorded orchestrator is still live, or when herdr cannot confirm it has gone. `clear` cannot read a ledger that `list` reports as unreadable, and neither can `horch`. Delete `waiting.json` from the directory that banner names. The orchestrator recreates it on its next adopt or raise. Waits recorded in the deleted file are not restored, so they reappear only when it alerts about them again.
 
-**Optional Agents-list badge.** `horch` also reports the count on its own pane as the `horch_waiting` metadata token (for example `⏳3`, cleared at zero). Herdr shows a pane token only where your sidebar rows ask for it, so add `$horch_waiting` to an Agents row in Herdr's `config.toml`:
-
-```toml
-[ui.sidebar.agents]
-rows = [["state_icon", "workspace", "tab", "$horch_waiting"], ["agent"]]
-```
-
-Checked on Herdr 0.9.5: the token renders in that row, sits alongside `pin-horch`'s `horch_pin` token without affecting the sort, and is not shown without the config entry. The badge has no expiry, so it can outlast a crashed orchestrator; the `orchestrator not running` banner in `list` covers that case.
+**The Agents-list badge.** `horch` also reports the count on its own pane as the `horch_waiting` metadata token (for example `⏳3`, cleared at zero). It shows only in a sidebar row that names `$horch_waiting`, which [Recommended herdr setup](#recommended-herdr-setup) adds. Checked on Herdr 0.9.5: the token renders in that row and sits alongside `pin-horch`'s `horch_pin` token without affecting the sort. It is not shown without the config entry. The badge has no expiry, so it can outlast a crashed orchestrator; the `orchestrator not running` banner in `list` covers that case.
 
 **Limits:** one host only (no aggregation across saved SSH machines); GitHub links and checks only; no web dashboard yet (it would build on `list --json`).
 
-## Optional: keep horch at the top of the Agents list
+## Pinning horch: the pin-horch plugin
 
-With several workspaces open, Herdr's Agents list sorts by attention, and the orchestrator in each workspace ends up somewhere in the middle. The optional `activeloom.pin-horch` Herdr plugin pins each workspace's `horch` session at the top, in workspace order. Every other agent sorts below it by attention, then by most recent state change. The plugin is not a skill: it is not synced to consumer repositories, and `npx activeloom add` does not install it.
+With several workspaces open, Herdr's Agents list sorts by attention, and the orchestrator in each workspace ends up somewhere in the middle. The `activeloom.pin-horch` Herdr plugin, part of the [recommended setup](#recommended-herdr-setup), pins each workspace's `horch` session at the top, in workspace order. Every other agent sorts below it by attention, then by most recent state change. The plugin is not a skill and is not synced to consumer repositories. Setup installs it only after you say yes to its offer.
 
 **Requirements:** Linux or macOS, Herdr 0.9.5 or later, and `python3` (standard library only). The plugin talks only to the local Herdr socket.
 

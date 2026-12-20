@@ -9,6 +9,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const ui = require('./ui');
+const { HERD_SKILLS, maybeOfferHerdrSetup } = require('./herdr-setup');
 const {
   HARNESSES,
   FORGE_DEFAULT_HOSTS,
@@ -332,9 +333,20 @@ function installSupportFiles(upstreamDir, harness, homeDir, dryRun, force) {
  * @param {string[]} args.harnesses   From `--harness`, possibly empty.
  * @param {boolean} args.dryRun
  * @param {boolean} args.force        Replace an existing install.
+ * @param {boolean} [args.noHerdrSetup]  Don't offer the herdr setup.
+ * @param {() => number | null} [args.herdrSetup]  Runs the herdr offer.
  * @returns {Promise<number>} process exit code
  */
-async function add({ skills, upstreamDir, facts, harnesses, dryRun, force }) {
+async function add({
+  skills,
+  upstreamDir,
+  facts,
+  harnesses,
+  dryRun,
+  force,
+  noHerdrSetup,
+  herdrSetup,
+}) {
   if (facts.git?.forgeConfigErrors?.length) {
     for (const error of facts.git.forgeConfigErrors) {
       ui.fail(`invalid forge configuration: ${error}`);
@@ -520,6 +532,11 @@ async function add({ skills, upstreamDir, facts, harnesses, dryRun, force }) {
         'To share these with your team instead of just this machine, run `npx activeloom init`.',
       ),
     );
+  }
+  // A herd skill is present now (installed or already there): offer the
+  // herdr setup it is meant to run with.
+  if (HERD_SKILLS.some((name) => found.has(name))) {
+    maybeOfferHerdrSetup({ dryRun, noHerdrSetup, herdrSetup });
   }
   // Fail only when a requested name exists in none of the selected harnesses.
   return skills.some((name) => !found.has(name)) ? 1 : 0;

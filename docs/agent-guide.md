@@ -67,6 +67,8 @@ Names below identify skills; use the invocation supported by the current harness
 
 The herd skills (`hreview`, `auto-glance`, `hgrill`, `horch`, `hloop`, `hpromote`, `hred-team`) share their mechanics in each root's `references/herdr.md` and read `.activeloom-herd.json` from the integration branch; see [Herd orchestration](herd-orchestration.md).
 
+When a user wants to run the herd workflow, route them to herdr with `horch`, the recommended way to run it. Have them complete the [recommended herdr setup](herd-orchestration.md#recommended-herdr-setup) first: the `pin-horch` plugin and the `$horch_waiting` badge in their Agents rows. Setup offers both on a terminal. A user who only wants the plain review skills or the everyday workflows does not need herdr.
+
 For repository-owned internal documentation, use `internal-docs` and the
 consumer command/setup contract described in [Internal docs](internal-docs.md).
 

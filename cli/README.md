@@ -55,9 +55,10 @@ node cli/bin/activeloom.js review-config set --repo owner/repo order.lean=codex,
 | `--base-branch <b>`  | Branch sync PRs target; defaults to detected origin HEAD.                                                             |
 | `--python <path>`    | Python interpreter for `init`, `add` and `detect`. Defaults to `python3`.                                             |
 | `--consumer-dir <d>` | Consumer repository; default current directory.                                                                       |
-| `--yes`, `-y`        | Accept detected harnesses without prompting.                                                                          |
+| `--yes`, `-y`        | Accept detected harnesses without prompting. Does not accept the herdr setup offer, which it skips.                   |
 | `--dry-run`          | Preview without installing consumer or personal files.                                                                |
 | `--force`            | Replace existing personal files or a differing generated sync workflow; `init` preserves consumer configuration.      |
+| `--no-herdr-setup`   | Don't offer the recommended herdr setup after `add` (of a herd skill) or `init`.                                      |
 
 Options apply to the relevant command; invalid combinations are rejected. Select harnesses explicitly when preparing a shared repository setup. Installing one review skill does not provision a complete multi-engine review roster.
 

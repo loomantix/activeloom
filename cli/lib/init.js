@@ -12,6 +12,7 @@ const { spawnSync } = require('node:child_process');
 const ui = require('./ui');
 const { resolveTier } = require('./tiers');
 const { agyPolicyActive } = require('./review-config');
+const { maybeOfferHerdrSetup } = require('./herdr-setup');
 const {
   HARNESSES,
   FORGE_DEFAULT_HOSTS,
@@ -730,6 +731,12 @@ async function init(args) {
     return 0;
   }
   ui.ok(`Tier ${tier.n} written.`);
+  maybeOfferHerdrSetup({
+    dryRun,
+    noHerdrSetup: args.noHerdrSetup,
+    assumeYes: args.assumeYes,
+    herdrSetup: args.herdrSetup,
+  });
   const probe = args.agyPolicyProbe ?? agyPolicyActive;
   printNextSteps(tier, chosen.ids, facts, configWritten, {
     agyPolicyOn: probe({ upstreamDir, python }),

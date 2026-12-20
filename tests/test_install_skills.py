@@ -432,3 +432,18 @@ def test_broken_support_link_fix_is_executable(
     assert repaired.returncode == 0, repaired.stdout + repaired.stderr
     assert target.read_text() == "support\n"
     assert run(upstream, home, *args, "--check").returncode == 0
+
+
+def test_install_offers_herdr_setup_after_a_real_run_only(upstream: Path, home: Path, tmp_path: Path) -> None:
+    """The offer runs after an install (forwarding --no-herdr-setup), never on --dry-run or --check."""
+    log = tmp_path / "herdr-offer.log"
+    stub = upstream / "herdr" / "recommended-setup.py"
+    stub.parent.mkdir()
+    stub.write_text(f"import sys\nopen({str(log)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\nsys.exit(1)\n")
+    for args in (("--dry-run",), ("--check",)):
+        run(upstream, home, "--harness", "claude", *args)
+    assert not log.exists()
+    first = run(upstream, home, "--harness", "claude")
+    assert first.returncode == 0, first.stderr  # a failed offer never fails the install
+    run(upstream, home, "--harness", "claude", "--no-herdr-setup")
+    assert log.read_text().splitlines() == ["--quiet-when-done", "--quiet-when-done --no-herdr-setup"]

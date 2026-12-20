@@ -58,6 +58,7 @@ files = [
     ".claude/lint-claude-cli-invocations.py",
     ".claude/prompt_roots.py",
     "herdr/plugins/pin-horch/sync.py",
+    "herdr/recommended-setup.py",
     "tests",
 ]
 # Scripts use hyphens in filenames (sync-engine.py, create-signed-commit.py)
