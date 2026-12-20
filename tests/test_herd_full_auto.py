@@ -720,10 +720,15 @@ def test_hreview_policy_restart_follows_user_routes_and_guards_first(root: str) 
                   "head other than the exhausted one", "failed guard"):
         assert guard in policy, guard
     # Scope checkpoint: assessed, never a default keep, and a stop is honoured.
-    assert "With `scope-decision` in `stops`, stop" in policy
-    assert "cause" in policy and "coupling" in policy and "separability" in policy
-    assert "Never pick `keep` without the assessment" in policy
-    assert "never split again" in policy
+    assert "apply the Scope assessment below" in policy
+    assessment = ended.split("**Scope assessment**", 1)[1]
+    assert "With `scope-decision` in the `stops`" in assessment
+    assert "cause" in assessment and "coupling" in assessment and "separability" in assessment
+    assert "Never pick `keep` without the assessment" in assessment
+    assert "never split again" in assessment
+    # Outside a policy restart a split is the user's; a keep is the herder's.
+    assert "--scope-decision keep --scope-decided-by herder" in assessment
+    assert "On any other path the scope is the user's" in assessment
     # Split never starts a run on the original; standalone hreview hands off to horch.
     split = policy.split("**`split`:**", 1)[1].split("3. **`keep`", 1)[0]
     assert "do not call `record-policy-restart` or `start-run` on this PR" in split
