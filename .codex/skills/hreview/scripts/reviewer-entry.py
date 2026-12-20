@@ -158,19 +158,19 @@ def gitlab_binding(ledger: Path, host: str, args: argparse.Namespace) -> tuple[s
         origin = "ssh://" + origin.replace(":", "/", 1)
     url = urlsplit(origin)
     # ADR 0022 compares by host name: an SSH URL's port is not the web port
-    # `forge_host` may carry. For HTTP(S) origins that name a port, require it
-    # to match `forge_host`'s port too. GitLab project paths are case-insensitive.
+    # `forge_host` may carry. For HTTP(S) origins, compare effective ports
+    # against `forge_host` (defaulting to 443/80 when omitted). GitLab project
+    # paths are case-insensitive.
     path = url.path.removeprefix("/").removesuffix("/").removesuffix(".git")
     scheme = url.scheme.lower()
     host_name, _, host_port = host.partition(":")
+    default_port = "443" if scheme == "https" else "80"
     port_mismatch = (
         scheme in ("http", "https")
-        and url.port is not None
-        and host_port != ""
-        and str(url.port) != host_port
+        and str(url.port or default_port) != (host_port or default_port)
     )
     if (scheme not in ("https", "http", "ssh", "git+ssh", "ssh+git", "git")
-            or url.hostname != host_name
+            or url.hostname != host_name.lower()
             or port_mismatch
             or path.lower() != args.repo.lower()
             or url.query or url.fragment):

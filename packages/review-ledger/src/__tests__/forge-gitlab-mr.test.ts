@@ -137,6 +137,19 @@ describe('GitLab merge request state', () => {
     expect(mergeRequestState(project, iid).state).toBe(mapped);
   });
 
+  it('allows null diff_refs SHAs on empty or pending merge requests', () => {
+    mr()['diff_refs'] = { base_sha: null, start_sha: null, head_sha: null };
+    expect(mergeRequestState(project, iid).base).toBeNull();
+    mr()['diff_refs'] = {
+      base_sha: null,
+      start_sha: 'not-a-sha',
+      head_sha: null,
+    };
+    expect(() => mergeRequestState(project, iid)).toThrow(
+      /diff refs are incomplete/,
+    );
+  });
+
   it('refuses an unknown state or missing draft flag', () => {
     mr()['state'] = 'reopened';
     expect(() => mergeRequestState(project, iid)).toThrow(/unexpected shape/);

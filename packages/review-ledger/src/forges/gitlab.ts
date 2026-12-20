@@ -888,6 +888,18 @@ function stringList(value: unknown, what: string): string[] {
   return value as string[];
 }
 
+function optionalStartSha(mr: Json): string | null {
+  const raw = mr['diff_refs'];
+  if (raw === null || raw === undefined) return null;
+  const refs = object(raw, 'merge request diff refs');
+  const start = refs['start_sha'];
+  if (start === null || start === undefined) return null;
+  if (typeof start !== 'string' || !SHA_RE.test(start)) {
+    fail('GitLab merge request diff refs are incomplete');
+  }
+  return start;
+}
+
 function mergeRequestFrom(mr: Json): MergeRequestState {
   const state = MR_STATES[String(mr['state'])];
   const head = mr['sha'];
@@ -927,10 +939,7 @@ function mergeRequestFrom(mr: Json): MergeRequestState {
     description,
     changesCount: typeof count === 'string' ? count : null,
     head,
-    base:
-      mr['diff_refs'] === null || mr['diff_refs'] === undefined
-        ? null
-        : diffRefs(mr).start,
+    base: optionalStartSha(mr),
     headRef,
     baseRef,
     author: username(mr['author'], 'merge request author'),
