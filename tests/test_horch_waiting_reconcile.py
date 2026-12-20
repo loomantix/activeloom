@@ -689,6 +689,27 @@ def test_without_a_cursor_the_start_rotates_each_minute(env: Env, monkeypatch: p
     assert starts == ids
 
 
+def test_watchdog_reaches_every_wait_with_a_one_check_budget(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    ids = sorted(raise_pr(env, "merge-ready", target=n) for n in range(1, 6))
+    env.gh_reply.write_text(json.dumps({f"p{n}": pr() for n in range(1, 6)}))
+    clock = Clock()
+    real = wt.evaluate
+    seen: list[str] = []
+
+    def slow(item: dict[str, Any], ev: Any) -> Any:
+        seen.append(item["id"])
+        clock.mono += 30
+        return real(item, ev)
+
+    monkeypatch.setattr(wt, "evaluate", slow)
+    monkeypatch.setattr(wt, "time", clock)
+    for _ in ids:
+        result = reconcile(env)
+        assert len(result["unverifiable"]) == len(ids) - 1
+        clock.wall += 300  # horch watchdog interval
+    assert sorted(seen) == ids
+
+
 # --- v1 migration -----------------------------------------------------------------
 
 

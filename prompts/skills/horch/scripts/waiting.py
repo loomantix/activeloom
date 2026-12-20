@@ -866,7 +866,15 @@ def _rotation(ids: list[str], cursor: str | None) -> list[str]:
     if cursor is not None:
         start = next((index for index, identifier in enumerate(ids) if identifier >= cursor), 0)
     else:
-        start = int(time.time() // 60) % len(ids)
+        minute = int(time.time() // 60)
+        # horch polls every five minutes. A stride of five skips IDs when the count
+        # is a multiple of five, so advance one slot per poll in that case while
+        # still rotating for intervening calls.
+        if len(ids) % 5 == 0:
+            poll, offset = divmod(minute, 5)
+            start = (poll + offset) % len(ids)
+        else:
+            start = minute % len(ids)
     return ids[start:] + ids[:start]
 
 
