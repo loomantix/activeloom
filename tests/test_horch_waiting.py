@@ -54,6 +54,10 @@ class Env:
         self.agents = tmp / "agents.json"
         self.herdr_log = tmp / "herdr.log"
         self.gh_reply = tmp / "gh.json"
+        self.tabs = tmp / "tabs.json"
+        self.runs = tmp / "runs.json"
+        self.tabs.write_text("[]\n")
+        self.runs.write_text("[]\n")
         self.set_agents([{"pane_id": "w9:p1", "name": "demo-horch", "workspace_id": WS_ID}])
         self.gh_reply.write_text("null")
         self._script("herdr", f"""
@@ -63,8 +67,14 @@ class Env:
               grep -q '^null$' '{self.agents}' && exit 1
               printf '{{"result": {{"agents": '; cat '{self.agents}'; printf '}}}}'
             fi
+            if [ "$1 $2" = "tab list" ]; then
+              printf '{{"result": {{"tabs": '; cat '{self.tabs}'; printf '}}}}'
+            fi
             """)
         self._script("gh", f"""
+            for a in "$@"; do printf '%s\037' "$a"; done >> '{tmp / "gh.log"}'
+            printf '\n' >> '{tmp / "gh.log"}'
+            if [ "$1" = "run" ]; then grep -q '^null$' '{self.runs}' && exit 1; cat '{self.runs}'; exit 0; fi
             grep -q '^null$' '{self.gh_reply}' && exit 1
             printf '{{"data": {{"repository": '; cat '{self.gh_reply}'; printf '}}}}'
             """)
@@ -589,15 +599,16 @@ def test_refresh_hides_only_verified_resolutions(env: Env) -> None:
 
 @pytest.mark.parametrize("state", ["MERGED", "CLOSED"])
 def test_closed_targets_hide_every_wait_except_the_survivors(env: Env, state: str) -> None:
-    survivors = {("post-ship-failed", "block"), ("manual-deploy", "promotion"), ("promotion-approval", "promotion")}
+    survivors = {("post-ship-failed", "block"), ("manual-deploy", "promotion")}
     assert {reason for reason, _ in survivors} == wt.SURVIVE_CLOSE
     for reason, kind in sorted(survivors):
         env.raise_item("--kind", kind, "--reason", reason, "--target-type", "pr", "--target", "7")
     env.raise_item(*MERGE)
     env.raise_item("--kind", "block", "--reason", "ci-failed", "--target-type", "pr", "--target", "7")
+    env.raise_item("--kind", "promotion", "--reason", "promotion-approval", "--target-type", "pr", "--target", "7")
     env.gh_reply.write_text(json.dumps({"p7": {"state": state, "title": "T", "headRefOid": HEAD}}))
     inbox = env.listed("--refresh")
-    assert inbox["hidden_resolved"] == 2
+    assert inbox["hidden_resolved"] == 3
     assert {(row["reason"], row["status"]) for row in inbox["items"]} == {
         (reason, "verified") for reason, _ in survivors}
 
