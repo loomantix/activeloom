@@ -1004,7 +1004,10 @@ def record_signoff(repo: str, issue: int, hold_label: str, date: str) -> dict[st
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write(new_body)
-            run_gh(["issue", "edit", str(issue), "--repo", repo, "--body-file", tmp])
+            try:
+                run_gh(["issue", "edit", str(issue), "--repo", repo, "--body-file", tmp])
+            except UsageError as exc:
+                raise UsageError(f"{repo}#{issue}: writing the accepted callout failed: {exc}") from None
         finally:
             Path(tmp).unlink(missing_ok=True)
         recorded, labels = fetch_signoff_inputs(repo, issue)
@@ -1016,7 +1019,10 @@ def record_signoff(repo: str, issue: int, hold_label: str, date: str) -> dict[st
         args = ["issue", "edit", str(issue), "--repo", repo]
         for name in remove:
             args += ["--remove-label", name]
-        run_gh(args)
+        try:
+            run_gh(args)
+        except UsageError as exc:
+            raise UsageError(f"{repo}#{issue}: removing labels {', '.join(remove)} failed: {exc}") from None
     after = issue_state(repo, issue, hold_label)
     problems = []
     if after["callout"] != "accepted":

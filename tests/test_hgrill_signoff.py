@@ -1155,10 +1155,18 @@ def test_record_verifies_the_accepted_block_before_releasing_labels(monkeypatch:
 def test_record_stops_before_labels_when_the_body_edit_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     gh = FakeGh(fixture_body(), [HOLD, "needs: grill"], fail_on="body")
     monkeypatch.setattr(so, "run_gh", gh)
-    with pytest.raises(so.UsageError):
+    with pytest.raises(so.UsageError, match="writing the accepted callout failed: gh issue edit failed: synthetic"):
         so.record_signoff(REPO, 7, HOLD, "2026-02-03")
     assert gh.labels == [HOLD, "needs: grill"]
     assert so.signoff_state(gh.body, gh.labels, HOLD)["state"] == "held"
+
+
+def test_record_names_the_failed_label_edit(monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = FakeGh(fixture_body(), [HOLD, "needs: grill"], fail_on="labels")
+    monkeypatch.setattr(so, "run_gh", gh)
+    with pytest.raises(so.UsageError, match="removing labels grill: hold, needs: grill failed: gh issue edit failed: synthetic"):
+        so.record_signoff(REPO, 7, HOLD, "2026-02-03")
+    assert so.signoff_state(gh.body, gh.labels, HOLD)["state"] == "half-recorded"
 
 
 @pytest.mark.parametrize("body", ["plain body", f"{so.START}\n> [!TIP]\n> other\n{so.END}"])
