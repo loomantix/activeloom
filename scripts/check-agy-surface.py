@@ -13,6 +13,8 @@ ROOTS = (".agents", ".claude", ".codex")
 LEDGER = "skills/critique/scripts/review-ledger.version"
 INTEGRITY = "skills/critique/scripts/review-ledger.integrity"
 PIN = "skills/critique/scripts/agy-surface.sha"
+LAUNCHER = "skills/critique/scripts/run-agy-review.sh"
+INLINE_PIN = re.compile(r'^agy_surface_sha="([0-9a-f]{40})"$', re.MULTILINE)
 # A rebuilt bundle can keep its version while its integrity hash changes, so
 # both files must agree across harnesses and with the pinned surface.
 FIELDS = ((LEDGER, "ledger version"), (INTEGRITY, "ledger integrity"))
@@ -37,6 +39,16 @@ def check(repo: Path, ref: str | None = None) -> str:
     def read(path: str) -> str:
         return git(repo, "show", f"{ref}:{path}") if ref else (repo / path).read_text().strip()
 
+    def exists(path: str) -> bool:
+        return (
+            subprocess.run(
+                ["git", "-C", str(repo), "cat-file", "-e", f"{ref}:{path}"],
+                capture_output=True,
+                check=False,
+            ).returncode
+            == 0
+        )
+
     pins = set()
     values: dict[str, set[str]] = {path: set() for path, _ in FIELDS}
     for root in ROOTS:
@@ -44,7 +56,13 @@ def check(repo: Path, ref: str | None = None) -> str:
         # a companion pin. Its ledger must still agree with the relay surface.
         if root != ".agents":
             path = f"{root}/{PIN}"
-            pin = read(path).strip()
+            if ref and not exists(path):
+                # A release made before the pin moved into its own file keeps
+                # it on one line of its launcher.
+                path = f"{root}/{LAUNCHER}"
+                pin = " ".join(INLINE_PIN.findall(read(path)))
+            else:
+                pin = read(path).strip()
             if not re.fullmatch(r"[0-9a-f]{40}", pin):
                 raise ValueError(f"{path}: expected exactly one full commit pin")
             pins.add(pin)
