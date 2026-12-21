@@ -985,11 +985,12 @@ class FakeGh:
     def __init__(self, body: str, labels: list[str], fail_on: str | None = None) -> None:
         self.body, self.labels, self.fail_on = body, list(labels), fail_on
         self.calls: list[list[str]] = []
+        self.comments: list[dict[str, Any]] = []
 
     def __call__(self, args: list[str]) -> str:
         self.calls.append(args)
         if args[:2] == ["issue", "view"]:
-            return json.dumps({"body": self.body, "labels": [{"name": n} for n in self.labels]})
+            return json.dumps({"body": self.body, "labels": [{"name": n} for n in self.labels], "comments": self.comments})
         assert args[:2] == ["issue", "edit"]
         if "--body-file" in args:
             if self.fail_on == "body":
@@ -1191,3 +1192,75 @@ def test_state_and_record_cli(monkeypatch: pytest.MonkeyPatch, capsys: pytest.Ca
     gh.labels = []
     assert so.main(["state", "7", "--repo", REPO, "--hold-label", HOLD]) == 0
     assert json.loads(capsys.readouterr().out)["issues"][0]["state"] == "half-recorded"
+
+
+# --- sign-off of a decision that waits on other issues (#779) -------------------------
+
+RULE = "<!-- hgrill-reentry blocked-by: #12, #34 -->"
+
+
+def decision_comment(rule: str = RULE, kind: str = "grill", n: int = 1) -> dict[str, Any]:
+    return {
+        "body": f"## Decision\nWaits.\n\n{rule}\n<!-- grill-decision kind: {kind}; outcome: provisional; next: {kind} -->",
+        "authorAssociation": "MEMBER", "createdAt": f"2026-01-01T00:00:0{n}Z", "url": f"https://forge.test/c{n}",
+    }
+
+
+def test_signing_off_a_waiting_decision_keeps_only_its_needs_label(monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = FakeGh(fixture_body(), [HOLD, "needs: grill", "needs: product-grill"])
+    gh.comments = [decision_comment()]
+    monkeypatch.setattr(so, "run_gh", gh)
+    result = so.record_signoff(REPO, 7, HOLD, "2026-02-03")
+    assert result["state"] == "waiting" and result["callout"] == "accepted" and not result["hold"]
+    assert result["reentry"] == [{"kind": "grill", "source": "https://forge.test/c1", "blocked_by": [12, 34]}]
+    assert gh.labels == ["needs: grill"]
+    gh.calls.clear()
+    assert so.record_signoff(REPO, 7, HOLD, "2026-02-03")["changed"] == [] and gh.edits() == []
+    # A newer decision without the line makes the sign-off terminal again.
+    gh.comments.append(decision_comment(rule="", n=2))
+    assert so.issue_state(REPO, 7, HOLD)["state"] == "accepted"
+
+
+def test_a_rule_without_its_needs_label_leaves_the_signoff_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = FakeGh(accepted_body(), ["needs: grill"])
+    gh.comments = [decision_comment(kind="product-grill")]
+    monkeypatch.setattr(so, "run_gh", gh)
+    result = so.issue_state(REPO, 7, HOLD)
+    assert result["state"] == "accepted" and result["reentry"] == []
+
+
+@pytest.mark.parametrize(("body", "labels", "state"), [(None, [HOLD], "held"), (None, [], "half-recorded"), ("accepted", [HOLD], "half-recorded")])
+def test_a_rule_does_not_hide_an_unfinished_signoff(
+    monkeypatch: pytest.MonkeyPatch, body: str | None, labels: list[str], state: str
+) -> None:
+    gh = FakeGh(accepted_body() if body else fixture_body(), [*labels, "needs: grill"])
+    gh.comments = [decision_comment()]
+    monkeypatch.setattr(so, "run_gh", gh)
+    assert so.issue_state(REPO, 7, HOLD)["state"] == state
+
+
+def test_an_unreadable_rule_stops_the_signoff_before_any_edit(monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = FakeGh(fixture_body(), [HOLD, "needs: grill"])
+    gh.comments = [decision_comment(rule="<!-- hgrill-reentry blocked-by: later -->")]
+    monkeypatch.setattr(so, "run_gh", gh)
+    with pytest.raises(so.SignoffError, match="unreadable re-entry rule in https://forge.test/c1"):
+        so.record_signoff(REPO, 7, HOLD, "2026-02-03")
+    assert gh.edits() == []
+    gh.body, gh.labels = accepted_body(), ["needs: grill"]
+    result = so.issue_state(REPO, 7, HOLD)
+    assert result["state"] == "unrecognised" and "post a new decision" in result["repair"]
+
+
+def test_record_reports_a_lost_waiting_label(monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = FakeGh(fixture_body(), [HOLD, "needs: grill"])
+    gh.comments = [decision_comment()]
+
+    def drop_all(args: list[str]) -> str:
+        result = gh(args)
+        if "--remove-label" in args:
+            gh.labels = []
+        return result
+
+    monkeypatch.setattr(so, "run_gh", drop_all)
+    with pytest.raises(so.SignoffError, match="re-entry rule needs `needs: grill` back on"):
+        so.record_signoff(REPO, 7, HOLD, "2026-02-03")

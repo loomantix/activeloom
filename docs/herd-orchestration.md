@@ -319,6 +319,8 @@ After the last pass the driver itself reconciles the disputes (technical ones re
 
 To sign off, tell any session you accept the block. It records the sign-off in one step with `signoff.py record`: it flips the callout, removes the hold and the `needs: grill` / `needs: product-grill` labels, and checks that all three agree. Don't remove the hold label by hand: an issue whose callout and hold disagree is reported as needing repair and is never chained. Once signed off, hgrill skips the issue whatever labels remain; `/hgrill 17 --rechain --kind <kind>` chains it again. To reject calls, say which, and a correction run applies your decisions.
 
+A chain that cannot settle until other issues close records a **re-entry rule** in its decision comment: `<!-- hgrill-reentry blocked-by: #12, #34 -->`, directly above the decision marker. While any listed issue is open, hgrill skips the issue and names the rule; when all are closed, it can be chained again. If you sign off such a decision, the issue keeps its `needs:` label, so `hgrill next` picks it up by itself once the blockers close. `/hgrill 17 --ignore-reentry` chains it early; it never overrides a rule line that cannot be read, which needs a new decision comment to replace it. Only decisions by the repository's owners, members and collaborators set or clear a rule, and plain `/grill` sessions do not read it.
+
 It touches only the chained issue and its children.
 
 For how much grill results vary when the same issue is grilled more than once, see [Run-to-run variance in grill chains](grill-variance.md).
