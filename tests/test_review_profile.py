@@ -27,6 +27,8 @@ COPIES = [
     ROOT / ".codex/skills/critique/scripts",
 ]
 FILES = ("review-profile.py", "review-profile.defaults.json", "review-settings.py")
+# The effective order mode of a profile that has never opted in.
+FIXED = {"lean": "fixed", "deep": "fixed"}
 
 
 def load() -> ModuleType:
@@ -115,6 +117,7 @@ def test_init_writes_confirmed_defaults_privately(
         "model": "claude-opus-5-5",
         "effort": "high",
         "launch": "pane",
+        "order_mode": {"lean": "fixed", "deep": "fixed"},
         "source": "user profile",
     }
 
@@ -262,6 +265,7 @@ def test_repository_overrides_layer_over_user_settings(
         "model": "example-model",
         "effort": "medium",
         "launch": "pane",
+        "order_mode": FIXED,
         "source": "repository override",
     }
     assert run(capsys, "order", "--tier", "lean", "--repo", "example/project")[
@@ -418,7 +422,7 @@ def test_defaults_prefill_worker_settings_from_reviewer_values(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     defaults = json.loads(run(capsys, "defaults")[1])
-    assert defaults["schema_version"] == 8
+    assert defaults["schema_version"] == 9
     assert "checker" not in defaults  # the checker has no default
     for settings in defaults["engines"].values():
         assert settings["worker"] == {
@@ -439,6 +443,7 @@ def test_v1_profile_is_read_without_rewriting_and_reports_missing_worker_keys(
         "model": "opus",
         "effort": "medium",
         "launch": "pane",
+        "order_mode": FIXED,
         "source": "user profile",
     }
     assert run(capsys, "order", "--tier", "deep")[1].strip() == "claude,codex,gemini"
@@ -520,6 +525,7 @@ def test_check_answers_whether_a_run_has_what_it_needs(
         "complete": False,
         "configured": False,
         "missing": ["claude.model", "claude.effort"],
+        "order_mode": FIXED,
         "path": str(profile),
         "suggested": {},
         "unavailable": [],
@@ -571,6 +577,7 @@ def test_worker_settings_resolve_separately_from_reviewer_settings(
         "model": "claude-opus-5-5",
         "effort": "medium",
         "launch": "pane",
+        "order_mode": FIXED,
         "source": "user profile",
     }
     assert json.loads(
@@ -1373,7 +1380,7 @@ def test_agy_policy_ships_off_and_nothing_outside_the_code_turns_it_on(
 ) -> None:
     module = load()
     assert module.AGY_POLICY_ACTIVE is False
-    assert module.SCHEMA_VERSION == 8
+    assert module.SCHEMA_VERSION == 9
     assert module.AGY_SCHEMA_VERSION == 7
     for value in ("1", "true"):
         monkeypatch.setenv("AGY_POLICY_ACTIVE", value)
@@ -1839,7 +1846,7 @@ def test_a_policy_off_reader_refuses_manual_and_reads_automated(
     # The shipped module has the policy off. Although it is a schema 8 reader,
     # it models no agy section, so it must treat one as a pre-7 reader did.
     shipped = load()
-    assert shipped.SCHEMA_VERSION == 8 and shipped.AGY_POLICY_ACTIVE is False
+    assert shipped.SCHEMA_VERSION == 9 and shipped.AGY_POLICY_ACTIVE is False
     assert active.run("init", "--accept-defaults")[0] == 0
     assert active.stored()["schema_version"] == 2
     assert "min_reader_version" not in active.stored()
@@ -2671,7 +2678,7 @@ def test_an_older_reader_sets_the_checker_aside_and_refuses_to_write(
 def test_a_newer_checker_key_is_set_aside_not_rejected(
     profile: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    write_profile(profile, schema_version=9, checker={**CHECKER, "concurrency": 2})
+    write_profile(profile, schema_version=10, checker={**CHECKER, "concurrency": 2})
     before = profile.read_bytes()
     assert json.loads(run(capsys, "show")[1])["checker"] == CHECKER
     status, _, err = run(capsys, "set", "claude.effort=high")
@@ -2685,7 +2692,7 @@ def test_checker_and_agy_policy_coexist_with_agy_schema_7_reserved(
 ) -> None:
     module = active.load()
     assert module.AGY_SCHEMA_VERSION == 7
-    assert module.SCHEMA_VERSION == module.CHECKER_SCHEMA_VERSION == 8
+    assert module.CHECKER_SCHEMA_VERSION == 8 and module.SCHEMA_VERSION == 9
     assert active.run("init", "--accept-defaults")[0] == 0
     assert active.run("set", "agy.plan=api-key")[0] == 0
     assert active.stored()["schema_version"] == 7
@@ -2700,7 +2707,7 @@ def test_checker_and_agy_policy_coexist_with_agy_schema_7_reserved(
     assert active.stored()["schema_version"] == 7
 
 
-@pytest.mark.parametrize("schema_version", [7, 8, 9])
+@pytest.mark.parametrize("schema_version", [7, 8, 9, 10])
 def test_inactive_agy_policy_refuses_manual_floor_and_sets_aside_automated(
     profile: Path, capsys: pytest.CaptureFixture[str], schema_version: int
 ) -> None:
@@ -2753,3 +2760,258 @@ def test_checker_rejects_unavailable_engine_and_check_reports_it(
     report = json.loads(out)
     assert report["complete"] is False
     assert report["unavailable"] == ["checker"]
+
+
+# order_mode: an opt-in, per-tier choice between the listed order and a drawn
+# one. This helper stores and reports it; drawing is the review controller's.
+
+
+def run_as_pre_order_mode_reader(
+    capsys: pytest.CaptureFixture[str], *argv: str
+) -> tuple[int, str, str]:
+    """A schema 8 copy: it models no `order_mode` key anywhere."""
+    module = load()
+    setattr(module, "SCHEMA_VERSION", 8)
+    setattr(module, "PROFILE_KEYS", module.PROFILE_KEYS - {"order_mode"})
+    setattr(module, "REPO_OVERRIDE_KEYS", module.REPO_OVERRIDE_KEYS - {"order_mode"})
+    status = module.main(list(argv))
+    captured = capsys.readouterr()
+    return status, captured.out, captured.err
+
+
+def test_order_mode_merges_per_tier_repository_over_global_over_fixed(
+    profile: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_profile(profile)
+    check = ("check", "--need", "claude", "order.lean", "order.deep")
+    for command in (("show",), ("resolve", "--engine", "claude"), check):
+        report = json.loads(run(capsys, *command)[1])
+        assert report["order_mode"] == FIXED
+        assert "order_mode_note" not in report
+
+    assert run(capsys, "set", "order_mode.deep=random")[0] == 0
+    assert run(
+        capsys, "set", "--repo", "example/project", "order_mode.lean=random",
+        "order_mode.deep=fixed",
+    )[0] == 0
+    assert run(capsys, "set", "--repo", "example/other", "order_mode.lean=random")[0] == 0
+
+    expected = {
+        None: {"lean": "fixed", "deep": "random"},
+        "example/project": {"lean": "random", "deep": "fixed"},
+        # A tier the repository leaves alone falls back to the global value.
+        "Example/Other": {"lean": "random", "deep": "random"},
+        "example/unlisted": {"lean": "fixed", "deep": "random"},
+    }
+    for repo, modes in expected.items():
+        scope = ("--repo", repo) if repo else ()
+        for command in (("show",), ("resolve", "--engine", "codex"), check):
+            status, out, _ = run(capsys, *command, *scope)
+            assert status == 0
+            report = json.loads(out)
+            assert report["order_mode"] == modes
+            assert "older checkout runs the fixed order" in report["order_mode_note"]
+        # The participant list and its order are unchanged by the mode.
+        status, out, _ = run(capsys, "order", "--tier", "deep", *scope)
+        assert (status, out) == (0, "claude,codex,gemini\n")
+
+
+def test_order_mode_is_stored_at_schema_9_only_while_present_and_sets_no_floor(
+    profile: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_profile(profile)
+    status, _, err = run(capsys, "set", "order_mode.lean=random")
+    assert status == 0
+    assert "schema_version 9 (was 2)" in err
+    assert "records no order provenance" in err
+    stored = json.loads(profile.read_text())
+    assert stored["schema_version"] == 9
+    assert stored["order_mode"] == {"lean": "random"}
+    assert "min_reader_version" not in stored
+
+    # A global `fixed` is the default, so it is dropped rather than stored.
+    status, _, err = run(capsys, "set", "order_mode.lean=fixed", "order_mode.deep=fixed")
+    assert status == 0
+    assert "provenance" not in err
+    stored = json.loads(profile.read_text())
+    assert "order_mode" not in stored
+    # Back to the oldest version that holds what is left.
+    assert stored["schema_version"] == 1
+
+    # A repository `fixed` is kept: it overrides a global `random`.
+    assert run(capsys, "set", "--repo", "example/project", "order_mode.deep=fixed")[0] == 0
+    stored = json.loads(profile.read_text())
+    # The empty `order` keeps the override nonempty for a reader that sets
+    # `order_mode` aside; an empty override would fail its validation.
+    assert stored["repos"] == {
+        "example/project": {"order": {}, "order_mode": {"deep": "fixed"}}
+    }
+    assert stored["schema_version"] == 9
+
+    assert run(capsys, "unset", "--repo", "example/project", "order_mode.deep")[0] == 0
+    stored = json.loads(profile.read_text())
+    assert "repos" not in stored and stored["schema_version"] == 1
+    status, _, err = run(capsys, "unset", "--repo", "example/project", "order_mode.deep")
+    assert status == 1
+
+
+def test_the_empty_order_placeholder_follows_order_mode(
+    profile: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_profile(profile)
+    repo = ("--repo", "example/project")
+    assert run(capsys, "set", *repo, "order_mode.lean=random")[0] == 0
+    assert run(capsys, "set", *repo, "order.lean=codex,claude")[0] == 0
+    stored = json.loads(profile.read_text())["repos"]["example/project"]
+    assert stored == {"order": {"lean": ["codex", "claude"]}, "order_mode": {"lean": "random"}}
+    assert run(capsys, "unset", *repo, "order.lean")[0] == 0
+    stored = json.loads(profile.read_text())["repos"]["example/project"]
+    assert stored == {"order": {}, "order_mode": {"lean": "random"}}
+    assert run(capsys, "set", *repo, "codex.effort=high")[0] == 0
+    assert run(capsys, "unset", *repo, "order_mode.lean")[0] == 0
+    stored = json.loads(profile.read_text())["repos"]["example/project"]
+    assert stored == {"engines": {"codex": {"effort": "high"}}}
+
+
+def test_order_mode_keeps_existing_reader_floors(
+    profile: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_profile(profile)
+    assert run(capsys, "silent", "--add", "client/*")[0] == 0
+    assert run(capsys, "set", "order_mode.deep=random")[0] == 0
+    stored = json.loads(profile.read_text())
+    assert stored["schema_version"] == 9
+    assert stored["min_reader_version"] == 5
+    assert run(capsys, "set", "order_mode.deep=fixed")[0] == 0
+    stored = json.loads(profile.read_text())
+    assert stored["schema_version"] == 5
+    assert stored["min_reader_version"] == 5
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (("set", "order_mode.middle=random"), "unknown tier 'middle'"),
+        (("set", "order_mode.deep=shuffled"), "invalid value 'shuffled'"),
+        (("set", "order_mode.deep=Random"), "invalid value 'Random'"),
+        (("set", "--repo", "example/project", "order_mode.lean=balanced"), "invalid value"),
+        (("set", "--repo", "example/project", "order_mode.all=random"), "unknown tier"),
+        (("set", "order_mode=random"), "invalid assignment"),
+    ],
+)
+def test_invalid_order_mode_settings_exit_2_without_writing(
+    profile: Path,
+    capsys: pytest.CaptureFixture[str],
+    argv: tuple[str, ...],
+    message: str,
+) -> None:
+    write_profile(profile)
+    before = profile.read_bytes()
+    status, _, err = run(capsys, *argv)
+    assert status == 2
+    assert message in err
+    assert profile.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"order_mode": {"deep": "shuffled"}},
+        {"order_mode": {"middle": "random"}},
+        {"order_mode": {}},
+        {"order_mode": ["random"]},
+        {"repos": {"example/project": {"order_mode": {"lean": "balanced"}}}},
+        {"repos": {"example/project": {"order_mode": {}}}},
+    ],
+)
+def test_an_invalid_stored_order_mode_at_the_current_schema_exits_2(
+    profile: Path, capsys: pytest.CaptureFixture[str], fields: dict[str, Any]
+) -> None:
+    write_profile(profile, schema_version=9, **fields)
+    assert run(capsys, "show")[0] == 2
+    assert run(capsys, "resolve", "--engine", "claude")[0] == 2
+
+
+def test_init_accepts_an_order_mode_choice(
+    profile: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run(capsys, "init", "--accept-defaults", "order_mode.deep=random")[0] == 0
+    stored = json.loads(profile.read_text())
+    assert stored["order_mode"] == {"deep": "random"}
+    assert stored["schema_version"] == 9
+    status, _, err = run(capsys, "init", "--replace", "--accept-defaults", "order_mode.x=random")
+    assert status == 2 and "unknown tier" in err
+
+
+def test_legacy_profiles_read_as_fixed_and_are_not_rewritten(
+    profile: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for version in (1, 2, 5, 8):
+        write_profile(profile, schema_version=version)
+        before = profile.read_bytes()
+        assert json.loads(run(capsys, "show")[1])["order_mode"] == FIXED
+        assert json.loads(run(capsys, "resolve", "--engine", "claude")[1])["order_mode"] == FIXED
+        assert run(capsys, "order", "--tier", "lean")[1] == "claude,codex\n"
+        assert profile.read_bytes() == before
+
+
+def test_an_older_reader_runs_the_fixed_order_and_refuses_to_write(
+    profile: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_profile(profile)
+    run(capsys, "set", "order_mode.deep=random")
+    run(capsys, "set", "--repo", "example/project", "order_mode.lean=random")
+    before = profile.read_bytes()
+    stored = json.loads(before)
+    assert "min_reader_version" not in stored
+    # Every override keeps a key that readers before schema 9 model, so pruning
+    # `order_mode` never leaves one empty (which those readers reject).
+    for override in stored["repos"].values():
+        assert set(override) - {"order_mode"} and set(override) <= {"engines", "order", "order_mode"}
+
+    # No reader floor: a pre-9 copy still reads the profile and runs the
+    # listed order, with nothing about the mode it cannot model.
+    for scope in ((), ("--repo", "example/project")):
+        status, out, _ = run_as_pre_order_mode_reader(capsys, "resolve", "--engine", "claude", *scope)
+        assert status == 0 and json.loads(out)["model"]
+        status, out, _ = run_as_pre_order_mode_reader(capsys, "order", "--tier", "deep", *scope)
+        assert (status, out) == (0, "claude,codex,gemini\n")
+
+    status, _, err = run_as_pre_order_mode_reader(capsys, "set", "claude.effort=high")
+    assert status == 1
+    assert "order_mode" in err and "sync this checkout" in err
+    assert profile.read_bytes() == before
+
+
+def test_a_newer_order_mode_is_set_aside_as_fixed_not_rejected(
+    profile: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_profile(
+        profile,
+        schema_version=10,
+        order_mode={"lean": "random", "deep": "balanced-v1", "audit": "random"},
+        repos={"example/project": {"order_mode": {"lean": "balanced-v1"}}},
+    )
+    before = profile.read_bytes()
+    report = json.loads(run(capsys, "show", "--repo", "example/project")[1])
+    # The unknown mode and tier read as the default; the known value still applies.
+    assert report["order_mode"] == {"lean": "random", "deep": "fixed"}
+    assert json.loads(run(capsys, "show")[1])["order_mode"] == {
+        "lean": "random",
+        "deep": "fixed",
+    }
+    status, _, err = run(capsys, "set", "claude.effort=high")
+    assert status == 1
+    assert "order_mode.deep" in err and "repos.example/project.order_mode.lean" in err
+    assert profile.read_bytes() == before
+
+
+def test_run_pinned_resolve_neither_reads_nor_reports_order_mode(
+    profile: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ACTIVELOOM_REVIEW_MODEL", "opus")
+    monkeypatch.setenv("ACTIVELOOM_REVIEW_EFFORT", "max")
+    status, out, _ = run(capsys, "resolve", "--engine", "claude")
+    assert status == 0
+    assert "order_mode" not in json.loads(out)
+    assert not profile.exists()

@@ -314,6 +314,17 @@ activeloom review-config show --repo example/project
 Repository overrides layer over your own settings. A running review chain keeps
 the settings it started with; a change applies to the next run.
 
+Each tier runs its listed engines in that order (`fixed`) unless you opt that tier
+into `random`: `review-config set order_mode.deep=random`, or per repository with
+`set --repo example/project order_mode.lean=random`; `unset --repo example/project
+order_mode.lean` removes the repository's choice. Each tier resolves on its own:
+the repository's value, else yours, else `fixed`. `show`, `resolve` and `check`
+report the effective mode. The profile only records the choice; drawing the
+order is the review controller's job, and a controller that does not draw runs
+the listed order. Checkouts whose helper predates profile schema
+version 9 still read the profile but run the fixed order and record no order
+provenance until they sync.
+
 `review-config` passes its arguments to the review-profile helper unchanged,
 except `agy-enable`. It refuses that command before the helper starts: only you
 can turn on `agy` automation, by running the helper your skills installed in your

@@ -137,9 +137,10 @@ def resolve(
         )
     settings = json.loads(result.stdout)
     _require_settings(settings, f"resolved {_label(engine, role)} settings")
-    # Herd launch placement is not a launch setting; keep it out of run pins.
-    settings.pop("launch", None)
-    settings.pop("launch_reason", None)
+    # Herd launch placement and the tier order mode are not launch settings;
+    # keep them out of run pins.
+    for key in ("launch", "launch_reason", "order_mode", "order_mode_note"):
+        settings.pop(key, None)
     return dict(settings)
 
 

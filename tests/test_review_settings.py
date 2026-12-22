@@ -457,7 +457,7 @@ def test_runner_executes_only_the_pinned_snapshot_of_the_helper(
 
 
 @pytest.mark.fast
-def test_launch_placement_and_its_reason_stay_out_of_run_pins(
+def test_launch_placement_and_order_mode_stay_out_of_run_pins(
     scripts: Path, tmp_path: Path
 ) -> None:
     resolved = {
@@ -466,7 +466,13 @@ def test_launch_placement_and_its_reason_stay_out_of_run_pins(
         "effort": "high",
         "source": "user profile",
     }
-    report = {**resolved, "launch": "user", "launch_reason": "the agy policy is manual"}
+    report = {
+        **resolved,
+        "launch": "user",
+        "launch_reason": "the agy policy is manual",
+        "order_mode": {"lean": "fixed", "deep": "random"},
+        "order_mode_note": "an older checkout runs the fixed order",
+    }
     (scripts / "review-profile.py").write_text(f"print({json.dumps(report)!r})\n")
     pin_file = tmp_path / "settings.json"
     result = run(scripts, "pin", "--pin-file", str(pin_file), "--reviewer", "gemini")

@@ -19,10 +19,11 @@ written at the oldest version that holds it: 1 without version 2 settings, 2
 without the version 3 `reviewit` setting, 3 without the version 4 worker
 `execution` setting, 4 without the version 5 `silent` list, 5 without the
 version 6 reviewer `launch` setting, 7 (reserved for the `agy` policy) without
-the version 8 `checker` slot. Older copies can read those; a copy older
-than version 6 sets `launch` aside and keeps launching in a pane, and a copy
-older than version 8 sets `checker` aside, which leaves invariant classifier
-rules blocked until it syncs. A profile holding `silent` also sets `min_reader_version` 5: an
+the version 8 `checker` slot, 8 without the version 9 `order_mode`. Older
+copies can read those; a copy older than version 6 sets `launch` aside and
+keeps launching in a pane, a copy older than version 8 sets `checker` aside,
+which leaves invariant classifier rules blocked until it syncs, and a copy
+older than version 9 sets `order_mode` aside and runs the fixed order. A profile holding `silent` also sets `min_reader_version` 5: an
 older copy would set the list aside and post to a repository the user asked to
 keep quiet, so it must refuse instead.
 
@@ -30,6 +31,14 @@ The optional global `checker` is `{engine, model, effort}`: the headless Claude
 or Codex model that answers the repository's invariant classifier rules. It has
 no default and is set and cleared only on request; `inherit` is not accepted,
 because a checker's model must be chosen explicitly.
+
+The optional `order_mode` maps a tier (`lean`, `deep`) to `fixed` or `random`,
+globally and under `repos.<repo>`. Each tier merges separately: the repository
+value, else the global value, else `fixed`. The tier's `order` stays the set of
+participants; this helper only stores and reports the mode, and drawing an
+order is the review controller's job. It sets no reader floor: an older copy
+runs the fixed order and records no order provenance. A global `fixed` equals
+the default and is not stored; a repository `fixed` is, because it overrides.
 
 The `agy` policy is off while `AGY_POLICY_ACTIVE` is false: nothing can store an
 `agy` section, `agy-enable` refuses, `agy-check` reports `policy-inactive`, and
@@ -70,13 +79,14 @@ import tempfile
 from pathlib import Path
 from typing import Any, NoReturn
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 # Turning the policy on means setting this; SCHEMA_VERSION already covers
 # AGY_SCHEMA_VERSION. Nothing at run time may change it.
 AGY_POLICY_ACTIVE = False
 # Version 7 is reserved for the agy policy, so the checker slot is version 8.
 AGY_SCHEMA_VERSION = 7
 CHECKER_SCHEMA_VERSION = 8
+ORDER_MODE_SCHEMA_VERSION = 9
 # The oldest schema this reader still understands. A profile NEWER than
 # SCHEMA_VERSION is read rather than rejected: the writer below stores the
 # lowest version that fits, so a bump means new content exists, not that old
@@ -88,6 +98,13 @@ TIERS = ("lean", "deep")
 ROLES = ("reviewer", "worker")
 PAIR = ("model", "effort")
 AVAILABILITY = ("available", "unavailable")
+# How a tier's configured participants are ordered. The first is the default.
+ORDER_MODES = ("fixed", "random")
+ORDER_MODE_NOTE = (
+    "random order needs a checkout whose review-profile helper models "
+    "schema_version 9; an older checkout runs the fixed order and records "
+    "no order provenance"
+)
 
 # Every key this helper models, in one place. `prune_foreign` keeps exactly
 # these from a newer profile and `validate_profile` rejects anything else in a
@@ -97,7 +114,16 @@ AVAILABILITY = ("available", "unavailable")
 # harder to see, because nothing fails.
 PROFILE_REQUIRED_KEYS = frozenset({"schema_version", "defaults_version", "confirmed_at"})
 PROFILE_OPTIONAL_KEYS = frozenset(
-    {"engines", "order", "repos", "min_reader_version", "reviewit", "silent", "checker"}
+    {
+        "engines",
+        "order",
+        "order_mode",
+        "repos",
+        "min_reader_version",
+        "reviewit",
+        "silent",
+        "checker",
+    }
 )
 PROFILE_KEYS = PROFILE_REQUIRED_KEYS | PROFILE_OPTIONAL_KEYS
 ENGINE_WORKER_KEYS = frozenset({*PAIR, "fallback"})
@@ -108,7 +134,7 @@ EXECUTION_ENGINES = ("claude",)
 # to the user to launch in their own terminal. Placement only; it never changes
 # model, effort or roster.
 LAUNCH = ("pane", "user")
-REPO_OVERRIDE_KEYS = frozenset({"engines", "order"})
+REPO_OVERRIDE_KEYS = frozenset({"engines", "order", "order_mode"})
 # The invariant classifier's checker: a headless print-mode engine, Claude or
 # Codex only. All three keys are always stored together.
 CHECKER_ENGINES = ("claude", "codex")
@@ -314,6 +340,26 @@ def validate_order(tier: str, order: Any) -> None:
         _fail(f"order.{tier}: expected 1-3 distinct engines from {', '.join(ENGINES)}")
 
 
+def validate_order_mode_value(tier: str, mode: Any) -> None:
+    if tier not in TIERS:
+        _fail(f"order_mode: unknown tier {tier!r}; expected one of {', '.join(TIERS)}")
+    if mode not in ORDER_MODES:
+        _fail(
+            f"order_mode.{tier}: invalid value {mode!r}; "
+            f"expected one of {', '.join(ORDER_MODES)}"
+        )
+
+
+def validate_order_mode(container: dict[str, Any], label: str) -> None:
+    if "order_mode" not in container:
+        return
+    modes = container["order_mode"]
+    if not isinstance(modes, dict) or not modes:
+        _fail(f"{label} order_mode must be a nonempty object")
+    for tier, mode in modes.items():
+        validate_order_mode_value(tier, mode)
+
+
 def validate_engines_and_orders(
     container: dict[str, Any], label: str, *, repo: bool
 ) -> None:
@@ -327,6 +373,7 @@ def validate_engines_and_orders(
         _fail(f"{label} order must be an object")
     for tier, engines_in_order in order.items():
         validate_order(tier, engines_in_order)
+    validate_order_mode(container, label)
 
 
 def prune_foreign(document: dict[str, Any]) -> dict[str, Any]:
@@ -372,8 +419,25 @@ def prune_foreign(document: dict[str, Any]) -> dict[str, Any]:
             kept[engine] = settings
         return kept
 
+    def prune_order_mode(container: dict[str, Any], label: str) -> None:
+        # A newer writer may add a tier or a mode; either reads as `fixed` here.
+        modes = container.get("order_mode")
+        if not isinstance(modes, dict):
+            return
+        kept = {
+            tier: mode
+            for tier, mode in modes.items()
+            if tier in TIERS and mode in ORDER_MODES
+        }
+        _foreign(f"{label}order_mode.", set(modes) - set(kept))
+        if kept:
+            container["order_mode"] = kept
+        else:
+            del container["order_mode"]
+
     if "engines" in pruned:
         pruned["engines"] = prune_engines(pruned["engines"], "")
+    prune_order_mode(pruned, "")
     reviewit = pruned.get("reviewit")
     if isinstance(reviewit, dict):
         _foreign("reviewit.", set(reviewit) - {"availability"})
@@ -410,6 +474,10 @@ def prune_foreign(document: dict[str, Any]) -> dict[str, Any]:
                     override["engines"] = prune_engines(
                         override["engines"], f"repos.{repo}."
                     )
+                prune_order_mode(override, f"repos.{repo}.")
+                if not override:
+                    # It held only content this reader does not model.
+                    continue
             kept_repos[repo] = override
         pruned["repos"] = kept_repos
     return pruned
@@ -502,8 +570,8 @@ def validate_profile(
             _fail(f"repos: duplicate repository {repo!r} ignoring case")
         if not isinstance(override, dict) or not override:
             _fail(f"repos.{repo}: override must be a nonempty object")
-        if set(override) - {"engines", "order"}:
-            _fail(f"repos.{repo}: only engines and order may be overridden")
+        if set(override) - REPO_OVERRIDE_KEYS:
+            _fail(f"repos.{repo}: only engines, order and order_mode may be overridden")
         validate_engines_and_orders(override, f"repos.{repo}", repo=True)
         normalized_repos[key] = override
     # Each version holds a subset of the next, so migration only relabels it;
@@ -693,6 +761,10 @@ def require_profile() -> dict[str, Any]:
 
 def storage_schema_version(document: dict[str, Any]) -> int:
     """The oldest schema that holds the document, so older readers keep accepting it."""
+    if "order_mode" in document or any(
+        "order_mode" in override for override in document.get("repos", {}).values()
+    ):
+        return ORDER_MODE_SCHEMA_VERSION
     if "checker" in document:
         return CHECKER_SCHEMA_VERSION
     if "agy" in document:
@@ -761,10 +833,43 @@ def apply_reader_floor(document: dict[str, Any]) -> None:
         )
 
 
+def drop_global_fixed_order_mode(document: dict[str, Any]) -> None:
+    """A global `fixed` is the default, so storing it would only raise the schema."""
+    modes = document.get("order_mode")
+    if not isinstance(modes, dict):
+        return
+    for tier in [tier for tier, mode in modes.items() if mode == ORDER_MODES[0]]:
+        del modes[tier]
+    if not modes:
+        del document["order_mode"]
+
+
+def keep_order_mode_overrides_readable(document: dict[str, Any]) -> None:
+    """Give an override holding only `order_mode` an empty `order` beside it.
+
+    A reader older than schema 9 sets `order_mode` aside, and an override it
+    then finds empty fails its validation, which would refuse the whole profile
+    instead of running the fixed order. Every older reader models `order`, and
+    an empty one changes nothing.
+    """
+    for override in document.get("repos", {}).values():
+        if override.get("order") == {} and "order_mode" not in override:
+            del override["order"]
+        elif set(override) == {"order_mode"}:
+            override["order"] = {}
+    document["repos"] = {
+        repo: override for repo, override in document.get("repos", {}).items() if override
+    }
+    if not document["repos"]:
+        del document["repos"]
+
+
 def save_profile(document: dict[str, Any]) -> Path:
     refuse_foreign_write()
     document = validate_profile(document)
     require_consistent_orders(document)
+    drop_global_fixed_order_mode(document)
+    keep_order_mode_overrides_readable(document)
     document["schema_version"] = storage_schema_version(document)
     apply_reader_floor(document)
     previous = STORED_SCHEMA_VERSION
@@ -820,11 +925,35 @@ def effective(document: dict[str, Any], repo: str | None) -> dict[str, Any]:
         order.update(
             {tier: list(value) for tier, value in override.get("order", {}).items()}
         )
-    result = {"engines": engines, "order": order, "repo_override": bool(override)}
+    result = {
+        "engines": engines,
+        "order": order,
+        "order_mode": effective_order_mode(document, override),
+        "repo_override": bool(override),
+    }
     if "checker" in document:
         # Global only: a repository override cannot change it.
         result["checker"] = dict(document["checker"])
     return result
+
+
+def effective_order_mode(
+    document: dict[str, Any], override: dict[str, Any] | None
+) -> dict[str, str]:
+    """Per tier: the repository value, else the global value, else `fixed`."""
+    modes = dict.fromkeys(TIERS, ORDER_MODES[0])
+    modes.update(document.get("order_mode", {}))
+    if override:
+        modes.update(override.get("order_mode", {}))
+    return modes
+
+
+def order_mode_report(modes: dict[str, str]) -> dict[str, Any]:
+    """The merged modes, with the older-checkout caveat when any tier is random."""
+    report: dict[str, Any] = {"order_mode": modes}
+    if ORDER_MODES[1] in modes.values():
+        report["order_mode_note"] = ORDER_MODE_NOTE
+    return report
 
 
 # A need names what one run requires: ("reviewer" | "worker", engine) or
@@ -1016,6 +1145,10 @@ def apply_assignments(target: dict[str, Any], assignments: list[str]) -> None:
             validate_order(field, order)
             target.setdefault("order", {})[field] = order
             continue
+        if section == "order_mode":
+            validate_order_mode_value(field, value)
+            target.setdefault("order_mode", {})[field] = value
+            continue
         if section == "reviewit":
             if field != "availability":
                 _fail(f"unknown setting reviewit.{field}; expected reviewit.availability")
@@ -1078,6 +1211,7 @@ def command_show(args: argparse.Namespace) -> None:
             },
             **merged,
         )
+        report.update(order_mode_report(merged["order_mode"]))
         if "reviewit" in document:
             report["reviewit"] = document["reviewit"]
         report["checker"] = document.get("checker")
@@ -1182,7 +1316,12 @@ def command_set(args: argparse.Namespace) -> None:
         apply_assignments(document, args.assignments)
     document["confirmed_at"] = now()
     save_profile(document)
-    print(json.dumps(effective(document, args.repo), indent=2, sort_keys=True))
+    merged = effective(document, args.repo)
+    if any(item.startswith("order_mode.") for item in args.assignments):
+        note = order_mode_report(merged["order_mode"]).get("order_mode_note")
+        if note:
+            print(f"review profile: {note}", file=sys.stderr)
+    print(json.dumps(merged, indent=2, sort_keys=True))
 
 
 def command_unset(args: argparse.Namespace) -> None:
@@ -1195,8 +1334,8 @@ def command_unset(args: argparse.Namespace) -> None:
         del repos[repo]
     for key in args.keys:
         section, _, field = key.partition(".")
-        if section == "order":
-            node: Any = repos[repo].get("order", {})
+        if section in ("order", "order_mode"):
+            node: Any = repos[repo].get(section, {})
             path = [field]
         else:
             node = repos[repo].get("engines", {})
@@ -1218,7 +1357,7 @@ def command_unset(args: argparse.Namespace) -> None:
                 del parent[part]
     if repo in repos:
         override = repos[repo]
-        for name in ("engines", "order"):
+        for name in ("engines", "order", "order_mode"):
             if name in override and not override[name]:
                 del override[name]
         if not override:
@@ -1262,6 +1401,10 @@ def command_silent(args: argparse.Namespace) -> None:
 
 def command_resolve(args: argparse.Namespace) -> None:
     settings = resolve(args.engine, args.repo, args.role)
+    if args.role == "reviewer" and settings["source"] != "run-pinned":
+        # resolve() has just loaded and validated this profile.
+        merged = effective(require_profile(), args.repo)
+        settings.update(order_mode_report(merged["order_mode"]))
     if AGY_POLICY_ACTIVE and CLIS[args.engine] == "agy" and settings["source"] == "run-pinned":
         # Pins supply the model and effort. Placement follows the live profile,
         # so without a profile there is none to report.
@@ -1342,6 +1485,7 @@ def command_check(args: argparse.Namespace) -> None:
         "missing": missing,
         "suggested": suggestions(merged, missing),
         "unavailable": unavailable,
+        **order_mode_report(merged["order_mode"]),
     }
     if AGY_POLICY_ACTIVE and (not explicit or ("policy", "agy") in needs):
         # Separate from `missing`: an unanswered policy blocks only agy.
