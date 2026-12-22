@@ -1294,5 +1294,46 @@ def test_record_reports_a_lost_waiting_label(monkeypatch: pytest.MonkeyPatch) ->
         return result
 
     monkeypatch.setattr(so, "run_gh", drop_all)
-    with pytest.raises(so.SignoffError, match="re-entry rule needs `needs: grill` back on"):
+    with pytest.raises(so.SignoffError, match="re-entry rule needs `needs: grill` back on") as exc:
         so.record_signoff(REPO, 7, HOLD, "2026-02-03")
+    assert f'first run `gh issue edit 7 --repo {REPO} --add-label "needs: grill"`' in str(exc.value)
+    assert "rules changed" not in str(exc.value)
+    # Following that advice restores the waiting state; the callout is already recorded.
+    gh.labels = ["needs: grill"]
+    assert so.record_signoff(REPO, 7, HOLD, "2026-02-03")["state"] == "waiting"
+
+
+def test_a_stuck_hold_is_not_reported_as_a_rule_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = FakeGh(fixture_body(), [HOLD, "needs: grill"])
+    gh.comments = [decision_comment()]
+
+    def keep_hold(args: list[str]) -> str:
+        result = gh(args)
+        if "--remove-label" in args:
+            gh.labels = [HOLD, "needs: grill"]
+        return result
+
+    monkeypatch.setattr(so, "run_gh", keep_hold)
+    with pytest.raises(so.SignoffError, match="is still on") as exc:
+        so.record_signoff(REPO, 7, HOLD, "2026-02-03")
+    assert "rules changed" not in str(exc.value)
+
+
+@pytest.mark.parametrize("rule", [RULE, "<!-- hgrill-reentry blocked-by: later -->"])
+def test_a_rule_posted_during_the_callout_edit_is_read_again(monkeypatch: pytest.MonkeyPatch, rule: str) -> None:
+    gh = FakeGh(fixture_body(), [HOLD, "needs: grill"])
+
+    def add_rule(args: list[str]) -> str:
+        result = gh(args)
+        if "--body-file" in args:
+            gh.comments = [decision_comment(rule=rule)]
+        return result
+
+    monkeypatch.setattr(so, "run_gh", add_rule)
+    if rule == RULE:
+        assert so.record_signoff(REPO, 7, HOLD, "2026-02-03")["state"] == "waiting"
+        assert gh.labels == ["needs: grill"]
+    else:
+        with pytest.raises(so.SignoffError, match="unreadable re-entry rule"):
+            so.record_signoff(REPO, 7, HOLD, "2026-02-03")
+        assert gh.labels == [HOLD, "needs: grill"]

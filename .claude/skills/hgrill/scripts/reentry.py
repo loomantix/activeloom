@@ -23,8 +23,9 @@ Commands:
 
   validate --issue <n> --kind <kind> --file <draft> --repo <owner/name>
       Checks a draft decision comment with the same parser before it is
-      posted. Exit 0 valid (`blocked_by` is empty when it carries no rule),
-      4 invalid.
+      posted, and looks up the listed issues: at least one must be open. Exit
+      0 valid (`blocked_by` is empty when it carries no rule), 4 invalid or a
+      failed lookup.
 
 Both print one JSON object and change nothing. Exit 2 is a usage error.
 """
@@ -49,6 +50,7 @@ REPO_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}\Z")
 RULE_RE = re.compile(r"<!-- hgrill-reentry blocked-by: (#[1-9][0-9]*(?:, *#[1-9][0-9]*)*) -->")
 ATTEMPT_RE = re.compile(r"<!--\s*hgrill-reentry", re.I)
 CODE_SPAN_RE = re.compile(r"(`+)[^\n]*?\1")
+WRAPPED_RULE_RE = re.compile(r"`+\s*<!--\s*hgrill-reentry[^`]*`+", re.I)
 DECISION_KIND_RE = re.compile(r"<!-- grill-decision kind: (grill|product-grill);")
 FORM = "<!-- hgrill-reentry blocked-by: #<n>, #<m> -->"
 EXIT = {"eligible": 0, "blocked": 3, "indeterminate": 4}
@@ -87,7 +89,7 @@ def _attempts(text: str, rubric: Any) -> int:
     lines = []
     for line in rubric.prose_lines(text):
         # A whole line wrapped in backticks is a misformatted rule, not an example in a sentence.
-        lines.append(line if ATTEMPT_RE.match(line.lstrip("`").lstrip()) else CODE_SPAN_RE.sub("", line))
+        lines.append(line if WRAPPED_RULE_RE.fullmatch(line) else CODE_SPAN_RE.sub("", line))
     return len(ATTEMPT_RE.findall("\n".join(lines)))
 
 
@@ -247,7 +249,8 @@ def cmd_validate(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         if not decision or decision["kind"] != args.kind:
             raise RuleError(f"the draft does not end with one valid `kind: {args.kind}` grill-decision marker")
         if refs:
-            open_blockers(args.repo, refs)
+            if not open_blockers(args.repo, refs):
+                raise RuleError("every listed issue is already closed, so the re-entry line has no effect; drop it")
             out["blocked_by"] = refs
     except RuleError as exc:
         return EXIT["indeterminate"], {**out, "valid": False, "error": str(exc)}

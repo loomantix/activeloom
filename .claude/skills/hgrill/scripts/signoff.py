@@ -1094,6 +1094,7 @@ def record_signoff(repo: str, issue: int, hold_label: str, date: str) -> dict[st
         except UsageError as exc:
             raise UsageError(f"{repo}#{issue}: removing labels {', '.join(remove)} failed: {exc}") from None
     after = issue_state(repo, issue, hold_label)
+    lost = sorted(keep - set(after["needs"]))
     problems = []
     if after["callout"] != "accepted":
         problems.append("the callout is not in the accepted form")
@@ -1101,14 +1102,18 @@ def record_signoff(repo: str, issue: int, hold_label: str, date: str) -> dict[st
         problems.append(f"`{hold_label}` is still on")
     if after["state"] == "unrecognised":
         problems.append(after["repair"])
-    elif after["reentry"] != rules:
+    elif after["state"] in ("accepted", "waiting") and not lost and after["reentry"] != rules:
         problems.append("the re-entry rules changed during sign-off")
     leftover = [name for name in after["needs"] if name not in keep]
     if leftover:
         problems.append("still labelled " + ", ".join(f"`{n}`" for n in leftover))
-    lost = sorted(keep - set(after["needs"]))
     if lost:
-        problems.append("the re-entry rule needs " + ", ".join(f"`{n}`" for n in lost) + " back on")
+        # A rerun reads rules only for labels that are on, so it cannot see this loss.
+        flags = " ".join(f'--add-label "{n}"' for n in lost)
+        problems.append(
+            "the re-entry rule needs " + ", ".join(f"`{n}`" for n in lost)
+            + f" back on: first run `gh issue edit {issue} --repo {repo} {flags}`"
+        )
     if problems:
         raise SignoffError(f"{repo}#{issue}: sign-off not recorded: " + "; ".join(problems) + "; rerun `record`")
     return {**after, "changed": steps + (["labels"] if remove else []), "removed_labels": remove}

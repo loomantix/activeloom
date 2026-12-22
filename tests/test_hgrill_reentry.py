@@ -106,6 +106,8 @@ def test_a_rule_lapses_when_all_close_and_returns_on_reopen(
         [decision("> " + RULE)],
         [decision(f"```\n{RULE}\n```")],
         [decision(f"The form is `{RULE}`, on its own line.")],
+        [decision(f"`{RULE}` was dropped because #12 closed.")],
+        [decision(None), f"`{RULE}` is the form."],
         [(decision(), "NONE")],  # untrusted cannot set
         [(decision(), "CONTRIBUTOR")],
         [decision(kind="product-grill")],  # the other interview's rule
@@ -129,6 +131,14 @@ def test_a_rule_survives_comments_that_do_not_govern(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], later: Any
 ) -> None:
     assert check(monkeypatch, capsys, FakeGh([decision(), later]))[0] == 3
+
+
+@pytest.mark.parametrize("association", ["OWNER", "MEMBER", "COLLABORATOR"])
+def test_each_trusted_association_sets_and_clears_a_rule(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], association: str
+) -> None:
+    assert check(monkeypatch, capsys, FakeGh([(decision(), association)]))[0] == 3
+    assert check(monkeypatch, capsys, FakeGh([decision(), (decision(None), association)]))[0] == 0
 
 
 def test_equal_timestamps_resolve_to_the_later_comment(
@@ -196,6 +206,14 @@ def test_incomplete_comment_cannot_bypass_a_rule(
     assert (code, out["status"], out["source"]) == (4, "indeterminate", "https://forge.test/c0")
 
 
+def test_a_rule_naming_its_own_issue_is_refused_before_any_lookup(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    gh = FakeGh([MALFORMED["self"]], {ISSUE: FakeGh.issue(ISSUE, "open")})
+    code, out = check(monkeypatch, capsys, gh, "--ignore-reentry")
+    assert code == 4 and "names its own issue #7" in out["report"]
+
+
 def test_a_failed_comment_read_is_indeterminate(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -238,6 +256,16 @@ def test_validate_accepts_what_check_reads(
     draft.write_text(decision(None, kind=kind), encoding="utf-8")
     assert re_.main(argv) == 0
     assert json.loads(capsys.readouterr().out)["blocked_by"] == []
+
+
+def test_validate_rejects_a_rule_whose_issues_are_all_closed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    draft = tmp_path / "draft.md"
+    draft.write_text(decision(), encoding="utf-8")
+    monkeypatch.setattr(re_, "run_gh", FakeGh([], {n: FakeGh.issue(n, "closed") for n in (12, 34)}))
+    assert re_.main(["validate", "--issue", "7", "--repo", REPO, "--kind", "grill", "--file", str(draft)]) == 4
+    assert "already closed" in json.loads(capsys.readouterr().out)["error"]
 
 
 @pytest.mark.parametrize("draft", [*MALFORMED.values(), decision(kind="product-grill"), "no marker", decision("<!-- hgrill-reentry blocked-by: #99 -->")])
