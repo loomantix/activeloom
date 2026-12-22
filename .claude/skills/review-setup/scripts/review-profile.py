@@ -845,9 +845,10 @@ def drop_global_fixed_order_mode(document: dict[str, Any]) -> None:
     modes = document.get("order_mode")
     if not isinstance(modes, dict):
         return
-    for tier in [tier for tier, mode in modes.items() if mode == ORDER_MODES[0]]:
-        del modes[tier]
-    if not modes:
+    kept = {tier: mode for tier, mode in modes.items() if mode != ORDER_MODES[0]}
+    if kept:
+        document["order_mode"] = kept
+    else:
         del document["order_mode"]
 
 
@@ -859,15 +860,20 @@ def keep_order_mode_overrides_readable(document: dict[str, Any]) -> None:
     instead of running the fixed order. Every older reader models `order`, and
     an empty one changes nothing.
     """
-    for override in document.get("repos", {}).values():
-        if override.get("order") == {} and "order_mode" not in override:
-            del override["order"]
-        elif set(override) == {"order_mode"}:
-            override["order"] = {}
-    document["repos"] = {
-        repo: override for repo, override in document.get("repos", {}).items() if override
-    }
-    if not document["repos"]:
+    if "repos" not in document:
+        return
+    kept_repos: dict[str, dict[str, Any]] = {}
+    for repo, override in document["repos"].items():
+        updated = dict(override)
+        if updated.get("order") == {} and "order_mode" not in updated:
+            del updated["order"]
+        elif set(updated) == {"order_mode"}:
+            updated["order"] = {}
+        if updated:
+            kept_repos[repo] = updated
+    if kept_repos:
+        document["repos"] = kept_repos
+    else:
         del document["repos"]
 
 
@@ -1093,6 +1099,7 @@ def resolve(engine: str, repo: str | None, role: str = "reviewer") -> dict[str, 
     result = {"engine": engine, **role_settings(merged["engines"][engine], role)}
     if role == "reviewer":
         result.update(reviewer_launch(document, merged, engine))
+        result.update(order_mode_report(merged["order_mode"]))
     if role == "worker":
         result["role"] = role
         if engine in EXECUTION_ENGINES:
@@ -1418,10 +1425,6 @@ def command_silent(args: argparse.Namespace) -> None:
 
 def command_resolve(args: argparse.Namespace) -> None:
     settings = resolve(args.engine, args.repo, args.role)
-    if args.role == "reviewer" and settings["source"] != "run-pinned":
-        # resolve() has just loaded and validated this profile.
-        merged = effective(require_profile(), args.repo)
-        settings.update(order_mode_report(merged["order_mode"]))
     if AGY_POLICY_ACTIVE and CLIS[args.engine] == "agy" and settings["source"] == "run-pinned":
         # Pins supply the model and effort. Placement follows the live profile,
         # so without a profile there is none to report.
