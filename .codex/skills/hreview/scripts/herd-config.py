@@ -61,7 +61,16 @@ run or a held lock (`release`; stderr or JSON reason `lock-held`, `pr-open`,
 `state-unknown`, `recent`, `store-busy` or `private-findings`). A split refusal's stderr line is
 `split refused [<reason>]: ...`, the reason being one of `no-record`,
 `head-changed`, `replacement`, `recorded`, `scope-mismatch`, `restart-pending`,
-`budget-spent` or `refused`.
+`budget-spent` or `refused`. 8 author unresolved (`resolve-author`; stderr
+`author unresolved [<reason>]: ...`, the reason being `needs-author`,
+`no-worker` or `no-reviewer`).
+
+`resolve-author` decides a PR's author engine for hreview and auto-glance: an
+explicit `--author`, else the single engine the commit trailers name, else,
+only under protected full auto without the `author` stop, an inferred worker
+engine (the first of `builds.engines`, or of the lean review order, that the
+review profile resolves as a worker). An inferred author's independence is
+unverified, and callers say so wherever they report it.
 """
 
 from __future__ import annotations
@@ -131,6 +140,7 @@ SNAPSHOT_ROLES = ("policy", "tooling")
 DEFAULT_SNAPSHOT_TTL_DAYS = 7
 DEFAULT_IDLE_HOURS = 24
 ACTIVE_EXIT = 7
+AUTHOR_EXIT = 8
 
 
 class ConfigError(Exception):
@@ -155,6 +165,14 @@ class ActiveError(Exception):
 
 class UsageError(Exception):
     """A git, filesystem or argument problem unrelated to configuration validity."""
+
+
+class AuthorError(Exception):
+    """No author engine could be resolved; `reason` names the route callers take."""
+
+    def __init__(self, reason: str, detail: str) -> None:
+        super().__init__(detail)
+        self.reason = reason
 
 
 # --- validation primitives ---------------------------------------------------
@@ -2464,6 +2482,77 @@ def _split_budget_lock(repo: str, pr: int) -> Iterator[None]:
             yield
 
 
+def _profile_command(args: list[str]) -> subprocess.CompletedProcess[str]:
+    helper = profile_helper()
+    if not helper.is_file():
+        raise UsageError(f"the review profile helper is missing at {helper}; sync this checkout")
+    try:
+        return subprocess.run([sys.executable, "-I", str(helper), *args],
+                              capture_output=True, text=True, timeout=60, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise UsageError(f"review profile helper failed: {exc}") from exc
+
+
+def _profile_order(tier: str, repo: str) -> list[str]:
+    result = _profile_command(["order", "--tier", tier, "--repo", repo])
+    if result.returncode != 0:
+        detail = result.stderr.strip() or f"exit {result.returncode}"
+        raise UsageError(f"review-profile.py order --tier {tier} failed: {detail}")
+    order = [engine for engine in result.stdout.strip().split(",") if engine]
+    if any(engine not in ENGINES for engine in order):
+        raise UsageError(f"review-profile.py order --tier {tier} named an unknown engine")
+    return order
+
+
+def _resolves_as_worker(engine: str, repo: str) -> bool:
+    """True when the profile lets this engine work: available, with worker settings."""
+    return _profile_command(["resolve", "--engine", engine, "--role", "worker", "--repo", repo]).returncode == 0
+
+
+def resolve_author(repo: str, author: str | None, trailer_engines: list[str], tier: str,
+                   builds_engines: Callable[[], list[str] | None]) -> dict[str, Any]:
+    """Decide the PR's author engine and its reviewers (order minus author).
+
+    Explicit `--author` wins, then exactly one trailer engine. Without either,
+    only protected full auto without the `author` stop infers one; otherwise the
+    caller asks for `--author` exactly as before.
+    """
+    flat_repo(repo)
+    named = sorted(set(trailer_engines))
+    result: dict[str, Any] = {"repo": repo, "tier": tier, "trailer_engines": named}
+    if author is not None:
+        result.update(author=author, author_source="flag", independence="declared")
+    elif len(named) == 1:
+        result.update(author=named[0], author_source="trailer", independence="declared")
+    else:
+        evidence = "no engine" if not named else f"{len(named)} engines ({', '.join(named)})"
+        policy = _policy_report()
+        stops = policy.get("stops")
+        if not (policy.get("protected") is True and policy.get("mode") == "full"
+                and policy.get("launch_blocked") is False and isinstance(stops, list)):
+            raise AuthorError("needs-author", f"the commit trailers name {evidence} and full auto does not apply"
+                              f" ({policy.get('reason') or 'policy not protected full'}); pass --author")
+        if "author" in stops:
+            raise AuthorError("needs-author", f"the commit trailers name {evidence} and the autonomy policy"
+                              " reserves authorship for you (author stop); pass --author")
+        configured = builds_engines()
+        basis = "builds.engines" if configured else "review-profile order --tier lean"
+        candidates = configured if configured else _profile_order("lean", repo)
+        inferred = next((engine for engine in candidates if _resolves_as_worker(engine, repo)), None)
+        if inferred is None:
+            raise AuthorError("no-worker", f"no engine in {basis} ({', '.join(candidates) or 'empty'}) resolves"
+                              " as an available worker; pass --author")
+        result.update(author=inferred, author_source="inferred", independence="unverified",
+                      inferred_from=basis, policy_sha256=policy.get("policy_sha256"),
+                      evidence=f"the commit trailers name {evidence}")
+    reviewers = [engine for engine in _profile_order(tier, repo) if engine != result["author"]]
+    if not reviewers:
+        raise AuthorError("no-reviewer", f"no engine in the {tier} review order remains after excluding"
+                          f" the author {result['author']} ({result['author_source']})")
+    result["reviewers"] = reviewers
+    return result
+
+
 def record_policy_restart(repo: str, pr: int, head: str, scope_decision: str | None = None) -> dict[str, Any]:
     target = _approval_target(repo, pr, head)
     if scope_decision not in (None, "keep"):
@@ -3454,6 +3543,13 @@ def main(argv: list[str] | None = None) -> int:
     automatic.add_argument("--head", required=True)
     automatic.add_argument("--scope-decision", choices=("keep",))
 
+    author = commands.add_parser("resolve-author", help="decide a PR's author engine: flag, trailer or inferred")
+    author.add_argument("--repo", required=True)
+    author.add_argument("--author", choices=ENGINES)
+    author.add_argument("--trailer-engine", choices=ENGINES, action="append", default=[],
+                        help="an engine the PR commits' Co-Authored-By trailers name; repeat for each")
+    author.add_argument("--tier", choices=("lean", "deep"), default="lean")
+
     validate = commands.add_parser("validate", help="validate a working-tree .activeloom-herd.json")
     validate.add_argument("file", nargs="?", default=REPO_FILE)
 
@@ -3465,6 +3561,7 @@ def main(argv: list[str] | None = None) -> int:
 
     repo = commands.add_parser("repo", help="effective repository config from the integration branch")
     add_source(repo)
+    add_source(author)
 
     env = commands.add_parser("pane-env", help="environment entries for every pane herd opens")
     add_source(env)
@@ -3626,6 +3723,13 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "policy":
             _emit(policy_report(args.repo, args.pr))
+        elif args.command == "resolve-author":
+            def builds() -> list[str] | None:
+                loaded = read_repo(args.repo_dir, args.remote, args.default_branch, not args.no_fetch)
+                engines: list[str] | None = loaded["config"]["builds"]["engines"]
+                return engines
+
+            _emit(resolve_author(args.repo, args.author, args.trailer_engine, args.tier, builds))
         elif args.command == "record-policy-restart":
             _emit(record_policy_restart(args.repo, args.pr, args.head, args.scope_decision))
         elif args.command == "split-plan":
@@ -3790,6 +3894,9 @@ def main(argv: list[str] | None = None) -> int:
     except SplitError as exc:
         print(f"split refused [{exc.reason}]: {exc}", file=sys.stderr)
         return 5
+    except AuthorError as exc:
+        print(f"author unresolved [{exc.reason}]: {exc}", file=sys.stderr)
+        return AUTHOR_EXIT
     except ActiveError as exc:
         print(f"active [{exc.reason}]: {exc}; nothing removed", file=sys.stderr)
         return ACTIVE_EXIT
