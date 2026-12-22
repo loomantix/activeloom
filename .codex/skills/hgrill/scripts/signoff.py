@@ -976,7 +976,8 @@ def reentry_rules(issue: int, labels: list[str], comments: list[dict[str, Any]])
                 rules.append({"kind": kind, "source": rule.source, "blocked_by": rule.blocked_by})
     except mod.RuleError as exc:
         raise SignoffError(
-            f"unreadable re-entry rule in {exc.source}: {exc}; post a new decision that replaces it"
+            f"unreadable re-entry rule in {exc.source or f'comments on #{issue}'}: {exc}; "
+            "retry an incomplete read or post a new decision that replaces it"
         ) from None
     except mod.UsageError as exc:
         raise UsageError(str(exc)) from None
@@ -1032,7 +1033,9 @@ def fetch_signoff_inputs(repo: str, issue: int) -> tuple[str, list[str], list[di
     """The issue's body, label names and comments."""
     try:
         data = json.loads(run_gh(["issue", "view", str(issue), "--repo", repo, "--json", "body,labels,comments"]))
-        return data.get("body") or "", [label["name"] for label in data.get("labels") or []], list(data["comments"])
+        if not isinstance(data["comments"], list):
+            raise TypeError("expected a list of comments")
+        return data.get("body") or "", [label["name"] for label in data.get("labels") or []], data["comments"]
     except (ValueError, KeyError, TypeError) as exc:
         raise UsageError(f"gh issue view {repo}#{issue}: unreadable output ({exc})") from None
 
@@ -1096,6 +1099,10 @@ def record_signoff(repo: str, issue: int, hold_label: str, date: str) -> dict[st
         problems.append("the callout is not in the accepted form")
     if after["hold"]:
         problems.append(f"`{hold_label}` is still on")
+    if after["state"] == "unrecognised":
+        problems.append(after["repair"])
+    elif after["reentry"] != rules:
+        problems.append("the re-entry rules changed during sign-off")
     leftover = [name for name in after["needs"] if name not in keep]
     if leftover:
         problems.append("still labelled " + ", ".join(f"`{n}`" for n in leftover))

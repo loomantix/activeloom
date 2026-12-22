@@ -121,7 +121,18 @@ def parse_rule(text: str, kind: str, issue: int, rubric: Any) -> list[int] | Non
 
 
 def _trusted(comments: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [c for c in comments if c.get("authorAssociation") in TRUSTED]
+    trusted = []
+    for comment in comments:
+        if not isinstance(comment, dict):
+            raise RuleError("invalid comment record")
+        association = comment.get("authorAssociation")
+        if not isinstance(association, str) or not association.strip():
+            raise RuleError("missing comment author association", comment.get("url"))
+        if association in TRUSTED:
+            if not isinstance(comment.get("body"), str):
+                raise RuleError("missing comment body", comment.get("url"))
+            trusted.append(comment)
+    return trusted
 
 
 def prior_decision(comments: list[dict[str, Any]], kind: str) -> str | None:

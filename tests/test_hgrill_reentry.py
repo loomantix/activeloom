@@ -186,6 +186,16 @@ def test_a_bad_reference_is_indeterminate_not_overridable(
     assert code == 4 and error in out["report"] and "https://forge.test/c0" in out["report"]
 
 
+@pytest.mark.parametrize("field", ["authorAssociation", "body"])
+def test_incomplete_comment_cannot_bypass_a_rule(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], field: str
+) -> None:
+    gh = FakeGh([decision()])
+    del gh.comments[0][field]
+    code, out = check(monkeypatch, capsys, gh, "--ignore-reentry")
+    assert (code, out["status"], out["source"]) == (4, "indeterminate", "https://forge.test/c0")
+
+
 def test_a_failed_comment_read_is_indeterminate(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

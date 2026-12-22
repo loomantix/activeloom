@@ -1251,6 +1251,38 @@ def test_an_unreadable_rule_stops_the_signoff_before_any_edit(monkeypatch: pytes
     assert result["state"] == "unrecognised" and "post a new decision" in result["repair"]
 
 
+def test_missing_association_stops_signoff_before_edits(monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = FakeGh(fixture_body(), [HOLD, "needs: grill"])
+    gh.comments = [decision_comment()]
+    del gh.comments[0]["authorAssociation"]
+    monkeypatch.setattr(so, "run_gh", gh)
+    with pytest.raises(so.SignoffError, match="missing comment author association"):
+        so.record_signoff(REPO, 7, HOLD, "2026-02-03")
+    assert gh.edits() == []
+
+
+@pytest.mark.parametrize(("replacement", "error"), [
+    ("<!-- hgrill-reentry blocked-by: later -->", "unreadable re-entry rule"),
+    ("", "re-entry rules changed"),
+])
+def test_record_rejects_inconsistent_rule_readback(
+    monkeypatch: pytest.MonkeyPatch, replacement: str, error: str
+) -> None:
+    gh = FakeGh(fixture_body(), [HOLD, "needs: grill"])
+    gh.comments = [decision_comment()]
+
+    def replace_rule(args: list[str]) -> str:
+        result = gh(args)
+        if "--remove-label" in args:
+            gh.comments.append(decision_comment(rule=replacement, n=2))
+        return result
+
+    monkeypatch.setattr(so, "run_gh", replace_rule)
+    with pytest.raises(so.SignoffError, match=error):
+        so.record_signoff(REPO, 7, HOLD, "2026-02-03")
+    assert gh.labels == ["needs: grill"]
+
+
 def test_record_reports_a_lost_waiting_label(monkeypatch: pytest.MonkeyPatch) -> None:
     gh = FakeGh(fixture_body(), [HOLD, "needs: grill"])
     gh.comments = [decision_comment()]
