@@ -110,7 +110,7 @@ Codex's optional reviewer fallback is a complete, explicit model-and-effort pair
 
 Each tier resolves separately: the repository's value, else the global value, else `fixed`. A global `fixed` is the default, so the helper drops it rather than storing it; a repository `fixed` is kept, because it overrides a global `random`. `unset --repo OWNER/REPO order_mode.TIER` removes a repository's value so the global one applies again.
 
-`show`, `resolve` and `check` report the effective mode per tier as `order_mode`. When a tier is `random` they add `order_mode_note`, and `set` prints the same warning; pass it on. Storing `order_mode` writes the profile at schema version 9 with no reader floor, so checkouts on an older helper still read the profile but run the fixed order and record no order provenance until they sync.
+`show`, `resolve` and `check` report the effective mode per tier as `order_mode`. When a tier is `random` they add `order_mode_note`, and `init` or `set` prints the same warning when it assigns an `order_mode` key; pass it on. Storing `order_mode` writes the profile at schema version 9 and adds no reader floor. Until they sync, checkouts on an older helper run the fixed order, record no order provenance and refuse to write the profile; a helper from before newer-schema support refuses to read it.
 
 ## Newer recommendations
 
@@ -129,9 +129,9 @@ profile by hand to remove the unrecognized keys, and do not tell the user their
 profile is corrupt. A refusal naming `min_reader_version` means the newer
 format is not merely additive, so syncing is the only route.
 
-When a write raises the stored `schema_version`, the helper warns that
-checkouts on an older copy can no longer read the profile. Pass that on: the
-setting is saved, and those checkouts need a sync before their next review.
+When a write raises the stored `schema_version`, the helper prints what
+that means for checkouts on an older copy. Pass that warning on as printed: the
+setting is saved, and those checkouts need a sync to use it.
 
 ## Scope
 

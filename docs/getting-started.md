@@ -322,8 +322,9 @@ the repository's value, else yours, else `fixed`. `show`, `resolve` and `check`
 report the effective mode. The profile only records the choice; drawing the
 order is the review controller's job, and a controller that does not draw runs
 the listed order. Checkouts whose helper predates profile schema
-version 9 still read the profile but run the fixed order and record no order
-provenance until they sync.
+version 9 run the fixed order, record no order provenance and cannot change the
+profile until they sync; helpers from before newer-schema support refuse to
+read it.
 
 `review-config` passes its arguments to the review-profile helper unchanged,
 except `agy-enable`. It refuses that command before the helper starts: only you

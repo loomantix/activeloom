@@ -2811,6 +2811,7 @@ def test_order_mode_merges_per_tier_repository_over_global_over_fixed(
             report = json.loads(out)
             assert report["order_mode"] == modes
             assert "older checkout runs the fixed order" in report["order_mode_note"]
+            assert "a review controller that draws it" in report["order_mode_note"]
         # The participant list and its order are unchanged by the mode.
         status, out, _ = run(capsys, "order", "--tier", "deep", *scope)
         assert (status, out) == (0, "claude,codex,gemini\n")
@@ -2937,12 +2938,31 @@ def test_an_invalid_stored_order_mode_at_the_current_schema_exits_2(
 def test_init_accepts_an_order_mode_choice(
     profile: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert run(capsys, "init", "--accept-defaults", "order_mode.deep=random")[0] == 0
+    status, _, err = run(capsys, "init", "--accept-defaults", "order_mode.deep=random")
+    assert status == 0 and "a review controller that draws it" in err
     stored = json.loads(profile.read_text())
     assert stored["order_mode"] == {"deep": "random"}
     assert stored["schema_version"] == 9
     status, _, err = run(capsys, "init", "--replace", "--accept-defaults", "order_mode.x=random")
     assert status == 2 and "unknown tier" in err
+
+
+@pytest.mark.parametrize("order_mode", [None, [], "random"])
+def test_init_from_a_file_with_a_malformed_order_mode_exits_2(
+    profile: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    order_mode: Any,
+) -> None:
+    write_profile(profile)
+    source = tmp_path / "source.json"
+    source.write_text(json.dumps({**json.loads(profile.read_text()), "order_mode": order_mode}))
+    profile.unlink()
+    status, _, err = run(
+        capsys, "init", "--from-file", str(source), "order_mode.deep=random"
+    )
+    assert status == 2 and "order_mode must be an object" in err
+    assert not profile.exists()
 
 
 def test_legacy_profiles_read_as_fixed_and_are_not_rewritten(
@@ -2996,8 +3016,9 @@ def test_a_newer_order_mode_is_set_aside_as_fixed_not_rejected(
     )
     before = profile.read_bytes()
     report = json.loads(run(capsys, "show", "--repo", "example/project")[1])
-    # The unknown mode and tier read as the default; the known value still applies.
-    assert report["order_mode"] == {"lean": "random", "deep": "fixed"}
+    # An unknown mode reads as `fixed` in its own scope, so the repository's
+    # override does not fall back to the global `random`.
+    assert report["order_mode"] == FIXED
     assert json.loads(run(capsys, "show")[1])["order_mode"] == {
         "lean": "random",
         "deep": "fixed",

@@ -23,7 +23,8 @@ the version 8 `checker` slot, 8 without the version 9 `order_mode`. Older
 copies can read those; a copy older than version 6 sets `launch` aside and
 keeps launching in a pane, a copy older than version 8 sets `checker` aside,
 which leaves invariant classifier rules blocked until it syncs, and a copy
-older than version 9 sets `order_mode` aside and runs the fixed order. A profile holding `silent` also sets `min_reader_version` 5: an
+older than version 9 sets `order_mode` aside and runs the fixed order. A copy
+from before newer schemas were tolerated refuses the profile instead. A profile holding `silent` also sets `min_reader_version` 5: an
 older copy would set the list aside and post to a repository the user asked to
 keep quiet, so it must refuse instead.
 
@@ -101,9 +102,10 @@ AVAILABILITY = ("available", "unavailable")
 # How a tier's configured participants are ordered. The first is the default.
 ORDER_MODES = ("fixed", "random")
 ORDER_MODE_NOTE = (
-    "random order needs a checkout whose review-profile helper models "
-    "schema_version 9; an older checkout runs the fixed order and records "
-    "no order provenance"
+    "random order needs a review controller that draws it and a checkout whose "
+    "review-profile helper models schema_version 9; otherwise the listed order "
+    "runs. An older checkout runs the fixed order, records no order provenance "
+    "and cannot change this profile until it syncs"
 )
 
 # Every key this helper models, in one place. `prune_foreign` keeps exactly
@@ -420,16 +422,21 @@ def prune_foreign(document: dict[str, Any]) -> dict[str, Any]:
         return kept
 
     def prune_order_mode(container: dict[str, Any], label: str) -> None:
-        # A newer writer may add a tier or a mode; either reads as `fixed` here.
+        # A newer writer may add a tier or a mode. An unknown mode reads as
+        # `fixed` in its own scope, so a repository that overrode a global
+        # `random` does not fall back to it.
         modes = container.get("order_mode")
         if not isinstance(modes, dict):
             return
         kept = {
-            tier: mode
+            tier: mode if mode in ORDER_MODES else ORDER_MODES[0]
             for tier, mode in modes.items()
-            if tier in TIERS and mode in ORDER_MODES
+            if tier in TIERS
         }
-        _foreign(f"{label}order_mode.", set(modes) - set(kept))
+        _foreign(
+            f"{label}order_mode.",
+            {tier for tier, mode in modes.items() if tier not in kept or kept[tier] != mode},
+        )
         if kept:
             container["order_mode"] = kept
         else:
@@ -877,8 +884,9 @@ def save_profile(document: dict[str, Any]) -> Path:
         warning = "Checkouts whose helper predates it cannot read this profile until they sync."
         if document["schema_version"] == ORDER_MODE_SCHEMA_VERSION:
             warning = (
-                "Older helpers may ignore new settings or refuse the profile "
-                "if they fall below its minimum reader version. Sync to use all settings."
+                "Older helpers may ignore new settings, or refuse the profile if they "
+                "predate newer-schema support or fall below its minimum reader version. "
+                "Sync to use all settings."
             )
         sys.stderr.write(
             f"review profile: storing schema_version "
@@ -947,6 +955,13 @@ def effective_order_mode(
     if override:
         modes.update(override.get("order_mode", {}))
     return modes
+
+
+def warn_random_order_mode(modes: dict[str, str], assignments: list[str]) -> None:
+    """Print the caveat when this command assigned a mode and a tier is random."""
+    note = order_mode_report(modes).get("order_mode_note")
+    if note and any(item.startswith("order_mode.") for item in assignments):
+        print(f"review profile: {note}", file=sys.stderr)
 
 
 def order_mode_report(modes: dict[str, str]) -> dict[str, Any]:
@@ -1148,7 +1163,10 @@ def apply_assignments(target: dict[str, Any], assignments: list[str]) -> None:
             continue
         if section == "order_mode":
             validate_order_mode_value(field, value)
-            target.setdefault("order_mode", {})[field] = value
+            modes = target.setdefault("order_mode", {})
+            if not isinstance(modes, dict):
+                _fail("order_mode must be an object")
+            modes[field] = value
             continue
         if section == "reviewit":
             if field != "availability":
@@ -1263,6 +1281,7 @@ def command_init(args: argparse.Namespace) -> None:
         if isinstance(agy, dict) and agy.get("orchestration") == "automated":
             refuse_automated()
     print(save_profile(document))
+    warn_random_order_mode(effective_order_mode(document, None), args.assignments)
     if AGY_POLICY_ACTIVE and "agy" not in document:
         print(
             "review profile: the agy policy is unanswered, so agy stays blocked",
@@ -1318,10 +1337,7 @@ def command_set(args: argparse.Namespace) -> None:
     document["confirmed_at"] = now()
     save_profile(document)
     merged = effective(document, args.repo)
-    if any(item.startswith("order_mode.") for item in args.assignments):
-        note = order_mode_report(merged["order_mode"]).get("order_mode_note")
-        if note:
-            print(f"review profile: {note}", file=sys.stderr)
+    warn_random_order_mode(merged["order_mode"], args.assignments)
     print(json.dumps(merged, indent=2, sort_keys=True))
 
 
