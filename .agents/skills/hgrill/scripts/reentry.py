@@ -139,7 +139,7 @@ def parse_rule(text: str, kind: str, issue: int, rubric: Any) -> list[int] | Non
     return refs
 
 
-def _trusted(comments: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _trusted(comments: list[dict[str, Any]], rubric: Any) -> list[dict[str, Any]]:
     trusted = []
     for comment in comments:
         if not isinstance(comment, dict):
@@ -150,14 +150,17 @@ def _trusted(comments: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if association in TRUSTED:
             if not isinstance(comment.get("body"), str):
                 raise RuleError("missing comment body", comment.get("url"))
+            if rubric.comment_time(comment) is None:
+                raise RuleError("missing or invalid comment timestamp", comment.get("url"))
             trusted.append(comment)
     return trusted
 
 
 def prior_decision(comments: list[dict[str, Any]], kind: str) -> str | None:
     """URL of the governing decision for `kind`."""
+    rubric = _load_rubric()
     # Newest first, so equal timestamps resolve to the later comment.
-    latest = _load_rubric().latest_decision(_trusted(comments)[::-1], kind)
+    latest = rubric.latest_decision(_trusted(comments, rubric)[::-1], kind)
     return latest[0].get("url") if latest else None
 
 
@@ -169,7 +172,7 @@ def _comment_order(comment: dict[str, Any], index: int, rubric: Any) -> tuple[da
 def read_rule(comments: list[dict[str, Any]], kind: str, issue: int) -> Rule | None:
     """The rule in force for `kind`, from an issue's comments in posting order. No lookups."""
     rubric = _load_rubric()
-    trusted = _trusted(comments)
+    trusted = _trusted(comments, rubric)
     latest = rubric.latest_decision(trusted[::-1], kind)
     if latest:
         latest_idx = next(i for i, c in enumerate(trusted) if c is latest[0])

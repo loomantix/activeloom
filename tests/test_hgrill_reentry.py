@@ -230,14 +230,24 @@ def test_a_bad_reference_is_indeterminate_not_overridable(
     assert code == 4 and error in out["report"] and "https://forge.test/c0" in out["report"]
 
 
-@pytest.mark.parametrize("field", ["authorAssociation", "body"])
+@pytest.mark.parametrize("field", ["authorAssociation", "body", "createdAt"])
 def test_incomplete_comment_cannot_bypass_a_rule(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], field: str
 ) -> None:
-    gh = FakeGh([decision()])
-    del gh.comments[0][field]
+    gh = FakeGh([decision(None), decision()])
+    del gh.comments[1][field]
     code, out = check(monkeypatch, capsys, gh, "--ignore-reentry")
-    assert (code, out["status"], out["source"]) == (4, "indeterminate", "https://forge.test/c0")
+    assert (code, out["status"], out["source"]) == (4, "indeterminate", "https://forge.test/c1")
+
+
+def test_unparseable_timestamp_cannot_bypass_a_rule(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    gh = FakeGh([decision(None), decision()])
+    gh.comments[1]["createdAt"] = "not-a-date"
+    code, out = check(monkeypatch, capsys, gh, "--ignore-reentry")
+    assert (code, out["status"], out["source"]) == (4, "indeterminate", "https://forge.test/c1")
+    assert "timestamp" in out["report"]
 
 
 def test_a_rule_naming_its_own_issue_is_refused_before_any_lookup(
