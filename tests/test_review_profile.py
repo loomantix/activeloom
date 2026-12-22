@@ -2823,6 +2823,8 @@ def test_order_mode_is_stored_at_schema_9_only_while_present_and_sets_no_floor(
     status, _, err = run(capsys, "set", "order_mode.lean=random")
     assert status == 0
     assert "schema_version 9 (was 2)" in err
+    assert "may ignore new settings" in err
+    assert "cannot read this profile" not in err
     assert "records no order provenance" in err
     stored = json.loads(profile.read_text())
     assert stored["schema_version"] == 9

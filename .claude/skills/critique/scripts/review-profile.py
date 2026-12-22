@@ -874,14 +874,15 @@ def save_profile(document: dict[str, Any]) -> Path:
     apply_reader_floor(document)
     previous = STORED_SCHEMA_VERSION
     if previous is not None and document["schema_version"] > previous:
-        # The moment a human is present and the consequence is still cheap to
-        # avoid. The profile is shared by every checkout's copy of this helper,
-        # and a checkout older than this schema cannot read what is about to be
-        # written.
+        warning = "Checkouts whose helper predates it cannot read this profile until they sync."
+        if document["schema_version"] == ORDER_MODE_SCHEMA_VERSION:
+            warning = (
+                "Older helpers may ignore new settings or refuse the profile "
+                "if they fall below its minimum reader version. Sync to use all settings."
+            )
         sys.stderr.write(
             f"review profile: storing schema_version "
-            f"{document['schema_version']} (was {previous}); checkouts whose "
-            f"helper predates it cannot read this profile until they sync\n"
+            f"{document['schema_version']} (was {previous}). {warning}\n"
         )
     path = profile_path()
     if path.is_symlink() or path.parent.is_symlink():
