@@ -342,9 +342,13 @@ def validate_order(tier: str, order: Any) -> None:
         _fail(f"order.{tier}: expected 1-3 distinct engines from {', '.join(ENGINES)}")
 
 
-def validate_order_mode_value(tier: str, mode: Any) -> None:
+def validate_order_mode_tier(tier: str) -> None:
     if tier not in TIERS:
         _fail(f"order_mode: unknown tier {tier!r}; expected one of {', '.join(TIERS)}")
+
+
+def validate_order_mode_value(tier: str, mode: Any) -> None:
+    validate_order_mode_tier(tier)
     if mode not in ORDER_MODES:
         _fail(
             f"order_mode.{tier}: invalid value {mode!r}; "
@@ -1353,6 +1357,10 @@ def command_unset(args: argparse.Namespace) -> None:
     document = require_profile()
     repos = document.get("repos", {})
     repo = repository_key(args.repo)
+    for key in args.keys:
+        section, _, field = key.partition(".")
+        if section == "order_mode":
+            validate_order_mode_tier(field)
     if repo not in repos:
         _fail(f"no override for {args.repo}", EXIT_REFUSED)
     if not args.keys:

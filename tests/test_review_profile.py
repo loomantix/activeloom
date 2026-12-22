@@ -2900,6 +2900,7 @@ def test_order_mode_keeps_existing_reader_floors(
         (("set", "--repo", "example/project", "order_mode.lean=balanced"), "invalid value"),
         (("set", "--repo", "example/project", "order_mode.all=random"), "unknown tier"),
         (("set", "order_mode=random"), "invalid assignment"),
+        (("unset", "--repo", "example/project", "order_mode.middle"), "unknown tier 'middle'"),
     ],
 )
 def test_invalid_order_mode_settings_exit_2_without_writing(
@@ -3002,6 +3003,17 @@ def test_an_older_reader_runs_the_fixed_order_and_refuses_to_write(
     status, _, err = run_as_pre_order_mode_reader(capsys, "set", "claude.effort=high")
     assert status == 1
     assert "order_mode" in err and "sync this checkout" in err
+    assert profile.read_bytes() == before
+
+
+def test_unset_distinguishes_invalid_order_mode_tier_from_missing_override(
+    profile: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_profile(profile, repos={"example/project": {"order_mode": {"lean": "random"}}})
+    before = profile.read_bytes()
+    args = ("unset", "--repo", "example/project")
+    assert run(capsys, *args, "order_mode.middle")[0] == 2
+    assert run(capsys, *args, "order_mode.deep")[0] == 1
     assert profile.read_bytes() == before
 
 
