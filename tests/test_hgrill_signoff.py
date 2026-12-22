@@ -1283,6 +1283,33 @@ def test_record_rejects_inconsistent_rule_readback(
     assert gh.labels == ["needs: grill"]
 
 
+@pytest.mark.parametrize("rule", [RULE, "<!-- hgrill-reentry blocked-by: later -->"])
+def test_rule_added_for_a_kind_being_removed(monkeypatch: pytest.MonkeyPatch, rule: str) -> None:
+    gh = FakeGh(fixture_body(), [HOLD, "needs: grill", "needs: product-grill"])
+    gh.comments = [decision_comment()]
+
+    def add_rule(args: list[str]) -> str:
+        result = gh(args)
+        if "--remove-label" in args:
+            gh.comments.append(decision_comment(rule=rule, kind="product-grill", n=2))
+        return result
+
+    monkeypatch.setattr(so, "run_gh", add_rule)
+    with pytest.raises(so.SignoffError) as exc:
+        so.record_signoff(REPO, 7, HOLD, "2026-02-03")
+    assert gh.labels == ["needs: grill"]
+    assert f'first run `gh issue edit 7 --repo {REPO} --add-label "needs: product-grill"`' in str(exc.value)
+    gh.labels.append("needs: product-grill")
+    if rule != RULE:
+        assert "unreadable re-entry rule" in str(exc.value)
+        with pytest.raises(so.SignoffError, match="unreadable re-entry rule"):
+            so.record_signoff(REPO, 7, HOLD, "2026-02-03")
+        return
+    result = so.record_signoff(REPO, 7, HOLD, "2026-02-03")
+    assert result["state"] == "waiting"
+    assert {r["kind"] for r in result["reentry"]} == {"grill", "product-grill"}
+
+
 def test_record_reports_a_lost_waiting_label(monkeypatch: pytest.MonkeyPatch) -> None:
     gh = FakeGh(fixture_body(), [HOLD, "needs: grill"])
     gh.comments = [decision_comment()]

@@ -1062,7 +1062,7 @@ def record_signoff(repo: str, issue: int, hold_label: str, date: str) -> dict[st
         rules = reentry_rules(issue, labels, comments)
     except SignoffError as exc:
         raise SignoffError(f"{repo}#{issue}: {exc}, then sign off again") from None
-    initial_keep = {f"needs: {rule['kind']}" for rule in rules}
+    observed = set(before["needs"])
     steps: list[str] = []
     new_body = accept_callout(body, date)
     if new_body != body.replace("\r\n", "\n"):
@@ -1081,8 +1081,8 @@ def record_signoff(repo: str, issue: int, hold_label: str, date: str) -> dict[st
             raise SignoffError(f"{repo}#{issue}: accepted block did not match on readback; check the block before retrying")
         steps.append("callout")
         try:
-            # Keep checking kinds that were waiting before the edit so a dropped label is reported in `lost`.
-            rules = reentry_rules(issue, list(dict.fromkeys([*labels, *initial_keep])), comments)
+            observed.update(name for name in NEEDS_LABELS if name in labels)
+            rules = reentry_rules(issue, sorted(observed), comments)
         except SignoffError as exc:
             raise SignoffError(f"{repo}#{issue}: {exc}, then rerun `record`") from None
     keep = {f"needs: {rule['kind']}" for rule in rules}
@@ -1095,8 +1095,16 @@ def record_signoff(repo: str, issue: int, hold_label: str, date: str) -> dict[st
             run_gh(args)
         except UsageError as exc:
             raise UsageError(f"{repo}#{issue}: removing labels {', '.join(remove)} failed: {exc}") from None
-    after = issue_state(repo, issue, hold_label)
-    lost = sorted(keep - set(after["needs"]))
+    # A decision can arrive during removal. Check every observed kind against
+    # the final comments, but measure label loss against the actual readback.
+    final_body, final_labels, final_comments = fetch_signoff_inputs(repo, issue)
+    state = signoff_state(final_body, final_labels, hold_label)
+    after = with_reentry(state, issue, [*observed, *final_labels], final_comments)
+    required = keep | {f"needs: {rule['kind']}" for rule in after["reentry"]}
+    if after["state"] == "unrecognised":
+        # Restore the queue context so retrying cannot silently skip a broken rule.
+        required = observed
+    lost = sorted(required - set(after["needs"]))
     problems = []
     if after["callout"] != "accepted":
         problems.append("the callout is not in the accepted form")
@@ -1112,13 +1120,17 @@ def record_signoff(repo: str, issue: int, hold_label: str, date: str) -> dict[st
     if lost:
         # A rerun reads rules only for labels that are on, so it cannot see this loss.
         flags = " ".join(f'--add-label "{n}"' for n in lost)
+        reason = "to recheck the decision, put " if after["state"] == "unrecognised" else "the re-entry rule needs "
         problems.append(
-            "the re-entry rule needs " + ", ".join(f"`{n}`" for n in lost)
+            reason + ", ".join(f"`{n}`" for n in lost)
             + f" back on: first run `gh issue edit {issue} --repo {repo} {flags}`"
         )
     if problems:
         raise SignoffError(f"{repo}#{issue}: sign-off not recorded: " + "; ".join(problems) + "; rerun `record`")
-    return {**after, "changed": steps + (["labels"] if remove else []), "removed_labels": remove}
+    return {
+        "repo": repo, "issue": issue, **after,
+        "changed": steps + (["labels"] if remove else []), "removed_labels": remove,
+    }
 
 
 def cmd_state(args: argparse.Namespace) -> dict[str, Any]:
