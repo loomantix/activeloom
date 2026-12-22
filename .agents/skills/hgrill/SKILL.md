@@ -72,7 +72,7 @@ State: `python3 -I $C paths --repo <repo> --skill hgrill --key issue-<n>`; `stat
 
 Before the first pass, resolve the engines from Settings and record them in order in `state.md`. That list is the chain's pinned pass order: every later pass, a resumed chain included, uses it as recorded.
 
-Also before the first pass, run `python3 -I $R check <n> --repo <repo> --kind <kind> --ignore-reentry` and read the comment at `prior_decision`, if any. When its prose, not a rule line, says when to chain the issue again, tell the user the condition with that URL in the driver pane and repeat it in the final report. It is advice only: run the chain.
+Also before the first pass, run `python3 -I $R check <n> --repo <repo> --kind <kind> --ignore-reentry` and read the comment at `prior_decision`, if any. When its prose, not a rule line, says when to chain the issue again, tell the user the condition with that URL in the driver pane, record the URL in `state.md`, and give the condition on the Done banner's `Re-chain condition` line. It is advice only: run the chain. On a non-zero exit, retry once, then say in the pane that the earlier decision could not be read, and run the chain.
 
 ### Re-entry rules
 
@@ -111,7 +111,7 @@ Split one row below the driver's pane with one pane per engine, titled by engine
      HGRILL-WAIT: handback    (the handback preview, awaiting approval)
      HGRILL-WAIT: other       (anything else)
    - After the handback is applied, end with one line: HGRILL-DONE: outcome=<outcome> next=<next> comment=<decision comment URL>. If it cannot complete, end with: HGRILL-FAILED: <reason>.
-   - If the interview cannot settle until other issues of this repository close, record `outcome: provisional; next: <kind>`, say in the comment what input is missing and why each issue blocks it, and put `<!-- hgrill-reentry blocked-by: #<a>, #<b> -->` (issues only, not #<n> and not PRs) on its own line directly above the grill-decision marker. If the latest <kind> decision carries that line, carry it forward while a listed issue is open, or say why it goes. Before posting a decision that carries or removes the line, run `python3 -I <absolute path of R> validate --issue <n> --repo <repo> --kind <kind> --file <draft>` and fix the draft until it exits 0 with the `blocked_by` you intend.
+   - If the interview cannot settle until other issues of this repository close, record `outcome: provisional; next: <kind>`, say in the comment what input is missing and why each issue blocks it, and put `<!-- hgrill-reentry blocked-by: #<a>, #<b> -->` (issues only, not #<n> and not PRs) on its own line directly above the grill-decision marker. If the latest <kind> decision by an owner, member or collaborator carries that line, carry it forward while a listed issue is open, or say why it goes. Before posting a decision that carries or removes the line, run `python3 -I <absolute path of R> validate --issue <n> --repo <repo> --kind <kind> --file <draft>` and fix the draft until it exits 0 with the `blocked_by` you intend.
    - Work another issue needs (a constraint, a correction, a follow-up) goes under an `### Owed to other issues` heading in your decision comment, one line each with the issue number. A carried child's change uses its own `Owed to #<child>: <change>` line instead. Do not edit those issues.
    - Touch only #<n>, the children listed above, and children your handback creates. No code, branches, worktrees, or PRs; read the repo where it is. Do not launch another engine.
    ```
@@ -132,6 +132,8 @@ Split one row below the driver's pane with one pane per engine, titled by engine
 
    Record the outcome, next, comment URL, issue state and labels in `state.md`. `HGRILL-FAILED`, or a done line with no matching comment, is a block.
 
+   Then read the decision back while its session is open: `python3 -I $R check <n> --repo <repo> --kind <kind> --ignore-reentry`. On exit 4, retry a failed lookup; for an unreadable rule, prompt the session with the `report` and ask for a new decision comment that passes `validate`. Still exit 4 after that is a block. If `prior_decision` is not this comment, hgrill will not read a rule in it: say so in the final report.
+
 6. **Reopen** only to overturn a don't-build: if an earlier pass in this chain closed the issue as `not planned` (outcome `dont-build`) and this pass reaches a build outcome, `gh issue reopen <n>` and say in one comment that pass <k> (<engine>) reached `<outcome>`, linking its decision. A close the handback made for any other reason stands.
 7. **Debris.** Compare `git status --porcelain` and `git worktree list` with the baseline. Remove new `__pycache__` directories. Anything else new is not yours to delete: note it in `state.md` and the final report.
 8. End the session, retitle the pane, notify `<engine>: <outcome>`, and start the next pass.
@@ -148,7 +150,7 @@ After the last pass, the driver does this itself. Accepting every recommendation
 4. **Technical dispute** — re-decide it on its merits. If it turns on a checkable fact, check it first under Assumptions step 3's rules. Which engine took a position, and whether it came first or last, count for nothing; when the reasons are equal, prefer the position that keeps more safety margin and is easier to reverse. Record `kept <position>` or `changed to <position>`, with a one-line reason.
 5. **Product dispute** — do not decide it. Record the options, the one currently applied, and your recommendation with its reason, judged as if none were applied. Give the strongest case for the option you do not recommend in one line. The owner chooses at sign-off.
 6. Collect every `Owed to other issues` line and every `Owed to #<child>:` line from the decisions and from step 4, deduplicated.
-7. If no dispute exists, skip to Assumptions. Otherwise post one decision comment, `## Reconcile — disputed calls (<yyyy-mm-dd>)`, listing each dispute and its result, with an `Owed to #<child>: <change>` line for each change a child with a pending interview carries, ending with the marker (same kind; outcome and next as the last pass's unless a changed call changes them). Carry the last pass's [re-entry line](#re-entry-rules) forward above it; whether the issue is blocked, and on what, is a technical call you may re-decide in step 4. If any technical call changed, run refinement's handback with it (`assess <n> --decision <comment file>`, then apply), confirming under the standing authorization. A product dispute changes nothing on GitHub until the owner picks.
+7. If no dispute exists, skip to Assumptions. Otherwise post one decision comment, `## Reconcile — disputed calls (<yyyy-mm-dd>)`, listing each dispute and its result, with an `Owed to #<child>: <change>` line for each change a child with a pending interview carries, ending with the marker (same kind; outcome and next as the last pass's unless a changed call changes them). Carry the last pass's [re-entry line](#re-entry-rules) forward above it; whether the issue is blocked, and on what, is a technical call you may re-decide in step 4. Read the posted comment back as in Each pass step 5, and fix it yourself with a new decision comment. If any technical call changed, run refinement's handback with it (`assess <n> --decision <comment file>`, then apply), confirming under the standing authorization. A product dispute changes nothing on GitHub until the owner picks.
 
 ### Assumptions
 
@@ -234,7 +236,7 @@ A refuted premise means a decision was made on a false fact. Fix it here; never 
 
 ### Done
 
-Print this verbatim in the driver pane, then stop:
+Print this verbatim in the driver pane, without the `Re-chain condition` line when there is none, then stop:
 
 ```text
 ════════════════════════════════════════════════════════════
@@ -242,6 +244,7 @@ Print this verbatim in the driver pane, then stop:
  <engine>: <outcome> · <engine>: <outcome> · … · issue <open|closed>
  Reconcile: <k> technical re-decided (<c> changed), <p> product calls left to you.
  Correction: <none | pass <k> fixed <r> refuted premise(s) | blocked>.
+ Re-chain condition: <condition in an earlier decision's prose> (<url>).
  Product calls and assumptions posted to the top of the issue; held with <hold label>.
  THIS TAB IS INFORMATION ONLY. Do not type here; nothing is running.
 ════════════════════════════════════════════════════════════

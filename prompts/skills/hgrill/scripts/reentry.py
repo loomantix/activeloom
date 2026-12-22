@@ -49,9 +49,11 @@ KINDS = ("grill", "product-grill")
 TRUSTED = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}\Z")
 RULE_RE = re.compile(r"<!-- hgrill-reentry blocked-by: (#[1-9][0-9]*(?:, *#[1-9][0-9]*)*) -->")
-ATTEMPT_RE = re.compile(r"<!--\s*hgrill-reentry", re.I)
+# Near-miss spellings count as attempts, so they fail closed instead of reading as no rule.
+ATTEMPT = r"<!--+\s*hgrill[-_\s]?re[-_\s]?entry"
+ATTEMPT_RE = re.compile(ATTEMPT, re.I)
 CODE_SPAN_RE = re.compile(r"(`+)[^\n]*?\1")
-WRAPPED_RULE_RE = re.compile(r"`+\s*<!--\s*hgrill-reentry[^`]*`+", re.I)
+WRAPPED_RULE_RE = re.compile(rf"`+\s*{ATTEMPT}[^`]*`+", re.I)
 DECISION_KIND_RE = re.compile(r"<!-- grill-decision kind: (grill|product-grill);")
 FORM = "<!-- hgrill-reentry blocked-by: #<n>, #<m> -->"
 EXIT = {"eligible": 0, "blocked": 3, "indeterminate": 4}
@@ -94,6 +96,14 @@ def _attempts(text: str, rubric: Any) -> int:
     return len(ATTEMPT_RE.findall("\n".join(lines)))
 
 
+def _hidden_by_fence(text: str, kind: str, rubric: Any) -> bool:
+    """Whether the comment ends with a rule line and its `kind` marker inside a fence that never closes."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    marker = rubric.DECISION_MARKER.fullmatch(lines[-1]) if len(lines) > 1 else None
+    # A closed example ends with its closing fence, so a marker on the last line was meant as a record.
+    return bool(marker and marker["kind"] == kind and ATTEMPT_RE.match(lines[-2]))
+
+
 def parse_rule(text: str, kind: str, issue: int, rubric: Any) -> list[int] | None:
     """The issues a comment's rule waits on, or None when it has no rule for `kind`.
 
@@ -101,6 +111,8 @@ def parse_rule(text: str, kind: str, issue: int, rubric: Any) -> list[int] | Non
     """
     count = _attempts(text, rubric)
     if not count:
+        if _hidden_by_fence(text, kind, rubric):
+            raise RuleError("a code fence above the re-entry line is not closed, so the line reads as an example")
         return None
     decision = rubric.parse_decision(text)
     prose = rubric.prose_lines(text)

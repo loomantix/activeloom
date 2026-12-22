@@ -990,7 +990,8 @@ class FakeGh:
     def __call__(self, args: list[str]) -> str:
         self.calls.append(args)
         if args[:2] == ["issue", "view"]:
-            return json.dumps({"body": self.body, "labels": [{"name": n} for n in self.labels], "comments": self.comments})
+            data = {"body": self.body, "labels": [{"name": n} for n in self.labels], "comments": self.comments}
+            return json.dumps({field: data[field] for field in args[args.index("--json") + 1].split(",")})
         assert args[:2] == ["issue", "edit"]
         if "--body-file" in args:
             if self.fail_on == "body":
@@ -1249,6 +1250,40 @@ def test_an_unreadable_rule_stops_the_signoff_before_any_edit(monkeypatch: pytes
     gh.body, gh.labels = accepted_body(), ["needs: grill"]
     result = so.issue_state(REPO, 7, HOLD)
     assert result["state"] == "unrecognised" and "post a new decision" in result["repair"]
+
+
+@pytest.mark.parametrize("comments", [None, "x"])
+def test_a_missing_comment_list_stops_signoff_before_edits(monkeypatch: pytest.MonkeyPatch, comments: Any) -> None:
+    gh = FakeGh(fixture_body(), [HOLD, "needs: grill"])
+    gh.comments = comments
+    monkeypatch.setattr(so, "run_gh", gh)
+    with pytest.raises(so.UsageError, match="unreadable output"):
+        so.record_signoff(REPO, 7, HOLD, "2026-02-03")
+    assert gh.edits() == []
+
+
+def test_a_rule_hidden_by_an_open_fence_stops_signoff(monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = FakeGh(fixture_body(), [HOLD, "needs: grill"])
+    gh.comments = [decision_comment(rule=f"- ```bash\n  x\n  ```\n\n{RULE}")]
+    monkeypatch.setattr(so, "run_gh", gh)
+    with pytest.raises(so.SignoffError, match="code fence"):
+        so.record_signoff(REPO, 7, HOLD, "2026-02-03")
+    assert gh.edits() == []
+
+
+def test_a_label_and_rule_added_during_the_callout_edit_are_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = FakeGh(fixture_body(), [HOLD, "needs: grill"])
+
+    def add_kind(args: list[str]) -> str:
+        result = gh(args)
+        if "--body-file" in args:
+            gh.labels.append("needs: product-grill")
+            gh.comments = [decision_comment(kind="product-grill")]
+        return result
+
+    monkeypatch.setattr(so, "run_gh", add_kind)
+    assert so.record_signoff(REPO, 7, HOLD, "2026-02-03")["state"] == "waiting"
+    assert gh.labels == ["needs: product-grill"]
 
 
 def test_missing_association_stops_signoff_before_edits(monkeypatch: pytest.MonkeyPatch) -> None:

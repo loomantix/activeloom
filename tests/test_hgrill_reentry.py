@@ -58,6 +58,7 @@ class FakeGh:
 
     def __call__(self, args: list[str]) -> str:
         if args[0] == "issue":
+            assert args == ["issue", "view", str(ISSUE), "--repo", REPO, "--json", "comments"]
             return json.dumps({"comments": self.comments})
         self.api_calls.append(args)
         ref = int(args[1].rsplit("/", 1)[1])
@@ -107,6 +108,7 @@ def test_a_rule_lapses_when_all_close_and_returns_on_reopen(
         [decision("<!-- hgrill-reentry blocked-by: nope -->"), decision(None)],  # supersedes a broken one
         [decision("> " + RULE)],
         [decision(f"```\n{RULE}\n```")],
+        [f"## Decision\n\n```\n{RULE}\n{marker()}\n```"],  # a closed example of the whole record
         [decision(f"The form is `{RULE}`, on its own line.")],
         [decision(f"`{RULE}` was dropped because #12 closed.")],
         [decision(None), f"`{RULE}` is the form."],
@@ -187,6 +189,13 @@ MALFORMED = {
     "wrapped-line": decision("<!--\nhgrill-reentry blocked-by: #12 -->"),
     "no-marker": f"## Decision\n\n{RULE}",
     "settled": decision(outcome="settled", next_="refine"),
+    "settled-same-next": decision(outcome="settled"),
+    "upper-case": decision("<!-- HGRILL-Reentry blocked-by: #12 -->"),
+    "re-entry": decision("<!-- hgrill-re-entry blocked-by: #12 -->"),
+    "three-dashes": decision("<!--- hgrill-reentry blocked-by: #12 -->"),
+    "trailing-text": decision(f"{RULE} until ready"),
+    "list-item-fence": decision(f"- ```bash\n  x\n  ```\n\n{RULE}"),
+    "nested-fence": decision(f"````\n```\n````\n\n{RULE}"),
     "other-next": decision(next_="product-grill"),
 }
 
@@ -250,6 +259,32 @@ def test_a_failed_comment_read_is_indeterminate(
     assert "offline" in json.loads(capsys.readouterr().out)["report"]
 
 
+@pytest.mark.parametrize("payload", ["{}", '{"comments": null}', '{"comments": ["x"]}', "not json"])
+def test_an_incomplete_comment_read_is_indeterminate(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], payload: str
+) -> None:
+    monkeypatch.setattr(re_, "run_gh", lambda args: payload)
+    assert re_.main(["check", "7", "--repo", REPO, "--kind", "grill", "--ignore-reentry"]) == 4
+    assert "unreadable comments" in json.loads(capsys.readouterr().out)["report"]
+
+
+def test_a_gh_timeout_is_indeterminate(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    def expire(*args: Any, **kwargs: Any) -> None:
+        raise re_.subprocess.TimeoutExpired("gh", 60)
+
+    monkeypatch.setattr(re_.subprocess, "run", expire)
+    assert re_.main(["check", "7", "--repo", REPO, "--kind", "grill"]) == 4
+    assert "timed out" in json.loads(capsys.readouterr().out)["report"]
+
+
+def test_a_broken_rule_in_the_same_second_still_fails_closed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    gh = FakeGh([decision(None), MALFORMED["below"]])
+    gh.comments[1]["createdAt"] = gh.comments[0]["createdAt"]
+    assert check(monkeypatch, capsys, gh)[0] == 4
+
+
 def test_the_override_passes_open_blockers_and_says_so(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -265,6 +300,8 @@ def test_the_prior_decision_is_reported_for_prose_rules(
     code, out = check(monkeypatch, capsys, gh)
     assert (code, out["prior_decision"]) == (0, "https://forge.test/c0")
     assert check(monkeypatch, capsys, FakeGh([]))[1]["prior_decision"] is None
+    untrusted = FakeGh([decision(None), (decision(None), "NONE")])
+    assert check(monkeypatch, capsys, untrusted)[1]["prior_decision"] == "https://forge.test/c0"
 
 
 @pytest.mark.parametrize("kind", ["grill", "product-grill"])
