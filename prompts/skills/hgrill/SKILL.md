@@ -166,7 +166,7 @@ After reconcile, the driver does this itself.
    - **Refuted** → a decision rests on a false premise. Note the false belief, the fact with its source, and the decision it affects, and go to [Correction pass](#correction-pass) before posting.
    - **Not checkable now** → it stays an assumption.
 
-   When the governing decision carries a re-entry line, list it as a product call: the issue stays blocked until those issues close, and accepting the block lets the chain start again on its own when they do.
+   When the governing decision carries a re-entry line, list it as a product call: the issue stays blocked until those issues close, and accepting the block keeps its `needs:` label so the next `hgrill next` run can pick it up once they close.
 
    Keep at most 5 product calls and 7 assumptions. Mark an entry ⚠ only when it was a dispute.
 

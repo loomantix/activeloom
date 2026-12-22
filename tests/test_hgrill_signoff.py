@@ -1337,3 +1337,20 @@ def test_a_rule_posted_during_the_callout_edit_is_read_again(monkeypatch: pytest
         with pytest.raises(so.SignoffError, match="unreadable re-entry rule"):
             so.record_signoff(REPO, 7, HOLD, "2026-02-03")
         assert gh.labels == [HOLD, "needs: grill"]
+
+
+def test_record_reports_a_waiting_label_lost_during_callout_edit(monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = FakeGh(fixture_body(), [HOLD, "needs: grill"])
+    gh.comments = [decision_comment()]
+
+    def drop_during_body_edit(args: list[str]) -> str:
+        result = gh(args)
+        if "--body-file" in args:
+            gh.labels = [HOLD]
+        return result
+
+    monkeypatch.setattr(so, "run_gh", drop_during_body_edit)
+    with pytest.raises(so.SignoffError, match="re-entry rule needs `needs: grill` back on") as exc:
+        so.record_signoff(REPO, 7, HOLD, "2026-02-03")
+    assert f'first run `gh issue edit 7 --repo {REPO} --add-label "needs: grill"`' in str(exc.value)
+    assert "rules changed" not in str(exc.value)

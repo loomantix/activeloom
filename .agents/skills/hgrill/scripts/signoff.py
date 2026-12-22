@@ -1062,6 +1062,7 @@ def record_signoff(repo: str, issue: int, hold_label: str, date: str) -> dict[st
         rules = reentry_rules(issue, labels, comments)
     except SignoffError as exc:
         raise SignoffError(f"{repo}#{issue}: {exc}, then sign off again") from None
+    initial_keep = {f"needs: {rule['kind']}" for rule in rules}
     steps: list[str] = []
     new_body = accept_callout(body, date)
     if new_body != body.replace("\r\n", "\n"):
@@ -1080,7 +1081,8 @@ def record_signoff(repo: str, issue: int, hold_label: str, date: str) -> dict[st
             raise SignoffError(f"{repo}#{issue}: accepted block did not match on readback; check the block before retrying")
         steps.append("callout")
         try:
-            rules = reentry_rules(issue, labels, comments)
+            # Keep checking kinds that were waiting before the edit so a dropped label is reported in `lost`.
+            rules = reentry_rules(issue, list(dict.fromkeys([*labels, *initial_keep])), comments)
         except SignoffError as exc:
             raise SignoffError(f"{repo}#{issue}: {exc}, then rerun `record`") from None
     keep = {f"needs: {rule['kind']}" for rule in rules}

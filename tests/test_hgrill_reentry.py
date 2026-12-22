@@ -50,6 +50,7 @@ class FakeGh:
                 "createdAt": f"2026-01-01T00:00:{i:02d}Z", "url": f"https://forge.test/c{i}",
             })
         self.issues = {12: self.issue(12, "open"), 34: self.issue(34, "closed")} if issues is None else issues
+        self.api_calls: list[list[str]] = []
 
     @staticmethod
     def issue(number: int, state: str, **extra: Any) -> dict[str, Any]:
@@ -58,6 +59,7 @@ class FakeGh:
     def __call__(self, args: list[str]) -> str:
         if args[0] == "issue":
             return json.dumps({"comments": self.comments})
+        self.api_calls.append(args)
         ref = int(args[1].rsplit("/", 1)[1])
         assert args == ["api", f"repos/{REPO}/issues/{ref}"]
         if ref not in self.issues:
@@ -112,6 +114,7 @@ def test_a_rule_lapses_when_all_close_and_returns_on_reopen(
         [(decision(), "CONTRIBUTOR")],
         [decision(kind="product-grill")],  # the other interview's rule
         [decision("<!-- hgrill-reentry -->", kind="product-grill")],
+        [f"## Decision\n\n{marker(kind='product-grill')}\n{RULE}"],  # other kind's misplaced rule (parse_decision=None)
     ],
 )
 def test_no_rule_in_force(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], bodies: list[Any]) -> None:
@@ -147,6 +150,28 @@ def test_equal_timestamps_resolve_to_the_later_comment(
     gh = FakeGh([decision(), decision(None)])
     gh.comments[1]["createdAt"] = gh.comments[0]["createdAt"]
     assert check(monkeypatch, capsys, gh)[0] == 0
+
+
+def test_edited_earlier_decision_governs_over_later_superseded_rule(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    gh = FakeGh([decision(None), decision()])
+    gh.comments[0]["updatedAt"] = "2026-01-01T00:05:00Z"
+    code, out = check(monkeypatch, capsys, gh)
+    assert (code, out["status"], out["prior_decision"], out["blocked_by"]) == (0, "eligible", "https://forge.test/c0", [])
+
+    gh2 = FakeGh([decision("<!-- hgrill-reentry blocked-by: #12 -->"), decision("<!-- hgrill-reentry blocked-by: #34 -->")])
+    gh2.comments[0]["updatedAt"] = "2026-01-01T00:05:00Z"
+    code2, out2 = check(monkeypatch, capsys, gh2)
+    assert (code2, out2["source"], out2["blocked_by"]) == (3, "https://forge.test/c0", [12])
+
+
+def test_inline_code_other_kind_marker_does_not_bypass_broken_rule(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    broken = f"See `{marker(kind='product-grill')}`.\n{RULE}"
+    code, out = check(monkeypatch, capsys, FakeGh([broken]), "--ignore-reentry")
+    assert (code, out["status"], out["source"]) == (4, "indeterminate", "https://forge.test/c0")
 
 
 MALFORMED = {
@@ -211,7 +236,7 @@ def test_a_rule_naming_its_own_issue_is_refused_before_any_lookup(
 ) -> None:
     gh = FakeGh([MALFORMED["self"]], {ISSUE: FakeGh.issue(ISSUE, "open")})
     code, out = check(monkeypatch, capsys, gh, "--ignore-reentry")
-    assert code == 4 and "names its own issue #7" in out["report"]
+    assert code == 4 and "names its own issue #7" in out["report"] and gh.api_calls == []
 
 
 def test_a_failed_comment_read_is_indeterminate(
@@ -282,7 +307,14 @@ def test_validate_rejects_a_bad_draft(
 
 def test_usage_errors_exit_2(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
     assert re_.main(["validate", "--issue", "7", "--repo", REPO, "--kind", "grill", "--file", str(tmp_path / "none")]) == 2
-    for argv in (["check", "0", "--repo", REPO, "--kind", "grill"], ["check", "7", "--repo", "x", "--kind", "grill"]):
+    for argv in (
+        ["check", "0", "--repo", REPO, "--kind", "grill"],
+        ["check", "7", "--repo", "x", "--kind", "grill"],
+        ["check", "7", "--repo", "../other", "--kind", "grill"],
+        ["check", "7", "--repo", "owner/..", "--kind", "grill"],
+        ["check", "7", "--repo", "./repo", "--kind", "grill"],
+        ["check", "7", "--repo", "owner/.", "--kind", "grill"],
+    ):
         with pytest.raises(SystemExit) as exc:
             re_.main(argv)
         assert exc.value.code == 2

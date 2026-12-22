@@ -39,6 +39,7 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -103,7 +104,11 @@ def parse_rule(text: str, kind: str, issue: int, rubric: Any) -> list[int] | Non
         return None
     decision = rubric.parse_decision(text)
     prose = rubric.prose_lines(text)
-    kinds = {decision["kind"]} if decision else set(DECISION_KIND_RE.findall("\n".join(prose)))
+    if decision:
+        kinds = {decision["kind"]}
+    else:
+        plain = "\n".join(CODE_SPAN_RE.sub("", line) for line in prose)
+        kinds = set(DECISION_KIND_RE.findall(plain))
     if kinds and kind not in kinds:
         return None  # it belongs to the other interview
     if count != 1:
@@ -144,14 +149,36 @@ def prior_decision(comments: list[dict[str, Any]], kind: str) -> str | None:
     return latest[0].get("url") if latest else None
 
 
+def _comment_order(comment: dict[str, Any], index: int, rubric: Any) -> tuple[datetime, int]:
+    floor = datetime.min.replace(tzinfo=timezone.utc)
+    return (rubric.comment_time(comment) or floor, index)
+
+
 def read_rule(comments: list[dict[str, Any]], kind: str, issue: int) -> Rule | None:
     """The rule in force for `kind`, from an issue's comments in posting order. No lookups."""
     rubric = _load_rubric()
     trusted = _trusted(comments)
     latest = rubric.latest_decision(trusted[::-1], kind)
-    start = next(i for i, c in enumerate(trusted) if c is latest[0]) if latest else 0
+    if latest:
+        latest_idx = next(i for i, c in enumerate(trusted) if c is latest[0])
+        latest_key = _comment_order(latest[0], latest_idx, rubric)
+        newer = [
+            (_comment_order(c, i, rubric), c)
+            for i, c in enumerate(trusted)
+            if _comment_order(c, i, rubric) > latest_key
+        ]
+        ordered = [c for _, c in sorted(newer, key=lambda item: item[0], reverse=True)] + [latest[0]]
+    else:
+        ordered = [
+            c
+            for _, c in sorted(
+                ((_comment_order(c, i, rubric), c) for i, c in enumerate(trusted)),
+                key=lambda item: item[0],
+                reverse=True,
+            )
+        ]
     # A misplaced line stops its comment parsing as a decision, so newer comments are read too.
-    for comment in reversed(trusted[start:]):
+    for comment in ordered:
         source = comment.get("url") or f"a comment on #{issue}"
         try:
             refs = parse_rule(comment.get("body") or "", kind, issue, rubric)
@@ -264,7 +291,7 @@ def _issue(value: str) -> int:
 
 
 def _repo(value: str) -> str:
-    if not REPO_RE.match(value):
+    if not REPO_RE.match(value) or any(part in (".", "..") for part in value.split("/")):
         raise argparse.ArgumentTypeError(f"not <owner/name>: {value!r}")
     return value
 
