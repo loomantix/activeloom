@@ -98,6 +98,8 @@ def test_missing_or_conflicting_trailers_infer_under_full_auto(world: dict[str, 
     assert result["inferred_from"] == "review-profile order --tier lean"
     assert result["reviewers"] == ["codex"]
     assert result["policy_sha256"] == FULL["policy_sha256"]
+    assert result["evidence"] == ("the commit trailers name 2 engines (claude, codex)" if trailers
+                                  else "the commit trailers name no engine")
 
 
 def test_builds_engines_take_precedence_over_the_lean_order(world: dict[str, Any]) -> None:
@@ -199,7 +201,8 @@ def test_inference_uses_the_real_profile_helper(tmp_path: Path, monkeypatch: pyt
 def test_hreview_resolves_and_reports_the_author_source(root: str) -> None:
     body = (ROOT / root / "skills/hreview/SKILL.md").read_text()
     step = body.split("8. Author:", 1)[1].split("9. Run", 1)[0]
-    for requirement in ("resolve-author --repo $repo", "--trailer-engine <engine>", "`--author` wins over the trailers",
+    for requirement in ("resolve-author --repo $repo --tier <tier>", "--trailer-engine <engine>",
+                        "`--author` wins over the trailers",
                         "exactly one trailer engine wins over inference", "no `author` stop", "`builds.engines`",
                         "[needs-author]", "asking for `--author`", "[no-reviewer]", "author_source=inferred",
                         "left out of the reviewers"):
@@ -207,6 +210,7 @@ def test_hreview_resolves_and_reports_the_author_source(root: str) -> None:
     roster = body.split("11. Roster:", 1)[1].split("## Layout", 1)[0]
     assert "author=<author> author_source=<source>" in roster
     assert "independence=unverified" in roster
+    assert "`evidence`" in roster
     assert "an empty reviewer list is a block" in roster
     assert "its `author_source`" in body.split("## Final report", 1)[1]
 
@@ -222,4 +226,5 @@ def test_auto_glance_resolves_and_reports_the_author_source(root: str) -> None:
     assert decide.count("author line") == 2
     assert "author=<author> author_source=<source>" in decide
     assert "independence=unverified" in decide
+    assert "`evidence`" in decide
     assert "`author_source`" in body.split("7. **End the reviewer session**", 1)[1]

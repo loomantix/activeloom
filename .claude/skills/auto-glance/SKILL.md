@@ -55,7 +55,7 @@ Run from the repository's primary checkout.
 6. **Decide.** Read the comment you posted (or its scratchpad copy); its marker must name the exact current head (re-read `headRefOid`; a moved head means start over from step 1).
    - **Clean:** no finding at `blocking` or `major` (minor and nit can stand, listed in the comment). Wait for every CI run at the head to complete (`gh run list --commit <head>`); all `success` or `skipped` and at least one run → `gh pr ready <n>`, then reply on the PR with `<!-- auto-glance-result:v1 head=<head sha> outcome=clean -->`, `Auto-glance clean at <head12> (<reviewer> <model>); ready to ship.` and the author line below.
    - **Not clean:** any `blocking` or `major`, red or absent CI, or a reviewer that could not finish after one relaunch. Post the result line with `outcome=findings` (or `outcome=blocked`) and the author line, leave the PR as it is, and alert.
-   - **Author line**, in every result reply below its marker: `author=<author> author_source=<source>`; for `inferred`, add `independence=unverified` and say no trailer or flag named the author.
+   - **Author line**, in every result reply below its marker: `author=<author> author_source=<source>`; for `inferred`, add `independence=unverified` and use the helper's `evidence` to explain whether the trailers named no engine or multiple engines.
 7. **End the reviewer session**, title its pane `done@<head12>`, and report under 150 words: outcome, reviewer engine and model, author and `author_source` (for `inferred`, that independence is unverified), head, findings by severity, CI.
 
 ## Alerts
