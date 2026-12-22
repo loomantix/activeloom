@@ -426,7 +426,7 @@ def prune_foreign(document: dict[str, Any]) -> dict[str, Any]:
         # `fixed` in its own scope, so a repository that overrode a global
         # `random` does not fall back to it.
         modes = container.get("order_mode")
-        if not isinstance(modes, dict):
+        if not isinstance(modes, dict) or not modes:
             return
         kept = {
             tier: mode if mode in ORDER_MODES else ORDER_MODES[0]
@@ -472,6 +472,7 @@ def prune_foreign(document: dict[str, Any]) -> dict[str, Any]:
         kept_repos = {}
         for repo, override in repos.items():
             if isinstance(override, dict):
+                was_nonempty = bool(override)
                 override = dict(override)
                 _foreign(f"repos.{repo}.", set(override) - REPO_OVERRIDE_KEYS)
                 override = {
@@ -482,7 +483,7 @@ def prune_foreign(document: dict[str, Any]) -> dict[str, Any]:
                         override["engines"], f"repos.{repo}."
                     )
                 prune_order_mode(override, f"repos.{repo}.")
-                if not override:
+                if was_nonempty and not override:
                     # It held only content this reader does not model.
                     continue
             kept_repos[repo] = override
@@ -865,7 +866,7 @@ def keep_order_mode_overrides_readable(document: dict[str, Any]) -> None:
     kept_repos: dict[str, dict[str, Any]] = {}
     for repo, override in document["repos"].items():
         updated = dict(override)
-        if updated.get("order") == {} and "order_mode" not in updated:
+        if updated.get("order") == {} and set(updated) != {"order", "order_mode"}:
             del updated["order"]
         elif set(updated) == {"order_mode"}:
             updated["order"] = {}

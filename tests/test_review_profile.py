@@ -3029,6 +3029,60 @@ def test_a_newer_order_mode_is_set_aside_as_fixed_not_rejected(
     assert profile.read_bytes() == before
 
 
+def test_a_newer_unknown_tier_only_order_mode_is_pruned_and_refuses_writes(
+    profile: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_profile(
+        profile,
+        schema_version=10,
+        order_mode={"audit": "random"},
+        repos={"example/project": {"order_mode": {"audit": "random"}}},
+    )
+    before = profile.read_bytes()
+    assert json.loads(run(capsys, "show")[1])["order_mode"] == FIXED
+    assert json.loads(run(capsys, "show", "--repo", "example/project")[1])["order_mode"] == FIXED
+    status, _, err = run(capsys, "set", "claude.effort=high")
+    assert status == 1
+    assert "order_mode.audit" in err and "repos.example/project.order_mode.audit" in err
+    assert profile.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected_error"),
+    [
+        ({"order_mode": {}}, "order_mode must be a nonempty object"),
+        ({"repos": {"example/project": {}}}, "override must be a nonempty object"),
+    ],
+)
+def test_a_newer_profile_still_rejects_empty_order_mode_and_empty_repo_override(
+    profile: Path,
+    capsys: pytest.CaptureFixture[str],
+    extra: dict[str, Any],
+    expected_error: str,
+) -> None:
+    write_profile(profile, schema_version=10, **extra)
+    status, _, err = run(capsys, "show")
+    assert status == 2 and expected_error in err
+
+
+def test_adding_another_repo_override_drops_the_empty_order_placeholder(
+    profile: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_profile(profile)
+    assert run(capsys, "set", "--repo", "example/project", "order_mode.lean=random")[0] == 0
+    assert json.loads(profile.read_text())["repos"]["example/project"] == {
+        "order": {},
+        "order_mode": {"lean": "random"},
+    }
+    assert run(capsys, "set", "--repo", "example/project", "claude.effort=high")[0] == 0
+    override = json.loads(profile.read_text())["repos"]["example/project"]
+    assert "order" not in override
+    assert override == {
+        "engines": {"claude": {"effort": "high"}},
+        "order_mode": {"lean": "random"},
+    }
+
+
 def test_run_pinned_resolve_neither_reads_nor_reports_order_mode(
     profile: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
