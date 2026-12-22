@@ -251,7 +251,7 @@ Examples use Claude Code's `/skill` form. In Codex and Gemini/Agy, name the skil
 
 ### `hreview <pr>` — live review chain
 
-What you type: `/hreview 42`, or `/hreview 42 43 --companion` for PRs that must be reviewed in order. Add `--author codex` when the PR's commits do not name exactly one authoring engine. Under [full auto](#full-auto) without the `author` stop, the herder infers the author instead: the first engine in `builds.engines`, else in your Lean order, that your review profile resolves as an available worker. It leaves that engine out of the reviewers and reports `author_source=inferred` with unverified independence in the roster, glance result and final report.
+What you type: `/hreview 42`, or `/hreview 42 43 --companion` for PRs that must be reviewed in order. Add `--author codex` when the PR's commits do not name exactly one authoring engine. Under [full auto](#full-auto) without the `author` stop, the herder infers the author instead: the first engine in `builds.engines`, else in your Lean order, that your review profile resolves as an available worker. It leaves that engine out of the reviewers and reports `author_source=inferred` with unverified independence in the roster, glance result and final report. A PR that already has a review roster keeps the author recorded there.
 
 What appears: the session you typed into becomes the **herder**. It splits one row below itself per PR, with one pane per reviewing engine in your review profile's order. Idle panes read `waiting`, the running pane `claude r1`, finished ones `done@<head>`.
 

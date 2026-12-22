@@ -2505,8 +2505,20 @@ def _profile_order(tier: str, repo: str) -> list[str]:
 
 
 def _resolves_as_worker(engine: str, repo: str) -> bool:
-    """True when the profile lets this engine work: available, with worker settings."""
-    return _profile_command(["resolve", "--engine", engine, "--role", "worker", "--repo", repo]).returncode == 0
+    """True when the profile lets this engine work: available, with worker settings.
+
+    False only for the helper's own answer that it cannot: unavailable (exit 1)
+    or missing worker settings (exit 3 with a report). An unreadable or absent
+    profile, or a crash, says nothing about the engine and raises.
+    """
+    result = _profile_command(["resolve", "--engine", engine, "--role", "worker", "--repo", repo])
+    if result.returncode == 0:
+        return True
+    answered = "review profile:" in result.stderr
+    if answered and (result.returncode == 1 or (result.returncode == 3 and result.stdout.strip())):
+        return False
+    detail = result.stderr.strip() or f"exit {result.returncode}"
+    raise UsageError(f"review-profile.py resolve --engine {engine} --role worker failed: {detail}")
 
 
 def resolve_author(repo: str, author: str | None, trailer_engines: list[str], tier: str,
@@ -2530,8 +2542,12 @@ def resolve_author(repo: str, author: str | None, trailer_engines: list[str], ti
         stops = policy.get("stops")
         if not (policy.get("protected") is True and policy.get("mode") == "full"
                 and policy.get("launch_blocked") is False and isinstance(stops, list)):
+            # Once protected and unblocked, `reason` holds the authentication result, not why full auto is off.
+            manual = (policy.get("protected") is True and policy.get("launch_blocked") is False
+                      and policy.get("mode") == "manual")
+            cause = "the policy mode is manual" if manual else policy.get("reason") or "policy not protected full"
             raise AuthorError("needs-author", f"the commit trailers name {evidence} and full auto does not apply"
-                              f" ({policy.get('reason') or 'policy not protected full'}); pass --author")
+                              f" ({cause}); pass --author")
         if "author" in stops:
             raise AuthorError("needs-author", f"the commit trailers name {evidence} and the autonomy policy"
                               " reserves authorship for you (author stop); pass --author")

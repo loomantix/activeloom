@@ -89,7 +89,7 @@ def test_hreview_dispatches_only_at_the_eligible_opted_in_gate(root: str) -> Non
     for requirement in (
         "herd-config.py repo",
         "auto-glance <n>` yourself",
-        "adding `--author <author>` only when `--author` was given",
+        "adding `--author <author>` only when `--author` was given, following that skill in full, and wait for its result",
         "`--author` wins over commit trailers",
         "missing or ambiguous authorship blocks unless full auto infers it",
         "yourself in this herder session",

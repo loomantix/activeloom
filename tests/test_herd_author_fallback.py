@@ -102,6 +102,21 @@ def test_missing_or_conflicting_trailers_infer_under_full_auto(world: dict[str, 
                                   else "the commit trailers name no engine")
 
 
+def test_a_single_trailer_engine_needs_no_policy(world: dict[str, Any]) -> None:
+    for policy in ({"protected": False, "mode": "manual", "launch_blocked": False, "stops": []},
+                   {**FULL, "stops": ["author"]}):
+        world["policy"] = policy
+        assert resolve(trailers=("codex",))["author_source"] == "trailer"
+
+
+def test_a_deep_pr_still_infers_from_the_lean_order(world: dict[str, Any]) -> None:
+    world["profile"].orders["deep"] = ["gemini", "codex", "claude"]
+    result = resolve(tier="deep")
+    assert result["author"] == "claude"
+    assert result["reviewers"] == ["gemini", "codex"]
+    assert world["profile"].order_calls == ["lean", "deep"]
+
+
 def test_builds_engines_take_precedence_over_the_lean_order(world: dict[str, Any]) -> None:
     result = resolve(builds=["codex", "claude"], tier="deep")
     assert (result["author"], result["inferred_from"]) == ("codex", "builds.engines")
@@ -171,6 +186,55 @@ def test_cli_reports_refusal_with_exit_8_and_reads_no_config_first(world: dict[s
     assert capsys.readouterr().err.startswith("author unresolved [needs-author]: ")
 
 
+def test_cli_forwards_the_author_and_tier(world: dict[str, Any], capsys: pytest.CaptureFixture[str]) -> None:
+    assert herd.main(["resolve-author", "--repo", REPO, "--tier", "deep", "--author", "codex"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert (report["tier"], report["author"], report["author_source"]) == ("deep", "codex", "flag")
+    assert report["reviewers"] == ["claude", "gemini"]
+
+
+def test_manual_mode_is_named_as_the_cause(world: dict[str, Any]) -> None:
+    world["policy"] = {**FULL, "mode": "manual", "reason": "command permitted; fresh authentication required"}
+    with pytest.raises(herd.AuthorError) as caught:
+        resolve()
+    assert "the policy mode is manual" in str(caught.value)
+    assert "command permitted" not in str(caught.value)
+
+
+@pytest.mark.parametrize(("code", "stdout", "stderr"), [
+    (2, "", "review profile: review profile is unreadable"),
+    (3, "", "review profile: no review profile"),
+    (1, "", "Traceback (most recent call last):"),
+    (-9, "", ""),
+])
+def test_a_failed_profile_read_is_not_an_unavailable_worker(monkeypatch: pytest.MonkeyPatch, code: int,
+                                                            stdout: str, stderr: str) -> None:
+    monkeypatch.setattr(herd, "_profile_command",
+                        lambda args: subprocess.CompletedProcess(args, code, stdout, stderr))
+    with pytest.raises(herd.UsageError, match="resolve --engine codex --role worker failed"):
+        herd._resolves_as_worker("codex", REPO)
+
+
+def test_the_real_helper_separates_unavailable_from_unreadable(tmp_path: Path,
+                                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    profile = tmp_path / "review-profile.json"
+    helper = ROOT / "prompts/skills/review-setup/scripts/review-profile.py"
+    env = {"ACTIVELOOM_REVIEW_PROFILE": str(profile), "PATH": "/usr/bin:/bin"}
+    subprocess.run([sys.executable, "-I", str(helper), "init", "--accept-defaults"], env=env, check=True,
+                   capture_output=True)
+    document = json.loads(profile.read_text())
+    document["engines"]["claude"]["availability"] = "unavailable"
+    document["order"] = {tier: [engine for engine in order if engine != "claude"]
+                         for tier, order in document["order"].items()}
+    profile.write_text(json.dumps(document))
+    monkeypatch.setenv("ACTIVELOOM_REVIEW_PROFILE", str(profile))
+    assert herd._resolves_as_worker("claude", REPO) is False
+    assert herd._resolves_as_worker("codex", REPO) is True
+    profile.write_text("{not json")
+    with pytest.raises(herd.UsageError, match="unreadable"):
+        herd._resolves_as_worker("codex", REPO)
+
+
 def test_cli_infers_from_builds_engines(world: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
                                         capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setattr(herd, "read_repo", lambda *args: {"config": {"builds": {"engines": ["codex"]}}})
@@ -205,7 +269,8 @@ def test_hreview_resolves_and_reports_the_author_source(root: str) -> None:
                         "`--author` wins over the trailers",
                         "exactly one trailer engine wins over inference", "no `author` stop", "`builds.engines`",
                         "[needs-author]", "asking for `--author`", "[no-reviewer]", "author_source=inferred",
-                        "left out of the reviewers"):
+                        "left out of the reviewers", "read-roster --repo $repo", "the roster's `author` stands",
+                        "blocks this PR here, before any run", "a failed or incomplete read is a block"):
         assert requirement in step
     roster = body.split("11. Roster:", 1)[1].split("## Layout", 1)[0]
     assert "author=<author> author_source=<source>" in roster
@@ -220,7 +285,8 @@ def test_auto_glance_resolves_and_reports_the_author_source(root: str) -> None:
     body = (ROOT / root / "skills/auto-glance/SKILL.md").read_text()
     pick = body.split("3. **Pick the reviewer.**", 1)[1].split("4. **Start the reviewer**", 1)[0]
     for requirement in ("resolve-author --repo <repo>", "--trailer-engine <engine>", "it wins over the trailers",
-                        "without the `author` stop", "[needs-author]", "[no-reviewer]"):
+                        "without the `author` stop", "[needs-author]", "[no-reviewer]",
+                        "a failed or incomplete read is a block"):
         assert requirement in pick
     decide = body.split("6. **Decide.**", 1)[1].split("7. **End the reviewer session**", 1)[0]
     assert decide.count("author line") == 2
