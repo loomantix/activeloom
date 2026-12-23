@@ -893,7 +893,10 @@ class Signoff:
             with open({str(self.log)!r}, "a") as log:
                 log.write(json.dumps(sys.argv[1:]) + "\\n")
             code, reply = json.load(open({str(self.reply)!r}))
-            print(json.dumps(reply))
+            if code == 0:
+                print(json.dumps(reply))
+            else:
+                print(json.dumps({{"error": "signoff failed"}}), file=sys.stderr)
             sys.exit(code)
             """))
 
@@ -903,9 +906,11 @@ class Signoff:
 
 
 @pytest.mark.parametrize(("code", "state", "expected"), [
+    (0, "held", ("open", "waiting")),
     (0, "half-recorded", ("open", "waiting")),
     (0, "unrecognised", ("unverifiable", "incomplete-evidence")),
     (1, None, ("unverifiable", "helper-failed")),
+    (2, None, ("unverifiable", "helper-failed")),
     (0, "accepted", ("resolved", "hold-label-removed")),
     (0, "waiting", ("resolved", "hold-label-removed")),
 ])

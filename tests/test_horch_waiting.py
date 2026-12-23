@@ -618,6 +618,30 @@ def test_closed_targets_hide_every_wait_except_the_survivors(env: Env, state: st
         (reason, "verified") for reason, _ in survivors}
 
 
+def test_refresh_marks_own_closure_waits_verified_on_closed_targets(env: Env) -> None:
+    env.set_agents([
+        {"agent_name": "horch", "pane_id": "w9:p1", "workspace_id": WS_ID, "status": "working", "state_change_seq": 1},
+        {"agent_name": "pr7-herder", "pane_id": "w9:p3", "workspace_id": WS_ID, "status": "idle", "state_change_seq": 5},
+    ])
+    source = ["--source", "pr7-herder", "--pane", "w9:p3"]
+    env.raise_item("--kind", "question", "--reason", "session-question", "--target-type", "pr", "--target", "7", *source)
+    env.raise_item("--kind", "question", "--reason", "build-question", "--target-type", "pr", "--target", "7", *source)
+    env.raise_item("--kind", "block", "--reason", "missing-skill", "--target-type", "pr", "--target", "7", *source)
+    env.raise_item("--kind", "review", "--reason", "agy-gate", "--target-type", "issue", "--target", "5")
+    env.raise_item("--kind", "question", "--reason", "session-question", "--target-type", "pr", "--target", "8")
+    env.gh_reply.write_text(json.dumps({
+        "p7": {"state": "MERGED", "title": "Merged", "headRefOid": HEAD},
+        "p8": {"state": "MERGED", "title": "Sourceless", "headRefOid": HEAD},
+        "i5": {"state": "CLOSED", "title": "Closed"},
+    }))
+    inbox = env.listed("--refresh")
+    assert inbox["hidden_resolved"] == 1
+    assert {(row["reason"], row["status"]) for row in inbox["items"]} == {
+        ("session-question", "verified"), ("build-question", "verified"),
+        ("missing-skill", "verified"), ("agy-gate", "verified"),
+    }
+
+
 @pytest.mark.parametrize("labels", [
     {"nodes": [], "pageInfo": {"hasNextPage": True}},
     {"nodes": []},

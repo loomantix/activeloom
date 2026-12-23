@@ -1096,6 +1096,14 @@ def fetch_targets(repo: str, items: list[dict[str, Any]],
     return found
 
 
+def _owns_closure(item: dict[str, Any]) -> bool:
+    """Whether target closure is handled by the item's own settle check rather than `target-closed`."""
+    if item["reason"] not in OWN_CLOSURE:
+        return False
+    # A question raised without a session has no other evidence to read, so closure still settles it.
+    return not (SETTLE[item["reason"]] == "check:question" and (item["source"] is None or item["pane_id"] is None))
+
+
 def classify(item: dict[str, Any], live: dict[str, Any] | None) -> str:
     """`resolved` only on a verified resolution, `open` when verified waiting, else `uncertain`."""
     if item["target_type"] == "workspace" or live is None:
@@ -1115,7 +1123,7 @@ def classify(item: dict[str, Any], live: dict[str, Any] | None) -> str:
             return "uncertain"
         return "resolved" if all(isinstance(name, str) and name for name in names) else "uncertain"
     if state in {"MERGED", "CLOSED"}:
-        return "open" if item["reason"] in SURVIVE_CLOSE else "resolved"
+        return "open" if item["reason"] in SURVIVE_CLOSE or _owns_closure(item) else "resolved"
     if state == "OPEN":
         return "open"
     return "uncertain"
@@ -1593,9 +1601,7 @@ def evaluate(item: dict[str, Any], ev: Evidence) -> Verdict:
         live = None if ev.live is None else ev.live.get((item["target_type"], item["target"]))
         if live is None:
             return _v(UNVERIFIABLE, "gh-unavailable")
-        # A question raised without a session has no other evidence to read, so closure still settles it.
-        sourceless = rule == "check:question" and (item["source"] is None or item["pane_id"] is None)
-        if item["reason"] not in OWN_CLOSURE or sourceless:
+        if not _owns_closure(item):
             if live.get("state") in ("MERGED", "CLOSED"):
                 return _v(SETTLED, "target-closed")
             if live.get("state") != "OPEN":
