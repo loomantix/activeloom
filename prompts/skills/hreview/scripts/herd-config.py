@@ -63,7 +63,8 @@ run or a held lock (`release`; stderr or JSON reason `lock-held`, `pr-open`,
 `head-changed`, `replacement`, `recorded`, `scope-mismatch`, `restart-pending`,
 `budget-spent` or `refused`. 8 author unresolved (`resolve-author`; stderr
 `author unresolved [<reason>]: ...`, the reason being `needs-author`,
-`no-worker` or `no-reviewer`).
+`no-worker` or `no-reviewer`). 9 hgrill engine order refused (`grill-assign`,
+`grill-lookup`, `grill-complete`; stderr `grill order refused [<reason>]: ...`).
 
 `resolve-author` decides a PR's author engine for hreview and auto-glance: an
 explicit `--author`, else the single engine the commit trailers name, else,
@@ -79,6 +80,7 @@ import argparse
 import importlib.util
 import fcntl
 import hashlib
+import itertools
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 import json
@@ -141,6 +143,8 @@ DEFAULT_SNAPSHOT_TTL_DAYS = 7
 DEFAULT_IDLE_HOURS = 24
 ACTIVE_EXIT = 7
 AUTHOR_EXIT = 8
+GRILL_ORDER_EXIT = 9
+GRILL_ORDERS = ("fixed", "random")
 
 
 class ConfigError(Exception):
@@ -169,6 +173,14 @@ class UsageError(Exception):
 
 class AuthorError(Exception):
     """No author engine could be resolved; `reason` names the route callers take."""
+
+    def __init__(self, reason: str, detail: str) -> None:
+        super().__init__(detail)
+        self.reason = reason
+
+
+class GrillOrderError(Exception):
+    """An hgrill engine-order pin was refused; nothing was written."""
 
     def __init__(self, reason: str, detail: str) -> None:
         super().__init__(detail)
@@ -339,7 +351,10 @@ def validate_repo(config: Any) -> dict[str, Any]:
     }
 
     grill = _section(config, "grill", errors) or {}
-    _check_keys(grill, ("engines", "hold_label", "verify_first_label", "persona"), "grill", errors)
+    _check_keys(grill, ("engines", "order", "hold_label", "verify_first_label", "persona"), "grill", errors)
+    order = grill.get("order", "fixed")
+    if order not in GRILL_ORDERS:
+        errors.append(f"grill.order: must be one of {', '.join(GRILL_ORDERS)}")
     hold = grill.get("hold_label", DEFAULT_HOLD_LABEL)
     if not _is_text(hold):
         errors.append("grill.hold_label: must be a non-empty single-line string")
@@ -348,6 +363,7 @@ def validate_repo(config: Any) -> dict[str, Any]:
         errors.append("grill.persona: must be a non-empty string of at most 600 characters, or null")
     effective["grill"] = {
         "engines": _engines(grill["engines"], "grill.engines", errors) if "engines" in grill else list(ENGINES),
+        "order": order,
         "hold_label": hold,
         "verify_first_label": _optional_text(grill, "verify_first_label", "grill", errors),
         "persona": persona,
@@ -3542,6 +3558,278 @@ def split_supersede(repo: str, pr: int, head: str) -> dict[str, Any]:
 # --- command line -------------------------------------------------------------------
 
 
+# --- hgrill engine order ----------------------------------------------------------
+#
+# One versioned record per issue, `grill-order.json` in hgrill's state directory,
+# holds the active chain's pin and the history of finished ones. The driver holds
+# the issue lock around every write; a file lock beside the record guards the
+# read-modify-write. The helper derives participants itself, so a driver cannot
+# omit, add or reorder an engine. `uniform-v1` samples one permutation of the
+# eligible engines uniformly per fresh chain; independent draws may repeat, so it
+# promises no balance across chains.
+
+GRILL_ORDER_VERSION = 1
+GRILL_ORDER_FILE = "grill-order.json"
+GRILL_POLICY = "uniform-v1"
+GRILL_KINDS = ("grill", "product-grill")
+GRILL_EXCLUSIONS = ("unavailable", "policy-ineligible")
+# agy-check reasons that mean the check itself failed, not that the policy said no.
+AGY_CHECK_FAILURES = ("helper-missing", "check-failed")
+CHAIN_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+
+# Tests replace this with a deterministic source.
+_GRILL_RANDOM: Any = secrets.SystemRandom()
+
+
+def _grill_unavailable(repo: str) -> set[str]:
+    """Engines the review profile marks unavailable; an unreadable answer blocks."""
+    try:
+        result = _profile_command(["show", "--repo", repo])
+        report = json.loads(result.stdout) if result.returncode == 0 else None
+    except (UsageError, ValueError) as exc:
+        raise GrillOrderError("check-failed", f"review-profile.py show failed: {exc}") from exc
+    if not isinstance(report, dict):
+        detail = result.stderr.strip() or f"exit {result.returncode}"
+        raise GrillOrderError("check-failed", f"review-profile.py show gave no readable answer: {detail}")
+    engines = report.get("engines") if report.get("configured") else {}
+    if not isinstance(engines, dict):
+        raise GrillOrderError("check-failed", "review-profile.py show reported no engines")
+    return {engine for engine, settings in engines.items()
+            if isinstance(settings, dict) and settings.get("availability") == "unavailable"}
+
+
+def _grill_agy_check() -> dict[str, Any]:
+    """The agy policy's answer for an automated editing session, as `permissions` reports it."""
+    entry = read_user(user_config_path())["config"]["engines"]["gemini"]
+    return agy_check([*entry["launch_args"], *entry["permission_off_args"]])
+
+
+def grill_participants(configured: list[str], repo: str) -> tuple[list[str], list[dict[str, str]]]:
+    """Eligible engines in configured order, and each excluded one with its reason."""
+    unavailable = _grill_unavailable(repo)
+    eligible: list[str] = []
+    excluded: list[dict[str, str]] = []
+    for engine in configured:
+        if engine in unavailable:
+            excluded.append({"engine": engine, "reason": "unavailable"})
+            continue
+        if ENGINE_CLIS[engine] == "agy":
+            check = _grill_agy_check()
+            if not check["launch_permitted"]:
+                if check["reason"] in AGY_CHECK_FAILURES:
+                    raise GrillOrderError("check-failed", f"gemini eligibility could not be checked: {check['message']}")
+                excluded.append({"engine": engine, "reason": "policy-ineligible", "detail": str(check["reason"])})
+                continue
+        eligible.append(engine)
+    if len(eligible) < 2:
+        raise GrillOrderError("too-few-engines", f"{len(eligible)} eligible grill engine(s); a chain needs two")
+    return eligible, excluded
+
+
+def grill_draw(eligible: list[str], mode: str) -> list[str]:
+    """`fixed` keeps configured order; `random` picks one of every permutation uniformly."""
+    if mode == "fixed":
+        return list(eligible)
+    orders = list(itertools.permutations(eligible))
+    return list(orders[_GRILL_RANDOM.randrange(len(orders))])
+
+
+def _grill_paths(repo: str, issue: int) -> tuple[Path, Path, Path]:
+    if issue < 1:
+        raise UsageError("--issue must be a positive issue number")
+    resolved = state_paths(repo, "hgrill", f"issue-{issue}")
+    state = Path(resolved["state"])
+    return state / GRILL_ORDER_FILE, Path(resolved["lock"]), state / "state.md"
+
+
+def _grill_require_lock(lock: Path) -> None:
+    if not lock.is_dir():
+        raise GrillOrderError("lock-not-held", f"take the issue lock first (lock --skill hgrill); {lock} is free")
+
+
+@contextmanager
+def _grill_file_lock(path: Path) -> Iterator[None]:
+    _private_dir(path.parent)
+    with open(path.parent / f".{path.name}.lock", "a", encoding="utf-8") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+def _engine_list(value: Any) -> bool:
+    return (isinstance(value, list) and all(engine in ENGINES for engine in value)
+            and len(set(value)) == len(value))
+
+
+def _valid_chain(chain: Any, status: tuple[str, ...]) -> bool:
+    """A pin this helper wrote: participants add up and the policy matches the mode."""
+    if not isinstance(chain, dict) or chain.get("status") not in status:
+        return False
+    config = chain.get("config")
+    excluded = chain.get("excluded")
+    order = chain.get("order")
+    configured = chain.get("configured")
+    if not (isinstance(chain.get("chain_id"), str) and CHAIN_ID_RE.match(chain["chain_id"])
+            and chain.get("kind") in GRILL_KINDS and _is_text(chain.get("assigned_at"))
+            and isinstance(config, dict) and _is_text(config.get("ref")) and _is_text(config.get("commit"))
+            and _engine_list(configured) and _engine_list(order) and len(order) >= 2
+            and isinstance(excluded, list)):
+        return False
+    if not all(isinstance(item, dict) and item.get("engine") in ENGINES and item.get("reason") in GRILL_EXCLUSIONS
+               for item in excluded):
+        return False
+    out = [item["engine"] for item in excluded]
+    if len(set(out)) != len(out) or set(out) & set(order) or set(out) | set(order) != set(configured):
+        return False
+    mode = chain.get("mode")
+    if mode not in GRILL_ORDERS or chain.get("policy") != (GRILL_POLICY if mode == "random" else None):
+        return False
+    if mode == "fixed" and order != [engine for engine in configured if engine in order]:
+        return False
+    if chain["status"] == "completed":
+        urls = chain.get("pass_urls")
+        return (_is_text(chain.get("completed_at")) and isinstance(urls, list) and len(urls) == len(order)
+                and all(_is_text(url) for url in urls))
+    if chain["status"] == "abandoned":
+        return _is_text(chain.get("abandoned_at"))
+    return True
+
+
+def _grill_load(path: Path) -> dict[str, Any]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {"version": GRILL_ORDER_VERSION, "active": None, "history": []}
+    except OSError as exc:
+        raise GrillOrderError("corrupt", f"cannot read {path}: {exc.__class__.__name__}") from exc
+    try:
+        record = json.loads(text)
+    except ValueError:
+        record = None
+    if not (isinstance(record, dict) and record.get("version") == GRILL_ORDER_VERSION
+            and (record.get("active") is None or _valid_chain(record["active"], ("active",)))
+            and isinstance(record.get("history"), list)
+            and all(_valid_chain(chain, ("completed", "abandoned")) for chain in record["history"])):
+        raise GrillOrderError("corrupt", f"{path} is not a grill order record this helper wrote; repair or move it")
+    ids = [chain["chain_id"] for chain in record["history"]] + ([record["active"]["chain_id"]] if record["active"] else [])
+    if len(set(ids)) != len(ids):
+        raise GrillOrderError("corrupt", f"{path} repeats a chain id")
+    return record
+
+
+def _grill_urls(repo: str, issue: int, urls: list[str]) -> list[str]:
+    pattern = re.compile(rf"https://github\.com/{re.escape(repo)}/issues/{issue}#issuecomment-[0-9]+", re.IGNORECASE)
+    for url in urls:
+        if not pattern.fullmatch(url):
+            raise UsageError(f"--pass-url must be a decision comment on {repo}#{issue}, got {url!r}")
+    if len(set(urls)) != len(urls):
+        raise UsageError("--pass-url repeats a link")
+    return urls
+
+
+def grill_assign(repo: str, issue: int, kind: str, loaded: dict[str, Any]) -> dict[str, Any]:
+    """Pin a fresh chain's participants and order, persisted before it is returned."""
+    path, lock, _ = _grill_paths(repo, issue)
+    _grill_require_lock(lock)
+    with _grill_file_lock(path):
+        record = _grill_load(path)
+        active = record["active"]
+        if active is not None:
+            raise GrillOrderError(
+                "active-chain",
+                f"chain {active['chain_id']} is unfinished; resume it (grill-lookup) or discard it "
+                "(grill-complete --abandoned)",
+            )
+        grill = loaded["config"]["grill"]
+        eligible, excluded = grill_participants(grill["engines"], repo)
+        chain = {
+            "chain_id": secrets.token_hex(16),
+            "kind": kind,
+            "status": "active",
+            "assigned_at": _iso(_now()),
+            "config": {"ref": loaded["source"]["ref"], "commit": loaded["source"]["commit"]},
+            "configured": list(grill["engines"]),
+            "excluded": excluded,
+            "mode": grill["order"],
+            "policy": GRILL_POLICY if grill["order"] == "random" else None,
+            "order": grill_draw(eligible, grill["order"]),
+        }
+        record["active"] = chain
+        _write_atomic(path, record)
+    return chain
+
+
+def _grill_legacy(state_md: Path, urls: list[str]) -> dict[str, Any]:
+    """A chain from before pins: each pass link on lines of `state.md` naming exactly one engine."""
+    try:
+        lines = state_md.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError as exc:
+        raise GrillOrderError("no-chain", "no completed chain is recorded on this host; run the correction "
+                              "where the chain ran") from exc
+    except OSError as exc:
+        raise GrillOrderError("corrupt", f"cannot read {state_md}: {exc.__class__.__name__}") from exc
+    order: list[str] = []
+    for url in urls:
+        link = re.compile(re.escape(url) + r"(?![0-9])", re.IGNORECASE)
+        named = {engine for line in lines if link.search(line)
+                 for engine in ENGINES if re.search(rf"\b{engine}\b", line, re.IGNORECASE)}
+        if len(named) != 1:
+            raise GrillOrderError("ambiguous", f"state.md does not tie {url} to exactly one engine")
+        order.append(named.pop())
+    if len(set(order)) != len(order) or len(order) < 2:
+        raise GrillOrderError("ambiguous", "state.md's pass links do not name distinct engines")
+    return {"legacy": True, "status": "completed", "order": order, "pass_urls": urls,
+            "mode": None, "policy": None, "excluded": None}
+
+
+def grill_lookup(repo: str, issue: int, completed: bool, urls: list[str]) -> dict[str, Any]:
+    """Read-only. The active pin, or with `completed` the latest completed chain matching the pass links."""
+    path, _, state_md = _grill_paths(repo, issue)
+    record = _grill_load(path)
+    if not completed:
+        if urls:
+            raise UsageError("--pass-url goes with --completed")
+        return {"chain": record["active"]}
+    if record["active"] is not None:
+        raise GrillOrderError("active-chain", f"chain {record['active']['chain_id']} is unfinished; finish or "
+                              "abandon it before an owner correction")
+    if not urls:
+        raise UsageError("--completed needs the assumptions block's original pass links, in order, as --pass-url")
+    _grill_urls(repo, issue, urls)
+    done = [chain for chain in record["history"] if chain["status"] == "completed"]
+    if not done:
+        return {"chain": _grill_legacy(state_md, urls)}
+    chain = done[-1]
+    if chain["pass_urls"] != urls:
+        raise GrillOrderError("url-mismatch", f"the latest completed chain on this host ({chain['chain_id']}) "
+                              "recorded other pass links than the assumptions block")
+    return {"chain": chain}
+
+
+def grill_complete(repo: str, issue: int, urls: list[str], abandoned: bool) -> dict[str, Any]:
+    """Archive the active pin: completed with its pass links once, or abandoned."""
+    path, lock, _ = _grill_paths(repo, issue)
+    _grill_require_lock(lock)
+    with _grill_file_lock(path):
+        record = _grill_load(path)
+        active = record["active"]
+        if active is None:
+            raise GrillOrderError("no-chain", "no active chain to complete")
+        if abandoned:
+            if urls:
+                raise UsageError("--abandoned takes no --pass-url")
+            chain = {**active, "status": "abandoned", "abandoned_at": _iso(_now())}
+        else:
+            _grill_urls(repo, issue, urls)
+            if len(urls) != len(active["order"]):
+                raise GrillOrderError("url-count", f"give one --pass-url per pass, in order: {len(active['order'])} "
+                                      f"expected, {len(urls)} given")
+            chain = {**active, "status": "completed", "completed_at": _iso(_now()), "pass_urls": list(urls)}
+        record["history"].append(chain)
+        record["active"] = None
+        _write_atomic(path, record)
+    return chain
+
+
 def _emit(value: Any) -> None:
     print(json.dumps(value, indent=2, sort_keys=True))
 
@@ -3577,6 +3865,21 @@ def main(argv: list[str] | None = None) -> int:
 
     repo = commands.add_parser("repo", help="effective repository config from the integration branch")
     add_source(repo)
+
+    assign = commands.add_parser("grill-assign", help="hgrill: pin a fresh chain's engines and order (issue lock held)")
+    lookup = commands.add_parser("grill-lookup", help="hgrill: read-only, the active pin or the latest completed chain")
+    complete = commands.add_parser("grill-complete", help="hgrill: archive the active pin (issue lock held)")
+    for command in (assign, lookup, complete):
+        command.add_argument("--repo", required=True)
+        command.add_argument("--issue", required=True, type=int)
+    assign.add_argument("--kind", required=True, choices=GRILL_KINDS)
+    add_source(assign)
+    lookup.add_argument("--completed", action="store_true",
+                        help="the latest completed chain, checked against --pass-url (owner corrections)")
+    for command in (lookup, complete):
+        command.add_argument("--pass-url", action="append", default=[],
+                             help="an original pass decision-comment link, in pass order; repeat for each")
+    complete.add_argument("--abandoned", action="store_true", help="discard an unfinished chain instead")
     add_source(author)
 
     env = commands.add_parser("pane-env", help="environment entries for every pane herd opens")
@@ -3771,6 +4074,13 @@ def main(argv: list[str] | None = None) -> int:
             _emit(validate_repo(parse_json(text, str(path))))
         elif args.command == "repo":
             _emit(read_repo(args.repo_dir, args.remote, args.default_branch, not args.no_fetch))
+        elif args.command == "grill-assign":
+            loaded = read_repo(args.repo_dir, args.remote, args.default_branch, not args.no_fetch)
+            _emit(grill_assign(args.repo, args.issue, args.kind, loaded))
+        elif args.command == "grill-lookup":
+            _emit(grill_lookup(args.repo, args.issue, args.completed, args.pass_url))
+        elif args.command == "grill-complete":
+            _emit(grill_complete(args.repo, args.issue, args.pass_url, args.abandoned))
         elif args.command == "pane-env":
             _emit(pane_env(read_repo(args.repo_dir, args.remote, args.default_branch, not args.no_fetch)["config"]))
         elif args.command == "gate-fix-paths":
@@ -3913,6 +4223,9 @@ def main(argv: list[str] | None = None) -> int:
     except AuthorError as exc:
         print(f"author unresolved [{exc.reason}]: {exc}", file=sys.stderr)
         return AUTHOR_EXIT
+    except GrillOrderError as exc:
+        print(f"grill order refused [{exc.reason}]: {exc}", file=sys.stderr)
+        return GRILL_ORDER_EXIT
     except ActiveError as exc:
         print(f"active [{exc.reason}]: {exc}; nothing removed", file=sys.stderr)
         return ACTIVE_EXIT

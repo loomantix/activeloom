@@ -227,6 +227,7 @@ def test_absent_sections_take_conservative_defaults() -> None:
     assert effective["builds"] == {"engines": None}
     assert effective["grill"] == {
         "engines": ["claude", "codex", "gemini"],
+        "order": "fixed",
         "hold_label": "agent-bail: grill-review",
         "verify_first_label": None,
         "persona": None,
