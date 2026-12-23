@@ -1197,13 +1197,17 @@ class FileState:
 class PlannedTree:
     """Overlay ordered writes and removals on the unchanged consumer tree."""
 
-    def __init__(self) -> None:
+    def __init__(self, root: Path) -> None:
+        self.root = root
         self.files: dict[Path, FileState | None] = {}
         self.descendants: Counter[Path] = Counter()
+        self.pruned_ancestors: set[Path] = set()
 
     def file(self, path: Path) -> FileState | None:
         if path in self.files:
             return self.files[path]
+        if path.is_dir() and not path.is_symlink():
+            return None
         if path.exists():
             return FileState(stat.S_IMODE(path.stat().st_mode), path.is_symlink())
         if path.is_symlink():
@@ -1218,6 +1222,52 @@ class PlannedTree:
         self.files[path] = state
         if state is not None:
             self.descendants.update(path.parents)
+        elif path.exists() or path.is_symlink():
+            for parent in path.parents:
+                if parent == self.root or self.root not in parent.parents:
+                    break
+                self.pruned_ancestors.add(parent)
+
+    def _disk_dir_pruned(self, directory: Path) -> bool:
+        if directory not in self.pruned_ancestors:
+            return False
+        for current, dirs, files in os.walk(directory):
+            current_path = Path(current)
+            for name in files:
+                if self.files.get(current_path / name, ...) is not None:
+                    return False
+            for name in dirs:
+                child = current_path / name
+                if child.is_symlink():
+                    if self.files.get(child, ...) is not None:
+                        return False
+                elif child not in self.pruned_ancestors:
+                    return False
+        return True
+
+    def is_dir(self, path: Path) -> bool:
+        if self.descendants[path] > 0:
+            return True
+        if path.is_dir() and not path.is_symlink():
+            return not self._disk_dir_pruned(path)
+        return False
+
+    def is_symlink_to_dir(self, path: Path) -> bool:
+        if path in self.files:
+            state = self.files[path]
+            return state is not None and state.symlink and path.is_dir()
+        return path.is_symlink() and path.is_dir()
+
+    def file_ancestor(self, path: Path) -> Path | None:
+        for parent in path.parents:
+            if parent == self.root or self.root not in parent.parents:
+                break
+            if parent in self.files:
+                if self.files[parent] is not None:
+                    return parent
+            elif (parent.exists() or parent.is_symlink()) and not parent.is_dir():
+                return parent
+        return None
 
 
 @dataclass(frozen=True)
@@ -1266,6 +1316,11 @@ def render_copy(
         return None
     source_path = resolve_under(upstream_repo, source_rel)
     if source_path is None:
+        sys.stderr.write(f"  ❌ source escapes upstream repo: {source_rel}\n")
+        return None
+    try:
+        source_path.resolve().relative_to(upstream_repo.resolve())
+    except ValueError:
         sys.stderr.write(f"  ❌ source escapes upstream repo: {source_rel}\n")
         return None
     if not source_path.is_file():
@@ -1983,7 +2038,7 @@ def main() -> int:
     # malformed entry, a missing source, or a refusal anywhere in any scope
     # leaves the consumer tree exactly as it was.
     planned: list[PlannedSkip | PlannedDelete | PlannedWrite] = []
-    tree = PlannedTree()
+    tree = PlannedTree(consumer_dir)
     for scope, targets in plan:
         reissued = reissued_delete_indices(targets, scope.skip)
         for index, target in enumerate(targets):
@@ -2144,9 +2199,7 @@ def main() -> int:
                 sys.stderr.write(config_destination_refusal([dest_rel_canonical], config_path.name))
                 return 1
 
-            directory = tree.descendants[dest_path] > 0 or (
-                dest_path.is_dir() and not dest_path.is_symlink()
-            )
+            directory = tree.is_dir(dest_path)
             previous = tree.file(dest_path)
             if delete_flag:
                 if is_sensitive_delete_dest(dest_rel_canonical):
@@ -2178,6 +2231,16 @@ def main() -> int:
                 sys.stderr.write(
                     f"  ❌ destination is a directory, refusing to bootstrap a file there: {dest_rel}\n"
                 )
+                return 1
+
+            if not create_if_missing_flag and (directory or tree.is_symlink_to_dir(dest_path)):
+                sys.stderr.write(
+                    f"  ❌ destination is a directory, refusing to write a file there: {dest_rel}\n"
+                )
+                return 1
+
+            if tree.file_ancestor(dest_path) is not None:
+                sys.stderr.write(f"  ❌ parent path is not a directory: {dest_rel}\n")
                 return 1
 
             if source_rel is None:
@@ -2238,7 +2301,7 @@ def main() -> int:
         dest_path = item.dest_path
 
         if isinstance(item, PlannedDelete):
-            if dest_path.is_dir() and not dest_path.is_symlink():
+            if not args.dry_run and dest_path.is_dir() and not dest_path.is_symlink():
                 sys.stderr.write(
                     f"  ❌ destination is a directory, refusing to unlink: {dest_rel}\n"
                 )
@@ -2268,7 +2331,7 @@ def main() -> int:
 
         # Bootstrap create_if_missing destinations on first sync and preserve thereafter.
         if item.create_if_missing:
-            if dest_path.is_dir() and not dest_path.is_symlink():
+            if not args.dry_run and dest_path.is_dir() and not dest_path.is_symlink():
                 sys.stderr.write(
                     f"  ❌ destination is a directory, refusing to bootstrap a file there: {dest_rel}\n"
                 )
@@ -2302,6 +2365,12 @@ def main() -> int:
             else:
                 unchanged += 1
             continue
+
+        if dest_path.is_dir():
+            sys.stderr.write(
+                f"  ❌ destination is a directory, refusing to write a file there: {dest_rel}\n"
+            )
+            return 1
 
         if write_if_changed(dest_path, content, item.mode):
             if item.is_sensitive:
