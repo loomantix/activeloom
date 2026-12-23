@@ -1222,7 +1222,9 @@ class PlannedTree:
         self.files[path] = state
         if state is not None:
             self.descendants.update(path.parents)
-        elif path.exists() or path.is_symlink():
+        else:
+            # Only effective unlinks reach update, including files created
+            # earlier in the plan inside an initially empty directory.
             for parent in path.parents:
                 if parent == self.root or self.root not in parent.parents:
                     break
@@ -2223,7 +2225,7 @@ def main() -> int:
                     and (reissued[index] or previous.mode == 0o644)
                 )
                 planned.append(PlannedDelete(dest_rel, dest_path, previous is not None, keep))
-                if not keep:
+                if previous is not None and not keep:
                     tree.update(dest_path, None)
                 continue
 

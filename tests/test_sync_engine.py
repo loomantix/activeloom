@@ -4319,14 +4319,18 @@ def test_main_plans_against_earlier_scope(
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("existing_dir", [False, True])
 def test_main_bootstrap_after_last_planned_child_is_pruned(
     dry_run: bool,
+    existing_dir: bool,
     sync_engine: ModuleType,
     upstream_repo: Path,
     consumer_dir: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    if existing_dir:
+        (consumer_dir / "seed").mkdir()
     (upstream_repo / "good").write_text("new")
     _write_yaml(
         upstream_repo / "scripts" / "sync-targets.yml",
@@ -4341,9 +4345,35 @@ def test_main_bootstrap_after_last_planned_child_is_pruned(
     assert _run_main(sync_engine, upstream_repo, consumer_dir, monkeypatch, dry_run=dry_run) == 0
     assert "2 written, 1 removed" in capsys.readouterr().out
     if dry_run:
-        assert not (consumer_dir / "seed").exists()
+        assert (consumer_dir / "seed").is_dir() == existing_dir
+        assert not (consumer_dir / "seed/child").exists()
     else:
         assert (consumer_dir / "seed").read_text() == "new"
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_main_absent_delete_does_not_prune_empty_parent(
+    dry_run: bool,
+    sync_engine: ModuleType,
+    upstream_repo: Path,
+    consumer_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    (consumer_dir / "seed").mkdir()
+    (upstream_repo / "good").write_text("new")
+    _write_yaml(
+        upstream_repo / "scripts" / "sync-targets.yml",
+        {
+            "targets": [
+                {"destination": "seed/child", "delete": True},
+                {"source": "good", "destination": "seed", "create_if_missing": True},
+            ]
+        },
+    )
+    assert _run_main(sync_engine, upstream_repo, consumer_dir, monkeypatch, dry_run=dry_run) == 1
+    assert "destination is a directory" in capsys.readouterr().err
+    assert (consumer_dir / "seed").is_dir()
 
 
 def test_main_delete_then_bootstrap_same_destination_still_writes(
