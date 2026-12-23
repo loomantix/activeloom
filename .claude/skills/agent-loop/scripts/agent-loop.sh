@@ -1776,7 +1776,7 @@ run_bounded_hook() {
         # ANTHROPIC_MODEL ranks below --model and matters only for a pinned
         # model of `inherit`, which means the CLI's configured default: drop
         # the launcher's value, and let a startup file that sets it stand.
-        unset CLAUDE_CODE_EFFORT_LEVEL ANTHROPIC_MODEL
+        unset CLAUDE_CODE_EFFORT_LEVEL ANTHROPIC_MODEL || exit 1
         # Never hand a hook the wrapper's own stdin. `codex exec` reads stdin
         # to EOF when it is not a TTY, so a hook that inherits an open pipe from
         # the launcher (a session runner, `time`, a monitor) does nothing until
@@ -1784,7 +1784,7 @@ run_bounded_hook() {
         # wrote no result. The default worker goes through here too.
         # shellcheck disable=SC2016 # expanded by the bounded login shell
         timeout --signal=TERM --kill-after=15 "${timeout_seconds}s" bash -lc \
-            'unset -f git gh 2>/dev/null || true; unalias git gh 2>/dev/null || true; unset CLAUDE_CODE_EFFORT_LEVEL; export PATH="$AGENT_LOOP_HOOK_GUARD_BIN:$PATH"; eval "$AGENT_LOOP_HOOK_COMMAND"' </dev/null 2>&1 \
+            'unset -f git gh 2>/dev/null || true; unalias git gh 2>/dev/null || true; unset CLAUDE_CODE_EFFORT_LEVEL || exit 1; export PATH="$AGENT_LOOP_HOOK_GUARD_BIN:$PATH"; eval "$AGENT_LOOP_HOOK_COMMAND"' </dev/null 2>&1 \
             | tail -c "$max_bytes"
         exit "${PIPESTATUS[0]}"
     ) >"$log_file" 2>&1 || status=$?

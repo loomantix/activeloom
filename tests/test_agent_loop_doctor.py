@@ -551,6 +551,11 @@ def test_template_ships_in_the_variable_form(
             "model",
         ),
         ('env CLAUDE_CODE_EFFORT_LEVEL="low" claude -p /deepcritique', "CLAUDE_CODE_EFFORT_LEVEL", "low", "effort"),
+        ('env "CLAUDE_CODE_EFFORT_LEVEL=low" claude -p /deepcritique', "CLAUDE_CODE_EFFORT_LEVEL", "low", "effort"),
+        ("env 'ANTHROPIC_MODEL=claude-other' claude -p /deepcritique", "ANTHROPIC_MODEL", "claude-other", "model"),
+        ('timeout 60 env CLAUDE_CODE_EFFORT_LEVEL=l"ow" claude -p /deepcritique', "CLAUDE_CODE_EFFORT_LEVEL", "low", "effort"),
+        ("(CLAUDE_CODE_EFFORT_LEVEL=low claude -p /deepcritique )", "CLAUDE_CODE_EFFORT_LEVEL", "low", "effort"),
+        ("BIN=/opt/claude CLAUDE_CODE_EFFORT_LEVEL=low claude -p /deepcritique", "CLAUDE_CODE_EFFORT_LEVEL", "low", "effort"),
         ("CLAUDE_CODE_EFFORT_LEVEL=low timeout 3600 claude -p /deepcritique", "CLAUDE_CODE_EFFORT_LEVEL", "low", "effort"),
     ],
 )
@@ -584,6 +589,9 @@ def test_doctor_warns_on_a_matching_cli_variable_assigned_before_the_launch(tmp_
     [
         'CLAUDE_CODE_EFFORT_LEVEL="$AGENT_LOOP_CLAUDE_EFFORT" claude -p /deepcritique',
         "ANTHROPIC_MODEL=${AGENT_LOOP_CLAUDE_MODEL} claude -p /deepcritique",
+        'ANTHROPIC_MODEL=claude-"$VERSION" claude -p /deepcritique',
+        'ANTHROPIC_MODEL="claude-"${VERSION} claude -p /deepcritique',
+        "echo CLAUDE_CODE_EFFORT_LEVEL=low claude; claude -p /deepcritique",
         # Another command's assignment, and the text in a quoted argument.
         "CLAUDE_CODE_EFFORT_LEVEL=low echo x; claude -p /deepcritique",
         "claude -p '/deepcritique CLAUDE_CODE_EFFORT_LEVEL=low'",

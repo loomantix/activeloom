@@ -11,6 +11,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -78,6 +79,8 @@ _CODEX_CONFIG_FIELDS = {"model": "model", "model_reasoning_effort": "effort"}
 # its launch word: `VAR=value claude`, `env VAR=value claude`. The Claude CLI
 # gives its effort variable precedence over `--effort`.
 _ENV_FIELDS = {"claude": {"ANTHROPIC_MODEL": "model", "CLAUDE_CODE_EFFORT_LEVEL": "effort"}}
+# Adjacent quoted and unquoted pieces belong to the same assignment word.
+_PREFIX_WORD = re.compile(r"""\(|(?:[^\s('"\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+""")
 
 
 @dataclass(frozen=True)
@@ -144,6 +147,47 @@ def _unquote(word: str) -> str:
     return word
 
 
+def _env_literals(engine: str, prefix: str, offset: int) -> list[HookLiteral]:
+    """Read leading assignments and env operands without evaluating the hook."""
+    fields = _ENV_FIELDS.get(engine)
+    if not fields:
+        return []
+    found: list[HookLiteral] = []
+    in_env = False
+    words = _PREFIX_WORD.finditer(prefix)
+    for match in words:
+        word = match.group()
+        if word in {"(", "{", "!", "if", "then", "else", "do", "exec", "command", "time"}:
+            continue
+        if "=" not in word and Path(word).name == "timeout":
+            # Skip the duration in the common timeout SECONDS env ... form.
+            next(words, None)
+            continue
+        if "=" not in word and Path(word).name == "env":
+            in_env = True
+            continue
+        if in_env and word.startswith("-"):
+            if word in {"-u", "--unset", "-C", "--chdir"}:
+                next(words, None)
+            continue
+        # Only env accepts quotes around the entire NAME=value operand.
+        operand = _unquote(word) if in_env else word
+        name, sep, raw = operand.partition("=")
+        if not sep or not re.fullmatch(r"[A-Za-z_]\w*", name):
+            break
+        if name not in fields or not raw or any(c in raw for c in "$`\\"):
+            continue
+        value = shlex.split(word)[0].partition("=")[2]
+        if not value:
+            continue
+        start = offset + match.start()
+        field = fields[name]
+        variable = _setting_variable(engine, field)
+        replacement = f'{name}="${variable}"'
+        found.append(HookLiteral(engine, field, name, value, start, start + len(word), replacement))
+    return found
+
+
 def _hook_literals(key: str, hook: str) -> list[HookLiteral]:
     """Model and effort flags with a literal value, in commands that run the hook's engine CLI,
     and the CLI's own model and effort variables assigned before its launch word.
@@ -153,7 +197,7 @@ def _hook_literals(key: str, hook: str) -> list[HookLiteral]:
     is replaced whole by a form that drops it for a pinned model of `inherit`.
     """
     engine = REVIEW_HOOK_ENGINES[key]
-    program = re.compile(rf"(?:^|(?<=[\s(]))(?:[^\s'\"]*/)?{engine}(?=\s|$)")
+    program = re.compile(rf"(?:^|(?<=[\s(]))(?![A-Za-z_]\w*=)(?:[^\s'\"]*/)?{engine}(?=\s|$)")
     segments, quoted = _command_segments(hook)
     literals: list[HookLiteral] = []
     for seg_start, seg_end in segments:
@@ -193,17 +237,7 @@ def _hook_literals(key: str, hook: str) -> list[HookLiteral]:
             for match in _CODEX_CONFIG.finditer(segment, launch.end()):
                 name = match["key"]
                 add(_CODEX_CONFIG_FIELDS[name], f"-c {name}", f"-c {name}=", match, "token", f"{name}=")
-        for name, field in _ENV_FIELDS.get(engine, {}).items():
-            assignment = re.compile(rf"(?<![^\s(])(?P<flag>{name})=(?P<value>{_WORD})")
-            for match in assignment.finditer(segment, 0, launch.start()):
-                value = _unquote(match["value"])
-                if seg_start + match.start() in quoted or not value or any(c in value for c in "$`\\"):
-                    continue
-                start, end = match.span("value")
-                variable = _setting_variable(engine, field)
-                found.append(
-                    HookLiteral(engine, field, name, value, seg_start + start, seg_start + end, f'"${variable}"')
-                )
+        found.extend(_env_literals(engine, segment[:launch.start()], seg_start))
         literals += sorted(found, key=lambda literal: literal.start)
     return literals
 

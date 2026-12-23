@@ -3706,6 +3706,27 @@ def test_hooks_and_default_worker_drop_an_inherited_claude_effort_and_model(
     assert set(lines) == {"unset profile-model" if profile else "unset unset"}
 
 
+def test_readonly_profile_effort_stops_before_running_the_worker(
+    consumer: tuple[Path, Path, Path, Path], tmp_path: Path
+) -> None:
+    home = consumer[2].parent / "home"
+    home.mkdir(exist_ok=True)
+    (home / ".bash_profile").write_text(
+        "export CLAUDE_CODE_EFFORT_LEVEL=low\nreadonly CLAUDE_CODE_EFFORT_LEVEL\n",
+        encoding="utf-8",
+    )
+    result = _run(
+        consumer,
+        ["--issues", "19"],
+        issues=[_issue(19)],
+        config=_config_v3(tmp_path, setup_hook="", worker_hook='touch "$AGENT_STATE_DIR/worker-ran"'),
+    )
+    assert not (consumer[3] / "worker-ran").exists()
+    assert result.returncode != 0
+    log = next((tmp_path / "logs").glob("*/worker-attempt-1.log"))
+    assert "CLAUDE_CODE_EFFORT_LEVEL" in log.read_text(encoding="utf-8")
+
+
 def test_worker_capacity_failure_switches_to_the_pinned_fallback_once(
     consumer: tuple[Path, Path, Path, Path], tmp_path: Path
 ) -> None:
