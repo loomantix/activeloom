@@ -2166,6 +2166,26 @@ function getAllReviewComments(repo, pr) {
   ]);
   return flattenPages(pages, "review-comments");
 }
+function reviewCommentWasEdited(row, commentId) {
+  let source = row;
+  if (!Object.hasOwn(row, "lastEditedAt")) {
+    const nodeId = row["node_id"];
+    source = typeof nodeId === "string" && nodeId !== "" ? jsonOutput(
+      ["api", "graphql"],
+      {
+        query: "query($nodeId:ID!){node(id:$nodeId){... on PullRequestReviewComment{databaseId lastEditedAt}}}",
+        variables: { nodeId }
+      }
+    )?.data?.node : null;
+    if (source?.["databaseId"] !== commentId) source = null;
+  }
+  const edited = source?.["lastEditedAt"];
+  if (edited === null) return false;
+  if (typeof edited === "string" && edited !== "") return true;
+  fail(
+    `could not read the edit history of review comment ${commentId}; nothing was deleted`
+  );
+}
 function getIssueComments(repo, pr, expectedActor) {
   const actor = expectedActor === void 0 ? void 0 : assertLiveActor(expectedActor);
   const rows = getAllIssueComments(repo, pr);
@@ -20820,18 +20840,6 @@ function createdAt(row, label) {
   if (!Number.isFinite(value)) fail(`${label} has no creation time`);
   return value;
 }
-function editedAfterCreation(row, label) {
-  if ("lastEditedAt" in row) {
-    const edited = row["lastEditedAt"];
-    if (edited === null) return false;
-    if (typeof edited === "string" && edited !== "") return true;
-    fail(`${label} has unreadable edit metadata`);
-  }
-  const created = createdAt(row, label);
-  const updated = Date.parse(String(row["updated_at"] ?? ""));
-  if (!Number.isFinite(updated)) fail(`${label} has no update time`);
-  return updated !== created;
-}
 function retractRecord(params) {
   if (!Number.isSafeInteger(params.commentId) || params.commentId < 1) {
     fail("comment-id must be a positive integer");
@@ -20859,7 +20867,7 @@ function retractRecord(params) {
       `review comment ${params.commentId} is not a ledger record with a failed content hash; only such a record can be retracted`
     );
   }
-  if (editedAfterCreation(target, `review comment ${params.commentId}`)) {
+  if (reviewCommentWasEdited(target, params.commentId)) {
     fail(
       `review comment ${params.commentId} was edited after it was posted; restore its original text instead of retracting it`
     );
@@ -23996,7 +24004,7 @@ function parseReviewers(raw, author) {
   }
   return validateReviewers(raw.split(","), author);
 }
-function validateReviewers(reviewers, author) {
+function validateReviewers(reviewers, author, identity2 = engineIdentity) {
   if (reviewers.length > 2) {
     fail("a roster may declare at most two reviewers");
   }
@@ -24006,13 +24014,13 @@ function validateReviewers(reviewers, author) {
       fail(`reviewer must be one of: ${SUPPORTED_ENGINES.join(", ")}`);
     }
     const engine = candidate;
-    if (engineIdentity(engine) === engineIdentity(author)) {
+    if (identity2(engine) === identity2(author)) {
       fail(
         engine === author ? "the author engine cannot also be listed as a reviewer" : `the author engine cannot also be listed as a reviewer: ${engine} and ${author} are one engine`
       );
     }
     const twin = validated.find(
-      (prior) => engineIdentity(prior) === engineIdentity(engine)
+      (prior) => identity2(prior) === identity2(engine)
     );
     if (twin !== void 0) {
       fail(
@@ -24022,6 +24030,20 @@ function validateReviewers(reviewers, author) {
     validated.push(engine);
   }
   return validated;
+}
+function sameSpelling(engine) {
+  return engine;
+}
+function parseStoredReviewers(raw, author) {
+  return raw === "none" ? [] : validateReviewers(raw.split(","), author, sameSpelling);
+}
+function requireDistinctEngines(roster) {
+  if (roster.author === null) return;
+  const identities = [roster.author, ...roster.reviewers].map(engineIdentity);
+  if (new Set(identities).size === identities.length) return;
+  fail(
+    `roster comment ${roster.commentId} names gemini and antigravity, which are one engine; declare a corrected roster with post-roster`
+  );
 }
 function rosterDigestInput(fields) {
   return [
@@ -24082,7 +24104,7 @@ function matchRosterV2(body) {
   return {
     version: 2,
     author,
-    reviewers: parseReviewers(groups["reviewers"], author),
+    reviewers: parseStoredReviewers(groups["reviewers"], author),
     head: groups["head"],
     supersedes,
     digest: groups["declaration_sha"]
@@ -24097,7 +24119,7 @@ function matchRosterV1(body) {
   return {
     version: 1,
     author,
-    reviewers: parseReviewers(match.groups["reviewers"], author),
+    reviewers: parseStoredReviewers(match.groups["reviewers"], author),
     head: null,
     supersedes: null,
     digest: match.groups["content_sha"]
@@ -24422,6 +24444,7 @@ function coverage(params) {
   const minimumCommentId = currentRun2?.ownerTransition ? currentRun2.commentId : 0;
   const resolvedRoster = resolveRoster(rows);
   const roster = minimumCommentId && (resolvedRoster.commentId ?? 0) <= minimumCommentId ? resolveRoster([]) : resolvedRoster;
+  requireDistinctEngines(roster);
   const attested = attestationsAtHead(rows, params.head, minimumCommentId);
   const attestedEngines = [
     ...new Set(attested.map((row) => row.engine))

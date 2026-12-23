@@ -509,6 +509,41 @@ export function getAllReviewComments(
 }
 
 /**
+ * Whether a review comment's body was edited after it was posted.
+ *
+ * GitHub's REST rows carry no edit time, and their `updated_at` is often a
+ * second later than `created_at` on a comment nobody edited, so the edit time
+ * is read through GraphQL. An edit time that cannot be read fails closed.
+ */
+export function reviewCommentWasEdited(
+  row: GitHubReviewCommentNode,
+  commentId: number,
+): boolean {
+  let source: Record<string, unknown> | null | undefined = row;
+  if (!Object.hasOwn(row, 'lastEditedAt')) {
+    const nodeId = row['node_id'];
+    source =
+      typeof nodeId === 'string' && nodeId !== ''
+        ? jsonOutput<{ data?: { node?: Record<string, unknown> | null } }>(
+            ['api', 'graphql'],
+            {
+              query:
+                'query($nodeId:ID!){node(id:$nodeId){... on PullRequestReviewComment{databaseId lastEditedAt}}}',
+              variables: { nodeId },
+            },
+          )?.data?.node
+        : null;
+    if (source?.['databaseId'] !== commentId) source = null;
+  }
+  const edited = source?.['lastEditedAt'];
+  if (edited === null) return false;
+  if (typeof edited === 'string' && edited !== '') return true;
+  fail(
+    `could not read the edit history of review comment ${commentId}; nothing was deleted`,
+  );
+}
+
+/**
  * Fetch every issue (conversation) comment on the PR.
  */
 export function getIssueComments(

@@ -843,6 +843,33 @@ describe('coverage', () => {
     );
   });
 
+  it.each([
+    ['codex', 'gemini,antigravity'],
+    ['gemini', 'antigravity'],
+  ] as const)(
+    'lets a new roster supersede a posted %s / %s roster',
+    (author, reviewers) => {
+      const old = addComment(
+        legacyRosterBody(author, reviewers, 'Two spellings.'),
+      );
+      expect(() => coverage({ repo: 'o/r', pr: 1, head: HEAD })).toThrow(
+        new RegExp(`roster comment ${old} .*post-roster`),
+      );
+
+      const posted = postRoster({
+        repo: 'o/r',
+        pr: 1,
+        head: HEAD,
+        author: 'codex',
+        reviewers: ['gemini'],
+        content: 'One spelling.',
+      });
+      expect(posted.supersedes).toBe(old);
+      addComment(passMarker('gemini', 1, HEAD));
+      expect(coverage({ repo: 'o/r', pr: 1, head: HEAD }).tier).toBe('cross');
+    },
+  );
+
   it('counts an attestation under either spelling for the declared engine', () => {
     declareRoster('claude', ['codex', 'gemini']);
     addComment(passMarker('codex', 1, HEAD));

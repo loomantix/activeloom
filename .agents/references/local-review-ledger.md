@@ -23,7 +23,8 @@ The protocol has two roles:
 `gemini` and `antigravity` are two spellings of one engine. Markers in either
 spelling parse, and an attestation in either spelling counts for that engine,
 but a roster cannot name both, and neither spelling can review a change the
-other authored.
+other authored. Coverage refuses an older roster that does; supersede it with
+`post-roster`.
 
 Every ordering, restart, and convergence rule below is written against those
 roles. No rule names a specific engine, and adding a fourth engine changes no

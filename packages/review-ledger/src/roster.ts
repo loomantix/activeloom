@@ -52,10 +52,16 @@ export function parseReviewers(
   return validateReviewers(raw.split(','), author);
 }
 
-/** Validate that reviewers are supported engines, distinct, and exclude the author. */
+/**
+ * Validate that reviewers are supported engines, distinct, and exclude the author.
+ *
+ * A stored roster passes `sameSpelling`: one naming both spellings of an engine
+ * must still parse so that a new roster can supersede it. Coverage refuses it.
+ */
 function validateReviewers(
   reviewers: readonly string[],
   author: SupportedEngine,
+  identity: (engine: string) => string = engineIdentity,
 ): SupportedEngine[] {
   if (reviewers.length > 2) {
     fail('a roster may declare at most two reviewers');
@@ -66,7 +72,7 @@ function validateReviewers(
       fail(`reviewer must be one of: ${SUPPORTED_ENGINES.join(', ')}`);
     }
     const engine = candidate as SupportedEngine;
-    if (engineIdentity(engine) === engineIdentity(author)) {
+    if (identity(engine) === identity(author)) {
       fail(
         engine === author
           ? 'the author engine cannot also be listed as a reviewer'
@@ -74,7 +80,7 @@ function validateReviewers(
       );
     }
     const twin = validated.find(
-      (prior) => engineIdentity(prior) === engineIdentity(engine),
+      (prior) => identity(prior) === identity(engine),
     );
     if (twin !== undefined) {
       fail(
@@ -86,6 +92,30 @@ function validateReviewers(
     validated.push(engine);
   }
   return validated;
+}
+
+function sameSpelling(engine: string): string {
+  return engine;
+}
+
+/** Parse the `reviewers=` field of a roster that is already posted. */
+function parseStoredReviewers(
+  raw: string,
+  author: SupportedEngine,
+): SupportedEngine[] {
+  return raw === 'none'
+    ? []
+    : validateReviewers(raw.split(','), author, sameSpelling);
+}
+
+/** Refuse an effective roster that counts one engine twice. */
+function requireDistinctEngines(roster: RosterReport): void {
+  if (roster.author === null) return;
+  const identities = [roster.author, ...roster.reviewers].map(engineIdentity);
+  if (new Set(identities).size === identities.length) return;
+  fail(
+    `roster comment ${roster.commentId} names gemini and antigravity, which are one engine; declare a corrected roster with post-roster`,
+  );
 }
 
 /** Canonical pre-image for a roster:v2 `declaration-sha256`. */
@@ -160,7 +190,7 @@ function matchRosterV2(body: string): RosterMatch {
   return {
     version: 2,
     author,
-    reviewers: parseReviewers(groups['reviewers']!, author),
+    reviewers: parseStoredReviewers(groups['reviewers']!, author),
     head: groups['head']!,
     supersedes,
     digest: groups['declaration_sha']!,
@@ -176,7 +206,7 @@ function matchRosterV1(body: string): RosterMatch {
   return {
     version: 1,
     author,
-    reviewers: parseReviewers(match.groups['reviewers']!, author),
+    reviewers: parseStoredReviewers(match.groups['reviewers']!, author),
     head: null,
     supersedes: null,
     digest: match.groups['content_sha']!,
@@ -597,6 +627,7 @@ export function coverage(params: CoverageParams): CoverageResult {
     minimumCommentId && (resolvedRoster.commentId ?? 0) <= minimumCommentId
       ? resolveRoster([])
       : resolvedRoster;
+  requireDistinctEngines(roster);
   const attested = attestationsAtHead(rows, params.head, minimumCommentId);
 
   const attestedEngines = [
