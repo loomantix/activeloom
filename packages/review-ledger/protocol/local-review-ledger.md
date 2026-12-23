@@ -20,6 +20,12 @@ The protocol has two roles:
 - **author** — the engine that wrote the change. Exactly one per pull request.
 - **reviewer** — an engine that reads the change cold. Zero, one, or two.
 
+`gemini` and `antigravity` are two spellings of one engine. Markers in either
+spelling parse, and an attestation in either spelling counts for that engine,
+but a roster cannot name both, and neither spelling can review a change the
+other authored. Coverage refuses an older roster that does; supersede it with
+`post-roster`.
+
 Every ordering, restart, and convergence rule below is written against those
 roles. No rule names a specific engine, and adding a fourth engine changes no
 rule in this document.
@@ -959,10 +965,17 @@ node <ledger-helper> retract-record --repo <owner/repo> --pr <number> \
 
 It deletes the comment only when the authenticated actor owns it, its
 finding, disposition, severity-correction or revalidation marker is well formed
-and its content hash fails, and no later local-review record exists on the pull
-request from any author (telemetry records do not count). Otherwise it refuses
-and changes nothing. After a retraction, post the record again with content the
-helper accepts.
+and its content hash fails, the comment was never edited after it was posted,
+and no later local-review record exists on the pull request from any author
+(telemetry records do not count). Otherwise it refuses and changes nothing.
+After a retraction, post the record again with content the helper accepts.
+
+A failed hash has two causes that look the same in the ledger. GitHub altering
+the body as it stored it leaves no edit behind, and that record can be
+retracted. Someone editing a stored record leaves an edit time, and that record
+still carries review evidence: the helper refuses, and the fix is to restore
+the comment's original text. A comment whose edit metadata cannot be read is
+refused the same way.
 
 ### Helper version prerequisite
 

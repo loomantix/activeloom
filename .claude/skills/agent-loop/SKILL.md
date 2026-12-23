@@ -369,8 +369,9 @@ is not resolved statically; the doctor also warns when `codex exec` appears
 without `</dev/null`.
 
 This is a wrapper limitation rather than a contract one: `review-ledger.js`
-already treats `gemini` and `antigravity` as first-class engine identities, and
-`run-agy-review.sh` already accepts a wrapper-supplied per-pass bound. A hook
+already accepts `gemini` and `antigravity` as two spellings of one engine
+identity, and `run-agy-review.sh` already accepts a wrapper-supplied per-pass
+bound. A hook
 that substitutes one engine's CLI for another's would record the pass under the
 wrong engine identity and corrupt the ledger's roster, so it is not a workaround.
 

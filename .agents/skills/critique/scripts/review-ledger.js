@@ -44,7 +44,7 @@ import { createHash } from "crypto";
 
 // src/constants.ts
 var PROTOCOL_VERSION = 3;
-var PACKAGE_VERSION = true ? "1.26.0" : "0.0.0-dev";
+var PACKAGE_VERSION = true ? "1.27.0" : "0.0.0-dev";
 var SUBPROCESS_MAX_BUFFER = 256 * 1024 * 1024;
 var EXPECTED_ACTOR_ENV = "AGENT_LOOP_REVIEW_ACTOR";
 var EXPECTED_THREADS_SHA256_ENV = "AGENT_LOOP_REVIEW_THREADS_SHA256";
@@ -55,6 +55,9 @@ var SUPPORTED_ENGINES = [
   "gemini",
   "antigravity"
 ];
+function engineIdentity(engine) {
+  return engine === "antigravity" ? "gemini" : engine;
+}
 var SUPPORTED_SEVERITIES = [
   "blocking",
   "major",
@@ -2163,6 +2166,26 @@ function getAllReviewComments(repo, pr) {
   ]);
   return flattenPages(pages, "review-comments");
 }
+function reviewCommentWasEdited(row, commentId) {
+  let source = row;
+  if (!Object.hasOwn(row, "lastEditedAt")) {
+    const nodeId = row["node_id"];
+    source = typeof nodeId === "string" && nodeId !== "" ? jsonOutput(
+      ["api", "graphql"],
+      {
+        query: "query($nodeId:ID!){node(id:$nodeId){... on PullRequestReviewComment{databaseId lastEditedAt}}}",
+        variables: { nodeId }
+      }
+    )?.data?.node : null;
+    if (source?.["databaseId"] !== commentId) source = null;
+  }
+  const edited = source?.["lastEditedAt"];
+  if (edited === null) return false;
+  if (typeof edited === "string" && edited !== "") return true;
+  fail(
+    `could not read the edit history of review comment ${commentId}; nothing was deleted`
+  );
+}
 function getIssueComments(repo, pr, expectedActor) {
   const actor = expectedActor === void 0 ? void 0 : assertLiveActor(expectedActor);
   const rows = getAllIssueComments(repo, pr);
@@ -2314,10 +2337,12 @@ function verifyOwnedComment(endpoint, commentId, expectedBody, label, expectedAc
   }
 }
 function findMatchingAttestation(rows, runs, engine, round, body) {
-  const prefixes = [
-    `<!-- local-review-pass:v3 engine=${engine} round=${round} `,
-    `<!-- local-review-complete:v3 engine=${engine} round=${round} `
-  ];
+  const prefixes = SUPPORTED_ENGINES.filter(
+    (name) => engineIdentity(name) === engineIdentity(engine)
+  ).flatMap((name) => [
+    `<!-- local-review-pass:v3 engine=${name} round=${round} `,
+    `<!-- local-review-complete:v3 engine=${name} round=${round} `
+  ]);
   const start = runs.at(-1)?.commentId;
   const matches = rows.filter(
     (row) => (start === void 0 || typeof row["id"] === "number" && row["id"] > start) && prefixes.some((prefix2) => String(row["body"] ?? "").startsWith(prefix2))
@@ -19653,11 +19678,8 @@ var ATTESTATION_PREFIXES = [
   "<!-- local-review-pass:v3",
   "<!-- local-review-complete:v3"
 ];
-function readerIdentity(engine) {
-  return engine === "antigravity" ? "gemini" : engine;
-}
 function readEarlierInRun(rows, run, engine, round) {
-  const reader = readerIdentity(engine);
+  const reader = engineIdentity(engine);
   return rows.some((row) => {
     const id = row["id"];
     if (typeof id !== "number" || !Number.isSafeInteger(id)) return true;
@@ -19670,7 +19692,7 @@ function readEarlierInRun(rows, run, engine, round) {
     const firstLine = body.split("\n", 1)[0].replace(/\r$/, "");
     const match = PASS_V3_RE.exec(firstLine) ?? COMPLETE_V3_RE.exec(firstLine);
     if (match?.index !== 0 || !match.groups) return true;
-    return readerIdentity(match.groups["engine"]) === reader && parseInt(match.groups["round"], 10) < round;
+    return engineIdentity(match.groups["engine"]) === reader && parseInt(match.groups["round"], 10) < round;
   });
 }
 function isConvergenceRound(params) {
@@ -20845,6 +20867,11 @@ function retractRecord(params) {
       `review comment ${params.commentId} is not a ledger record with a failed content hash; only such a record can be retracted`
     );
   }
+  if (reviewCommentWasEdited(target, params.commentId)) {
+    fail(
+      `review comment ${params.commentId} was edited after it was posted; restore its original text instead of retracting it`
+    );
+  }
   const targetTime = createdAt(target, `review comment ${params.commentId}`);
   const later = [
     ...reviewRows.filter((row) => row !== target && isLedgerRecord(row["body"])).filter((row) => {
@@ -20917,8 +20944,12 @@ var REQUIREMENTS_FILE = /^requirements(-[^.]+)?\.(txt|in)$/;
 var OWN_VERSION_KEYS = /* @__PURE__ */ new Set(["version"]);
 var VERSION_PATTERN = /(?:[*xX]|\d+(?:(?:\.(?:\d+|[*xX]))+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?|(?:a|b|rc|alpha|beta|pre|post|dev)\d*)?)/;
 var VERSION_VALUE = new RegExp(
-  `^(?=[^\\d]*\\d)[\\^~<>=!*vV]*\\s*${VERSION_PATTERN.source}(\\s*(\\|\\||,|\\s)\\s*[\\^~<>=!]*\\s*v?${VERSION_PATTERN.source})*$`
+  `^(?=[^\\d]*\\d)[\\^~<>=!*vV]*\\s*${VERSION_PATTERN.source}(?:(?:\\s*(?:\\|\\||,)\\s*|\\s+)(?:[\\^~<>=!]+\\s*)?v?${VERSION_PATTERN.source})*$`
 );
+var MAX_VERSION_VALUE_LENGTH = 256;
+function isVersionRange(value) {
+  return value.length <= MAX_VERSION_VALUE_LENGTH && VERSION_VALUE.test(value);
+}
 var PROTOCOL_VALUE = /^(?:workspace:(?:[*^~]|[\^~<>=!vV]*\d[\dA-Za-z.*+-]*)|catalog:[\w.-]*|(?:npm|jsr):@?[\w./-]+@[\^~<>=!*vV\d][\dA-Za-z.*+-]*)$/;
 var AT_VERSION_VALUE = /^(?:@[\w.-]+\/)?\w[\w.-]*@v?\d+(?:\.\d+)*(?:-[0-9A-Za-z.-]+)?(\+(?:sha\d*\.[0-9a-f]+|[0-9A-Za-z.-]+))?$/;
 function maskVersionValue(value) {
@@ -20956,7 +20987,8 @@ function isVersionValue(raw, requireQuoted = false) {
     return false;
   }
   const value = isQuoted ? trimmed.slice(1, -1).trim() : trimmed;
-  return VERSION_VALUE.test(value) || PROTOCOL_VALUE.test(value) || AT_VERSION_VALUE.test(value);
+  if (value.length > MAX_VERSION_VALUE_LENGTH) return false;
+  return isVersionRange(value) || PROTOCOL_VALUE.test(value) || AT_VERSION_VALUE.test(value);
 }
 function isKeyedVersionLine(name, line) {
   const match = /^(?:-\s+)?(?:"(@?[\w][\w@./:-]*)"|'(@?[\w][\w@./:-]*)'|(@?[\w][\w@./-]*))\s*[:=]\s*(.+)$/.exec(
@@ -21141,7 +21173,7 @@ function jsonSkeleton(name, content) {
         const overrides = pnpm.overrides;
         if (overrides && typeof overrides === "object" && !Array.isArray(overrides)) {
           for (const [key, pin] of Object.entries(overrides)) {
-            if (/^(?:@[\w.-]+\/)?[\w.-]+$/.test(key) && typeof pin === "string" && VERSION_VALUE.test(pin)) {
+            if (/^(?:@[\w.-]+\/)?[\w.-]+$/.test(key) && typeof pin === "string" && isVersionRange(pin)) {
               overrides[key] = "<pin>";
             }
           }
@@ -23972,7 +24004,7 @@ function parseReviewers(raw, author) {
   }
   return validateReviewers(raw.split(","), author);
 }
-function validateReviewers(reviewers, author) {
+function validateReviewers(reviewers, author, identity2 = engineIdentity) {
   if (reviewers.length > 2) {
     fail("a roster may declare at most two reviewers");
   }
@@ -23982,15 +24014,36 @@ function validateReviewers(reviewers, author) {
       fail(`reviewer must be one of: ${SUPPORTED_ENGINES.join(", ")}`);
     }
     const engine = candidate;
-    if (engine === author) {
-      fail("the author engine cannot also be listed as a reviewer");
+    if (identity2(engine) === identity2(author)) {
+      fail(
+        engine === author ? "the author engine cannot also be listed as a reviewer" : `the author engine cannot also be listed as a reviewer: ${engine} and ${author} are one engine`
+      );
     }
-    if (validated.includes(engine)) {
-      fail("reviewers must be distinct");
+    const twin = validated.find(
+      (prior) => identity2(prior) === identity2(engine)
+    );
+    if (twin !== void 0) {
+      fail(
+        twin === engine ? "reviewers must be distinct" : `reviewers must be distinct engines: ${twin} and ${engine} are one engine`
+      );
     }
     validated.push(engine);
   }
   return validated;
+}
+function sameSpelling(engine) {
+  return engine;
+}
+function parseStoredReviewers(raw, author) {
+  return raw === "none" ? [] : validateReviewers(raw.split(","), author, sameSpelling);
+}
+function requireDistinctEngines(roster) {
+  if (roster.author === null) return;
+  const identities = [roster.author, ...roster.reviewers].map(engineIdentity);
+  if (new Set(identities).size === identities.length) return;
+  fail(
+    `roster comment ${roster.commentId} names gemini and antigravity, which are one engine; declare a corrected roster with post-roster`
+  );
 }
 function rosterDigestInput(fields) {
   return [
@@ -24051,7 +24104,7 @@ function matchRosterV2(body) {
   return {
     version: 2,
     author,
-    reviewers: parseReviewers(groups["reviewers"], author),
+    reviewers: parseStoredReviewers(groups["reviewers"], author),
     head: groups["head"],
     supersedes,
     digest: groups["declaration_sha"]
@@ -24066,7 +24119,7 @@ function matchRosterV1(body) {
   return {
     version: 1,
     author,
-    reviewers: parseReviewers(match.groups["reviewers"], author),
+    reviewers: parseStoredReviewers(match.groups["reviewers"], author),
     head: null,
     supersedes: null,
     digest: match.groups["content_sha"]
@@ -24361,7 +24414,7 @@ function attestationsAtHead(rows, head, minimumCommentId = 0) {
     const engine = match.groups["engine"];
     const round = parseInt(match.groups["round"], 10);
     const run = reviewRunForComment(runs, row["id"]);
-    const identity2 = `${run?.id ?? "legacy"}|${engine}|${round}`;
+    const identity2 = `${run?.id ?? "legacy"}|${engineIdentity(engine)}|${round}`;
     const prior = identities.get(identity2);
     if (prior !== void 0 && prior !== match[0]) {
       fail("local-review attestation identity is duplicated");
@@ -24391,17 +24444,18 @@ function coverage(params) {
   const minimumCommentId = currentRun2?.ownerTransition ? currentRun2.commentId : 0;
   const resolvedRoster = resolveRoster(rows);
   const roster = minimumCommentId && (resolvedRoster.commentId ?? 0) <= minimumCommentId ? resolveRoster([]) : resolvedRoster;
+  requireDistinctEngines(roster);
   const attested = attestationsAtHead(rows, params.head, minimumCommentId);
   const attestedEngines = [
     ...new Set(attested.map((row) => row.engine))
   ].sort();
-  const nonAuthorAttested = roster.reviewers.filter(
-    (engine) => attestedEngines.includes(engine)
-  );
+  const attestedIdentities = new Set(attestedEngines.map(engineIdentity));
+  const attestedBy = (engine) => attestedIdentities.has(engineIdentity(engine));
+  const nonAuthorAttested = roster.reviewers.filter(attestedBy);
   const missingReviewers = roster.reviewers.filter(
-    (engine) => !attestedEngines.includes(engine)
+    (engine) => !attestedBy(engine)
   );
-  const authorAttested = roster.author !== null && attestedEngines.includes(roster.author);
+  const authorAttested = roster.author !== null && attestedBy(roster.author);
   const rosterStale = roster.present && roster.head !== params.head;
   const soloDeclared = roster.present && roster.reviewers.length === 0;
   const soloAcknowledged = soloDeclared && roster.version === 2 && !rosterStale;

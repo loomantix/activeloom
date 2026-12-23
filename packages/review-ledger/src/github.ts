@@ -5,6 +5,8 @@ import { assertRegularFile, parseJsonOrFail } from './io.js';
 import { matchProtocol, matchPseudoV3 } from './protocol.js';
 import {
   SUBPROCESS_MAX_BUFFER,
+  SUPPORTED_ENGINES,
+  engineIdentity,
   EXPECTED_ACTOR_ENV,
   EXPECTED_THREADS_SHA256_ENV,
   HISTORICAL_COMMENT_IDS_ENV,
@@ -507,6 +509,41 @@ export function getAllReviewComments(
 }
 
 /**
+ * Whether a review comment's body was edited after it was posted.
+ *
+ * GitHub's REST rows carry no edit time, and their `updated_at` is often a
+ * second later than `created_at` on a comment nobody edited, so the edit time
+ * is read through GraphQL. An edit time that cannot be read fails closed.
+ */
+export function reviewCommentWasEdited(
+  row: GitHubReviewCommentNode,
+  commentId: number,
+): boolean {
+  let source: Record<string, unknown> | null | undefined = row;
+  if (!Object.hasOwn(row, 'lastEditedAt')) {
+    const nodeId = row['node_id'];
+    source =
+      typeof nodeId === 'string' && nodeId !== ''
+        ? jsonOutput<{ data?: { node?: Record<string, unknown> | null } }>(
+            ['api', 'graphql'],
+            {
+              query:
+                'query($nodeId:ID!){node(id:$nodeId){... on PullRequestReviewComment{databaseId lastEditedAt}}}',
+              variables: { nodeId },
+            },
+          )?.data?.node
+        : null;
+    if (source?.['databaseId'] !== commentId) source = null;
+  }
+  const edited = source?.['lastEditedAt'];
+  if (edited === null) return false;
+  if (typeof edited === 'string' && edited !== '') return true;
+  fail(
+    `could not read the edit history of review comment ${commentId}; nothing was deleted`,
+  );
+}
+
+/**
  * Fetch every issue (conversation) comment on the PR.
  */
 export function getIssueComments(
@@ -764,10 +801,12 @@ export function findMatchingAttestation(
   round: number,
   body: string,
 ): { id: number; body: string } | null {
-  const prefixes = [
-    `<!-- local-review-pass:v3 engine=${engine} round=${round} `,
-    `<!-- local-review-complete:v3 engine=${engine} round=${round} `,
-  ];
+  const prefixes = SUPPORTED_ENGINES.filter(
+    (name) => engineIdentity(name) === engineIdentity(engine),
+  ).flatMap((name) => [
+    `<!-- local-review-pass:v3 engine=${name} round=${round} `,
+    `<!-- local-review-complete:v3 engine=${name} round=${round} `,
+  ]);
   const start = runs.at(-1)?.commentId;
   const matches = rows.filter(
     (row) =>

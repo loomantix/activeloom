@@ -41,6 +41,11 @@ export const SUPPORTED_ENGINES: readonly SupportedEngine[] = [
   'antigravity',
 ] as const;
 
+/** Preserve marker spellings on the wire, but compare reviewers by engine. */
+export function engineIdentity(engine: string): string {
+  return engine === 'antigravity' ? 'gemini' : engine;
+}
+
 export const SUPPORTED_SEVERITIES: readonly SupportedSeverity[] = [
   'blocking',
   'major',

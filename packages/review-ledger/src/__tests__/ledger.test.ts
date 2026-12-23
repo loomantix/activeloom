@@ -26,6 +26,7 @@ import { existsSync, unlinkSync, writeFileSync } from 'node:fs';
 import type { GitHubReviewThreadNode, GitHubRunner } from '../types.js';
 
 class MockGitHubRunner implements GitHubRunner {
+  reviewCommentEditState: Record<string, unknown> = { lastEditedAt: null };
   public actor = 'test-actor';
   public prFiles: Record<string, string | null> = {};
   public reviewComments: Array<Record<string, unknown>> = [];
@@ -188,8 +189,20 @@ class MockGitHubRunner implements GitHubRunner {
       }
       const p = payload as {
         query?: string;
-        variables?: { threadId?: string };
+        variables?: { threadId?: string; nodeId?: string };
       };
+      if (p?.query?.includes('PullRequestReviewComment')) {
+        const row = this.reviewComments.find(
+          (c) => c['node_id'] === p.variables?.nodeId,
+        );
+        return JSON.stringify({
+          data: {
+            node: row
+              ? { databaseId: row['id'], ...this.reviewCommentEditState }
+              : null,
+          },
+        });
+      }
       if (p?.query?.includes('PullRequestReviewThread')) {
         const t = this.threads.find((th) => th.id === p.variables?.threadId);
         return JSON.stringify({
@@ -1929,9 +1942,12 @@ describe('ledger operations and workflow verification', () => {
       mock.reviewComments.push({
         id,
         databaseId: id,
+        node_id: `PRRC_${id}`,
         user: { login: mock.actor },
         author: { login: mock.actor },
         created_at: '2026-06-01T00:00:00Z',
+        // GitHub often stamps an unedited comment one second late.
+        updated_at: '2026-06-01T00:00:01Z',
         in_reply_to_id: root,
         body: body.replace('\\u0085', '\\^E'),
       });
@@ -1950,6 +1966,53 @@ describe('ledger operations and workflow verification', () => {
       });
       expect(mock.reviewComments.map((row) => row['id'])).toEqual([root]);
       expect(readable().nextAction).toBe('dispose');
+    });
+
+    it('refuses a record edited after posting and asks for its original text', () => {
+      const poisoned = poisonedDisposition(finding());
+      const row = mock.reviewComments.find((r) => r['id'] === poisoned)!;
+      // An edit within the same second leaves the REST timestamps equal.
+      row['updated_at'] = row['created_at'];
+      mock.reviewCommentEditState = { lastEditedAt: '2026-06-01T00:00:00Z' };
+      expect(() => retractRecord({ repo, pr, commentId: poisoned })).toThrow(
+        /edited after it was posted; restore its original text/,
+      );
+      expect(mock.calls.some((c) => c.startsWith('delete '))).toBe(false);
+    });
+
+    it('fails closed when the edit metadata is missing or unreadable', () => {
+      const poisoned = poisonedDisposition(finding());
+      const row = mock.reviewComments.find((r) => r['id'] === poisoned)!;
+      for (const state of [{}, { lastEditedAt: 42 }, { lastEditedAt: '' }]) {
+        mock.reviewCommentEditState = state;
+        expect(() => retractRecord({ repo, pr, commentId: poisoned })).toThrow(
+          /could not read the edit history of review comment/,
+        );
+      }
+      mock.reviewCommentEditState = { databaseId: 1, lastEditedAt: null };
+      expect(() => retractRecord({ repo, pr, commentId: poisoned })).toThrow(
+        /could not read the edit history of review comment/,
+      );
+      mock.reviewCommentEditState = { lastEditedAt: null };
+      delete row['node_id'];
+      expect(() => retractRecord({ repo, pr, commentId: poisoned })).toThrow(
+        /could not read the edit history of review comment/,
+      );
+      expect(mock.calls.some((c) => c.startsWith('delete '))).toBe(false);
+    });
+
+    it('uses the edit time a forge row already carries', () => {
+      const poisoned = poisonedDisposition(finding());
+      const row = mock.reviewComments.find((r) => r['id'] === poisoned)!;
+      delete row['node_id'];
+      row['lastEditedAt'] = '2026-06-01T00:05:00Z';
+      expect(() => retractRecord({ repo, pr, commentId: poisoned })).toThrow(
+        /edited after it was posted; restore its original text/,
+      );
+      row['lastEditedAt'] = null;
+      expect(retractRecord({ repo, pr, commentId: poisoned }).retracted).toBe(
+        true,
+      );
     });
 
     it('ignores later telemetry when deciding the record is the most recent', () => {

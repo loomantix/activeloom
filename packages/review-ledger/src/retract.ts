@@ -11,6 +11,7 @@ import {
   deleteReviewComment,
   getAllIssueComments,
   getAllReviewComments,
+  reviewCommentWasEdited,
   verifyComment,
 } from './github.js';
 import { sha256Text } from './hash.js';
@@ -94,6 +95,10 @@ function createdAt(row: Record<string, unknown>, label: string): number {
  * Delete an actor-owned review comment whose ledger record fails its content
  * hash, so that the rest of the ledger can be read again.
  *
+ * Only a comment GitHub altered as it stored it qualifies. One edited after it
+ * was posted is refused: its original text must be restored, because deleting
+ * it would remove review evidence the edit merely damaged.
+ *
  * The record must be the most recent ledger record on the pull request: no
  * other review or conversation comment carrying a local-review marker, by any
  * author, may have been created after it. A later record may have been decided
@@ -132,6 +137,12 @@ export function retractRecord(
   if (marker === null) {
     fail(
       `review comment ${params.commentId} is not a ledger record with a failed content hash; only such a record can be retracted`,
+    );
+  }
+
+  if (reviewCommentWasEdited(target, params.commentId)) {
+    fail(
+      `review comment ${params.commentId} was edited after it was posted; restore its original text instead of retracting it`,
     );
   }
 

@@ -1,5 +1,6 @@
 import {
   COMPLETE_V3_RE,
+  engineIdentity,
   PASS_V3_RE,
   ROSTER_ANY_MARKER,
   ROSTER_V1_MARKER,
@@ -51,10 +52,16 @@ export function parseReviewers(
   return validateReviewers(raw.split(','), author);
 }
 
-/** Validate that reviewers are supported engines, distinct, and exclude the author. */
+/**
+ * Validate that reviewers are supported engines, distinct, and exclude the author.
+ *
+ * A stored roster passes `sameSpelling`: one naming both spellings of an engine
+ * must still parse so that a new roster can supersede it. Coverage refuses it.
+ */
 function validateReviewers(
   reviewers: readonly string[],
   author: SupportedEngine,
+  identity: (engine: string) => string = engineIdentity,
 ): SupportedEngine[] {
   if (reviewers.length > 2) {
     fail('a roster may declare at most two reviewers');
@@ -65,15 +72,50 @@ function validateReviewers(
       fail(`reviewer must be one of: ${SUPPORTED_ENGINES.join(', ')}`);
     }
     const engine = candidate as SupportedEngine;
-    if (engine === author) {
-      fail('the author engine cannot also be listed as a reviewer');
+    if (identity(engine) === identity(author)) {
+      fail(
+        engine === author
+          ? 'the author engine cannot also be listed as a reviewer'
+          : `the author engine cannot also be listed as a reviewer: ${engine} and ${author} are one engine`,
+      );
     }
-    if (validated.includes(engine)) {
-      fail('reviewers must be distinct');
+    const twin = validated.find(
+      (prior) => identity(prior) === identity(engine),
+    );
+    if (twin !== undefined) {
+      fail(
+        twin === engine
+          ? 'reviewers must be distinct'
+          : `reviewers must be distinct engines: ${twin} and ${engine} are one engine`,
+      );
     }
     validated.push(engine);
   }
   return validated;
+}
+
+function sameSpelling(engine: string): string {
+  return engine;
+}
+
+/** Parse the `reviewers=` field of a roster that is already posted. */
+function parseStoredReviewers(
+  raw: string,
+  author: SupportedEngine,
+): SupportedEngine[] {
+  return raw === 'none'
+    ? []
+    : validateReviewers(raw.split(','), author, sameSpelling);
+}
+
+/** Refuse an effective roster that counts one engine twice. */
+function requireDistinctEngines(roster: RosterReport): void {
+  if (roster.author === null) return;
+  const identities = [roster.author, ...roster.reviewers].map(engineIdentity);
+  if (new Set(identities).size === identities.length) return;
+  fail(
+    `roster comment ${roster.commentId} names gemini and antigravity, which are one engine; declare a corrected roster with post-roster`,
+  );
 }
 
 /** Canonical pre-image for a roster:v2 `declaration-sha256`. */
@@ -148,7 +190,7 @@ function matchRosterV2(body: string): RosterMatch {
   return {
     version: 2,
     author,
-    reviewers: parseReviewers(groups['reviewers']!, author),
+    reviewers: parseStoredReviewers(groups['reviewers']!, author),
     head: groups['head']!,
     supersedes,
     digest: groups['declaration_sha']!,
@@ -164,7 +206,7 @@ function matchRosterV1(body: string): RosterMatch {
   return {
     version: 1,
     author,
-    reviewers: parseReviewers(match.groups['reviewers']!, author),
+    reviewers: parseStoredReviewers(match.groups['reviewers']!, author),
     head: null,
     supersedes: null,
     digest: match.groups['content_sha']!,
@@ -546,7 +588,7 @@ export function attestationsAtHead(
     const engine = match.groups['engine'] as SupportedEngine;
     const round = parseInt(match.groups['round']!, 10);
     const run = reviewRunForComment(runs, row['id']);
-    const identity = `${run?.id ?? 'legacy'}|${engine}|${round}`;
+    const identity = `${run?.id ?? 'legacy'}|${engineIdentity(engine)}|${round}`;
     const prior = identities.get(identity);
     if (prior !== undefined && prior !== match[0]) {
       fail('local-review attestation identity is duplicated');
@@ -585,20 +627,23 @@ export function coverage(params: CoverageParams): CoverageResult {
     minimumCommentId && (resolvedRoster.commentId ?? 0) <= minimumCommentId
       ? resolveRoster([])
       : resolvedRoster;
+  requireDistinctEngines(roster);
   const attested = attestationsAtHead(rows, params.head, minimumCommentId);
 
   const attestedEngines = [
     ...new Set(attested.map((row) => row.engine)),
   ].sort();
-  const nonAuthorAttested = roster.reviewers.filter((engine) =>
-    attestedEngines.includes(engine),
-  );
+  // A reviewer is matched by engine, not spelling, so either name of one
+  // engine attests for it.
+  const attestedIdentities = new Set(attestedEngines.map(engineIdentity));
+  const attestedBy = (engine: string): boolean =>
+    attestedIdentities.has(engineIdentity(engine));
+  const nonAuthorAttested = roster.reviewers.filter(attestedBy);
   const missingReviewers = roster.reviewers.filter(
-    (engine) => !attestedEngines.includes(engine),
+    (engine) => !attestedBy(engine),
   );
 
-  const authorAttested =
-    roster.author !== null && attestedEngines.includes(roster.author);
+  const authorAttested = roster.author !== null && attestedBy(roster.author);
   const rosterStale = roster.present && roster.head !== params.head;
   const soloDeclared = roster.present && roster.reviewers.length === 0;
   const soloAcknowledged = soloDeclared && roster.version === 2 && !rosterStale;

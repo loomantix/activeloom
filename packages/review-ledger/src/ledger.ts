@@ -6,6 +6,7 @@ import {
 } from './revalidation.js';
 import {
   COMPLETE_V3_RE,
+  engineIdentity,
   DISPOSITION_V1,
   DISPOSITION_V1_RE,
   FINDING_V1,
@@ -872,11 +873,6 @@ const ATTESTATION_PREFIXES = [
   '<!-- local-review-complete:v3',
 ];
 
-/** Gemini attests under either name; both are one reviewer. */
-function readerIdentity(engine: string): string {
-  return engine === 'antigravity' ? 'gemini' : engine;
-}
-
 /**
  * Whether the history shows this engine already read the change in an earlier
  * round of `run`. Only actor-owned rows posted after the run marker count, so a
@@ -890,7 +886,7 @@ function readEarlierInRun(
   engine: SupportedEngine,
   round: number,
 ): boolean {
-  const reader = readerIdentity(engine);
+  const reader = engineIdentity(engine);
   return rows.some((row) => {
     const id = row['id'];
     if (typeof id !== 'number' || !Number.isSafeInteger(id)) return true;
@@ -904,7 +900,7 @@ function readEarlierInRun(
     const match = PASS_V3_RE.exec(firstLine) ?? COMPLETE_V3_RE.exec(firstLine);
     if (match?.index !== 0 || !match.groups) return true;
     return (
-      readerIdentity(match.groups['engine']!) === reader &&
+      engineIdentity(match.groups['engine']!) === reader &&
       parseInt(match.groups['round']!, 10) < round
     );
   });

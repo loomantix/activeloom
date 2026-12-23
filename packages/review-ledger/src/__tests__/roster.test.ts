@@ -12,7 +12,11 @@ import {
   resolveRoster,
   verifyCoverage,
 } from '../index.js';
-import { resetGitHubRunner, setGitHubRunner } from '../github.js';
+import {
+  findMatchingAttestation,
+  resetGitHubRunner,
+  setGitHubRunner,
+} from '../github.js';
 import type { GitHubRunner, SupportedEngine } from '../types.js';
 
 const HEAD = '1111111111111111111111111111111111111111';
@@ -152,6 +156,31 @@ describe('parseReviewers', () => {
   it('rejects duplicates and unsupported engines', () => {
     expect(() => parseReviewers('codex,codex', 'claude')).toThrow(/distinct/);
     expect(() => parseReviewers('copilot', 'claude')).toThrow(/must be one of/);
+  });
+
+  it('rejects a roster naming both spellings of one engine', () => {
+    expect(() => parseReviewers('gemini,antigravity', 'codex')).toThrow(
+      /gemini and antigravity are one engine/,
+    );
+    expect(() => parseReviewers('antigravity', 'gemini')).toThrow(
+      /author engine cannot also be listed.*antigravity and gemini are one engine/,
+    );
+    expect(() =>
+      buildRosterBody({
+        author: 'codex',
+        reviewers: ['antigravity', 'gemini'],
+        head: HEAD,
+        supersedes: null,
+        content: 'Two spellings.',
+      }),
+    ).toThrow(/one engine/);
+  });
+
+  it('still reads either spelling alone', () => {
+    expect(parseReviewers('codex,antigravity', 'claude')).toEqual([
+      'codex',
+      'antigravity',
+    ]);
   });
 
   it('rejects more than two reviewers', () => {
@@ -668,6 +697,29 @@ describe('postRoster', () => {
 });
 
 describe('attestationsAtHead', () => {
+  it('rejects conflicting evidence across aliases before filtering by head', () => {
+    const rows = [
+      { id: 1, body: passMarker('gemini', 1, OLD_HEAD) },
+      { id: 2, body: completeMarker('antigravity', 1, HEAD) },
+    ];
+    expect(() => attestationsAtHead(rows, HEAD)).toThrow(
+      /attestation identity is duplicated/,
+    );
+  });
+
+  it('refuses to publish a second attestation under the other spelling', () => {
+    const rows = [{ id: 1, body: passMarker('antigravity', 1, OLD_HEAD) }];
+    expect(() =>
+      findMatchingAttestation(
+        rows,
+        [],
+        'gemini',
+        1,
+        completeMarker('gemini', 1, HEAD),
+      ),
+    ).toThrow(/attestation identity conflicts/);
+  });
+
   it('counts pass and completion markers naming the exact head', () => {
     const rows = [
       { body: passMarker('codex', 1, HEAD) },
@@ -777,6 +829,67 @@ describe('coverage', () => {
     const report = coverage({ repo: 'o/r', pr: 1, head: HEAD });
     expect(report.tier).toBe('full');
     expect(report.roundComplete).toBe(true);
+  });
+
+  it('refuses a posted roster naming both spellings instead of reporting full', () => {
+    addComment(
+      legacyRosterBody('codex', 'gemini,antigravity', 'Two spellings.'),
+    );
+    addComment(passMarker('gemini', 1, HEAD));
+    addComment(passMarker('antigravity', 1, HEAD));
+
+    expect(() => coverage({ repo: 'o/r', pr: 1, head: HEAD })).toThrow(
+      /one engine/,
+    );
+  });
+
+  it.each([
+    ['codex', 'gemini,antigravity'],
+    ['gemini', 'antigravity'],
+  ] as const)(
+    'lets a new roster supersede a posted %s / %s roster',
+    (author, reviewers) => {
+      const old = addComment(
+        legacyRosterBody(author, reviewers, 'Two spellings.'),
+      );
+      expect(() => coverage({ repo: 'o/r', pr: 1, head: HEAD })).toThrow(
+        new RegExp(`roster comment ${old} .*post-roster`),
+      );
+
+      const posted = postRoster({
+        repo: 'o/r',
+        pr: 1,
+        head: HEAD,
+        author: 'codex',
+        reviewers: ['gemini'],
+        content: 'One spelling.',
+      });
+      expect(posted.supersedes).toBe(old);
+      addComment(passMarker('gemini', 1, HEAD));
+      expect(coverage({ repo: 'o/r', pr: 1, head: HEAD }).tier).toBe('cross');
+    },
+  );
+
+  it('counts an attestation under either spelling for the declared engine', () => {
+    declareRoster('claude', ['codex', 'gemini']);
+    addComment(passMarker('codex', 1, HEAD));
+    addComment(passMarker('antigravity', 1, HEAD));
+
+    const report = coverage({ repo: 'o/r', pr: 1, head: HEAD });
+    expect(report.attestedAtHead).toEqual(['antigravity', 'codex']);
+    expect(report.nonAuthorAttested).toEqual(['codex', 'gemini']);
+    expect(report.missingReviewers).toEqual([]);
+    expect(report.tier).toBe('full');
+  });
+
+  it('does not count the author engine under its other spelling', () => {
+    declareRoster('gemini', ['codex']);
+    addComment(passMarker('antigravity', 1, HEAD));
+
+    const report = coverage({ repo: 'o/r', pr: 1, head: HEAD });
+    expect(report.authorAttested).toBe(true);
+    expect(report.nonAuthorAttested).toEqual([]);
+    expect(report.tier).toBe('solo');
   });
 
   it('does not count undeclared engines towards the coverage tier', () => {
