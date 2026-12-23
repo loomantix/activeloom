@@ -4268,14 +4268,91 @@ def test_main_invalid_target_in_later_scope_leaves_earlier_scope_unchanged(
     assert not (consumer_dir / ".claude").exists()
 
 
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("action", ["delete", "copy", "delete_parent", "bootstrap_parent"])
+def test_main_plans_against_earlier_scope(
+    action: str,
+    dry_run: bool,
+    sync_engine: ModuleType,
+    upstream_repo: Path,
+    consumer_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    (upstream_repo / "good").write_text("new")
+    seed = consumer_dir / "seed"
+    first: dict[str, object] = {"source": "good", "destination": "seed"}
+    later: dict[str, object] = {
+        "source": "missing",
+        "destination": "seed",
+        "create_if_missing": True,
+    }
+    if action == "delete":
+        seed.write_text("original")
+        first = {"delete": True, "destination": "seed"}
+    elif action.endswith("_parent"):
+        first["destination"] = "seed/child"
+        if action == "delete_parent":
+            later = {"delete": True, "destination": "seed"}
+    _write_yaml(
+        upstream_repo / "scripts" / "sync-targets.yml",
+        {
+            "harnesses": {"claude": {**FIXTURE_HARNESS, "targets": [first]}},
+            "shared": {"targets": [later]},
+        },
+    )
+    before = _plan_snapshot(consumer_dir)
+    rc = _run_main(sync_engine, upstream_repo, consumer_dir, monkeypatch, dry_run=dry_run)
+    captured = capsys.readouterr()
+    if action == "copy":
+        assert rc == 0
+        assert "preserved seed" in captured.out
+        if not dry_run:
+            assert seed.read_text() == "new"
+            return
+    else:
+        assert rc == 1
+        message = "source missing" if action == "delete" else "destination is a directory"
+        assert message in captured.err
+        assert "would write" not in captured.out and "would remove" not in captured.out
+    assert _plan_snapshot(consumer_dir) == before
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_main_bootstrap_after_last_planned_child_is_pruned(
+    dry_run: bool,
+    sync_engine: ModuleType,
+    upstream_repo: Path,
+    consumer_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    (upstream_repo / "good").write_text("new")
+    _write_yaml(
+        upstream_repo / "scripts" / "sync-targets.yml",
+        {
+            "targets": [
+                {"source": "good", "destination": "seed/child"},
+                {"destination": "seed/child", "delete": True},
+                {"source": "good", "destination": "seed", "create_if_missing": True},
+            ]
+        },
+    )
+    assert _run_main(sync_engine, upstream_repo, consumer_dir, monkeypatch, dry_run=dry_run) == 0
+    assert "2 written, 1 removed" in capsys.readouterr().out
+    if dry_run:
+        assert not (consumer_dir / "seed").exists()
+    else:
+        assert (consumer_dir / "seed").read_text() == "new"
+
+
 def test_main_delete_then_bootstrap_same_destination_still_writes(
     sync_engine: ModuleType,
     upstream_repo: Path,
     consumer_dir: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Planned against the tree before the run, the bootstrap looks like a
-    # preserve; it must still render and write once the delete has run.
+    # Plan the bootstrap even though its destination still exists on disk.
     (upstream_repo / "seed.md").write_text("fresh seed\n")
     (consumer_dir / "seed.md").write_text("stale\n")
     _write_yaml(

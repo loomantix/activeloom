@@ -34,13 +34,13 @@ from __future__ import annotations
 
 import argparse
 import errno
-import functools
 import os
 import re
 import stat
 import sys
 import tempfile
-from collections.abc import Callable, Collection, Sequence
+from collections import Counter
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, Required, TypedDict
@@ -1181,8 +1181,43 @@ class PlannedDelete:
 
     dest_rel: str
     dest_path: Path
-    # Set when a later copy reissues this path: whether that copy sets a mode.
-    reissued_with_mode: bool | None
+    existed: bool
+    reissued: bool
+
+
+@dataclass(frozen=True)
+class FileState:
+    """A file at this point in the plan. Content stays lazy for disk files."""
+
+    mode: int
+    symlink: bool
+    content: str | None = None
+
+
+class PlannedTree:
+    """Overlay ordered writes and removals on the unchanged consumer tree."""
+
+    def __init__(self) -> None:
+        self.files: dict[Path, FileState | None] = {}
+        self.descendants: Counter[Path] = Counter()
+
+    def file(self, path: Path) -> FileState | None:
+        if path in self.files:
+            return self.files[path]
+        if path.exists():
+            return FileState(stat.S_IMODE(path.stat().st_mode), path.is_symlink())
+        if path.is_symlink():
+            return FileState(0o644, True)
+        return None
+
+    def update(self, path: Path, state: FileState | None) -> None:
+        # Count only live planned writes. Deleting the last child can prune
+        # a newly created directory, so it no longer blocks a later target.
+        if self.files.get(path) is not None:
+            self.descendants.subtract(path.parents)
+        self.files[path] = state
+        if state is not None:
+            self.descendants.update(path.parents)
 
 
 @dataclass(frozen=True)
@@ -1195,10 +1230,9 @@ class PlannedWrite:
     mode: int | None
     create_if_missing: bool
     is_sensitive: bool
-    # None only for a create_if_missing target whose destination existed at
-    # planning time; `render` produces it if an earlier target removed that.
+    # None denotes a preserved bootstrap.
     content: str | None
-    render: Callable[[], str | None]
+    previous: FileState | None
 
 
 def render_copy(
@@ -1949,6 +1983,7 @@ def main() -> int:
     # malformed entry, a missing source, or a refusal anywhere in any scope
     # leaves the consumer tree exactly as it was.
     planned: list[PlannedSkip | PlannedDelete | PlannedWrite] = []
+    tree = PlannedTree()
     for scope, targets in plan:
         reissued = reissued_delete_indices(targets, scope.skip)
         for index, target in enumerate(targets):
@@ -2109,6 +2144,10 @@ def main() -> int:
                 sys.stderr.write(config_destination_refusal([dest_rel_canonical], config_path.name))
                 return 1
 
+            directory = tree.descendants[dest_path] > 0 or (
+                dest_path.is_dir() and not dest_path.is_symlink()
+            )
+            previous = tree.file(dest_path)
             if delete_flag:
                 if is_sensitive_delete_dest(dest_rel_canonical):
                     sys.stderr.write(
@@ -2117,15 +2156,25 @@ def main() -> int:
                         f"{dest_rel_canonical}\n"
                     )
                     return 1
-                if dest_path.is_dir() and not dest_path.is_symlink():
+                if directory:
                     sys.stderr.write(
                         f"  ❌ destination is a directory, refusing to unlink: {dest_rel}\n"
                     )
                     return 1
-                planned.append(PlannedDelete(dest_rel, dest_path, reissued.get(index)))
+                # A reissue can keep a regular file in place when the next
+                # copy sets its mode or it already has the default mode.
+                keep = (
+                    previous is not None
+                    and not previous.symlink
+                    and index in reissued
+                    and (reissued[index] or previous.mode == 0o644)
+                )
+                planned.append(PlannedDelete(dest_rel, dest_path, previous is not None, keep))
+                if not keep:
+                    tree.update(dest_path, None)
                 continue
 
-            if create_if_missing_flag and dest_path.is_dir() and not dest_path.is_symlink():
+            if create_if_missing_flag and directory:
                 sys.stderr.write(
                     f"  ❌ destination is a directory, refusing to bootstrap a file there: {dest_rel}\n"
                 )
@@ -2139,24 +2188,31 @@ def main() -> int:
                 return 1
             if isinstance(forge_sources_raw, dict) and consumer_forge in forge_sources_raw:
                 source_rel = forge_sources_raw[consumer_forge]
-            render = functools.partial(
-                render_copy,
-                scope,
-                dest_rel_canonical,
-                config_path.name,
-                upstream_repo,
-                source_rel,
-                subs,
-                collapse_empty_substitutions,
-            )
             # A create_if_missing target whose destination exists is preserved
             # and needs neither consent nor a source; anything else is rendered
             # now, so a refusal or a missing source stops the run unwritten.
             content: str | None = None
-            if not create_if_missing_flag or not (dest_path.exists() or dest_path.is_symlink()):
-                content = render()
+            if not create_if_missing_flag or previous is None:
+                content = render_copy(
+                    scope,
+                    dest_rel_canonical,
+                    config_path.name,
+                    upstream_repo,
+                    source_rel,
+                    subs,
+                    collapse_empty_substitutions,
+                )
                 if content is None:
                     return 1
+                inherited = previous.mode if previous is not None else 0o644
+                tree.update(
+                    dest_path,
+                    FileState(
+                        mode if mode is not None else inherited,
+                        previous is not None and previous.symlink,
+                        content,
+                    ),
+                )
             planned.append(
                 PlannedWrite(
                     dest_rel,
@@ -2166,14 +2222,12 @@ def main() -> int:
                     create_if_missing_flag,
                     is_sensitive_write_dest(dest_rel_canonical),
                     content,
-                    render,
+                    previous,
                 )
             )
 
-    # Apply. Every target above has been validated and rendered, so the only
-    # failures left are I/O errors and the tree changing under a target since
-    # it was planned: an earlier target in this run creating a directory where
-    # a later one deletes or bootstraps a file. Those checks repeat here.
+    # Apply the validated plan. Recheck live directories and bootstrap
+    # destinations in case the consumer changed during the run.
     for item in planned:
         if isinstance(item, PlannedSkip):
             print(f"  ⏭️  skip {item.label} (opted out via {config_path.name})")
@@ -2190,18 +2244,8 @@ def main() -> int:
                 )
                 return 1
             # Check existence including broken symlinks.
-            existed = dest_path.exists() or dest_path.is_symlink()
-            # A later copy replaces the content in place. A symlink is still
-            # unlinked so that copy creates a regular file, not a write through it.
-            if (
-                existed
-                and item.reissued_with_mode is not None
-                and not dest_path.is_symlink()
-                and (
-                    item.reissued_with_mode
-                    or stat.S_IMODE(dest_path.stat().st_mode) == 0o644
-                )
-            ):
+            existed = item.existed if args.dry_run else dest_path.exists() or dest_path.is_symlink()
+            if item.reissued and existed and (args.dry_run or not dest_path.is_symlink()):
                 print(f"  ↪️  reissued below, not removing {dest_rel}")
                 continue
             if args.dry_run:
@@ -2229,22 +2273,21 @@ def main() -> int:
                     f"  ❌ destination is a directory, refusing to bootstrap a file there: {dest_rel}\n"
                 )
                 return 1
-            if dest_path.exists() or dest_path.is_symlink():
+            if item.content is None or (
+                not args.dry_run and (dest_path.exists() or dest_path.is_symlink())
+            ):
                 print(f"  ✓  preserved {dest_rel} (create_if_missing)")
                 unchanged += 1
                 continue
 
         content = item.content
-        if content is None:
-            # Preserved when planned, but an earlier target removed it. Render
-            # now, which also applies the consent check the plan skipped.
-            content = item.render()
-            if content is None:
-                return 1
+        assert content is not None
 
         if args.dry_run:
-            existing = read_utf8(dest_path) if dest_path.is_file() else None
-            current_mode = stat.S_IMODE(dest_path.stat().st_mode) if dest_path.is_file() else None
+            existing = item.previous.content if item.previous else None
+            if item.previous and existing is None and dest_path.is_file():
+                existing = read_utf8(dest_path)
+            current_mode = item.previous.mode if item.previous else None
             content_diverged = existing != content
             mode_diverged = (
                 item.mode is not None and current_mode is not None and current_mode != item.mode
