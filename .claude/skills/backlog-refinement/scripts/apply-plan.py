@@ -821,7 +821,10 @@ def find_marked_child(issues: list[dict[str, Any]], marker: str, parent: str, ke
         fail(f"#{parent}: multiple children match {key}; reconcile manually")
     if not matches:
         return None
-    return json.loads(gh(['api', f"repos/{{owner}}/{{repo}}/issues/{matches[0]['number']}"]))
+    child: dict[str, Any] = json.loads(gh(['api', f"repos/{{owner}}/{{repo}}/issues/{matches[0]['number']}"]))
+    if marker not in (child.get('body') or ''):
+        fail(f"#{parent}: listed child {key} lost its recovery marker")
+    return child
 
 
 def list_issues() -> list[dict[str, Any]]:

@@ -1536,7 +1536,8 @@ class FlakyCreateRemote:
     'empty' (gh exits 0 with no output after creating the issue).
     """
 
-    def __init__(self, entry: dict[str, Any], script: list[str]) -> None:
+    def __init__(self, mod: ModuleType, entry: dict[str, Any], script: list[str]) -> None:
+        self.mod = mod
         self.entry = entry
         self.script = list(script)
         self.children: list[dict[str, Any]] = []
@@ -1575,8 +1576,7 @@ def _run_flaky_split(
     apply_mod: ModuleType, monkeypatch: pytest.MonkeyPatch, script: list[str],
 ) -> tuple[FlakyCreateRemote, dict[str, Any]]:
     entry = _handback_entry('split')
-    remote = FlakyCreateRemote(entry, script)
-    remote.mod = apply_mod  # type: ignore[attr-defined]
+    remote = FlakyCreateRemote(apply_mod, entry, script)
     recovery = {'plan_sha256': 'test', 'children': {'7:bounded-task': {'nonce': 'c' * 32, 'number': None}}}
     monkeypatch.setattr(apply_mod, 'gh', remote)
     monkeypatch.setattr(apply_mod, 'save_child_recovery', lambda path, state: None)
@@ -1600,6 +1600,25 @@ def test_split_retries_a_failed_child_create_without_a_duplicate(
     assert remote.posts == posts
     assert recovery['children']['7:bounded-task']['number'] == remote.children[0]['number']
     assert any(c[:3] == ['issue', 'edit', '7'] for c in remote.calls)
+
+
+def test_split_retry_stops_when_listed_marker_is_gone_on_fetch(
+    apply_mod: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    remote, recovery = _run_flaky_split(apply_mod, monkeypatch, ['fail-created'])
+
+    def edited_after_list(args: list[str], *, stdin: str | None = None) -> str:
+        response = remote(args, stdin=stdin)
+        if args[:2] == ['issue', 'list'] and remote.children:
+            remote.children[0]['body'] = 'replaced'
+        return response
+
+    monkeypatch.setattr(apply_mod, 'gh', edited_after_list)
+    with pytest.raises(SystemExit):
+        apply_mod.apply_entry(remote.entry, _config(apply_mod), child_recovery=recovery, child_recovery_file='state')
+    assert remote.posts == 1
+    assert recovery['children']['7:bounded-task']['number'] is None
+    assert remote.calls[-1] == ['api', 'repos/{owner}/{repo}/issues/8']
 
 
 def test_split_child_create_gives_up_after_its_bound(
