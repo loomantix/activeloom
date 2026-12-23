@@ -362,9 +362,15 @@ def test_sha_pins_need_containment_in_a_ref_fetched_from_upstream(root: str) -> 
         "`git ls-remote <url> refs/heads/<name> refs/tags/<name>` prints exactly, and a name printed under both"
         " or neither is unidentified" in provenance
     )
+    assert "For both actions and submodules, record the object ID from the exact full ref" in provenance
+    assert "Ignore suffix matches. A missing exact match leaves the ref unidentified." in provenance
     assert "A failed fetch leaves the ref unidentified." in provenance
     assert "In a new empty repository in a temporary directory, run `git fetch --no-tags <url> <full-ref>`" in provenance
-    assert "`git merge-base --is-ancestor <sha> FETCH_HEAD`; exit status 0 proves containment" in provenance
+    assert "Require `git rev-parse FETCH_HEAD` to equal the recorded object ID before peeling any tag" in provenance
+    assert (
+        "A mismatch or read failure leaves containment unproven. Only then run "
+        "`git merge-base --is-ancestor <sha> FETCH_HEAD`; exit status 0 proves containment" in provenance
+    )
     assert "resolves across the fork network" in provenance
     assert "`git ls-remote` lists ref tips only, so none of them is containment evidence" in provenance
     assert "reachable from the upstream tag or branch it names" not in body
