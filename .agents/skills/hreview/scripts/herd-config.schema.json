@@ -133,6 +133,11 @@
           "$ref": "#/$defs/engines",
           "description": "Grill chain order. Default: claude, codex, gemini."
         },
+        "order": {
+          "enum": ["fixed", "random"],
+          "default": "fixed",
+          "description": "fixed: passes run in grill.engines order. random: each new chain draws one uniform permutation of the eligible engines (uniform-v1) and pins it."
+        },
         "hold_label": {
           "$ref": "#/$defs/text",
           "default": "agent-bail: grill-review"

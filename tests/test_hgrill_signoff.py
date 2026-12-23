@@ -96,6 +96,27 @@ def all_confirm(snapshot: Any) -> dict[str, Any]:
 # --- legacy parser -------------------------------------------------------------------
 
 
+PASSES = "Passes: [alpha](https://example.invalid/1) · [beta](https://example.invalid/2)"
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        " | Order: fixed",
+        " | Order: random (uniform-v1)",
+        " · [Reconcile](https://example.invalid/3) | Order: random (uniform-v1); excluded: gemini (policy-ineligible)",
+        " · [Correction](https://example.invalid/4) | Order: fixed; excluded: codex (unavailable), gemini (unavailable)",
+    ],
+)
+def test_passes_line_order_suffix_is_not_an_item(suffix: str) -> None:
+    text = FIXTURE.read_text(encoding="utf-8")
+    assert text.count(PASSES) == 1
+    snap = so.load_snapshot(REPO, 7, "Synthetic issue", text.replace(PASSES, PASSES + suffix))
+    base = legacy()
+    assert snap.items == base.items
+    assert snap.checked == base.checked
+
+
 def test_legacy_ids_follow_block_numbering() -> None:
     snap = legacy()
     assert snap.source == "legacy-prose-sha256"

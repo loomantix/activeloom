@@ -12,7 +12,7 @@ Usage:
 - `/hgrill <n> [<m> ...] [--kind grill|product-grill] [--rechain] [--ignore-reentry]` — chain each named issue. `--rechain` is the explicit request to chain again an issue whose block the owner already accepted (Dispatch step 2); give it `--kind`, because sign-off removed the `needs:` label step 3 reads. `--ignore-reentry` chains an issue although its [re-entry rule](#re-entry-rules) still waits on open issues; `next` never takes it.
 - `/hgrill next <k> [--kind grill|product-grill]` — chain the top `k` issues of the grill queue.
 - `/hgrill run <n> --kind <kind>` — internal: the driver inside one issue's tab. The dispatcher sends it.
-- `/hgrill run <n> --kind <kind> --from correction --owner <file>` — internal: the owner's sign-off rejected or amended some calls; `<file>` holds the corrections. Run [Correction pass](#correction-pass) with those corrections as its input, introduced as "The issue owner reviewed the assumptions block and made these corrections; they are decisions, not proposals", then redo [Assumptions](#assumptions) and post with the hold still on. The pass applies the owner's corrections and works out their consequences; it does not re-argue them.
+- `/hgrill run <n> --kind <kind> --from correction --owner <file>` — internal: the owner's sign-off rejected or amended some calls; `<file>` holds the corrections. Run [Correction pass](#correction-pass) with those corrections as its input, introduced as "The issue owner reviewed the assumptions block and made these corrections; they are decisions, not proposals", then redo [Assumptions](#assumptions) and post with the hold still on. Its engines come from [Owner corrections](#owner-corrections). The pass applies the owner's corrections and works out their consequences; it does not re-argue them.
 
 Two roles:
 
@@ -40,7 +40,7 @@ The driver relays this approval to the engine sessions; that relay is the design
 ## Settings
 
 - `C` = `.claude/skills/hreview/scripts/herd-config.py`; `P` = `.claude/skills/review-setup/scripts/review-profile.py`.
-- Engines and order: `grill.engines` from `python3 -I $C repo`, minus any engine `python3 -I $P show` marks unavailable, minus Gemini when it is not eligible for an editing session (herdr.md, [Choosing engines under the agy policy](../../references/herdr.md#choosing-engines-under-the-agy-policy); say so with the reason). Fewer than two left is a block. A `/grill` the user runs in their own agy session is not a pass of any chain.
+- Engines and order: `grill-assign` ([The driver's chain](#the-drivers-chain)) derives them; the driver never filters or orders engines itself. It reads `grill.engines` and `grill.order` from the integration branch and leaves out each engine `python3 -I $P show` marks unavailable (`unavailable`) and Gemini when the agy policy does not allow an editing session (`policy-ineligible`, its agy reason in `detail`; herdr.md, [Choosing engines under the agy policy](../../references/herdr.md#choosing-engines-under-the-agy-policy)). `grill.order: fixed` (the default) keeps the configured order of the rest; `random` draws one uniform permutation of them per chain (policy `uniform-v1`). Say each exclusion with its reason. Fewer than two left, or an agy check that fails, is a block. A `/grill` the user runs in their own agy session is not a pass of any chain.
 - Model and effort per engine: `python3 -I $P launch-args --engine <e> --repo <repo>`; extra arguments from `python3 -I $C user-args --engine <e>`.
 - Interviewee: `grill.persona`, or `the issue owner` when it is null.
 - Hold label: `grill.hold_label`. Verify-first label: `grill.verify_first_label` (skip that step when null).
@@ -72,7 +72,12 @@ A grill is not a review-chain pass: no ledger, no launcher, interactive sessions
 
 State: `python3 -I $C paths --repo <repo> --skill hgrill --key issue-<n>`; `state.md` there holds identifiers only (pane IDs, pass outcomes, comment URLs, timestamps).
 
-Before the first pass, resolve the engines from Settings and record them in order in `state.md`. That list is the chain's pinned pass order: every later pass, a resumed chain included, uses it as recorded.
+Before the first pass, pin the chain's engines and order while holding the issue lock. `grill-*` refusals exit 9 with `grill order refused [<reason>]`; each is a block.
+
+- A fresh `run <n>`, replicates included: `python3 -I $C grill-assign --repo <repo> --issue <n> --kind <kind>`. It writes the pin before printing it. `active-chain` means an earlier chain of this issue is unfinished: the user resumes it or discards it (Blocks).
+- A resume the user asked for, or a driver restarted for this chain: `python3 -I $C grill-lookup --repo <repo> --issue <n>` and use its `chain` as recorded. A restarted driver that finds `chain: null` assigns as above; a resume that finds none is a block.
+
+Mirror the pin into `state.md` as printed: `chain_id`, `configured`, `excluded` with reasons, `mode`, `policy` and `order`, below any earlier chain's entries, which stay as history. `order` is the chain's pinned pass order: pass `<k>` runs on its `<k>`th engine and `<total>` is its length. Every pass, a resumed chain included, uses it even when the configuration or availability has changed since; each launch still passes the current checks (Each pass step 1). A refused pass pauses the chain; no other engine takes its slot.
 
 Also before the first pass, run `python3 -I $R check <n> --repo <repo> --kind <kind> --ignore-reentry` and read the comment at `prior_decision`, if any. When its prose, not a rule line, says when to chain the issue again, tell the user the condition with that URL in the driver pane, record the URL in `state.md`, and give the condition on the Done banner's `Re-chain condition` line. It is advice only: run the chain. On a non-zero exit, retry once, then say in the pane that the earlier decision could not be read, and run the chain.
 
@@ -184,7 +189,7 @@ After reconcile, the driver does this itself.
    <!-- hgrill-assumptions:start -->
 
    > [!IMPORTANT]
-   > **Automated grill — needs a human check.** <engines with model and effort> grilled this issue on <yyyy-mm-dd> and accepted every recommendation. Check the product calls first: they are yours to make, and the passes made them for you. Once you have checked this block, tell any session you accept it, which records the sign-off (hgrill, Sign-off); removing `<hold label>` by hand leaves it half recorded.
+   > **Automated grill — needs a human check.** <engines with model and effort, in pinned order> grilled this issue on <yyyy-mm-dd> and accepted every recommendation. Check the product calls first: they are yours to make, and the passes made them for you. Once you have checked this block, tell any session you accept it, which records the sign-off (hgrill, Sign-off); removing `<hold label>` by hand leaves it half recorded.
 
    **Refuted and not resolved — a decision still rests on this:**
 
@@ -208,10 +213,12 @@ After reconcile, the driver does this itself.
 
    - #<m>: <what it needs, one line>.
 
-   Passes: [<engine>](url) · … · [Reconcile](url) · [Correction](url)
+   Passes: [<engine>](url) · … · [Reconcile](url) · [Correction](url) | Order: <fixed | random (uniform-v1)>; excluded: <engine> (<reason>), …
 
    <!-- hgrill-assumptions:end -->
    ```
+
+   The engine links are the original passes in pinned order; Reconcile and Correction links follow them and are not passes of the sample. The suffix gives the pin's `mode` with its `policy` and, when `excluded` is not empty, each exclusion with its `reason`. A redo of this block keeps the original pass links as they stand, and a legacy chain's line keeps the suffix it had.
 
    `gh issue edit <n> --body-file <scratch file>`.
 
@@ -222,7 +229,7 @@ After reconcile, the driver does this itself.
 
 A refuted premise means a decision was made on a false fact. Fix it here; never hand it to the owner as a finding.
 
-1. Run one more pass on the chain's first engine, same kind, invocation and brief (`pass <total+1> of <total+1>`), with this appended to the brief:
+1. Run one more pass on the first engine of the pinned `order`, same kind, invocation and brief (`pass <total+1> of <total+1>`), with this appended to the brief:
 
    ```text
    This is a correction pass. A read-only check after the last pass refuted these premises:
@@ -234,11 +241,22 @@ A refuted premise means a decision was made on a false fact. Fix it here; never 
    Answer it as any other pass.
 
 2. Re-run Assumptions from step 1. A corrected premise goes to the checked list as `✅ <fact> (<source>; corrected in pass <k>)`.
-3. If a new check refutes something again, run a second correction pass the same way on the chain's second engine. After that, any premise still refuted is a block: post the block with the `Refuted and not resolved` section, add the hold label, and follow [Blocks](#blocks).
+3. If a new check refutes something again, run a second correction pass the same way on the second engine of the pinned `order`. After that, any premise still refuted is a block: post the block with the `Refuted and not resolved` section, add the hold label, and follow [Blocks](#blocks).
+
+### Owner corrections
+
+A `--from correction --owner` run uses the order of the chain the owner signed off and never assigns or draws.
+
+1. Take the issue lock (Dispatch step 4; exit 3 is a block) and leave the hold label on.
+2. `python3 -I $C grill-lookup --repo <repo> --issue <n> --completed --pass-url <url> …`, one `--pass-url` per engine link of the assumptions block's `Passes:` line, in its order (not Reconcile or Correction). It takes the latest chain this host completed and checks those links against the ones `grill-complete` recorded.
+3. Use its `chain.order` for [Correction pass](#correction-pass). `legacy: true` marks a chain from before pins, read from `state.md`: use its order and claim nothing about mode or exclusions. Any refusal (`no-chain`, `active-chain`, `url-mismatch`, `ambiguous`, `corrupt`) is a block that names it; the order never comes from the configuration or the issue text.
+4. After posting, release the lock. This run has no active pin, so it skips `grill-complete`.
 
 ### Done
 
-Print this verbatim in the driver pane, without the `Re-chain condition` line when there is none, then stop:
+While holding the issue lock, record the chain's pass links once with `python3 -I $C grill-complete --repo <repo> --issue <n> --pass-url <url> …`. Supply one decision-comment URL per pass from `state.md` in pinned order, excluding Reconcile and Correction. A refusal is a block. Owner corrections skip this step and follow [Owner corrections](#owner-corrections).
+
+After completion succeeds, release the lock, rename the tab `G<n> ✓`, notify `grill chain done; assumptions need your check`, and leave the tab open. Print this verbatim in the driver pane, without the `Re-chain condition` line when there is none, then stop:
 
 ```text
 ════════════════════════════════════════════════════════════
@@ -252,12 +270,10 @@ Print this verbatim in the driver pane, without the `Re-chain condition` line wh
 ════════════════════════════════════════════════════════════
 ```
 
-Then rename the tab `G<n> ✓`, notify `grill chain done; assumptions need your check`, release the lock, and leave the tab open.
-
 ## Sign-off
 
 When the user says they have checked an issue and accept it, any session may record it in one step: `python3 -I $S record <n> --repo <repo> --hold-label "<hold label>"`. It replaces the block's `> [!IMPORTANT]` callout with `> [!NOTE]` and `**Automated grill — checked and accepted by the issue owner on <yyyy-mm-dd>.**` followed by the same sentence about the passes, keeps the lists, removes the hold label and `needs: grill` / `needs: product-grill`, then re-reads the issue. It keeps the `needs:` label of a kind whose governing decision carries a [re-entry rule](#re-entry-rules) and reports `waiting`: tell the user which issues it waits for, and that `hgrill next` picks it up again once they close. Exit 0 means callout, hold and `needs:` labels agree. On failure, check that the block still matches what the owner accepted before retrying `record`. If it changed or the retry fails, report the issue as needing repair. Do not make these edits by hand, except a `gh issue edit --add-label` command the error itself gives: run it before retrying. If the user rejects some calls, leave the hold and the callout and start a correction run with `--owner`.
 
 ## Blocks
 
-A block stops this chain only; other tabs keep going. Leave GitHub as it stands and the lock in place, rename the tab `G<n> ⚠`, and follow herdr.md, Blocks. Also send a `PushNotification` (one line under 200 characters, leading with the action needed) when the user's herd config has `push_notifications` on. Resuming is the user's call: they name the pass to rerun, and the driver starts there with the earlier passes' comment URLs.
+A block stops this chain only; other tabs keep going. Leave GitHub as it stands and the lock in place, rename the tab `G<n> ⚠`, and follow herdr.md, Blocks. Also send a `PushNotification` (one line under 200 characters, leading with the action needed) when the user's herd config has `push_notifications` on. Resuming is the user's call: they name the pass to rerun, and the driver starts there with the earlier passes' comment URLs and the pin from `grill-lookup`. To discard an unfinished chain instead, the user holds the issue lock and runs `python3 -I $C grill-complete --repo <repo> --issue <n> --abandoned`, then releases the lock.

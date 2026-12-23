@@ -22,6 +22,13 @@ REFUSAL = "Claude couldn't run /<skill>. It runs only when you type it at the pr
 FENCE = re.compile(r"^([ \t]*)```[^\n]*\n(.*?)^\1```[ \t]*$", re.M | re.S)
 
 
+@pytest.mark.parametrize("root", ROOTS)
+def test_hgrill_archives_before_reporting_success(root: str) -> None:
+    skill = (REPO_ROOT / root / "skills/hgrill/SKILL.md").read_text()
+    done = skill.split("### Done", 1)[1].split("## Sign-off", 1)[0]
+    assert done.index("$C grill-complete") < done.index("release the lock") < done.index("GRILL CHAIN DONE")
+
+
 def _herd_sources() -> list[Path]:
     paths = []
     for root in ROOTS:
@@ -255,11 +262,13 @@ SKILL_ENGINE_RULES = {
         "A build with no eligible engine left is blocked: move the issue to the skipped list with the reason",
     ),
     "hgrill": (
-        "minus Gemini when it is not eligible for an editing session",
-        "Fewer than two left is a block.",
+        "Gemini when the agy policy does not allow an editing session (`policy-ineligible`",
+        "Fewer than two left, or an agy check that fails, is a block.",
         "A `/grill` the user runs in their own agy session is not a pass of any chain.",
         "when that rule leaves none, release the issue's lock with `python3 -I $C unlock --repo $repo --skill hgrill --key issue-<n>`, open no tab, and report the issue as blocked",
-        "That list is the chain's pinned pass order: every later pass, a resumed chain included, uses it as recorded.",
+        "`order` is the chain's pinned pass order",
+        "Every pass, a resumed chain included, uses it even when the configuration or availability has changed since",
+        "A refused pass pauses the chain; no other engine takes its slot.",
         "report `pass <k> (gemini) blocked: agy <reason>`",
         "keeping the lock. No other engine takes the pass, and it counts as no pass.",
     ),
