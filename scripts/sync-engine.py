@@ -34,12 +34,13 @@ from __future__ import annotations
 
 import argparse
 import errno
+import functools
 import os
 import re
 import stat
 import sys
 import tempfile
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, Required, TypedDict
@@ -702,9 +703,9 @@ def git_metadata_refusal(destinations: Sequence[str]) -> str:
 def git_metadata_targets(targets: Sequence[Any], consumer_dir: Path) -> list[str]:
     """Manifest destinations inside git metadata, for writes and deletes alike.
 
-    Admission control: runs before anything is written. Like
-    `config_write_targets`, it ignores `skip_targets` and the `delete` flag —
-    no manifest has a reason to name such a path. Destinations that escape the
+    Admission control: runs before anything is written. It ignores
+    `skip_targets` and the `delete` flag — no manifest has a reason to name
+    such a path. Destinations that escape the
     consumer root are left to the main loop's own error.
     """
     offenders: list[str] = []
@@ -908,7 +909,10 @@ def config_destination_refusal(destinations: Sequence[str], config_name: str) ->
 
 
 def config_write_targets(
-    targets: list[Any], consumer_dir: Path, config_paths: Collection[Path]
+    targets: Sequence[Any],
+    consumer_dir: Path,
+    config_paths: Collection[Path],
+    skip: Collection[str] = frozenset(),
 ) -> list[str]:
     """Canonical destinations that would overwrite the consumer's own config.
 
@@ -929,6 +933,11 @@ def config_write_targets(
 
     Deletion is also refused: removing a config can select a different,
     more permissive surviving config on the next run.
+
+    Honours the scope's `skip_targets` like the other pre-passes and the
+    apply loop: a skipped target never runs, so it must not abort the run.
+    There is no grant key for this refusal, which makes the skip the only
+    configuration-level way past a manifest entry the consumer cannot take.
     """
     offenders: list[str] = []
     config_path_set = set(config_paths)
@@ -939,6 +948,9 @@ def config_write_targets(
         if not isinstance(dest_rel, str) or not dest_rel:
             continue
         if not isinstance(target.get("delete"), (bool, type(None))):
+            continue
+        source_rel = target.get("source")
+        if (isinstance(source_rel, str) and source_rel in skip) or dest_rel in skip:
             continue
         dest_path = resolve_under(consumer_dir, dest_rel)
         if dest_path is None or dest_path.resolve() not in config_path_set:
@@ -991,11 +1003,12 @@ def unconsented_sensitive_writes(
     the loop's validation, which is the coupling the note below exists to
     avoid; the cheaper correction is to keep this list honest.
 
-    The main loop keeps its own copy of this check. That duplication is the
-    point: this pass exists for *ordering*, and a security gate should not
-    depend on a pre-pass staying in perfect sync with the loop's
-    reachability rules. If the two ever drift, the loop still refuses — it
-    just refuses less atomically.
+    The planning pass in `main` keeps its own copy of this check (in
+    `render_copy`). That duplication is the point: this pass exists for
+    *ordering*, and a security gate should not depend on a pre-pass staying
+    in perfect sync with the loop's reachability rules. If the two ever
+    drift, the planning pass still refuses before anything is written; the
+    consumer just sees the refusal after any malformed-entry error.
     """
     denied: list[str] = []
     for target in targets:
@@ -1082,16 +1095,10 @@ def unallowed_destinations(
 ) -> list[str]:
     """Destinations this scope would touch that its `allowed_destinations` bars.
 
-    The companion to `unconsented_sensitive_writes`, and it exists for the same
-    reason: so the whole run is refused before anything is written. Without it
-    the primary write-surface gate was enforced only inside the main loop, which
-    returns on the first offending target — after every earlier target in plan
-    order had already been written, deleted, and had its parents pruned. That
-    left the invariant the admission block claims ("nothing is written when the
-    gate trips") true of the sensitive-write gate but false of this one, and
-    sync-v2 widened the gap: the plan is now multi-scope, so a too-narrow
-    allowlist on the *second* harness aborts only after the first harness's
-    entire tree has landed.
+    The companion to `unconsented_sensitive_writes`. The planning pass in
+    `main` also refuses these destinations before anything is written; this
+    pre-pass reports every barred destination in a scope at once, and ahead of
+    any malformed-entry error, so a consumer fixes the allowlist in one edit.
 
     Gates copy, delete, and `create_if_missing` alike, mirroring the loop: all
     three touch the destination, and unlike the sensitive-write pass there is no
@@ -1159,6 +1166,80 @@ def consumer_symlink_destinations(
                 denied.add(dest_rel_canonical)
                 break
     return sorted(denied)
+
+
+@dataclass(frozen=True)
+class PlannedSkip:
+    """A target the consumer opted out of; applying it only reports it."""
+
+    label: str
+
+
+@dataclass(frozen=True)
+class PlannedDelete:
+    """A validated delete target."""
+
+    dest_rel: str
+    dest_path: Path
+    # Set when a later copy reissues this path: whether that copy sets a mode.
+    reissued_with_mode: bool | None
+
+
+@dataclass(frozen=True)
+class PlannedWrite:
+    """A validated copy target, rendered unless the plan expects to preserve it."""
+
+    dest_rel: str
+    dest_path: Path
+    dest_rel_canonical: str
+    mode: int | None
+    create_if_missing: bool
+    is_sensitive: bool
+    # None only for a create_if_missing target whose destination existed at
+    # planning time; `render` produces it if an earlier target removed that.
+    content: str | None
+    render: Callable[[], str | None]
+
+
+def render_copy(
+    scope: Scope,
+    dest_rel_canonical: str,
+    config_name: str,
+    upstream_repo: Path,
+    source_rel: str,
+    subs: list[str],
+    collapse_empty_substitutions: list[str],
+) -> str | None:
+    """Check consent for one copy target and render its content.
+
+    Returns None after writing the refusal or error to stderr. The consent
+    check here is the authoritative one; `unconsented_sensitive_writes` only
+    moves the same refusal ahead of the other errors.
+    """
+    if (
+        is_sensitive_write_dest(dest_rel_canonical)
+        and dest_rel_canonical not in scope.sensitive_write_allowlist
+    ):
+        sys.stderr.write(
+            sensitive_write_refusal(
+                [dest_rel_canonical],
+                config_name,
+                scope.sensitive_write_allowlist,
+                scope.harness_name,
+                scope.own_sensitive_write_allowlist,
+            )
+        )
+        return None
+    source_path = resolve_under(upstream_repo, source_rel)
+    if source_path is None:
+        sys.stderr.write(f"  ❌ source escapes upstream repo: {source_rel}\n")
+        return None
+    if not source_path.is_file():
+        sys.stderr.write(f"  ❌ source missing in upstream: {source_rel}\n")
+        return None
+    return substitute(
+        read_utf8(source_path), scope.values, subs, source_rel, collapse_empty_substitutions
+    )
 
 
 def render_telemetry_env(raw: object, config_path: Path) -> str | None:
@@ -1787,7 +1868,13 @@ def main() -> int:
     # Check config writes before consent gates so an upstream manifest cannot
     # grant itself permissions by overwriting consumer configuration.
     all_targets = [target for _, targets in plan for target in targets]
-    config_writes = config_write_targets(all_targets, consumer_dir, selectable_config_paths)
+    config_writes = [
+        dest
+        for scope, scope_targets in plan
+        for dest in config_write_targets(
+            scope_targets, consumer_dir, selectable_config_paths, scope.skip
+        )
+    ]
     if config_writes:
         sys.stderr.write(config_destination_refusal(config_writes, config_path.name))
         return 1
@@ -1858,6 +1945,10 @@ def main() -> int:
     unchanged = 0
     sensitive = 0
 
+    # Validate and render the whole plan before the first mutation, so a
+    # malformed entry, a missing source, or a refusal anywhere in any scope
+    # leaves the consumer tree exactly as it was.
+    planned: list[PlannedSkip | PlannedDelete | PlannedWrite] = []
     for scope, targets in plan:
         reissued = reissued_delete_indices(targets, scope.skip)
         for index, target in enumerate(targets):
@@ -1984,9 +2075,7 @@ def main() -> int:
                     return 1
 
             if (source_rel and source_rel in scope.skip) or dest_rel in scope.skip:
-                label = source_rel or dest_rel
-                print(f"  ⏭️  skip {label} (opted out via {config_path.name})")
-                skipped += 1
+                planned.append(PlannedSkip(source_rel or dest_rel))
                 continue
 
             dest_path = resolve_under(consumer_dir, dest_rel)
@@ -2033,62 +2122,12 @@ def main() -> int:
                         f"  ❌ destination is a directory, refusing to unlink: {dest_rel}\n"
                     )
                     return 1
-                # Check existence including broken symlinks.
-                existed = dest_path.exists() or dest_path.is_symlink()
-                # A later copy replaces the content in place. A symlink is still
-                # unlinked so that copy creates a regular file, not a write through it.
-                if (
-                    existed
-                    and index in reissued
-                    and not dest_path.is_symlink()
-                    and (
-                        reissued[index]
-                        or stat.S_IMODE(dest_path.stat().st_mode) == 0o644
-                    )
-                ):
-                    print(f"  ↪️  reissued below, not removing {dest_rel}")
-                    continue
-                if args.dry_run:
-                    if existed:
-                        print(f"  🗑️  would remove {dest_rel}")
-                        removed += 1
-                    else:
-                        print(f"  ✓  already absent {dest_rel}")
-                        unchanged += 1
-                    continue
-                if not existed:
-                    print(f"  ✓  already absent {dest_rel}")
-                    unchanged += 1
-                    continue
-                dest_path.unlink(missing_ok=True)
-                prune_empty_parents(dest_path, consumer_dir)
-                print(f"  🗑️  removed {dest_rel}")
-                removed += 1
+                planned.append(PlannedDelete(dest_rel, dest_path, reissued.get(index)))
                 continue
 
-            # Bootstrap create_if_missing destinations on first sync and preserve thereafter.
-            if create_if_missing_flag:
-                if dest_path.is_dir() and not dest_path.is_symlink():
-                    sys.stderr.write(
-                        f"  ❌ destination is a directory, refusing to bootstrap a file there: {dest_rel}\n"
-                    )
-                    return 1
-                if dest_path.exists() or dest_path.is_symlink():
-                    print(f"  ✓  preserved {dest_rel} (create_if_missing)")
-                    unchanged += 1
-                    continue
-
-            # Authoritative check for unconsented sensitive writes.
-            is_sensitive_write = is_sensitive_write_dest(dest_rel_canonical)
-            if is_sensitive_write and dest_rel_canonical not in scope.sensitive_write_allowlist:
+            if create_if_missing_flag and dest_path.is_dir() and not dest_path.is_symlink():
                 sys.stderr.write(
-                    sensitive_write_refusal(
-                        [dest_rel_canonical],
-                        config_path.name,
-                        scope.sensitive_write_allowlist,
-                        scope.harness_name,
-                        scope.own_sensitive_write_allowlist,
-                    )
+                    f"  ❌ destination is a directory, refusing to bootstrap a file there: {dest_rel}\n"
                 )
                 return 1
 
@@ -2100,44 +2139,135 @@ def main() -> int:
                 return 1
             if isinstance(forge_sources_raw, dict) and consumer_forge in forge_sources_raw:
                 source_rel = forge_sources_raw[consumer_forge]
-            source_path = resolve_under(upstream_repo, source_rel)
-            if source_path is None:
-                sys.stderr.write(f"  ❌ source escapes upstream repo: {source_rel}\n")
-                return 1
-
-            if not source_path.is_file():
-                sys.stderr.write(f"  ❌ source missing in upstream: {source_rel}\n")
-                return 1
-
-            text = read_utf8(source_path)
-            substituted = substitute(
-                text, scope.values, subs, source_rel, collapse_empty_substitutions
+            render = functools.partial(
+                render_copy,
+                scope,
+                dest_rel_canonical,
+                config_path.name,
+                upstream_repo,
+                source_rel,
+                subs,
+                collapse_empty_substitutions,
+            )
+            # A create_if_missing target whose destination exists is preserved
+            # and needs neither consent nor a source; anything else is rendered
+            # now, so a refusal or a missing source stops the run unwritten.
+            content: str | None = None
+            if not create_if_missing_flag or not (dest_path.exists() or dest_path.is_symlink()):
+                content = render()
+                if content is None:
+                    return 1
+            planned.append(
+                PlannedWrite(
+                    dest_rel,
+                    dest_path,
+                    dest_rel_canonical,
+                    mode,
+                    create_if_missing_flag,
+                    is_sensitive_write_dest(dest_rel_canonical),
+                    content,
+                    render,
+                )
             )
 
+    # Apply. Every target above has been validated and rendered, so the only
+    # failures left are I/O errors and the tree changing under a target since
+    # it was planned: an earlier target in this run creating a directory where
+    # a later one deletes or bootstraps a file. Those checks repeat here.
+    for item in planned:
+        if isinstance(item, PlannedSkip):
+            print(f"  ⏭️  skip {item.label} (opted out via {config_path.name})")
+            skipped += 1
+            continue
+
+        dest_rel = item.dest_rel
+        dest_path = item.dest_path
+
+        if isinstance(item, PlannedDelete):
+            if dest_path.is_dir() and not dest_path.is_symlink():
+                sys.stderr.write(
+                    f"  ❌ destination is a directory, refusing to unlink: {dest_rel}\n"
+                )
+                return 1
+            # Check existence including broken symlinks.
+            existed = dest_path.exists() or dest_path.is_symlink()
+            # A later copy replaces the content in place. A symlink is still
+            # unlinked so that copy creates a regular file, not a write through it.
+            if (
+                existed
+                and item.reissued_with_mode is not None
+                and not dest_path.is_symlink()
+                and (
+                    item.reissued_with_mode
+                    or stat.S_IMODE(dest_path.stat().st_mode) == 0o644
+                )
+            ):
+                print(f"  ↪️  reissued below, not removing {dest_rel}")
+                continue
             if args.dry_run:
-                existing = read_utf8(dest_path) if dest_path.is_file() else None
-                current_mode = stat.S_IMODE(dest_path.stat().st_mode) if dest_path.is_file() else None
-                content_diverged = existing != substituted
-                mode_diverged = mode is not None and current_mode is not None and current_mode != mode
-                if content_diverged or mode_diverged:
-                    reason = "content" if content_diverged else "mode"
-                    if is_sensitive_write:
-                        sensitive += 1
-                        announce_sensitive_write(dest_rel_canonical)
-                    print(f"  📝 would write {dest_rel} ({reason})")
-                    written += 1
+                if existed:
+                    print(f"  🗑️  would remove {dest_rel}")
+                    removed += 1
                 else:
+                    print(f"  ✓  already absent {dest_rel}")
                     unchanged += 1
                 continue
+            if not existed:
+                print(f"  ✓  already absent {dest_rel}")
+                unchanged += 1
+                continue
+            dest_path.unlink(missing_ok=True)
+            prune_empty_parents(dest_path, consumer_dir)
+            print(f"  🗑️  removed {dest_rel}")
+            removed += 1
+            continue
 
-            if write_if_changed(dest_path, substituted, mode):
-                if is_sensitive_write:
+        # Bootstrap create_if_missing destinations on first sync and preserve thereafter.
+        if item.create_if_missing:
+            if dest_path.is_dir() and not dest_path.is_symlink():
+                sys.stderr.write(
+                    f"  ❌ destination is a directory, refusing to bootstrap a file there: {dest_rel}\n"
+                )
+                return 1
+            if dest_path.exists() or dest_path.is_symlink():
+                print(f"  ✓  preserved {dest_rel} (create_if_missing)")
+                unchanged += 1
+                continue
+
+        content = item.content
+        if content is None:
+            # Preserved when planned, but an earlier target removed it. Render
+            # now, which also applies the consent check the plan skipped.
+            content = item.render()
+            if content is None:
+                return 1
+
+        if args.dry_run:
+            existing = read_utf8(dest_path) if dest_path.is_file() else None
+            current_mode = stat.S_IMODE(dest_path.stat().st_mode) if dest_path.is_file() else None
+            content_diverged = existing != content
+            mode_diverged = (
+                item.mode is not None and current_mode is not None and current_mode != item.mode
+            )
+            if content_diverged or mode_diverged:
+                reason = "content" if content_diverged else "mode"
+                if item.is_sensitive:
                     sensitive += 1
-                    announce_sensitive_write(dest_rel_canonical)
-                print(f"  ✅ wrote {dest_rel}")
+                    announce_sensitive_write(item.dest_rel_canonical)
+                print(f"  📝 would write {dest_rel} ({reason})")
                 written += 1
             else:
                 unchanged += 1
+            continue
+
+        if write_if_changed(dest_path, content, item.mode):
+            if item.is_sensitive:
+                sensitive += 1
+                announce_sensitive_write(item.dest_rel_canonical)
+            print(f"  ✅ wrote {dest_rel}")
+            written += 1
+        else:
+            unchanged += 1
 
     summary = (
         f"\nDone: {written} written, {removed} removed, "

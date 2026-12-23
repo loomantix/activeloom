@@ -4168,3 +4168,194 @@ def test_canonical_manifest_has_no_git_metadata_destination(sync_engine: ModuleT
     assert destinations
     offenders = [d for d in destinations if sync_engine.has_git_metadata_segment(d)]
     assert offenders == []
+
+
+# --- Whole-plan validation before the first write (#234) -------------------
+
+
+def _seed_plan_fixture(upstream_repo: Path, consumer_dir: Path) -> None:
+    """A valid copy and a valid delete, ahead of whatever the test appends."""
+    (upstream_repo / "first.md").write_text("new first\n")
+    (consumer_dir / "first.md").write_text("old first\n")
+    (consumer_dir / "retired").mkdir()
+    (consumer_dir / "retired" / "old.md").write_text("retired\n")
+
+
+def _plan_snapshot(consumer_dir: Path) -> dict[str, str]:
+    return {
+        path.relative_to(consumer_dir).as_posix(): path.read_text()
+        for path in sorted(consumer_dir.rglob("*"))
+        if path.is_file()
+    }
+
+
+@pytest.mark.parametrize(
+    ("bad_target", "message"),
+    [
+        ({"source": "missing.md", "destination": "late.md"}, "source missing in upstream"),
+        ({"source": "first.md", "destination": "late.md", "mode": "0999"}, "invalid `mode`"),
+        ({"destination": "late.md", "delete": True, "mode": "0644"}, "`mode` is not valid on a delete"),
+        ({"destination": "subdir", "delete": True}, "destination is a directory, refusing to unlink"),
+        ({"destination": "late.md", "delete": "yes"}, "`delete` must be a boolean"),
+        ({"source": "first.md", "destination": "late.md", "bogus": 1}, "unknown field"),
+        ({"source": "first.md", "destination": "./late.md"}, "canonical posix form"),
+        (
+            {"source": "needs-sub.md", "destination": "late.md", "substitutions": ["MISSING_KEY"]},
+            "MISSING_KEY",
+        ),
+    ],
+)
+def test_main_later_invalid_target_leaves_earlier_destinations_unchanged(
+    bad_target: dict[str, object],
+    message: str,
+    sync_engine: ModuleType,
+    upstream_repo: Path,
+    consumer_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _seed_plan_fixture(upstream_repo, consumer_dir)
+    (upstream_repo / "needs-sub.md").write_text("value: <<MISSING_KEY>>\n")
+    (consumer_dir / "subdir").mkdir()
+    (consumer_dir / "subdir" / "keep.md").write_text("keep\n")
+    _write_yaml(
+        upstream_repo / "scripts" / "sync-targets.yml",
+        {
+            "targets": [
+                {"source": "first.md", "destination": "first.md"},
+                {"source": "first.md", "destination": "created.md"},
+                {"destination": "retired/old.md", "delete": True},
+                bad_target,
+            ]
+        },
+    )
+    before = _plan_snapshot(consumer_dir)
+
+    try:
+        rc = _run_main(sync_engine, upstream_repo, consumer_dir, monkeypatch)
+    except SystemExit as exc:
+        rc = int(exc.code or 0)
+    assert rc == 1
+    assert message in capsys.readouterr().err
+    assert _plan_snapshot(consumer_dir) == before
+    assert (consumer_dir / "retired").is_dir()
+    assert not (consumer_dir / "created.md").exists()
+
+
+def test_main_invalid_target_in_later_scope_leaves_earlier_scope_unchanged(
+    sync_engine: ModuleType,
+    upstream_repo: Path,
+    consumer_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    (upstream_repo / "first.md").write_text("new first\n")
+    _write_yaml(
+        upstream_repo / "scripts" / "sync-targets.yml",
+        {
+            "harnesses": {
+                "claude": {
+                    **FIXTURE_HARNESS,
+                    "targets": [{"source": "first.md", "destination": ".claude/first.md"}],
+                }
+            },
+            "shared": {"targets": [{"source": "missing.md", "destination": "shared.md"}]},
+        },
+    )
+
+    assert _run_main(sync_engine, upstream_repo, consumer_dir, monkeypatch) == 1
+    assert "source missing in upstream" in capsys.readouterr().err
+    assert not (consumer_dir / ".claude").exists()
+
+
+def test_main_delete_then_bootstrap_same_destination_still_writes(
+    sync_engine: ModuleType,
+    upstream_repo: Path,
+    consumer_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Planned against the tree before the run, the bootstrap looks like a
+    # preserve; it must still render and write once the delete has run.
+    (upstream_repo / "seed.md").write_text("fresh seed\n")
+    (consumer_dir / "seed.md").write_text("stale\n")
+    _write_yaml(
+        upstream_repo / "scripts" / "sync-targets.yml",
+        {
+            "targets": [
+                {"destination": "seed.md", "delete": True},
+                {"source": "seed.md", "destination": "seed.md", "create_if_missing": True},
+            ]
+        },
+    )
+
+    assert _run_main(sync_engine, upstream_repo, consumer_dir, monkeypatch) == 0
+    assert (consumer_dir / "seed.md").read_text() == "fresh seed\n"
+
+
+def test_main_dry_run_validates_the_whole_plan(
+    sync_engine: ModuleType,
+    upstream_repo: Path,
+    consumer_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    (upstream_repo / "first.md").write_text("new first\n")
+    _write_yaml(
+        upstream_repo / "scripts" / "sync-targets.yml",
+        {
+            "targets": [
+                {"source": "first.md", "destination": "first.md"},
+                {"source": "missing.md", "destination": "late.md"},
+            ]
+        },
+    )
+
+    assert _run_main(sync_engine, upstream_repo, consumer_dir, monkeypatch, dry_run=True) == 1
+    captured = capsys.readouterr()
+    assert "source missing in upstream" in captured.err
+    assert "would write first.md" not in captured.out
+
+
+# --- The config-write pre-pass honours skip_targets (#132 part 2) ----------
+
+
+@pytest.mark.parametrize("skip_entry", ["cfg.yml", ".activeloom-config.yml"])
+def test_main_skipped_config_write_target_does_not_abort_the_run(
+    skip_entry: str,
+    sync_engine: ModuleType,
+    upstream_repo: Path,
+    consumer_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    (upstream_repo / "cfg.yml").write_text("allowed_destinations:\n  - '**'\n")
+    (upstream_repo / "other.md").write_text("other\n")
+    _write_yaml(
+        upstream_repo / "scripts" / "sync-targets.yml",
+        {
+            "targets": [
+                {"source": "cfg.yml", "destination": ".activeloom-config.yml"},
+                {"source": "other.md", "destination": "other.md"},
+            ]
+        },
+    )
+    _write_yaml(consumer_dir / ".activeloom-config.yml", {"skip_targets": [skip_entry]})
+    original = (consumer_dir / ".activeloom-config.yml").read_text()
+
+    assert _run_main(sync_engine, upstream_repo, consumer_dir, monkeypatch) == 0
+    assert "refusing to write the consumer's own sync config" not in capsys.readouterr().err
+    assert (consumer_dir / ".activeloom-config.yml").read_text() == original
+    assert (consumer_dir / "other.md").read_text() == "other\n"
+
+
+def test_config_write_targets_skip_is_per_scope(
+    sync_engine: ModuleType, tmp_path: Path
+) -> None:
+    config = (tmp_path / ".activeloom-config.yml").resolve()
+    config.write_text("harnesses: [claude]\n")
+    target = {"source": "cfg.yml", "destination": ".activeloom-config.yml"}
+
+    assert sync_engine.config_write_targets([target], tmp_path, {config}, {"cfg.yml"}) == []
+    assert sync_engine.config_write_targets([target], tmp_path, {config}) == [
+        ".activeloom-config.yml"
+    ]
