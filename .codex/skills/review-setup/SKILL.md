@@ -28,10 +28,10 @@ Inline setup is complete when `check` exits 0 and the user has seen the stored v
 When this skill is invoked as part of installation or repository onboarding, include [Repository auto-glance](#repository-auto-glance) even if the personal profile is already configured.
 
 1. Run `show`. If it reports `"configured": true`, go to [Inline setup](#inline-setup) when it lists `missing` keys, otherwise to [Changing a setting](#changing-a-setting).
-2. Run `detect` and `defaults`. Present one table — engine, CLI installed, recommended reviewer model and effort, recommended worker model and effort, note — then the recommended order for `lean` and `deep`.
+2. Run `detect` and `defaults`. Present one table — engine, CLI installed, recommended reviewer model and effort, recommended worker model and effort, note — then the recommended order for `lean` and `deep`. Say that each tier runs its order as listed (`fixed`) unless the user opts into `random` for that tier ([Order mode](#order-mode)).
 3. Explain `inherit` where it appears: the engine CLI's own configured default model applies, so the model changes whenever that configuration does.
 4. Ask the user to accept the recommendations or name changes, including declaring an engine unavailable (step 3 of [Inline setup](#inline-setup)). Also ask whether hosted review (`reviewit` — Gemini Flash + Copilot) is an option they want to have available when reviewing PRs. If the user does not want hosted review or uses only local review, record `reviewit.availability=unavailable`. If the user has both local and hosted review available, note that if a review request is ever in doubt (e.g. "review this PR" or "run review"), the agent must ask the user to specify which type to use rather than guessing or picking remote review. A worker setting the user leaves alone follows the reviewer setting they choose for that engine.
-5. Write the profile: `init --accept-defaults`, followed on the same line by one assignment per change (for example `init --accept-defaults claude.effort=high gemini.availability=unavailable reviewit.availability=unavailable`). The helper fits the proposal to those choices: unassigned worker values follow the engine's reviewer values, and unavailable engines leave the proposed orders.
+5. Write the profile: `init --accept-defaults`, followed on the same line by one assignment per change (for example `init --accept-defaults claude.effort=high gemini.availability=unavailable reviewit.availability=unavailable`, or `order_mode.deep=random` if the user opted in). The helper fits the proposal to those choices: unassigned worker values follow the engine's reviewer values, and unavailable engines leave the proposed orders.
 6. Run `show` and present the stored values.
 
 7. Follow [Repository auto-glance](#repository-auto-glance). This is a separate repository decision, not a key in the personal profile.
@@ -73,6 +73,10 @@ Show the current values with `show` (add `--repo OWNER/REPO` for a repository-sp
 | "build on this machine again"           | `set claude.worker.execution=local`                                 |
 | "I don't have a Gemini plan"            | `set gemini.availability=unavailable order.deep=claude,codex`       |
 | "deep reviews go Codex, then Claude"    | `set order.deep=codex,claude`                                       |
+| "randomize the deep review order"       | `set order_mode.deep=random`                                        |
+| "back to the listed lean order"         | `set order_mode.lean=fixed`                                         |
+| "in this repo, randomize lean order"    | `set --repo OWNER/REPO order_mode.lean=random`                      |
+| "drop this repo's lean order mode"      | `unset --repo OWNER/REPO order_mode.lean`                           |
 | "in this repo, add Gemini to lean runs" | `set --repo OWNER/REPO order.lean=claude,codex,gemini`              |
 | "drop this repo's Codex model override" | `unset --repo OWNER/REPO codex.model`                               |
 | "I'll launch Gemini reviews myself"     | `set gemini.reviewer.launch=user`                                   |
@@ -96,7 +100,17 @@ Codex's optional reviewer fallback is a complete, explicit model-and-effort pair
 
 `checker` is the model that answers a repository's invariant classifier rules (`kind: classifier` in `.review/invariants.json`): `checker.engine` (`claude` or `codex`), `checker.model` and `checker.effort`, set together. It has no default and no recommended value, and `inherit` is refused: ask the user which model to use and take the identifier from them or the engine CLI's model listing. Set it only when the user asks for it or when `review-ledger invariants check` blocks a classifier rule for want of a checker. It is global; a repository override cannot change it. `check --need checker` reports whether it is set. Storing it writes the profile at schema version 8 with no reader floor: older checkouts still read the profile, set the checker aside and refuse to write it until synced, and their classifier rules block meanwhile.
 
+`order_mode.TIER` (`order_mode.lean`, `order_mode.deep`) is described under [Order mode](#order-mode).
+
 `claude.worker.execution` decides where `horch` and `hloop` builds and a `backlog-refinement` `refine` run on Claude: `local` (the default when unset) or `cloud`, which starts each one in Claude Cloud (`claude --cloud`) with the worker model and effort. Only Claude takes it, and it can be set per repository. Review passes, fixes, auto-glance and shipping always run locally, and other callers of the worker settings ignore it. `resolve --engine claude --role worker` reports the effective value.
+
+## Order mode
+
+`order_mode.lean` and `order_mode.deep` take `fixed` (the default) or `random`, globally or per repository. `order.TIER` stays the list of engines that take part; `random` lets a review controller that supports it draw the sequence those engines run in, once per pull request; one that does not runs the listed order. This skill only records the choice: it never draws, pins or stores an order, and `order --tier` keeps printing the listed order. Any other tier or value exits 2 without writing.
+
+Each tier resolves separately: the repository's value, else the global value, else `fixed`. A global `fixed` is the default, so the helper drops it rather than storing it; a repository `fixed` is kept, because it overrides a global `random`. `unset --repo OWNER/REPO order_mode.TIER` removes a repository's value so the global one applies again.
+
+`show`, `resolve` and `check` report the effective mode per tier as `order_mode`. When a tier is `random` they add `order_mode_note`, and `init` or `set` prints the same warning when it assigns an `order_mode` key; pass it on. Storing `order_mode` writes the profile at schema version 9 and adds no reader floor. Until they sync, checkouts on an older helper run the fixed order, record no order provenance and refuse to write the profile; a helper from before newer-schema support refuses to read it.
 
 ## Newer recommendations
 
@@ -115,9 +129,9 @@ profile by hand to remove the unrecognized keys, and do not tell the user their
 profile is corrupt. A refusal naming `min_reader_version` means the newer
 format is not merely additive, so syncing is the only route.
 
-When a write raises the stored `schema_version`, the helper warns that
-checkouts on an older copy can no longer read the profile. Pass that on: the
-setting is saved, and those checkouts need a sync before their next review.
+When a write raises the stored `schema_version`, the helper prints what
+that means for checkouts on an older copy. Pass that warning on as printed: the
+setting is saved, and those checkouts need a sync to use it.
 
 ## Scope
 
