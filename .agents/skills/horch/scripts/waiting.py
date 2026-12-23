@@ -1436,6 +1436,12 @@ def _check_hold_label(item: dict[str, Any], live: dict[str, Any] | None, ev: Evi
         state = entry["state"]
     except (KeyError, TypeError, ValueError):
         return _v(UNVERIFIABLE, "helper-failed")
+    # A missing block reports "none" even if the hold returned since the target fetch.
+    if state == "none":
+        if entry.get("hold") is True:
+            return _v(OPEN, "waiting")
+        if entry.get("hold") is not False:
+            return _v(UNVERIFIABLE, "incomplete-evidence")
     if state in ("accepted", "waiting", "none"):
         return _v(SETTLED, "hold-label-removed")
     if state in ("held", "half-recorded"):
@@ -1450,8 +1456,8 @@ def _check_promotion(item: dict[str, Any], live: dict[str, Any] | None, ev: Evid
 
 def _check_artifact(item: dict[str, Any], live: dict[str, Any] | None, ev: Evidence) -> Verdict:
     state, _ = live_row(ev.agents, item["pane_id"], item["source"], ev.workspace_id)
-    if state == "absent" and ev.agents is not None and not pane_exists(ev.agents, item["pane_id"]):
-        return _v(SETTLED, "source-lost")
+    if state == "absent" and ev.agents is not None:
+        return _source_gone(item, ev.agents)
     return _v(MANUAL, "transition")
 
 

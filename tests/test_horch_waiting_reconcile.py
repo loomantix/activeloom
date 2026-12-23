@@ -866,8 +866,9 @@ def test_artifact_approval_keeps_a_renamed_source(env: Env) -> None:
     env.set_agents([HORCH, agent(5)])
     identifier = out(env.raise_item("--kind", "production", "--reason", "artifact-approval", "--target-type",
                                     "workspace", "--source", "pr7-herder", "--pane", "w9:p3"))["id"]
-    env.set_agents([HORCH, agent(6, name="user-1")])
     assert outcome(reconcile(env), identifier) == ("manual", "transition")
+    env.set_agents([HORCH, agent(6, name="user-1")])
+    assert outcome(reconcile(env), identifier) == ("unverifiable", "source-mismatch")
     env.set_agents([HORCH])
     assert outcome(reconcile(env), identifier) == ("resolved", "source-lost")
 
@@ -886,8 +887,8 @@ class Signoff:
             sys.exit(code)
             """))
 
-    def set(self, code: int, state: str | None) -> None:
-        reply = None if state is None else {"issues": [{"repo": REPO, "issue": 4, "state": state}]}
+    def set(self, code: int, state: str | None, hold: bool = False) -> None:
+        reply = None if state is None else {"issues": [{"repo": REPO, "issue": 4, "state": state, "hold": hold}]}
         self.reply.write_text(json.dumps([code, reply]))
 
 
@@ -915,6 +916,19 @@ def test_signoff_settles_only_when_the_callout_agrees(env: Env, tmp_path: Path, 
     assert outcome(reconcile(env), identifier) == expected
     assert json.loads(fake.log.read_text().splitlines()[-1]) == [
         "state", "4", "--repo", REPO, "--hold-label", "agent: hold"]
+
+
+def test_signoff_without_block_uses_the_latest_hold(env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = Signoff(tmp_path)
+    monkeypatch.setattr(wt, "SIGNOFF", fake.script)
+    identifier = out(env.raise_item("--kind", "signoff", "--reason", "grill-signoff", "--target-type", "issue",
+                                    "--target", "4", "--hold-label", "agent: hold"))["id"]
+    env.gh_reply.write_text(json.dumps({"i4": {"state": "OPEN", "labels": {
+        "nodes": [], "pageInfo": {"hasNextPage": False}}}}))
+    fake.set(0, "none", hold=True)
+    assert outcome(reconcile(env), identifier) == ("open", "waiting")
+    fake.set(0, "none", hold=False)
+    assert outcome(reconcile(env), identifier) == ("resolved", "hold-label-removed")
 
 
 def test_signoff_without_its_helper_stays(env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
