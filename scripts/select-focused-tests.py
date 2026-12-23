@@ -52,6 +52,7 @@ GROUPS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "prompts/review/**",
             "prompts/partials/review/**",
             "packages/review-ledger/**",
+            "tests/branch_policy_github.py",
         ),
         ("tests/test_bound_reviewer_entry.py", "tests/test_unsupported_branch_rules.py"),
     ),

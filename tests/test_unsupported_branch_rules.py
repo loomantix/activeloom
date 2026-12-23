@@ -144,13 +144,21 @@ def test_a_missing_response_header_blocks(
 
 
 @pytest.mark.parametrize(
-    "raw", [json.dumps(github.PLAN_LIMIT), "HTTP/2.0 403 Forbidden\n", "HTTP/2.0 403\nbad\n\n{}"]
+    ("raw", "reason"),
+    [
+        (json.dumps(github.PLAN_LIMIT), "no structured branch-rules response"),
+        ("HTTP/2.0 403 Forbidden\n", "no structured branch-rules response"),
+        (
+            f"HTTP/2.0 403\nbad\n\n{json.dumps(github.PLAN_LIMIT)}",
+            "malformed branch-rules response headers",
+        ),
+    ],
 )
 def test_an_unstructured_response_blocks(
-    state: dict[str, Any], verify: Callable[[], None], raw: str
+    state: dict[str, Any], verify: Callable[[], None], raw: str, reason: str
 ) -> None:
     state["rules"]["raw"] = raw
-    blocked(verify, "branch-rules response")
+    blocked(verify, reason)
 
 
 def test_a_failed_later_page_is_not_an_unsupported_feature(
