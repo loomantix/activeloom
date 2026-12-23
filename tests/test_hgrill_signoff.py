@@ -985,11 +985,13 @@ class FakeGh:
     def __init__(self, body: str, labels: list[str], fail_on: str | None = None) -> None:
         self.body, self.labels, self.fail_on = body, list(labels), fail_on
         self.calls: list[list[str]] = []
+        self.comments: list[dict[str, Any]] = []
 
     def __call__(self, args: list[str]) -> str:
         self.calls.append(args)
         if args[:2] == ["issue", "view"]:
-            return json.dumps({"body": self.body, "labels": [{"name": n} for n in self.labels]})
+            data = {"body": self.body, "labels": [{"name": n} for n in self.labels], "comments": self.comments}
+            return json.dumps({field: data[field] for field in args[args.index("--json") + 1].split(",")})
         assert args[:2] == ["issue", "edit"]
         if "--body-file" in args:
             if self.fail_on == "body":
@@ -1191,3 +1193,262 @@ def test_state_and_record_cli(monkeypatch: pytest.MonkeyPatch, capsys: pytest.Ca
     gh.labels = []
     assert so.main(["state", "7", "--repo", REPO, "--hold-label", HOLD]) == 0
     assert json.loads(capsys.readouterr().out)["issues"][0]["state"] == "half-recorded"
+
+
+# --- sign-off of a decision that waits on other issues (#779) -------------------------
+
+RULE = "<!-- hgrill-reentry blocked-by: #12, #34 -->"
+
+
+def decision_comment(rule: str = RULE, kind: str = "grill", n: int = 1) -> dict[str, Any]:
+    return {
+        "body": f"## Decision\nWaits.\n\n{rule}\n<!-- grill-decision kind: {kind}; outcome: provisional; next: {kind} -->",
+        "authorAssociation": "MEMBER", "createdAt": f"2026-01-01T00:00:0{n}Z", "url": f"https://forge.test/c{n}",
+    }
+
+
+def test_signing_off_a_waiting_decision_keeps_only_its_needs_label(monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = FakeGh(fixture_body(), [HOLD, "needs: grill", "needs: product-grill"])
+    gh.comments = [decision_comment()]
+    monkeypatch.setattr(so, "run_gh", gh)
+    result = so.record_signoff(REPO, 7, HOLD, "2026-02-03")
+    assert result["state"] == "waiting" and result["callout"] == "accepted" and not result["hold"]
+    assert result["reentry"] == [{"kind": "grill", "source": "https://forge.test/c1", "blocked_by": [12, 34]}]
+    assert gh.labels == ["needs: grill"]
+    gh.calls.clear()
+    assert so.record_signoff(REPO, 7, HOLD, "2026-02-03")["changed"] == [] and gh.edits() == []
+    # A newer decision without the line makes the sign-off terminal again.
+    gh.comments.append(decision_comment(rule="", n=2))
+    assert so.issue_state(REPO, 7, HOLD)["state"] == "accepted"
+
+
+def test_a_rule_without_its_needs_label_leaves_the_signoff_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = FakeGh(accepted_body(), ["needs: grill"])
+    gh.comments = [decision_comment(kind="product-grill")]
+    monkeypatch.setattr(so, "run_gh", gh)
+    result = so.issue_state(REPO, 7, HOLD)
+    assert result["state"] == "accepted" and result["reentry"] == []
+
+
+@pytest.mark.parametrize(("body", "labels", "state"), [(None, [HOLD], "held"), (None, [], "half-recorded"), ("accepted", [HOLD], "half-recorded")])
+def test_a_rule_does_not_hide_an_unfinished_signoff(
+    monkeypatch: pytest.MonkeyPatch, body: str | None, labels: list[str], state: str
+) -> None:
+    gh = FakeGh(accepted_body() if body else fixture_body(), [*labels, "needs: grill"])
+    gh.comments = [decision_comment()]
+    monkeypatch.setattr(so, "run_gh", gh)
+    assert so.issue_state(REPO, 7, HOLD)["state"] == state
+
+
+def test_an_unreadable_rule_stops_the_signoff_before_any_edit(monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = FakeGh(fixture_body(), [HOLD, "needs: grill"])
+    gh.comments = [decision_comment(rule="<!-- hgrill-reentry blocked-by: later -->")]
+    monkeypatch.setattr(so, "run_gh", gh)
+    with pytest.raises(so.SignoffError, match="unreadable re-entry rule in https://forge.test/c1"):
+        so.record_signoff(REPO, 7, HOLD, "2026-02-03")
+    assert gh.edits() == []
+    gh.body, gh.labels = accepted_body(), ["needs: grill"]
+    result = so.issue_state(REPO, 7, HOLD)
+    assert result["state"] == "unrecognised" and "post a new decision" in result["repair"]
+
+
+@pytest.mark.parametrize("comments", [None, "x"])
+def test_a_missing_comment_list_stops_signoff_before_edits(monkeypatch: pytest.MonkeyPatch, comments: Any) -> None:
+    gh = FakeGh(fixture_body(), [HOLD, "needs: grill"])
+    gh.comments = comments
+    monkeypatch.setattr(so, "run_gh", gh)
+    with pytest.raises(so.UsageError, match="unreadable output"):
+        so.record_signoff(REPO, 7, HOLD, "2026-02-03")
+    assert gh.edits() == []
+
+
+def test_a_rule_hidden_by_an_open_fence_stops_signoff(monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = FakeGh(fixture_body(), [HOLD, "needs: grill"])
+    gh.comments = [decision_comment(rule=f"- ```bash\n  x\n  ```\n\n{RULE}")]
+    monkeypatch.setattr(so, "run_gh", gh)
+    with pytest.raises(so.SignoffError, match="code fence"):
+        so.record_signoff(REPO, 7, HOLD, "2026-02-03")
+    assert gh.edits() == []
+
+
+def test_a_label_and_rule_added_during_the_callout_edit_are_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = FakeGh(fixture_body(), [HOLD, "needs: grill"])
+
+    def add_kind(args: list[str]) -> str:
+        result = gh(args)
+        if "--body-file" in args:
+            gh.labels.append("needs: product-grill")
+            gh.comments = [decision_comment(kind="product-grill")]
+        return result
+
+    monkeypatch.setattr(so, "run_gh", add_kind)
+    assert so.record_signoff(REPO, 7, HOLD, "2026-02-03")["state"] == "waiting"
+    assert gh.labels == ["needs: product-grill"]
+
+
+def test_missing_association_stops_signoff_before_edits(monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = FakeGh(fixture_body(), [HOLD, "needs: grill"])
+    gh.comments = [decision_comment()]
+    del gh.comments[0]["authorAssociation"]
+    monkeypatch.setattr(so, "run_gh", gh)
+    with pytest.raises(so.SignoffError, match="missing comment author association"):
+        so.record_signoff(REPO, 7, HOLD, "2026-02-03")
+    assert gh.edits() == []
+
+
+@pytest.mark.parametrize(("replacement", "error"), [
+    ("<!-- hgrill-reentry blocked-by: later -->", "unreadable re-entry rule"),
+    ("", "re-entry rules changed"),
+])
+def test_record_rejects_inconsistent_rule_readback(
+    monkeypatch: pytest.MonkeyPatch, replacement: str, error: str
+) -> None:
+    gh = FakeGh(fixture_body(), [HOLD, "needs: grill"])
+    gh.comments = [decision_comment()]
+
+    def replace_rule(args: list[str]) -> str:
+        result = gh(args)
+        if "--remove-label" in args:
+            gh.comments.append(decision_comment(rule=replacement, n=2))
+        return result
+
+    monkeypatch.setattr(so, "run_gh", replace_rule)
+    with pytest.raises(so.SignoffError, match=error):
+        so.record_signoff(REPO, 7, HOLD, "2026-02-03")
+    assert gh.labels == ["needs: grill"]
+
+
+@pytest.mark.parametrize("rule", [RULE, "<!-- hgrill-reentry blocked-by: later -->"])
+def test_rule_added_for_a_kind_being_removed(monkeypatch: pytest.MonkeyPatch, rule: str) -> None:
+    gh = FakeGh(fixture_body(), [HOLD, "needs: grill", "needs: product-grill"])
+    gh.comments = [decision_comment()]
+
+    def add_rule(args: list[str]) -> str:
+        result = gh(args)
+        if "--remove-label" in args:
+            gh.comments.append(decision_comment(rule=rule, kind="product-grill", n=2))
+        return result
+
+    monkeypatch.setattr(so, "run_gh", add_rule)
+    with pytest.raises(so.SignoffError) as exc:
+        so.record_signoff(REPO, 7, HOLD, "2026-02-03")
+    assert gh.labels == ["needs: grill"]
+    assert f'first run `gh issue edit 7 --repo {REPO} --add-label "needs: product-grill"`' in str(exc.value)
+    gh.labels.append("needs: product-grill")
+    if rule != RULE:
+        assert "unreadable re-entry rule" in str(exc.value)
+        with pytest.raises(so.SignoffError, match="unreadable re-entry rule"):
+            so.record_signoff(REPO, 7, HOLD, "2026-02-03")
+        return
+    result = so.record_signoff(REPO, 7, HOLD, "2026-02-03")
+    assert result["state"] == "waiting"
+    assert {r["kind"] for r in result["reentry"]} == {"grill", "product-grill"}
+
+
+def test_record_reports_a_lost_waiting_label(monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = FakeGh(fixture_body(), [HOLD, "needs: grill"])
+    gh.comments = [decision_comment()]
+
+    def drop_all(args: list[str]) -> str:
+        result = gh(args)
+        if "--remove-label" in args:
+            gh.labels = []
+        return result
+
+    monkeypatch.setattr(so, "run_gh", drop_all)
+    with pytest.raises(so.SignoffError, match="re-entry rule needs `needs: grill` back on") as exc:
+        so.record_signoff(REPO, 7, HOLD, "2026-02-03")
+    assert f'first run `gh issue edit 7 --repo {REPO} --add-label "needs: grill"`' in str(exc.value)
+    assert "rules changed" not in str(exc.value)
+    # Following that advice restores the waiting state; the callout is already recorded.
+    gh.labels = ["needs: grill"]
+    assert so.record_signoff(REPO, 7, HOLD, "2026-02-03")["state"] == "waiting"
+
+
+def test_a_stuck_hold_is_not_reported_as_a_rule_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = FakeGh(fixture_body(), [HOLD, "needs: grill"])
+    gh.comments = [decision_comment()]
+
+    def keep_hold(args: list[str]) -> str:
+        result = gh(args)
+        if "--remove-label" in args:
+            gh.labels = [HOLD, "needs: grill"]
+        return result
+
+    monkeypatch.setattr(so, "run_gh", keep_hold)
+    with pytest.raises(so.SignoffError, match="is still on") as exc:
+        so.record_signoff(REPO, 7, HOLD, "2026-02-03")
+    assert "rules changed" not in str(exc.value)
+
+
+@pytest.mark.parametrize("rule", [RULE, "<!-- hgrill-reentry blocked-by: later -->"])
+def test_a_rule_posted_during_the_callout_edit_is_read_again(monkeypatch: pytest.MonkeyPatch, rule: str) -> None:
+    gh = FakeGh(fixture_body(), [HOLD, "needs: grill"])
+
+    def add_rule(args: list[str]) -> str:
+        result = gh(args)
+        if "--body-file" in args:
+            gh.comments = [decision_comment(rule=rule)]
+        return result
+
+    monkeypatch.setattr(so, "run_gh", add_rule)
+    if rule == RULE:
+        assert so.record_signoff(REPO, 7, HOLD, "2026-02-03")["state"] == "waiting"
+        assert gh.labels == ["needs: grill"]
+    else:
+        with pytest.raises(so.SignoffError, match="unreadable re-entry rule"):
+            so.record_signoff(REPO, 7, HOLD, "2026-02-03")
+        assert gh.labels == [HOLD, "needs: grill"]
+
+
+def test_record_reports_a_waiting_label_lost_during_callout_edit(monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = FakeGh(fixture_body(), [HOLD, "needs: grill"])
+    gh.comments = [decision_comment()]
+
+    def drop_during_body_edit(args: list[str]) -> str:
+        result = gh(args)
+        if "--body-file" in args:
+            gh.labels = [HOLD]
+        return result
+
+    monkeypatch.setattr(so, "run_gh", drop_during_body_edit)
+    with pytest.raises(so.SignoffError, match="re-entry rule needs `needs: grill` back on") as exc:
+        so.record_signoff(REPO, 7, HOLD, "2026-02-03")
+    assert f'first run `gh issue edit 7 --repo {REPO} --add-label "needs: grill"`' in str(exc.value)
+    assert "rules changed" not in str(exc.value)
+
+
+def test_callout_error_reports_a_lost_needs_label(monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = FakeGh(fixture_body(), [HOLD, "needs: grill"])
+
+    def drop_and_break_during_body_edit(args: list[str]) -> str:
+        result = gh(args)
+        if "--body-file" in args:
+            gh.labels = [HOLD]
+            gh.comments = [decision_comment(rule="<!-- hgrill-reentry blocked-by: later -->")]
+        return result
+
+    monkeypatch.setattr(so, "run_gh", drop_and_break_during_body_edit)
+    with pytest.raises(so.SignoffError, match="unreadable re-entry rule") as exc:
+        so.record_signoff(REPO, 7, HOLD, "2026-02-03")
+    assert f'first run `gh issue edit 7 --repo {REPO} --add-label "needs: grill"`' in str(exc.value)
+
+
+@pytest.mark.parametrize("rule", [RULE, "<!-- hgrill-reentry blocked-by: later -->"])
+def test_rule_added_during_partial_removal_with_stuck_hold(monkeypatch: pytest.MonkeyPatch, rule: str) -> None:
+    gh = FakeGh(fixture_body(), [HOLD, "needs: grill"])
+
+    def partial_remove(args: list[str]) -> str:
+        result = gh(args)
+        if "--remove-label" in args:
+            # needs: grill was removed, hold stayed on, and a decision arrived.
+            gh.labels = [HOLD]
+            gh.comments = [decision_comment(rule=rule)]
+        return result
+
+    monkeypatch.setattr(so, "run_gh", partial_remove)
+    with pytest.raises(so.SignoffError, match="is still on") as exc:
+        so.record_signoff(REPO, 7, HOLD, "2026-02-03")
+    assert f'first run `gh issue edit 7 --repo {REPO} --add-label "needs: grill"`' in str(exc.value)
+    if rule != RULE:
+        assert "unreadable re-entry rule" in str(exc.value)

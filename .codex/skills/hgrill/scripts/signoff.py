@@ -23,15 +23,23 @@ Commands:
   state <ref>... --hold-label <label> [--repo <owner/name>]
       Read-only. Prints each issue's sign-off state from its block's callout
       and its labels: `none` (no block), `held` (unchecked callout, hold on),
-      `accepted` (accepted callout, hold off), `half-recorded` (the two
-      disagree) or `unrecognised` (a callout in neither template form), with a
-      `repair` line for the last two and any leftover `needs:` grill labels.
+      `accepted` (accepted callout, hold off), `waiting` (accepted, but a
+      `needs:` grill label is still on and that kind's governing decision
+      carries a re-entry rule, listed in `reentry`; see reentry.py),
+      `half-recorded` (the two disagree) or `unrecognised` (a callout in
+      neither template form, or an accepted block whose re-entry rule cannot
+      be read), with a `repair` line for the last two and any leftover
+      `needs:` grill labels. Whether a rule's issues are still open is
+      reentry.py's check, not this one's.
 
   record <ref> --hold-label <label> [--repo <owner/name>] [--date YYYY-MM-DD]
       Records the owner's acceptance in one idempotent step: flips the block's
       `[!IMPORTANT]` callout to the accepted `[!NOTE]` form, removes the hold
       label and `needs: grill` / `needs: product-grill`, then re-reads the
-      issue and exits 1 naming any part that is still inconsistent. It decides
+      issue and exits 1 naming any part that is still inconsistent. A `needs:`
+      label whose kind has a re-entry rule stays, so the issue returns to the
+      grill queue once the rule's issues close; an unreadable rule stops the
+      sign-off before any edit. It decides
       nothing: run it only once the owner has accepted the whole block.
 
 Only `record` edits an issue: its body and labels, never a comment. Exit codes:
@@ -97,6 +105,7 @@ TEXT_FIELDS = ("passes", "evidence", "if_reversed", "if_wrong", "reconciled", "d
 
 HERE = Path(__file__).resolve().parent
 HERD_CONFIG = HERE.parent.parent / "hreview" / "scripts" / "herd-config.py"
+REENTRY = HERE / "reentry.py"
 
 
 class SignoffError(Exception):
@@ -909,7 +918,8 @@ def signoff_state(body: str, labels: list[str], hold_label: str) -> dict[str, An
 
     `none` (no block), `held` (unchecked callout, hold on), `accepted` (accepted
     callout, hold off), `half-recorded` (the two disagree) or `unrecognised`
-    (a block whose callout is neither template form).
+    (a block whose callout is neither template form). `with_reentry` adds
+    `waiting` from the comments.
     """
     hold = hold_label in labels
     needs = [n for n in NEEDS_LABELS if n in labels]
@@ -937,6 +947,52 @@ def signoff_state(body: str, labels: list[str], hold_label: str) -> dict[str, An
     else:
         repair = f"the callout is accepted but `{hold_label}` is still on: finish the sign-off with `signoff.py record`"
     return {**out, "state": "half-recorded", "repair": repair}
+
+
+def _load_reentry() -> Any:
+    spec = importlib.util.spec_from_file_location("signoff_reentry", REENTRY)
+    if spec is None or spec.loader is None or not REENTRY.is_file():
+        raise UsageError(f"reentry.py not found at {REENTRY}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # dataclasses resolve the module by name
+    spec.loader.exec_module(module)
+    return module
+
+
+def reentry_rules(issue: int, labels: list[str], comments: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The re-entry rule in force for each `needs:` grill label the issue carries.
+
+    Raises SignoffError for a rule that cannot be read.
+    """
+    kinds = [name.removeprefix("needs: ") for name in NEEDS_LABELS if name in labels]
+    if not kinds:
+        return []
+    mod = _load_reentry()
+    rules = []
+    try:
+        for kind in kinds:
+            rule = mod.read_rule(comments, kind, issue)
+            if rule:
+                rules.append({"kind": kind, "source": rule.source, "blocked_by": rule.blocked_by})
+    except mod.RuleError as exc:
+        raise SignoffError(
+            f"unreadable re-entry rule in {exc.source or f'comments on #{issue}'}: {exc}; "
+            "retry an incomplete read or post a new decision that replaces it"
+        ) from None
+    except mod.UsageError as exc:
+        raise UsageError(str(exc)) from None
+    return rules
+
+
+def with_reentry(state: dict[str, Any], issue: int, labels: list[str], comments: list[dict[str, Any]]) -> dict[str, Any]:
+    """Turn `accepted` into `waiting` when a re-entry rule keeps the issue in the grill queue."""
+    if state["state"] != "accepted":
+        return {**state, "reentry": []}
+    try:
+        rules = reentry_rules(issue, labels, comments)
+    except SignoffError as exc:
+        return {**state, "state": "unrecognised", "repair": str(exc), "reentry": []}
+    return {**state, "state": "waiting" if rules else "accepted", "reentry": rules}
 
 
 def accept_callout(body: str, date: str) -> str:
@@ -973,30 +1029,40 @@ def run_gh(args: list[str]) -> str:
     return proc.stdout
 
 
-def fetch_signoff_inputs(repo: str, issue: int) -> tuple[str, list[str]]:
+def fetch_signoff_inputs(repo: str, issue: int) -> tuple[str, list[str], list[dict[str, Any]]]:
+    """The issue's body, label names and comments."""
     try:
-        data = json.loads(run_gh(["issue", "view", str(issue), "--repo", repo, "--json", "body,labels"]))
-        return data.get("body") or "", [label["name"] for label in data.get("labels") or []]
+        data = json.loads(run_gh(["issue", "view", str(issue), "--repo", repo, "--json", "body,labels,comments"]))
+        if not isinstance(data["comments"], list):
+            raise TypeError("expected a list of comments")
+        return data.get("body") or "", [label["name"] for label in data.get("labels") or []], data["comments"]
     except (ValueError, KeyError, TypeError) as exc:
         raise UsageError(f"gh issue view {repo}#{issue}: unreadable output ({exc})") from None
 
 
 def issue_state(repo: str, issue: int, hold_label: str) -> dict[str, Any]:
-    body, labels = fetch_signoff_inputs(repo, issue)
-    return {"repo": repo, "issue": issue, **signoff_state(body, labels, hold_label)}
+    body, labels, comments = fetch_signoff_inputs(repo, issue)
+    state = with_reentry(signoff_state(body, labels, hold_label), issue, labels, comments)
+    return {"repo": repo, "issue": issue, **state}
 
 
 def record_signoff(repo: str, issue: int, hold_label: str, date: str) -> dict[str, Any]:
     """Record an owner's acceptance in one idempotent step, then verify it.
 
     Flips the callout first, so a failure after it leaves the hold on and the
-    issue out of every queue; then removes the hold and `needs:` grill labels.
+    issue out of every queue; then removes the hold and the `needs:` grill
+    labels, except one whose kind has a re-entry rule.
     Raises SignoffError naming the part that is not consistent afterwards.
     """
-    body, labels = fetch_signoff_inputs(repo, issue)
+    body, labels, comments = fetch_signoff_inputs(repo, issue)
     before = signoff_state(body, labels, hold_label)
     if before["state"] in ("none", "unrecognised"):
         raise SignoffError(f"{repo}#{issue}: {before['repair'] or 'no hgrill-assumptions block to sign off'}")
+    try:
+        rules = reentry_rules(issue, labels, comments)
+    except SignoffError as exc:
+        raise SignoffError(f"{repo}#{issue}: {exc}, then sign off again") from None
+    observed = set(before["needs"])
     steps: list[str] = []
     new_body = accept_callout(body, date)
     if new_body != body.replace("\r\n", "\n"):
@@ -1010,11 +1076,25 @@ def record_signoff(repo: str, issue: int, hold_label: str, date: str) -> dict[st
                 raise UsageError(f"{repo}#{issue}: writing the accepted callout failed: {exc}") from None
         finally:
             Path(tmp).unlink(missing_ok=True)
-        recorded, labels = fetch_signoff_inputs(repo, issue)
+        recorded, labels, comments = fetch_signoff_inputs(repo, issue)
         if extract_block(recorded) != extract_block(new_body):
             raise SignoffError(f"{repo}#{issue}: accepted block did not match on readback; check the block before retrying")
         steps.append("callout")
-    remove = [name for name in (hold_label, *NEEDS_LABELS) if name in labels]
+        try:
+            observed.update(name for name in NEEDS_LABELS if name in labels)
+            rules = reentry_rules(issue, sorted(observed), comments)
+        except SignoffError as exc:
+            lost = sorted(observed - set(labels))
+            if lost:
+                flags = " ".join(f'--add-label "{n}"' for n in lost)
+                restore = (
+                    "; to recheck the decision, put " + ", ".join(f"`{n}`" for n in lost)
+                    + f" back on: first run `gh issue edit {issue} --repo {repo} {flags}`"
+                )
+                raise SignoffError(f"{repo}#{issue}: {exc}{restore}; rerun `record`") from None
+            raise SignoffError(f"{repo}#{issue}: {exc}, then rerun `record`") from None
+    keep = {f"needs: {rule['kind']}" for rule in rules}
+    remove = [name for name in (hold_label, *NEEDS_LABELS) if name in labels and name not in keep]
     if remove:
         args = ["issue", "edit", str(issue), "--repo", repo]
         for name in remove:
@@ -1023,17 +1103,53 @@ def record_signoff(repo: str, issue: int, hold_label: str, date: str) -> dict[st
             run_gh(args)
         except UsageError as exc:
             raise UsageError(f"{repo}#{issue}: removing labels {', '.join(remove)} failed: {exc}") from None
-    after = issue_state(repo, issue, hold_label)
+    # A decision can arrive during removal. Check every observed kind against
+    # the final comments, even when the hold or callout did not settle cleanly.
+    final_body, final_labels, final_comments = fetch_signoff_inputs(repo, issue)
+    state = signoff_state(final_body, final_labels, hold_label)
+    reentry_error: str | None = None
+    try:
+        final_rules = reentry_rules(issue, sorted(observed | set(final_labels)), final_comments)
+    except SignoffError as exc:
+        final_rules = []
+        reentry_error = str(exc)
+    if reentry_error is not None:
+        after = {**state, "state": "unrecognised", "repair": reentry_error, "reentry": []}
+    elif state["state"] == "accepted":
+        after = {**state, "state": "waiting" if final_rules else "accepted", "reentry": final_rules}
+    else:
+        after = {**state, "reentry": final_rules}
+    required = keep | {f"needs: {rule['kind']}" for rule in final_rules}
+    if reentry_error is not None:
+        # Restore the queue context so retrying cannot silently skip a broken rule.
+        required = observed
+    lost = sorted(required - set(after["needs"]))
     problems = []
     if after["callout"] != "accepted":
         problems.append("the callout is not in the accepted form")
     if after["hold"]:
         problems.append(f"`{hold_label}` is still on")
-    if after["needs"]:
-        problems.append("still labelled " + ", ".join(f"`{n}`" for n in after["needs"]))
+    if after["state"] == "unrecognised":
+        problems.append(after["repair"])
+    elif after["state"] in ("accepted", "waiting") and not lost and after["reentry"] != rules:
+        problems.append("the re-entry rules changed during sign-off")
+    leftover = [name for name in after["needs"] if name not in keep]
+    if leftover:
+        problems.append("still labelled " + ", ".join(f"`{n}`" for n in leftover))
+    if lost:
+        # A rerun reads rules only for labels that are on, so it cannot see this loss.
+        flags = " ".join(f'--add-label "{n}"' for n in lost)
+        reason = "to recheck the decision, put " if reentry_error is not None else "the re-entry rule needs "
+        problems.append(
+            reason + ", ".join(f"`{n}`" for n in lost)
+            + f" back on: first run `gh issue edit {issue} --repo {repo} {flags}`"
+        )
     if problems:
         raise SignoffError(f"{repo}#{issue}: sign-off not recorded: " + "; ".join(problems) + "; rerun `record`")
-    return {**after, "changed": steps + (["labels"] if remove else []), "removed_labels": remove}
+    return {
+        "repo": repo, "issue": issue, **after,
+        "changed": steps + (["labels"] if remove else []), "removed_labels": remove,
+    }
 
 
 def cmd_state(args: argparse.Namespace) -> dict[str, Any]:
