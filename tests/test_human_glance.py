@@ -355,8 +355,14 @@ def test_sha_pins_need_containment_in_a_ref_fetched_from_upstream(root: str) -> 
     )
     assert "whether upstream containment is proven" not in provenance
     assert "a relative URL resolved against this repository's remote URL" in provenance
-    assert "as a full `refs/tags/<name>` or `refs/heads/<name>`" in provenance
-    assert "`git ls-remote <url> refs/heads/<name> refs/tags/<name>` lists under both, is unidentified" in provenance
+    assert "`.gitmodules` `branch` names `refs/heads/<branch>`, never a tag" in provenance
+    assert "`branch = .` stands for the superproject branch the pin lands on, `<base-branch>`" in provenance
+    assert "when that name cannot be established, the ref is unidentified" in provenance
+    assert (
+        "`git ls-remote <url> refs/heads/<name> refs/tags/<name>` prints exactly, and a name printed under both"
+        " or neither is unidentified" in provenance
+    )
+    assert "A failed fetch leaves the ref unidentified." in provenance
     assert "In a new empty repository in a temporary directory, run `git fetch --no-tags <url> <full-ref>`" in provenance
     assert "`git merge-base --is-ancestor <sha> FETCH_HEAD`; exit status 0 proves containment" in provenance
     assert "resolves across the fork network" in provenance
