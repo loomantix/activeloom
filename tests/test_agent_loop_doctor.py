@@ -566,6 +566,15 @@ def test_template_ships_in_the_variable_form(
         ("ROOT=$(git rev-parse --show-toplevel) ANTHROPIC_MODEL=other claude -p /deepcritique", "ANTHROPIC_MODEL", "other", "model"),
         ("export ANTHROPIC_MODEL=other; env -u ANTHROPIC_MODEL claude -v; claude -p /deepcritique", "ANTHROPIC_MODEL", "other", "model"),
         ("CLAUDE_CODE_EFFORT_LEVEL=low timeout 3600 claude -p /deepcritique", "CLAUDE_CODE_EFFORT_LEVEL", "low", "effort"),
+        ("CLAUDE_CODE_EFFORT_LEVEL=low; export CLAUDE_CODE_EFFORT_LEVEL; claude -p /deepcritique", "CLAUDE_CODE_EFFORT_LEVEL", "low", "effort"),
+        ("export CLAUDE_CODE_EFFORT_LEVEL; CLAUDE_CODE_EFFORT_LEVEL=low; claude -p /deepcritique", "CLAUDE_CODE_EFFORT_LEVEL", "low", "effort"),
+        ("export CLAUDE_CODE_EFFORT_LEVEL=high; CLAUDE_CODE_EFFORT_LEVEL=low; claude -p /deepcritique", "CLAUDE_CODE_EFFORT_LEVEL", "low", "effort"),
+        ("export CLAUDE_CODE_EFFORT_LEVEL=low; (unset CLAUDE_CODE_EFFORT_LEVEL); claude -p /deepcritique", "CLAUDE_CODE_EFFORT_LEVEL", "low", "effort"),
+        ("env -C /tmp/claude CLAUDE_CODE_EFFORT_LEVEL=low claude -p /deepcritique", "CLAUDE_CODE_EFFORT_LEVEL", "low", "effort"),
+        ("env -u claude CLAUDE_CODE_EFFORT_LEVEL=low claude -p /deepcritique", "CLAUDE_CODE_EFFORT_LEVEL", "low", "effort"),
+        ("env -iu FOO CLAUDE_CODE_EFFORT_LEVEL=low claude -p /deepcritique", "CLAUDE_CODE_EFFORT_LEVEL", "low", "effort"),
+        ("time -p CLAUDE_CODE_EFFORT_LEVEL=low claude -p /deepcritique", "CLAUDE_CODE_EFFORT_LEVEL", "low", "effort"),
+        ("</dev/null CLAUDE_CODE_EFFORT_LEVEL=low claude -p /deepcritique", "CLAUDE_CODE_EFFORT_LEVEL", "low", "effort"),
     ],
 )
 def test_doctor_refuses_a_conflicting_cli_variable_assigned_before_the_launch(
@@ -614,6 +623,12 @@ def test_doctor_warns_on_a_matching_cli_variable_assigned_before_the_launch(tmp_
         "export ANTHROPIC_MODEL=other; env --unset=ANTHROPIC_MODEL claude -p /deepcritique",
         "export ANTHROPIC_MODEL=other; export ANTHROPIC_MODEL=$MODEL; claude -p /deepcritique",
         "export ANTHROPIC_MODEL=other; ANTHROPIC_MODEL=$MODEL claude -p /deepcritique",
+        'export CLAUDE_CODE_EFFORT_LEVEL=low; CLAUDE_CODE_EFFORT_LEVEL="$AGENT_LOOP_CLAUDE_EFFORT"; claude -p /deepcritique',
+        "export CLAUDE_CODE_EFFORT_LEVEL=low; export -n CLAUDE_CODE_EFFORT_LEVEL; claude -p /deepcritique",
+        "export CLAUDE_CODE_EFFORT_LEVEL=low; declare +x CLAUDE_CODE_EFFORT_LEVEL; claude -p /deepcritique",
+        "(export CLAUDE_CODE_EFFORT_LEVEL=low); claude -p /deepcritique",
+        "echo ok | export CLAUDE_CODE_EFFORT_LEVEL=low; claude -p /deepcritique",
+        "export CLAUDE_CODE_EFFORT_LEVEL=low; echo /tmp/claude /deepcritique",
     ],
 )
 def test_doctor_ignores_cli_variables_that_do_not_pin_the_launch(tmp_path: Path, hook: str) -> None:
