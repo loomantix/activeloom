@@ -348,11 +348,19 @@ def test_first_party_review_evidence_precedes_installation(root: str) -> None:
 def test_sha_pins_need_containment_in_a_ref_fetched_from_upstream(root: str) -> None:
     body = " ".join(_skill(root, "dep-analysis").split())
     preflight = body.split("### 3. Tests", 1)[0]
-    assert "fetch it from the upstream repository itself (`git fetch <upstream-url> <ref>`" in preflight
-    assert "`git merge-base --is-ancestor <sha> FETCH_HEAD`" in preflight
-    assert "resolves across the fork network" in preflight
-    assert "`git ls-remote` lists ref tips only, so none of them is containment evidence" in preflight
-    assert "a SHA pin whose containment is not proven, including one whose upstream ref cannot be identified" in preflight
+    provenance = preflight.split("**Provenance.**", 1)[1].split("**First-party review evidence.**", 1)[0]
+    assert (
+        "Any of these is a provenance change. So is an Actions or submodule SHA pin whose upstream containment"
+        " is not proven, including one whose upstream ref is unidentified." in provenance
+    )
+    assert "whether upstream containment is proven" not in provenance
+    assert "a relative URL resolved against this repository's remote URL" in provenance
+    assert "as a full `refs/tags/<name>` or `refs/heads/<name>`" in provenance
+    assert "`git ls-remote <url> refs/heads/<name> refs/tags/<name>` lists under both, is unidentified" in provenance
+    assert "In a new empty repository in a temporary directory, run `git fetch --no-tags <url> <full-ref>`" in provenance
+    assert "`git merge-base --is-ancestor <sha> FETCH_HEAD`; exit status 0 proves containment" in provenance
+    assert "resolves across the fork network" in provenance
+    assert "`git ls-remote` lists ref tips only, so none of them is containment evidence" in provenance
     assert "reachable from the upstream tag or branch it names" not in body
     blocked = body.split("- `blocked` —", 1)[1].split("Post one PR comment", 1)[0]
     assert "a provenance change" in blocked
