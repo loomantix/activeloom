@@ -12,7 +12,11 @@ import {
   resolveRoster,
   verifyCoverage,
 } from '../index.js';
-import { resetGitHubRunner, setGitHubRunner } from '../github.js';
+import {
+  findMatchingAttestation,
+  resetGitHubRunner,
+  setGitHubRunner,
+} from '../github.js';
 import type { GitHubRunner, SupportedEngine } from '../types.js';
 
 const HEAD = '1111111111111111111111111111111111111111';
@@ -693,6 +697,29 @@ describe('postRoster', () => {
 });
 
 describe('attestationsAtHead', () => {
+  it('rejects conflicting evidence across aliases before filtering by head', () => {
+    const rows = [
+      { id: 1, body: passMarker('gemini', 1, OLD_HEAD) },
+      { id: 2, body: completeMarker('antigravity', 1, HEAD) },
+    ];
+    expect(() => attestationsAtHead(rows, HEAD)).toThrow(
+      /attestation identity is duplicated/,
+    );
+  });
+
+  it('refuses to publish a second attestation under the other spelling', () => {
+    const rows = [{ id: 1, body: passMarker('antigravity', 1, OLD_HEAD) }];
+    expect(() =>
+      findMatchingAttestation(
+        rows,
+        [],
+        'gemini',
+        1,
+        completeMarker('gemini', 1, HEAD),
+      ),
+    ).toThrow(/attestation identity conflicts/);
+  });
+
   it('counts pass and completion markers naming the exact head', () => {
     const rows = [
       { body: passMarker('codex', 1, HEAD) },

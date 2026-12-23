@@ -55,6 +55,9 @@ var SUPPORTED_ENGINES = [
   "gemini",
   "antigravity"
 ];
+function engineIdentity(engine) {
+  return engine === "antigravity" ? "gemini" : engine;
+}
 var SUPPORTED_SEVERITIES = [
   "blocking",
   "major",
@@ -2314,10 +2317,12 @@ function verifyOwnedComment(endpoint, commentId, expectedBody, label, expectedAc
   }
 }
 function findMatchingAttestation(rows, runs, engine, round, body) {
-  const prefixes = [
-    `<!-- local-review-pass:v3 engine=${engine} round=${round} `,
-    `<!-- local-review-complete:v3 engine=${engine} round=${round} `
-  ];
+  const prefixes = SUPPORTED_ENGINES.filter(
+    (name) => engineIdentity(name) === engineIdentity(engine)
+  ).flatMap((name) => [
+    `<!-- local-review-pass:v3 engine=${name} round=${round} `,
+    `<!-- local-review-complete:v3 engine=${name} round=${round} `
+  ]);
   const start = runs.at(-1)?.commentId;
   const matches = rows.filter(
     (row) => (start === void 0 || typeof row["id"] === "number" && row["id"] > start) && prefixes.some((prefix2) => String(row["body"] ?? "").startsWith(prefix2))
@@ -19653,11 +19658,8 @@ var ATTESTATION_PREFIXES = [
   "<!-- local-review-pass:v3",
   "<!-- local-review-complete:v3"
 ];
-function readerIdentity(engine) {
-  return engine === "antigravity" ? "gemini" : engine;
-}
 function readEarlierInRun(rows, run, engine, round) {
-  const reader = readerIdentity(engine);
+  const reader = engineIdentity(engine);
   return rows.some((row) => {
     const id = row["id"];
     if (typeof id !== "number" || !Number.isSafeInteger(id)) return true;
@@ -19670,7 +19672,7 @@ function readEarlierInRun(rows, run, engine, round) {
     const firstLine = body.split("\n", 1)[0].replace(/\r$/, "");
     const match = PASS_V3_RE.exec(firstLine) ?? COMPLETE_V3_RE.exec(firstLine);
     if (match?.index !== 0 || !match.groups) return true;
-    return readerIdentity(match.groups["engine"]) === reader && parseInt(match.groups["round"], 10) < round;
+    return engineIdentity(match.groups["engine"]) === reader && parseInt(match.groups["round"], 10) < round;
   });
 }
 function isConvergenceRound(params) {
@@ -23994,9 +23996,6 @@ function parseReviewers(raw, author) {
   }
   return validateReviewers(raw.split(","), author);
 }
-function engineIdentity(engine) {
-  return engine === "antigravity" ? "gemini" : engine;
-}
 function validateReviewers(reviewers, author) {
   if (reviewers.length > 2) {
     fail("a roster may declare at most two reviewers");
@@ -24393,7 +24392,7 @@ function attestationsAtHead(rows, head, minimumCommentId = 0) {
     const engine = match.groups["engine"];
     const round = parseInt(match.groups["round"], 10);
     const run = reviewRunForComment(runs, row["id"]);
-    const identity2 = `${run?.id ?? "legacy"}|${engine}|${round}`;
+    const identity2 = `${run?.id ?? "legacy"}|${engineIdentity(engine)}|${round}`;
     const prior = identities.get(identity2);
     if (prior !== void 0 && prior !== match[0]) {
       fail("local-review attestation identity is duplicated");

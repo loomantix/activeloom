@@ -1,5 +1,6 @@
 import {
   COMPLETE_V3_RE,
+  engineIdentity,
   PASS_V3_RE,
   ROSTER_ANY_MARKER,
   ROSTER_V1_MARKER,
@@ -49,14 +50,6 @@ export function parseReviewers(
     return [];
   }
   return validateReviewers(raw.split(','), author);
-}
-
-/**
- * The engine a marker spelling names. `antigravity` and `gemini` are one
- * engine: both spellings still parse, but they count as one reviewer.
- */
-function engineIdentity(engine: string): string {
-  return engine === 'antigravity' ? 'gemini' : engine;
 }
 
 /** Validate that reviewers are supported engines, distinct, and exclude the author. */
@@ -565,7 +558,7 @@ export function attestationsAtHead(
     const engine = match.groups['engine'] as SupportedEngine;
     const round = parseInt(match.groups['round']!, 10);
     const run = reviewRunForComment(runs, row['id']);
-    const identity = `${run?.id ?? 'legacy'}|${engine}|${round}`;
+    const identity = `${run?.id ?? 'legacy'}|${engineIdentity(engine)}|${round}`;
     const prior = identities.get(identity);
     if (prior !== undefined && prior !== match[0]) {
       fail('local-review attestation identity is duplicated');

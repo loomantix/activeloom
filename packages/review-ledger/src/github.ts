@@ -5,6 +5,8 @@ import { assertRegularFile, parseJsonOrFail } from './io.js';
 import { matchProtocol, matchPseudoV3 } from './protocol.js';
 import {
   SUBPROCESS_MAX_BUFFER,
+  SUPPORTED_ENGINES,
+  engineIdentity,
   EXPECTED_ACTOR_ENV,
   EXPECTED_THREADS_SHA256_ENV,
   HISTORICAL_COMMENT_IDS_ENV,
@@ -764,10 +766,12 @@ export function findMatchingAttestation(
   round: number,
   body: string,
 ): { id: number; body: string } | null {
-  const prefixes = [
-    `<!-- local-review-pass:v3 engine=${engine} round=${round} `,
-    `<!-- local-review-complete:v3 engine=${engine} round=${round} `,
-  ];
+  const prefixes = SUPPORTED_ENGINES.filter(
+    (name) => engineIdentity(name) === engineIdentity(engine),
+  ).flatMap((name) => [
+    `<!-- local-review-pass:v3 engine=${name} round=${round} `,
+    `<!-- local-review-complete:v3 engine=${name} round=${round} `,
+  ]);
   const start = runs.at(-1)?.commentId;
   const matches = rows.filter(
     (row) =>
