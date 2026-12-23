@@ -30,6 +30,18 @@ FORGE_DEFAULT_HOSTS = {
 # Set when the PR this command names is in silent mode: every gh call then goes
 # through the ledger helper's silent runner, which keeps the ledger local.
 SILENT_SCOPE: tuple[str, int] | None = None
+# The exact github.com response for a plan that has no branch-rules feature.
+# GitHub does not promise it is stable; any other shape stays a refusal.
+RULES_UNSUPPORTED_BODY = {
+    "message": (
+        "Upgrade to GitHub Pro or make this repository public to enable this feature."
+    ),
+    "documentation_url": (
+        "https://docs.github.com/rest/repos/rules#get-rules-for-a-branch"
+    ),
+    "status": "403",
+}
+GITHUB_API_REPOS = "https://api.github.com/repos/"
 SILENT_ROOT_ENV = "ACTIVELOOM_SILENT_ROOT"
 SILENT_FORCE_ENV = "ACTIVELOOM_REVIEW_SILENT"
 RESTART_V1_RE = re.compile(
@@ -491,6 +503,177 @@ def _classic_signatures_required(repo: str, base_ref: str) -> bool:
     return cast(bool, protection["requiresCommitSignatures"])
 
 
+def _rules_endpoint(repo: str, base_ref: str) -> str:
+    return f"repos/{repo}/rules/branches/{quote(base_ref, safe='')}?per_page=100"
+
+
+def _probe_failed_response(endpoint: str) -> tuple[int, dict[str, str], Any]:
+    """Return the status, headers and JSON body of a GET that gh reports as failed.
+
+    This calls `gh` directly even for a silent PR: the silent runner forwards
+    this same GET but drops the body of a failed response. Only this fixed read
+    may skip it; every other call goes through `_run_gh`.
+    """
+    result = subprocess.run(
+        ["gh", "api", "--method", "GET", "--include", endpoint],
+        capture_output=True, text=True, check=False,
+    )
+    if result.returncode == 0:
+        _fail("GitHub answered a repeated branch-rules read; retry the command")
+    head, separator, body = result.stdout.replace("\r\n", "\n").partition("\n\n")
+    status_line, *header_lines = head.split("\n")
+    status = re.fullmatch(r"HTTP/[0-9.]+ ([0-9]{3})(?: .*)?", status_line)
+    if not separator or status is None:
+        _fail("GitHub returned no structured branch-rules response")
+    headers: dict[str, str] = {}
+    for line in header_lines:
+        name, colon, value = line.partition(":")
+        key = name.strip().lower()
+        if not colon or not key or key in headers:
+            _fail("GitHub returned malformed branch-rules response headers")
+        headers[key] = value.strip()
+    try:
+        return int(status.group(1)), headers, json.loads(body)
+    except json.JSONDecodeError as error:
+        raise HandoffError("GitHub returned a non-JSON branch-rules response") from error
+
+
+def _require_rules_unsupported(repo: str, base_ref: str) -> None:
+    """Require the exact response GitHub gives a plan without branch rules."""
+    status, headers, body = _probe_failed_response(_rules_endpoint(repo, base_ref))
+    if status != 403 or body != RULES_UNSUPPORTED_BODY:
+        _fail(f"the branch-rules response (HTTP {status}) is not the known plan limit")
+    if headers.get("content-type", "").split(";")[0].strip() != "application/json":
+        _fail("the branch-rules response is not JSON content")
+    if "retry-after" in headers or "x-github-sso" in headers:
+        _fail("the branch-rules response reports a rate limit or an access restriction")
+    if not re.fullmatch(r"[1-9][0-9]*", headers.get("x-ratelimit-remaining", "")):
+        _fail("the branch-rules response does not show remaining rate limit")
+
+
+def _require_unprotected_private_target(repo: str, base_ref: str) -> None:
+    """Require independent, complete evidence that nothing protects the target."""
+    metadata = _json_output(["api", f"repos/{repo}"])
+    owner = metadata.get("owner") if isinstance(metadata, dict) else None
+    full_name = metadata.get("full_name") if isinstance(metadata, dict) else None
+    if (
+        not isinstance(owner, dict)
+        or not isinstance(full_name, str)
+        or full_name.lower() != repo.lower()
+        or metadata.get("url") != f"{GITHUB_API_REPOS}{full_name}"
+        or metadata.get("private") is not True
+        or metadata.get("visibility") != "private"
+        or owner.get("type") != "User"
+    ):
+        _fail("the repository is not a private, personally owned github.com repository")
+
+    branch = _json_output(["api", f"repos/{repo}/branches/{quote(base_ref, safe='')}"])
+    commit = branch.get("commit") if isinstance(branch, dict) else None
+    sha = commit.get("sha") if isinstance(commit, dict) else None
+    if (
+        not isinstance(sha, str)
+        or not re.fullmatch(r"[0-9a-f]{40}", sha)
+        or branch.get("name") != base_ref
+        or branch.get("protected") is not False
+    ):
+        _fail(f"GitHub does not report {base_ref} as unprotected")
+    # Current responses carry this summary, but its schema marks it optional.
+    if "protection" in branch:
+        summary = branch["protection"]
+        if not isinstance(summary, dict) or summary.get("enabled") is not False:
+            _fail(f"GitHub reports conflicting protection for {base_ref}")
+
+    listed = _flatten_pages(
+        _json_output(
+            [
+                "api",
+                "--paginate",
+                "--slurp",
+                f"repos/{repo}/branches?protected=false&per_page=100",
+            ]
+        ),
+        "unprotected-branch",
+    )
+    if any(
+        row.get("protected") is not False
+        or not isinstance(row.get("name"), str)
+        or not isinstance(row.get("commit"), dict)
+        for row in listed
+    ):
+        _fail("GitHub returned malformed or protected rows as unprotected branches")
+    if [row["commit"].get("sha") for row in listed if row["name"] == base_ref] != [sha]:
+        _fail(f"the unprotected-branch list does not contain {base_ref} once at {sha}")
+
+    owner_login, name = full_name.split("/")
+    query = (
+        "query($owner:String!,$name:String!,$qualifiedName:String!){"
+        "repository(owner:$owner,name:$name){nameWithOwner visibility "
+        "owner{__typename} rulesets(includeParents:true){totalCount} "
+        "ref(qualifiedName:$qualifiedName){name target{oid} "
+        "branchProtectionRule{requiresCommitSignatures} "
+        "refUpdateRule{requiresSignatures}}}}"
+    )
+    # Equality also rejects omitted fields, extra errors and non-null rules.
+    # `repr` keeps JSON `false` from comparing equal to a zero count.
+    classic = _json_output(
+        [
+            "api",
+            "graphql",
+            "-f",
+            f"query={query}",
+            "-f",
+            f"owner={owner_login}",
+            "-f",
+            f"name={name}",
+            "-f",
+            f"qualifiedName=refs/heads/{base_ref}",
+        ]
+    )
+    expected = {
+        "data": {
+            "repository": {
+                "nameWithOwner": full_name,
+                "visibility": "PRIVATE",
+                "owner": {"__typename": "User"},
+                "rulesets": {"totalCount": 0},
+                "ref": {
+                    "name": base_ref,
+                    "target": {"oid": sha},
+                    "branchProtectionRule": None,
+                    "refUpdateRule": None,
+                },
+            }
+        }
+    }
+    if classic != expected or repr(
+        classic["data"]["repository"]["rulesets"]["totalCount"]
+    ) != "0":
+        _fail(f"GitHub does not confirm that no ruleset or classic rule covers {base_ref}")
+
+
+def _branch_rules(repo: str, base_ref: str) -> list[dict[str, Any]] | None:
+    """Return the target's active rules, or None when its plan cannot have any.
+
+    None requires the exact plan-limit response plus independent evidence that
+    the target is unprotected. Nothing is cached: each check resolves it again.
+    """
+    try:
+        pages = _json_output(
+            ["api", "--paginate", "--slurp", _rules_endpoint(repo, base_ref)]
+        )
+    except HandoffError as error:
+        try:
+            _require_rules_unsupported(repo, base_ref)
+            _require_unprotected_private_target(repo, base_ref)
+        except HandoffError as reason:
+            raise HandoffError(
+                f"{error}. The branch rules for {base_ref} are unknown, so review "
+                f"cannot start or continue: {reason}"
+            ) from error
+        return None
+    return _flatten_pages(pages, "branch-rule")
+
+
 def _verify_signed_pr_history(repo: str, pr: int, expected_head: str) -> None:
     """Require GitHub to verify every commit currently introduced by the PR."""
     if _on_gitlab():
@@ -517,16 +700,9 @@ def _verify_signed_pr_history(repo: str, pr: int, expected_head: str) -> None:
     if not isinstance(base_ref, str) or not base_ref:
         _fail("GitHub returned an invalid PR base branch")
 
-    encoded_base_ref = quote(base_ref, safe="")
-    rule_pages = _json_output(
-        [
-            "api",
-            "--paginate",
-            "--slurp",
-            f"repos/{repo}/rules/branches/{encoded_base_ref}?per_page=100",
-        ]
-    )
-    rules = _flatten_pages(rule_pages, "branch-rule")
+    rules = _branch_rules(repo, base_ref)
+    if rules is None:
+        return
     requires_signatures = any(
         rule.get("type") == "required_signatures" for rule in rules
     )

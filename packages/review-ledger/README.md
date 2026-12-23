@@ -76,6 +76,30 @@ esbuild records bundled module paths relative to the build directory, and that
 location keeps the output byte-identical to bundles built before the package
 moved here. Do not change it without rebuilding every vendored copy.
 
+## Run controller: plans without branch rules
+
+Before a review starts or continues, `protocol/local-review-handoff.py` reads the
+target branch's active rules to learn whether every PR commit must be signed. If
+that read fails, the policy is unknown and the controller refuses.
+
+The one exception is a private repository owned by a personal account on
+github.com whose plan has no branch rules. GitHub does not document a stable
+error for that limit, so the controller accepts it only when every check holds:
+
+- the rules read returns HTTP 403 with the exact plan-limit JSON body, no
+  `Retry-After` or `X-GitHub-SSO` header, and rate limit remaining;
+- the repository metadata shows a private, user-owned github.com repository;
+- the branch read shows the exact target as unprotected, and the complete
+  `branches?protected=false` list contains it once at the same commit;
+- GraphQL confirms the same repository and commit, no rulesets, and explicit
+  nulls for `branchProtectionRule` and `refUpdateRule`.
+
+Anything else stays a refusal, including a changed GitHub message, a leftover
+ruleset or classic rule, and organization or GitHub Enterprise Server
+repositories. The result is never cached, there is no flag to skip it, and it is
+resolved again wherever the signature check repeats. If the target branch moves
+between the reads, the command refuses; run it again.
+
 ## CLI Usage
 
 ### Recover an interrupted pass
