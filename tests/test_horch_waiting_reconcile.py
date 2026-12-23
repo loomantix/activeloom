@@ -862,6 +862,16 @@ def test_session_and_gate_waits_outlive_a_closed_target(env: Env, helpers: Helpe
     assert outcome(result, gate) == ("resolved", "agy-permitted")
 
 
+@pytest.mark.parametrize(("kind", "reason"), [
+    ("question", "session-question"), ("question", "build-question"), ("block", "missing-skill")])
+def test_a_question_without_a_session_still_settles_on_closure(env: Env, kind: str, reason: str) -> None:
+    identifier = out(env.raise_item("--kind", kind, "--reason", reason, "--target-type", "pr", "--target", "7"))["id"]
+    env.gh_reply.write_text(json.dumps({"p7": pr()}))
+    assert outcome(reconcile(env), identifier) == ("unverifiable", "no-source")
+    env.gh_reply.write_text(json.dumps({"p7": pr("MERGED")}))
+    assert outcome(reconcile(env), identifier) == ("resolved", "target-closed")
+
+
 def test_artifact_approval_keeps_a_renamed_source(env: Env) -> None:
     env.set_agents([HORCH, agent(5)])
     identifier = out(env.raise_item("--kind", "production", "--reason", "artifact-approval", "--target-type",

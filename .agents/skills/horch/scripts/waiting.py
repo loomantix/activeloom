@@ -1593,7 +1593,9 @@ def evaluate(item: dict[str, Any], ev: Evidence) -> Verdict:
         live = None if ev.live is None else ev.live.get((item["target_type"], item["target"]))
         if live is None:
             return _v(UNVERIFIABLE, "gh-unavailable")
-        if item["reason"] not in OWN_CLOSURE:
+        # A question raised without a session has no other evidence to read, so closure still settles it.
+        sourceless = rule == "check:question" and (item["source"] is None or item["pane_id"] is None)
+        if item["reason"] not in OWN_CLOSURE or sourceless:
             if live.get("state") in ("MERGED", "CLOSED"):
                 return _v(SETTLED, "target-closed")
             if live.get("state") != "OPEN":

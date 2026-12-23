@@ -145,6 +145,8 @@ def out(done: subprocess.CompletedProcess[str]) -> dict[str, Any]:
 def test_every_harness_root_ships_the_source_and_round_trips(script: Path, env: Env) -> None:
     assert script.read_bytes() == SOURCE.read_bytes()
     assert os.access(script, os.X_OK)
+    signoff = load(script).SIGNOFF
+    assert signoff == script.parents[2] / "hgrill/scripts/signoff.py" and signoff.is_file()
     raised = env.raise_item(*MERGE, script=script)
     assert raised.returncode == 0, raised.stdout
     assert env.listed()["items"][0]["reason"] == "merge-ready"
