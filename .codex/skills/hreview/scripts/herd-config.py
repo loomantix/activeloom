@@ -3718,7 +3718,8 @@ def _grill_load(path: Path) -> dict[str, Any]:
 
 
 def _grill_urls(repo: str, issue: int, urls: list[str]) -> list[str]:
-    pattern = re.compile(rf"https://github\.com/{re.escape(repo)}/issues/{issue}#issuecomment-[0-9]+", re.IGNORECASE)
+    prefix = f"https://github.com/{repo}/issues/{issue}#issuecomment-"
+    pattern = re.compile(re.escape(prefix) + r"[0-9]+", re.IGNORECASE)
     for url in urls:
         if not pattern.fullmatch(url):
             raise UsageError(f"--pass-url must be a decision comment on {repo}#{issue}, got {url!r}")

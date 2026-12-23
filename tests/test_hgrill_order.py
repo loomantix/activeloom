@@ -291,6 +291,8 @@ def test_complete_needs_one_link_per_pass(env: dict[str, Any]) -> None:
     with pytest.raises(herd.UsageError):
         herd.grill_complete(REPO, ISSUE, [url(1), url(1), url(2)], False)
     with pytest.raises(herd.UsageError):
+        herd.grill_complete(REPO, ISSUE, [url(1), url(2), url(3).replace("github.com", "githubXcom")], False)
+    with pytest.raises(herd.UsageError):
         herd.grill_complete(REPO, ISSUE, [url(1), url(2), "https://github.com/acme/other/issues/7#issuecomment-3"],
                             False)
     assert herd.grill_lookup(REPO, ISSUE, False, [])["chain"]["status"] == "active"
