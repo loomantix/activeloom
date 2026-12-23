@@ -51,6 +51,14 @@ export function parseReviewers(
   return validateReviewers(raw.split(','), author);
 }
 
+/**
+ * The engine a marker spelling names. `antigravity` and `gemini` are one
+ * engine: both spellings still parse, but they count as one reviewer.
+ */
+function engineIdentity(engine: string): string {
+  return engine === 'antigravity' ? 'gemini' : engine;
+}
+
 /** Validate that reviewers are supported engines, distinct, and exclude the author. */
 function validateReviewers(
   reviewers: readonly string[],
@@ -65,11 +73,22 @@ function validateReviewers(
       fail(`reviewer must be one of: ${SUPPORTED_ENGINES.join(', ')}`);
     }
     const engine = candidate as SupportedEngine;
-    if (engine === author) {
-      fail('the author engine cannot also be listed as a reviewer');
+    if (engineIdentity(engine) === engineIdentity(author)) {
+      fail(
+        engine === author
+          ? 'the author engine cannot also be listed as a reviewer'
+          : `the author engine cannot also be listed as a reviewer: ${engine} and ${author} are one engine`,
+      );
     }
-    if (validated.includes(engine)) {
-      fail('reviewers must be distinct');
+    const twin = validated.find(
+      (prior) => engineIdentity(prior) === engineIdentity(engine),
+    );
+    if (twin !== undefined) {
+      fail(
+        twin === engine
+          ? 'reviewers must be distinct'
+          : `reviewers must be distinct engines: ${twin} and ${engine} are one engine`,
+      );
     }
     validated.push(engine);
   }
@@ -590,15 +609,17 @@ export function coverage(params: CoverageParams): CoverageResult {
   const attestedEngines = [
     ...new Set(attested.map((row) => row.engine)),
   ].sort();
-  const nonAuthorAttested = roster.reviewers.filter((engine) =>
-    attestedEngines.includes(engine),
-  );
+  // A reviewer is matched by engine, not spelling, so either name of one
+  // engine attests for it.
+  const attestedIdentities = new Set(attestedEngines.map(engineIdentity));
+  const attestedBy = (engine: string): boolean =>
+    attestedIdentities.has(engineIdentity(engine));
+  const nonAuthorAttested = roster.reviewers.filter(attestedBy);
   const missingReviewers = roster.reviewers.filter(
-    (engine) => !attestedEngines.includes(engine),
+    (engine) => !attestedBy(engine),
   );
 
-  const authorAttested =
-    roster.author !== null && attestedEngines.includes(roster.author);
+  const authorAttested = roster.author !== null && attestedBy(roster.author);
   const rosterStale = roster.present && roster.head !== params.head;
   const soloDeclared = roster.present && roster.reviewers.length === 0;
   const soloAcknowledged = soloDeclared && roster.version === 2 && !rosterStale;

@@ -322,3 +322,46 @@ describe('classifyFiles dependency-update gate', () => {
     );
   });
 });
+
+describe('version value matching cost', () => {
+  function packageChange(value: string): ChangedFile {
+    const manifest = (pinned: string): string =>
+      `{\n  "dependencies": {\n    "react": ${JSON.stringify(pinned)}\n  }\n}\n`;
+    return {
+      ...pin('package.json', [
+        '    "react": "^18.2.0"',
+        `    "react": ${JSON.stringify(value)}`,
+      ]),
+      beforeContent: manifest('^18.2.0'),
+      afterContent: manifest(value),
+    };
+  }
+
+  it('rejects a long whitespace run without polynomial backtracking', () => {
+    const started = performance.now();
+    for (const spaces of [200, 255, 3000]) {
+      expect(
+        isDependencyPinChange(packageChange(`1.0.0${' '.repeat(spaces)}z`)),
+      ).toBe(false);
+    }
+    // The overlapping pattern took seconds at a few thousand spaces.
+    expect(performance.now() - started).toBeLessThan(250);
+  });
+
+  it('still accepts ranges with spaces around separators and operators', () => {
+    for (const value of [
+      '>= 1.2.3 < 2.0.0',
+      '^1.0.0 || ^2.0.0',
+      '>=1.0, <2.0',
+      '1.x || >=2.5.0',
+    ]) {
+      expect(isDependencyPinChange(packageChange(value)), value).toBe(true);
+    }
+  });
+
+  it('does not treat an over-long value as a version', () => {
+    const value = Array.from({ length: 60 }, () => '1.0.0').join(' || ');
+    expect(value.length).toBeGreaterThan(256);
+    expect(isDependencyPinChange(packageChange(value))).toBe(false);
+  });
+});

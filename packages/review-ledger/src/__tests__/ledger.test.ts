@@ -1932,6 +1932,7 @@ describe('ledger operations and workflow verification', () => {
         user: { login: mock.actor },
         author: { login: mock.actor },
         created_at: '2026-06-01T00:00:00Z',
+        updated_at: '2026-06-01T00:00:00Z',
         in_reply_to_id: root,
         body: body.replace('\\u0085', '\\^E'),
       });
@@ -1950,6 +1951,48 @@ describe('ledger operations and workflow verification', () => {
       });
       expect(mock.reviewComments.map((row) => row['id'])).toEqual([root]);
       expect(readable().nextAction).toBe('dispose');
+    });
+
+    it('refuses a record edited after posting and asks for its original text', () => {
+      const root = finding();
+      const poisoned = poisonedDisposition(root);
+      const row = mock.reviewComments.find((r) => r['id'] === poisoned)!;
+      row['updated_at'] = '2026-06-01T00:05:00Z';
+      expect(() => retractRecord({ repo, pr, commentId: poisoned })).toThrow(
+        /edited after it was posted; restore its original text/,
+      );
+      delete row['updated_at'];
+      row['lastEditedAt'] = '2026-06-01T00:05:00Z';
+      expect(() => retractRecord({ repo, pr, commentId: poisoned })).toThrow(
+        /edited after it was posted; restore its original text/,
+      );
+      expect(mock.calls.some((c) => c.startsWith('delete '))).toBe(false);
+    });
+
+    it('fails closed when the edit metadata is missing or unreadable', () => {
+      const root = finding();
+      const poisoned = poisonedDisposition(root);
+      const row = mock.reviewComments.find((r) => r['id'] === poisoned)!;
+      delete row['updated_at'];
+      expect(() => retractRecord({ repo, pr, commentId: poisoned })).toThrow(
+        /has no update time/,
+      );
+      row['lastEditedAt'] = 42;
+      expect(() => retractRecord({ repo, pr, commentId: poisoned })).toThrow(
+        /unreadable edit metadata/,
+      );
+      expect(mock.calls.some((c) => c.startsWith('delete '))).toBe(false);
+    });
+
+    it('retracts a record with no later edit when the row reports lastEditedAt', () => {
+      const root = finding();
+      const poisoned = poisonedDisposition(root);
+      const row = mock.reviewComments.find((r) => r['id'] === poisoned)!;
+      delete row['updated_at'];
+      row['lastEditedAt'] = null;
+      expect(retractRecord({ repo, pr, commentId: poisoned }).retracted).toBe(
+        true,
+      );
     });
 
     it('ignores later telemetry when deciding the record is the most recent', () => {

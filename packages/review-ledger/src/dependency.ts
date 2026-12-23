@@ -75,10 +75,25 @@ const OWN_VERSION_KEYS: ReadonlySet<string> = new Set(['version']);
 const VERSION_PATTERN =
   /(?:[*xX]|\d+(?:(?:\.(?:\d+|[*xX]))+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?|(?:a|b|rc|alpha|beta|pre|post|dev)\d*)?)/;
 
-/** A version constraint, range, or exact pin; must contain a digit. */
+/**
+ * A version constraint, range, or exact pin; must contain a digit.
+ *
+ * Each run of whitespace belongs to exactly one term: the separator is either
+ * `||` or `,` with its surrounding spaces, or plain spaces, and spaces after an
+ * operator need the operator. Overlapping `\\s*` terms backtrack polynomially
+ * on a long failing value.
+ */
 const VERSION_VALUE = new RegExp(
-  `^(?=[^\\d]*\\d)[\\^~<>=!*vV]*\\s*${VERSION_PATTERN.source}(\\s*(\\|\\||,|\\s)\\s*[\\^~<>=!]*\\s*v?${VERSION_PATTERN.source})*$`,
+  `^(?=[^\\d]*\\d)[\\^~<>=!*vV]*\\s*${VERSION_PATTERN.source}(?:(?:\\s*(?:\\|\\||,)\\s*|\\s+)(?:[\\^~<>=!]+\\s*)?v?${VERSION_PATTERN.source})*$`,
 );
+
+/** Longer values are not treated as versions, so they keep the review route. */
+const MAX_VERSION_VALUE_LENGTH = 256;
+
+/** Whether a manifest value is a version range, bounded before matching. */
+function isVersionRange(value: string): boolean {
+  return value.length <= MAX_VERSION_VALUE_LENGTH && VERSION_VALUE.test(value);
+}
 
 /** Workspace and alias protocols a manifest uses in place of a range. */
 const PROTOCOL_VALUE =
@@ -149,8 +164,9 @@ function isVersionValue(raw: string, requireQuoted = false): boolean {
     return false;
   }
   const value = isQuoted ? trimmed.slice(1, -1).trim() : trimmed;
+  if (value.length > MAX_VERSION_VALUE_LENGTH) return false;
   return (
-    VERSION_VALUE.test(value) ||
+    isVersionRange(value) ||
     PROTOCOL_VALUE.test(value) ||
     AT_VERSION_VALUE.test(value)
   );
@@ -411,7 +427,7 @@ function jsonSkeleton(name: string, content: string): string | null {
             if (
               /^(?:@[\w.-]+\/)?[\w.-]+$/.test(key) &&
               typeof pin === 'string' &&
-              VERSION_VALUE.test(pin)
+              isVersionRange(pin)
             ) {
               (overrides as Record<string, unknown>)[key] = '<pin>';
             }

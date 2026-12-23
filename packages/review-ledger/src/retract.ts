@@ -91,8 +91,36 @@ function createdAt(row: Record<string, unknown>, label: string): number {
 }
 
 /**
+ * Whether the comment's body was edited after it was created.
+ *
+ * GitHub rewriting a body as it stores it leaves no edit behind; an owner
+ * editing a stored record does. A row that cannot show which happened fails
+ * closed. `lastEditedAt`, when the row carries it, is the edit time itself;
+ * otherwise `updated_at` must equal `created_at`.
+ */
+function editedAfterCreation(
+  row: Record<string, unknown>,
+  label: string,
+): boolean {
+  if ('lastEditedAt' in row) {
+    const edited = row['lastEditedAt'];
+    if (edited === null) return false;
+    if (typeof edited === 'string' && edited !== '') return true;
+    fail(`${label} has unreadable edit metadata`);
+  }
+  const created = createdAt(row, label);
+  const updated = Date.parse(String(row['updated_at'] ?? ''));
+  if (!Number.isFinite(updated)) fail(`${label} has no update time`);
+  return updated !== created;
+}
+
+/**
  * Delete an actor-owned review comment whose ledger record fails its content
  * hash, so that the rest of the ledger can be read again.
+ *
+ * Only a comment GitHub altered as it stored it qualifies. One edited after it
+ * was posted is refused: its original text must be restored, because deleting
+ * it would remove review evidence the edit merely damaged.
  *
  * The record must be the most recent ledger record on the pull request: no
  * other review or conversation comment carrying a local-review marker, by any
@@ -132,6 +160,12 @@ export function retractRecord(
   if (marker === null) {
     fail(
       `review comment ${params.commentId} is not a ledger record with a failed content hash; only such a record can be retracted`,
+    );
+  }
+
+  if (editedAfterCreation(target, `review comment ${params.commentId}`)) {
+    fail(
+      `review comment ${params.commentId} was edited after it was posted; restore its original text instead of retracting it`,
     );
   }
 
