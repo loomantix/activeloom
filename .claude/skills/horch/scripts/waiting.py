@@ -189,13 +189,13 @@ SETTLED_CODES = frozenset({
 })
 OUTCOME_CODES: dict[str, frozenset[str]] = {
     SETTLED: SETTLED_CODES,
-    OPEN: frozenset({"waiting"}),
+    OPEN: frozenset({"waiting", "signoff-half-recorded"}),
     SUPERSEDED: frozenset({"head-moved"}),
     ACTIVITY: frozenset({"pane-activity"}),
     UNVERIFIABLE: frozenset({
         "gh-unavailable", "herdr-unavailable", "helper-missing", "helper-failed", "no-head", "no-run-id",
         "no-baseline", "no-source", "no-rule", "no-ci-policy", "incomplete-evidence", "budget-exceeded",
-        "item-changed", "source-mismatch",
+        "item-changed", "source-mismatch", "signoff-unrecognised",
     }),
     MANUAL: frozenset({"transition", "reopened"}) | MANUAL_CODES,
 }
@@ -1452,9 +1452,12 @@ def _check_hold_label(item: dict[str, Any], live: dict[str, Any] | None, ev: Evi
             return _v(UNVERIFIABLE, "incomplete-evidence")
     if state in ("accepted", "waiting", "none"):
         return _v(SETTLED, "hold-label-removed")
-    if state in ("held", "half-recorded"):
+    if state == "held":
         return _v(OPEN, "waiting")
-    return _v(UNVERIFIABLE, "incomplete-evidence")
+    # These two need a repair, not patience: horch relays the helper's `repair` line.
+    if state == "half-recorded":
+        return _v(OPEN, "signoff-half-recorded")
+    return _v(UNVERIFIABLE, "signoff-unrecognised" if state == "unrecognised" else "incomplete-evidence")
 
 
 def _check_promotion(item: dict[str, Any], live: dict[str, Any] | None, ev: Evidence) -> Verdict:

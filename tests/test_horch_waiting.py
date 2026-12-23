@@ -620,8 +620,9 @@ def test_closed_targets_hide_every_wait_except_the_survivors(env: Env, state: st
 
 def test_refresh_marks_own_closure_waits_verified_on_closed_targets(env: Env) -> None:
     env.set_agents([
-        {"agent_name": "horch", "pane_id": "w9:p1", "workspace_id": WS_ID, "status": "working", "state_change_seq": 1},
-        {"agent_name": "pr7-herder", "pane_id": "w9:p3", "workspace_id": WS_ID, "status": "idle", "state_change_seq": 5},
+        {"name": "demo-horch", "pane_id": "w9:p1", "workspace_id": WS_ID, "agent_status": "working",
+         "state_change_seq": 1},
+        {"name": "pr7-herder", "pane_id": "w9:p3", "workspace_id": WS_ID, "agent_status": "idle", "state_change_seq": 5},
     ])
     source = ["--source", "pr7-herder", "--pane", "w9:p3"]
     env.raise_item("--kind", "question", "--reason", "session-question", "--target-type", "pr", "--target", "7", *source)
@@ -639,6 +640,11 @@ def test_refresh_marks_own_closure_waits_verified_on_closed_targets(env: Env) ->
     assert {(row["reason"], row["status"]) for row in inbox["items"]} == {
         ("session-question", "verified"), ("build-question", "verified"),
         ("missing-skill", "verified"), ("agy-gate", "verified"),
+    }
+    waiting = {"outcome": "open", "code": "waiting"}
+    assert {row["reason"]: row["reconcile"] for row in inbox["items"]} == {
+        "session-question": waiting, "build-question": waiting, "missing-skill": waiting,
+        "agy-gate": {"outcome": "unverifiable", "code": "helper-missing"},
     }
 
 

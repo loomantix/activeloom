@@ -907,8 +907,9 @@ class Signoff:
 
 @pytest.mark.parametrize(("code", "state", "expected"), [
     (0, "held", ("open", "waiting")),
-    (0, "half-recorded", ("open", "waiting")),
-    (0, "unrecognised", ("unverifiable", "incomplete-evidence")),
+    (0, "half-recorded", ("open", "signoff-half-recorded")),
+    (0, "unrecognised", ("unverifiable", "signoff-unrecognised")),
+    (0, "a-later-state", ("unverifiable", "incomplete-evidence")),
     (1, None, ("unverifiable", "helper-failed")),
     (2, None, ("unverifiable", "helper-failed")),
     (0, "accepted", ("resolved", "hold-label-removed")),
@@ -944,6 +945,23 @@ def test_signoff_without_block_uses_the_latest_hold(env: Env, tmp_path: Path, mo
     assert outcome(reconcile(env), identifier) == ("open", "waiting")
     fake.set(0, "none", hold=False)
     assert outcome(reconcile(env), identifier) == ("resolved", "hold-label-removed")
+
+
+@pytest.mark.parametrize("labels", [
+    {"nodes": [], "pageInfo": {"hasNextPage": True}},
+    {"nodes": []},
+    {"nodes": [None], "pageInfo": {"hasNextPage": False}},
+])
+def test_signoff_with_unread_labels_never_reaches_the_helper(env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                             labels: dict[str, Any]) -> None:
+    fake = Signoff(tmp_path)
+    monkeypatch.setattr(wt, "SIGNOFF", fake.script)
+    fake.set(0, "accepted")
+    identifier = out(env.raise_item("--kind", "signoff", "--reason", "grill-signoff", "--target-type", "issue",
+                                    "--target", "4", "--hold-label", "agent: hold"))["id"]
+    env.gh_reply.write_text(json.dumps({"i4": {"state": "OPEN", "title": "T", "labels": labels}}))
+    assert outcome(reconcile(env), identifier) == ("unverifiable", "incomplete-evidence")
+    assert not fake.log.exists()
 
 
 def test_signoff_without_its_helper_stays(env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
