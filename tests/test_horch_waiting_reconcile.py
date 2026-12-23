@@ -185,7 +185,8 @@ def test_raise_without_readable_herdr_stores_no_baseline_until_a_later_raise(env
     ([HORCH, agent(6, "idle")], ("activity", "pane-activity")),
     ([HORCH, agent(6, "done")], ("activity", "pane-activity")),
     ([HORCH], ("resolved", "source-lost")),
-    ([HORCH, agent(6, "working", name="someone-else")], ("resolved", "source-lost")),
+    # horch renames a `user-<k>` session once identified: a live pane ID is never a lost source.
+    ([HORCH, agent(6, "working", name="someone-else")], ("unverifiable", "source-mismatch")),
     (None, ("unverifiable", "herdr-unavailable")),
 ])
 def test_question_settles_only_on_work_or_a_lost_source(env: Env, agents: Any, expected: tuple[str, str]) -> None:
@@ -342,7 +343,8 @@ def test_restart_approval_needs_both_helpers(env: Env, helpers: Helpers) -> None
     assert outcome(reconcile(env, "--herd-config", str(helpers.config)), identifier) == (
         "unverifiable", "helper-missing")
     helpers.set(config_check_restart=(0, {}), handoff_run_state=run_state("run-1", "ended",
-                                                                          scope_decision_required=True))
+                                                                          scope_decision_required=True),
+                config_policy=policy(["scope-decision"]))
     assert outcome(reconcile(env, *helpers.args()), identifier) == ("open", "waiting")
     helpers.set(config_check_restart=(4, None), handoff_run_state=run_state("run-1", "ended"))
     assert outcome(reconcile(env, *helpers.args()), identifier) == ("open", "waiting")
@@ -354,6 +356,31 @@ def test_restart_approval_needs_both_helpers(env: Env, helpers: Helpers) -> None
     helpers.set(config_check_restart=(0, {"scope_decision": "keep"}),
                 handoff_run_state=run_state("run-1", "ended", scope_decision_required=True))
     assert outcome(reconcile(env, *helpers.args()), identifier) == ("resolved", "restart-approved")
+
+
+def policy(stops: list[str] | None, installed: bool = True) -> tuple[int, Any]:
+    """`herd-config.py policy`: `configured` and `stops` appear only when the installed policy reads."""
+    report: dict[str, Any] = {"installed": installed, "stops": stops or []}
+    if installed and stops is not None:
+        report["configured"] = {"autonomy": {"stops": stops}}
+    return 0, report
+
+
+@pytest.mark.parametrize(("reply", "expected"), [
+    (policy([], installed=False), ("resolved", "restart-approved")),
+    (policy(["restart-after-exhausted"]), ("resolved", "restart-approved")),
+    (policy(["scope-decision"]), ("open", "waiting")),
+    (policy(None), ("open", "waiting")),
+    ((1, None), ("unverifiable", "helper-failed")),
+])
+def test_restart_approval_needs_a_scope_keep_only_when_the_policy_reserves_it(
+        env: Env, helpers: Helpers, reply: tuple[int, Any], expected: tuple[str, str]) -> None:
+    """`approve-restart` leaves the scope out unless `scope-decision` is a stop: the herder assesses it (#794)."""
+    identifier = raise_pr(env, "restart-approval", "--run-id", "run-1")
+    env.gh_reply.write_text(json.dumps({"p7": pr()}))
+    helpers.set(config_check_restart=(0, {"scope_decision": None}), config_policy=reply,
+                handoff_run_state=run_state("run-1", "ended", scope_decision_required=True))
+    assert outcome(reconcile(env, *helpers.args()), identifier) == expected
 
 
 def test_new_run_settles_chain_waits_only_without_a_transition(env: Env, helpers: Helpers) -> None:
@@ -809,3 +836,91 @@ def test_list_ignores_another_hosts_panes(env: Env) -> None:
     env.set_agents([HORCH])
     inbox = env.listed("--refresh")
     assert inbox["hidden_resolved"] == 0 and inbox["items"][0]["tab_label"] is None
+
+
+# --- waits a closed target or a renamed pane does not settle (#794) -----------------
+
+
+def test_session_and_gate_waits_outlive_a_closed_target(env: Env, helpers: Helpers) -> None:
+    env.set_agents([HORCH, agent(5)])
+    source = ["--source", "pr7-herder", "--pane", "w9:p3"]
+    session = raise_pr(env, "session-question", *source)
+    build = raise_pr(env, "build-question", *source)
+    skill = raise_pr(env, "missing-skill", *source)
+    gate = out(env.raise_item("--kind", "review", "--reason", "agy-gate", "--target-type", "issue",
+                              "--target", "5"))["id"]
+    merged = raise_pr(env, "merge-ready")
+    env.gh_reply.write_text(json.dumps({"p7": pr("MERGED"), "i5": {"state": "CLOSED", "title": "T"}}))
+    helpers.set(config_user_args=(6, None))
+    result = reconcile(env, *helpers.args())
+    assert [outcome(result, i) for i in (session, build, skill, gate)] == [("open", "waiting")] * 4
+    assert outcome(result, merged) == ("resolved", "target-closed")
+    env.set_agents([HORCH, agent(6, "working")])
+    helpers.set(config_user_args=(0, []))
+    result = reconcile(env, *helpers.args())
+    assert [outcome(result, i)[1] for i in (session, build, skill)] == ["working-again"] * 3
+    assert outcome(result, gate) == ("resolved", "agy-permitted")
+
+
+def test_artifact_approval_keeps_a_renamed_source(env: Env) -> None:
+    env.set_agents([HORCH, agent(5)])
+    identifier = out(env.raise_item("--kind", "production", "--reason", "artifact-approval", "--target-type",
+                                    "workspace", "--source", "pr7-herder", "--pane", "w9:p3"))["id"]
+    env.set_agents([HORCH, agent(6, name="user-1")])
+    assert outcome(reconcile(env), identifier) == ("manual", "transition")
+    env.set_agents([HORCH])
+    assert outcome(reconcile(env), identifier) == ("resolved", "source-lost")
+
+
+class Signoff:
+    """Fake hgrill `signoff.py`: replies `[exit code, stdout JSON]` from a file and logs its argv."""
+
+    def __init__(self, tmp: Path):
+        self.reply, self.log, self.script = tmp / "signoff.json", tmp / "signoff.log", tmp / "signoff.py"
+        self.script.write_text(textwrap.dedent(f"""
+            import json, sys
+            with open({str(self.log)!r}, "a") as log:
+                log.write(json.dumps(sys.argv[1:]) + "\\n")
+            code, reply = json.load(open({str(self.reply)!r}))
+            print(json.dumps(reply))
+            sys.exit(code)
+            """))
+
+    def set(self, code: int, state: str | None) -> None:
+        reply = None if state is None else {"issues": [{"repo": REPO, "issue": 4, "state": state}]}
+        self.reply.write_text(json.dumps([code, reply]))
+
+
+@pytest.mark.parametrize(("code", "state", "expected"), [
+    (0, "half-recorded", ("open", "waiting")),
+    (0, "unrecognised", ("unverifiable", "incomplete-evidence")),
+    (1, None, ("unverifiable", "helper-failed")),
+    (0, "accepted", ("resolved", "hold-label-removed")),
+    (0, "waiting", ("resolved", "hold-label-removed")),
+])
+def test_signoff_settles_only_when_the_callout_agrees(env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                      code: int, state: str | None, expected: tuple[str, str]) -> None:
+    fake = Signoff(tmp_path)
+    monkeypatch.setattr(wt, "SIGNOFF", fake.script)
+    identifier = out(env.raise_item("--kind", "signoff", "--reason", "grill-signoff", "--target-type", "issue",
+                                    "--target", "4", "--hold-label", "agent: hold"))["id"]
+    env.gh_reply.write_text(json.dumps({"i4": {"state": "OPEN", "title": "T", "labels": {
+        "nodes": [{"name": "agent: hold"}], "pageInfo": {"hasNextPage": False}}}}))
+    fake.set(0, "accepted")
+    assert outcome(reconcile(env), identifier) == ("open", "waiting")
+    assert not fake.log.exists()
+    env.gh_reply.write_text(json.dumps({"i4": {"state": "OPEN", "title": "T", "labels": {
+        "nodes": [], "pageInfo": {"hasNextPage": False}}}}))
+    fake.set(code, state)
+    assert outcome(reconcile(env), identifier) == expected
+    assert json.loads(fake.log.read_text().splitlines()[-1]) == [
+        "state", "4", "--repo", REPO, "--hold-label", "agent: hold"]
+
+
+def test_signoff_without_its_helper_stays(env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(wt, "SIGNOFF", tmp_path / "absent.py")
+    identifier = out(env.raise_item("--kind", "signoff", "--reason", "grill-signoff", "--target-type", "issue",
+                                    "--target", "4", "--hold-label", "agent: hold"))["id"]
+    env.gh_reply.write_text(json.dumps({"i4": {"state": "CLOSED", "title": "T", "labels": {
+        "nodes": [], "pageInfo": {"hasNextPage": False}}}}))
+    assert outcome(reconcile(env), identifier) == ("unverifiable", "helper-missing")

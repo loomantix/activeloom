@@ -141,6 +141,10 @@ KINDS = frozenset(kind for kind, _, _ in REASONS.values())
 TARGET_TYPES = ("pr", "issue", "workspace")
 # A merged or closed PR does not settle these: post-merge failures and deployment waits survive.
 SURVIVE_CLOSE = frozenset({"post-ship-failed", "manual-deploy"})
+# A closed PR or issue does not settle these either: they settle on a session or a gate, which their own check reads.
+OWN_CLOSURE = frozenset({"grill-signoff", "build-question", "session-question", "missing-skill", "agy-gate"})
+# hgrill's sign-off helper, installed beside horch in every harness tree.
+SIGNOFF = Path(__file__).resolve().parents[2] / "hgrill" / "scripts" / "signoff.py"
 
 # How each reason settles. Automatic settlement is for waits whose wrong clear is cheap to undo: the
 # gate or session raises it again, or the cleared record shows it. `MANUAL` is only for a wait nothing
@@ -191,7 +195,7 @@ OUTCOME_CODES: dict[str, frozenset[str]] = {
     UNVERIFIABLE: frozenset({
         "gh-unavailable", "herdr-unavailable", "helper-missing", "helper-failed", "no-head", "no-run-id",
         "no-baseline", "no-source", "no-rule", "no-ci-policy", "incomplete-evidence", "budget-exceeded",
-        "item-changed",
+        "item-changed", "source-mismatch",
     }),
     MANUAL: frozenset({"transition", "reopened"}) | MANUAL_CODES,
 }
@@ -909,7 +913,8 @@ def cmd_reconcile(args: argparse.Namespace) -> dict[str, Any]:
            for item in items.values()):
         live = fetch_targets(ledger["repo"], [item for item in items.values() if not item["reopened"]], deadline)
     ev = Evidence(repo=ledger["repo"], workspace_id=ledger["workspace_id"], live=live, agents=agents,
-                  herd_config=herd_config, handoff=handoff, ci_policy=args.ci_policy, deadline=deadline)
+                  herd_config=herd_config, handoff=handoff, ci_policy=args.ci_policy, deadline=deadline,
+                  signoff=SIGNOFF if SIGNOFF.is_file() else None)
     verdicts: dict[str, Verdict] = {}
     for identifier in _rotation(sorted(items), cursor):
         if time.monotonic() >= deadline:
@@ -1136,9 +1141,10 @@ class Evidence:
 
     def __init__(self, *, repo: str, workspace_id: str | None, live: dict[tuple[str, int], dict[str, Any]] | None,
                  agents: list[dict[str, Any]] | None, herd_config: Path | None = None, handoff: Path | None = None,
-                 ci_policy: str | None = None, deadline: float | None = None):
+                 ci_policy: str | None = None, deadline: float | None = None, signoff: Path | None = None):
         self.repo, self.workspace_id, self.live, self.agents = repo, workspace_id, live, agents
         self.herd_config, self.handoff, self.ci_policy, self.deadline = herd_config, handoff, ci_policy, deadline
+        self.signoff = signoff
         self._cache: dict[tuple[Any, ...], Any] = {}
 
     def remaining(self, cap: float) -> float:
@@ -1240,6 +1246,11 @@ def _after(stamp: Any, since: str) -> bool | None:
     return stamp >= since
 
 
+def _source_gone(item: dict[str, Any], agents: list[dict[str, Any]]) -> Verdict:
+    """Only a pane ID missing from the listing loses the source: horch renames sessions it could not identify."""
+    return _v(UNVERIFIABLE, "source-mismatch") if pane_exists(agents, item["pane_id"]) else _v(SETTLED, "source-lost")
+
+
 def pane_rule(item: dict[str, Any], ev: Evidence) -> Verdict:
     """A question settles when its session is working again or gone; an idle session's activity needs a read."""
     if item["pane_id"] is None or item["source"] is None:
@@ -1248,7 +1259,7 @@ def pane_rule(item: dict[str, Any], ev: Evidence) -> Verdict:
         return _v(UNVERIFIABLE, "herdr-unavailable")
     state, row = live_row(ev.agents, item["pane_id"], item["source"], ev.workspace_id)
     if state == "absent":
-        return _v(SETTLED, "source-lost")
+        return _source_gone(item, ev.agents)
     if row is None:
         return _v(UNVERIFIABLE, "herdr-unavailable")
     if item["state_change_seq"] is None:
@@ -1312,8 +1323,29 @@ def _check_restart_approval(item: dict[str, Any], live: dict[str, Any] | None, e
         return _v(OPEN, "waiting")
     if state.get("scope_decision_required") is True and (
             not isinstance(approval, dict) or approval.get("scope_decision") != "keep"):
-        return _v(OPEN, "waiting")
+        # The herder assesses the scope itself unless the policy reserves `scope-decision` for the user.
+        reserved = _scope_reserved(ev)
+        if reserved is None:
+            return _v(UNVERIFIABLE, "helper-failed")
+        if reserved:
+            return _v(OPEN, "waiting")
     return _v(SETTLED, "restart-approved")
+
+
+def _scope_reserved(ev: Evidence) -> bool | None:
+    """Whether the scope checkpoint is the user's (`hreview` step 9): a `scope-decision` stop, or an installed policy
+    whose stops cannot be read. None when the policy report cannot be read."""
+    found, code, report = ev.helper(ev.herd_config, "policy")
+    if found != "ok" or code != 0 or not isinstance(report, dict):
+        return None
+    if report.get("installed") is False:
+        return False
+    if report.get("installed") is not True:
+        return None
+    if not report.get("configured"):
+        return True
+    stops = report.get("stops")
+    return "scope-decision" in stops if isinstance(stops, list) else True
 
 
 def _check_new_run(item: dict[str, Any], live: dict[str, Any] | None, ev: Evidence) -> Verdict:
@@ -1390,10 +1422,25 @@ def _check_closure(item: dict[str, Any], live: dict[str, Any] | None, ev: Eviden
 
 
 def _check_hold_label(item: dict[str, Any], live: dict[str, Any] | None, ev: Evidence) -> Verdict:
+    """The hold label is off and the block's callout agrees (hgrill `signoff.py state`): a half-recorded sign-off
+    still needs the user, and an unreadable one stays visible."""
     verdict = classify(item, live)
-    if verdict == "resolved":
+    if verdict != "resolved":
+        return _v(OPEN, "waiting") if verdict == "open" else _v(UNVERIFIABLE, "incomplete-evidence")
+    found, code, report = ev.helper(ev.signoff, "state", str(item["target"]), "--repo", ev.repo,
+                                    "--hold-label", item["hold_label"])
+    if found == "missing":
+        return _v(UNVERIFIABLE, "helper-missing")
+    try:
+        [entry] = report["issues"] if found == "ok" and code == 0 else []
+        state = entry["state"]
+    except (KeyError, TypeError, ValueError):
+        return _v(UNVERIFIABLE, "helper-failed")
+    if state in ("accepted", "waiting", "none"):
         return _v(SETTLED, "hold-label-removed")
-    return _v(OPEN, "waiting") if verdict == "open" else _v(UNVERIFIABLE, "incomplete-evidence")
+    if state in ("held", "half-recorded"):
+        return _v(OPEN, "waiting")
+    return _v(UNVERIFIABLE, "incomplete-evidence")
 
 
 def _check_promotion(item: dict[str, Any], live: dict[str, Any] | None, ev: Evidence) -> Verdict:
@@ -1403,7 +1450,9 @@ def _check_promotion(item: dict[str, Any], live: dict[str, Any] | None, ev: Evid
 
 def _check_artifact(item: dict[str, Any], live: dict[str, Any] | None, ev: Evidence) -> Verdict:
     state, _ = live_row(ev.agents, item["pane_id"], item["source"], ev.workspace_id)
-    return _v(SETTLED, "source-lost") if state == "absent" else _v(MANUAL, "transition")
+    if state == "absent" and ev.agents is not None and not pane_exists(ev.agents, item["pane_id"]):
+        return _v(SETTLED, "source-lost")
+    return _v(MANUAL, "transition")
 
 
 def _bucket(node: Any) -> str | None:
@@ -1538,7 +1587,7 @@ def evaluate(item: dict[str, Any], ev: Evidence) -> Verdict:
         live = None if ev.live is None else ev.live.get((item["target_type"], item["target"]))
         if live is None:
             return _v(UNVERIFIABLE, "gh-unavailable")
-        if item["reason"] != "grill-signoff":
+        if item["reason"] not in OWN_CLOSURE:
             if live.get("state") in ("MERGED", "CLOSED"):
                 return _v(SETTLED, "target-closed")
             if live.get("state") != "OPEN":

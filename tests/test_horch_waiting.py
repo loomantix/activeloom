@@ -586,15 +586,18 @@ def test_refresh_hides_only_verified_resolutions(env: Env) -> None:
         "i5": {"state": "OPEN", "title": "Released", "labels": {"nodes": [], "pageInfo": {"hasNextPage": False}}},
     }))
     inbox = env.listed("--refresh")
-    assert inbox["hidden_resolved"] == 2
+    assert inbox["hidden_resolved"] == 1
     rows = {(row["reason"], row["target"]): row for row in inbox["items"]}
-    assert set(rows) == {("post-ship-failed", 7), ("ci-failed", 9), ("grill-signoff", 4), ("scope-needed", None)}
+    assert set(rows) == {("post-ship-failed", 7), ("ci-failed", 9), ("grill-signoff", 4), ("grill-signoff", 5),
+                         ("scope-needed", None)}
     assert rows[("ci-failed", 9)]["status"] == "head-moved"
     assert rows[("grill-signoff", 4)]["status"] == "verified"
+    # A removed hold label alone cannot settle a sign-off: `list` runs no helper to read the callout.
+    assert rows[("grill-signoff", 5)]["reconcile"] == {"outcome": "unverifiable", "code": "helper-missing"}
     assert rows[("scope-needed", None)]["status"] == "unchecked"
     assert "\x1b" not in rows[("post-ship-failed", 7)]["title"]
     assert "title" not in (env.state() / "waiting.json").read_text()
-    assert "2 hidden (resolved upstream)" in env.run("list", "--refresh").stdout
+    assert "1 hidden (resolved upstream)" in env.run("list", "--refresh").stdout
 
 
 @pytest.mark.parametrize("state", ["MERGED", "CLOSED"])
