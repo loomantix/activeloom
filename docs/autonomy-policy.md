@@ -106,6 +106,10 @@ sudo /etc/activeloom/activeloom-policy set --autonomy manual --network restricte
 `restart-after-exhausted`, `scope-decision`, and `author`. Unknown stops fail.
 `scope-decision` reserves every scope decision for you, in any mode, including
 the `keep` a herder otherwise records after its own assessment.
+`author` keeps today's request for `--author` when a PR's commit trailers name
+no single authoring engine; without it, protected full auto lets `hreview` and
+`auto-glance` infer one (`herd-config.py resolve-author`) and report it as
+`author_source=inferred` with unverified independence.
 Additional allowlist entries are lowercase DNS hosts, without schemes, paths,
 ports or wildcards. This foundation stores them but enforces no network filter.
 
