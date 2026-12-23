@@ -28,7 +28,6 @@ def _load(name: str, path: Path) -> ModuleType:
 
 github = _load("branch_policy_github", ROOT / "tests/branch_policy_github.py")
 REPO, HEAD, PARENT, OTHER = github.REPO, github.HEAD, github.PARENT, github.OTHER
-RATE_LIMIT = {**github.OK_HEADERS, "X-Ratelimit-Remaining": "0"}
 CLASSIC = ["graphql", "data", "repository", "ref"]
 
 
