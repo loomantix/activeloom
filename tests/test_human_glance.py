@@ -359,18 +359,27 @@ def test_sha_pins_need_containment_in_a_ref_fetched_from_upstream(root: str) -> 
     assert "`branch = .` stands for the superproject branch the pin lands on, `<base-branch>`" in provenance
     assert "when that name cannot be established, the ref is unidentified" in provenance
     assert (
-        "`git ls-remote <url> refs/heads/<name> refs/tags/<name>` prints exactly, and a name printed under both"
+        "`git ls-remote -- <url> refs/heads/<name> refs/tags/<name>` prints exactly, and a name printed under both"
         " or neither is unidentified" in provenance
     )
     assert "For both actions and submodules, record the object ID from the exact full ref" in provenance
     assert "Ignore suffix matches. A missing exact match leaves the ref unidentified." in provenance
     assert "A failed fetch leaves the ref unidentified." in provenance
-    assert "In a new empty repository in a temporary directory, run `git fetch --no-tags <url> <full-ref>`" in provenance
+    assert "In a new empty repository in a temporary directory, run `git fetch --no-tags -- <url> <full-ref>`" in provenance
     assert "Require `git rev-parse FETCH_HEAD` to equal the recorded object ID before peeling any tag" in provenance
     assert (
         "A mismatch or read failure leaves containment unproven. Only then run "
         "`git merge-base --is-ancestor <sha> FETCH_HEAD`; exit status 0 proves containment" in provenance
     )
+    assert "in a successful `git ls-remote -- <url> <full-ref>` result" in provenance
+    assert "Before running any command below, require a URL that starts with `https://`, `ssh://` or `git@`" in provenance
+    assert "only letters, digits and `._/:@~+-` in every value" in provenance
+    assert "A value that fails is never run, and containment is unproven." in provenance
+    assert (
+        "When the claimed ref is a tag and `git rev-parse 'FETCH_HEAD^{commit}'` is not `<sha>`, the label is unverified"
+        in provenance
+    )
+    assert "A new SHA that is an ancestor of the old one is a downgrade, which is a provenance change" in provenance
     assert "resolves across the fork network" in provenance
     assert "`git ls-remote` lists ref tips only, so none of them is containment evidence" in provenance
     assert "reachable from the upstream tag or branch it names" not in body
@@ -385,7 +394,9 @@ def test_first_party_review_evidence_is_independent_of_the_pin_authors(root: str
     evidence = body.split("**First-party review evidence.**", 1)[1].split("**Who consumes it.**", 1)[0]
     assert "Prefer an approving review on the upstream change" in evidence
     assert (
-        "someone other than the analysed PR's author and the authors and co-authors of the covered upstream commits"
+        "That human has write access to the upstream or this repository, as the forge reports it, and is independent:"
+        " someone other than the analysed PR's author and the authors and co-authors of the upstream commits that their"
+        " own review or acceptance covers."
         in evidence
     )
     assert "is self-supplied and is not review evidence" in evidence
