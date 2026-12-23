@@ -345,6 +345,33 @@ def test_first_party_review_evidence_precedes_installation(root: str) -> None:
 
 
 @pytest.mark.parametrize("root", HARNESS_ROOTS)
+def test_sha_pins_need_containment_in_a_ref_fetched_from_upstream(root: str) -> None:
+    body = " ".join(_skill(root, "dep-analysis").split())
+    preflight = body.split("### 3. Tests", 1)[0]
+    assert "fetch it from the upstream repository itself (`git fetch <upstream-url> <ref>`" in preflight
+    assert "`git merge-base --is-ancestor <sha> FETCH_HEAD`" in preflight
+    assert "resolves across the fork network" in preflight
+    assert "`git ls-remote` lists ref tips only, so none of them is containment evidence" in preflight
+    assert "a SHA pin whose containment is not proven, including one whose upstream ref cannot be identified" in preflight
+    assert "reachable from the upstream tag or branch it names" not in body
+    blocked = body.split("- `blocked` —", 1)[1].split("Post one PR comment", 1)[0]
+    assert "a provenance change" in blocked
+    assert "a SHA pin with no proven upstream containment" in blocked
+
+
+@pytest.mark.parametrize("root", HARNESS_ROOTS)
+def test_first_party_review_evidence_is_independent_of_the_pin_authors(root: str) -> None:
+    body = " ".join(_skill(root, "dep-analysis").split())
+    evidence = body.split("**First-party review evidence.**", 1)[1].split("**Who consumes it.**", 1)[0]
+    assert "Prefer an approving review on the upstream change" in evidence
+    assert (
+        "someone other than the analysed PR's author and the authors and co-authors of the covered upstream commits"
+        in evidence
+    )
+    assert "is self-supplied and is not review evidence" in evidence
+
+
+@pytest.mark.parametrize("root", HARNESS_ROOTS)
 def test_the_dependency_analysis_skill_records_a_verdict_at_the_head(root: str) -> None:
     body = " ".join(_skill(root, "dep-analysis").split())
     assert "disable-model-invocation" not in body
