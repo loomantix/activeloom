@@ -22,6 +22,13 @@ REFUSAL = "Claude couldn't run /<skill>. It runs only when you type it at the pr
 FENCE = re.compile(r"^([ \t]*)```[^\n]*\n(.*?)^\1```[ \t]*$", re.M | re.S)
 
 
+@pytest.mark.parametrize("root", ROOTS)
+def test_hgrill_archives_before_reporting_success(root: str) -> None:
+    skill = (REPO_ROOT / root / "skills/hgrill/SKILL.md").read_text()
+    done = skill.split("### Done", 1)[1].split("## Sign-off", 1)[0]
+    assert done.index("$C grill-complete") < done.index("release the lock") < done.index("GRILL CHAIN DONE")
+
+
 def _herd_sources() -> list[Path]:
     paths = []
     for root in ROOTS:

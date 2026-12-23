@@ -3699,13 +3699,14 @@ def _grill_load(path: Path) -> dict[str, Any]:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return {"version": GRILL_ORDER_VERSION, "active": None, "history": []}
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         raise GrillOrderError("corrupt", f"cannot read {path}: {exc.__class__.__name__}") from exc
     try:
         record = json.loads(text)
     except ValueError:
         record = None
-    if not (isinstance(record, dict) and record.get("version") == GRILL_ORDER_VERSION
+    if not (isinstance(record, dict) and type(record.get("version")) is int
+            and record["version"] == GRILL_ORDER_VERSION and "active" in record
             and (record.get("active") is None or _valid_chain(record["active"], ("active",)))
             and isinstance(record.get("history"), list)
             and all(_valid_chain(chain, ("completed", "abandoned")) for chain in record["history"])):
@@ -3759,17 +3760,22 @@ def grill_assign(repo: str, issue: int, kind: str, loaded: dict[str, Any]) -> di
 
 
 def _grill_legacy(state_md: Path, urls: list[str]) -> dict[str, Any]:
-    """A chain from before pins: each pass link on lines of `state.md` naming exactly one engine."""
+    """Recover one numbered local sequence. Issue links can confirm it but cannot select positions."""
     try:
         lines = state_md.read_text(encoding="utf-8").splitlines()
     except FileNotFoundError as exc:
         raise GrillOrderError("no-chain", "no completed chain is recorded on this host; run the correction "
                               "where the chain ran") from exc
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         raise GrillOrderError("corrupt", f"cannot read {state_md}: {exc.__class__.__name__}") from exc
+    passes = [(match[1], line) for line in lines if (match := re.search(r"\bpass\s+(\d+)\b", line, re.I))]
+    if [number for number, _ in passes] != [str(n) for n in range(1, len(urls) + 1)]:
+        raise GrillOrderError("ambiguous", "state.md must identify one complete numbered pass sequence")
     order: list[str] = []
-    for url in urls:
+    for (_, row), url in zip(passes, urls):
         link = re.compile(re.escape(url) + r"(?![0-9])", re.IGNORECASE)
+        if not link.search(row) or row.lower().count("#issuecomment-") != 1:
+            raise GrillOrderError("ambiguous", "state.md pass links do not match the supplied order")
         named = {engine for line in lines if link.search(line)
                  for engine in ENGINES if re.search(rf"\b{engine}\b", line, re.IGNORECASE)}
         if len(named) != 1:

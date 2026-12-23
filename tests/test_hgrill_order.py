@@ -401,6 +401,14 @@ def test_ambiguous_legacy_state_md_blocks(env: dict[str, Any], text: str) -> Non
     assert caught.value.reason == "ambiguous"
 
 
+@pytest.mark.parametrize("links", [[3, 1, 2], [1, 2], [3, 1]])
+def test_legacy_correction_cannot_reorder_or_drop_local_passes(env: dict[str, Any], links: list[int]) -> None:
+    write_state_md(f"pass 1 claude: {url(1)}\npass 2 codex: {url(2)}\npass 3 gemini: {url(3)}\n")
+    with pytest.raises(herd.GrillOrderError) as caught:
+        herd.grill_lookup(REPO, ISSUE, True, [url(n) for n in links])
+    assert caught.value.reason == "ambiguous"
+
+
 def test_legacy_link_match_is_not_a_prefix_match(env: dict[str, Any]) -> None:
     write_state_md(f"pass 1 claude: {url(1)}\npass 2 codex: {url(2)}\nother gemini {url(10)}\n")
     chain = herd.grill_lookup(REPO, ISSUE, True, [url(1), url(2)])["chain"]
@@ -411,6 +419,8 @@ def test_legacy_link_match_is_not_a_prefix_match(env: dict[str, Any]) -> None:
     "mutate",
     [
         lambda r: r.update(version=2),
+        lambda r: r.update(version=True),
+        lambda r: r.pop("active"),
         lambda r: r["active"].update(order=["claude", "claude"]),
         lambda r: r["active"].update(policy=None),
         lambda r: r["active"].update(excluded=[{"engine": "gemini", "reason": "tired"}]),
@@ -434,9 +444,10 @@ def test_corrupt_or_contradictory_record_blocks(
         assign()
 
 
-def test_unparseable_record_blocks(env: dict[str, Any]) -> None:
+@pytest.mark.parametrize("contents", [b"{not json", b"\xff"])
+def test_unparseable_record_blocks(env: dict[str, Any], contents: bytes) -> None:
     record_path().parent.mkdir(parents=True, exist_ok=True)
-    record_path().write_text("{not json")
+    record_path().write_bytes(contents)
     with pytest.raises(herd.GrillOrderError) as caught:
         herd.grill_lookup(REPO, ISSUE, True, [url(1), url(2)])
     assert caught.value.reason == "corrupt"

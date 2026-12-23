@@ -246,7 +246,9 @@ A `--from correction --owner` run uses the order of the chain the owner signed o
 
 ### Done
 
-Print this verbatim in the driver pane, without the `Re-chain condition` line when there is none, then stop:
+While holding the issue lock, record the chain's pass links once with `python3 -I $C grill-complete --repo <repo> --issue <n> --pass-url <url> …`. Supply one decision-comment URL per pass from `state.md` in pinned order, excluding Reconcile and Correction. A refusal is a block. Owner corrections skip this step and follow [Owner corrections](#owner-corrections).
+
+After completion succeeds, release the lock, rename the tab `G<n> ✓`, notify `grill chain done; assumptions need your check`, and leave the tab open. Print this verbatim in the driver pane, without the `Re-chain condition` line when there is none, then stop:
 
 ```text
 ════════════════════════════════════════════════════════════
@@ -259,8 +261,6 @@ Print this verbatim in the driver pane, without the `Re-chain condition` line wh
  THIS TAB IS INFORMATION ONLY. Do not type here; nothing is running.
 ════════════════════════════════════════════════════════════
 ```
-
-Then record the chain's pass links once: `python3 -I $C grill-complete --repo <repo> --issue <n> --pass-url <url> …`, one per pass in pinned order, from the pass decision-comment URLs in `state.md` (not Reconcile or Correction). A refusal is a block. Rename the tab `G<n> ✓`, notify `grill chain done; assumptions need your check`, release the lock, and leave the tab open.
 
 ## Sign-off
 
