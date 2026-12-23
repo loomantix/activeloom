@@ -13,6 +13,10 @@ Interview handbacks add ``decision_comment`` (the exact posted record) and,
 for a split, ``children`` with stable keys, titles, bodies and assessments.
 See the skill's Interview handback section for the schema and confirmation
 flags. Child creation/linking and assessment precede the parent's mutations.
+A dont-build handback on an issue already closed as not planned posts only its
+comment, with no label, body or close change; other handback work refuses a
+closed issue. A failed child create is retried a bounded number of times, each
+retry first adopting a child that already carries the recovery marker.
 
 Plan shape::
 
@@ -65,6 +69,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import time
 from contextlib import contextmanager
 from typing import Any, Iterator, NoReturn
 
@@ -99,6 +104,10 @@ EPIC = "agent-bail: epic"
 VERDICTS = ("ready", "exclude", "refined-only", "stale", "dont-build")
 CLOSE_REASONS = ("completed", "not planned")
 TIMEOUT = 60
+# A child create makes at most this many POSTs; each retry first looks for the
+# recovery marker, since a create can succeed on the server while its response fails.
+CREATE_ATTEMPTS = 3
+CREATE_RETRY_DELAY = 2
 HERD_FILE = ".activeloom-herd.json"
 
 
@@ -107,17 +116,25 @@ def fail(message: str) -> NoReturn:
     sys.exit(1)
 
 
+class GhFailed(SystemExit):
+    """A failed gh call. Uncaught, it exits 1 with the message, like ``fail``;
+    only the child create catches it, to retry."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message.rstrip())
+
+
 def gh(args: list[str], *, stdin: str | None = None) -> str:
     try:
         result = subprocess.run(
             ["gh", *args], input=stdin, capture_output=True, text=True, timeout=TIMEOUT
         )
     except subprocess.TimeoutExpired:
-        fail(f"Timed out after {TIMEOUT}s: gh {' '.join(args[:3])}")
+        raise GhFailed(f"Timed out after {TIMEOUT}s: gh {' '.join(args[:3])}") from None
     except OSError as exc:
         fail(f"Could not run gh: {exc}")
     if result.returncode != 0:
-        fail(result.stderr or f"gh {' '.join(args[:3])} exited {result.returncode}")
+        raise GhFailed(result.stderr.strip() or f"gh {' '.join(args[:3])} exited {result.returncode}")
     return result.stdout
 
 
@@ -597,10 +614,6 @@ def check_handback(entry: dict[str, Any], issue: dict[str, Any], hold_label: str
             or not decision_is_newer(comments, record[0], decision['kind'])
         ):
             fail(f"#{entry['number']}: post a current confirmed decision before applying")
-        current = {x['name'] for x in issue.get('labels', [])
-                   if x['name'] != hold_label and x['name'].startswith(NEEDS_PREFIX)}
-        if decision and decision['outcome'] == 'provisional' and current and current != {f"needs: {decision['kind']}"}:
-            fail(f"#{entry['number']}: provisional handback must preserve the current needs: label")
 
 
 def read_json_object(path: str) -> dict[str, Any]:
@@ -801,6 +814,53 @@ class ExistingHandback:
             self.save()
 
 
+def find_marked_child(issues: list[dict[str, Any]], marker: str, parent: str, key: str) -> dict[str, Any] | None:
+    """The one issue whose body carries this exact recovery marker, else None."""
+    matches = [i for i in issues if marker in (i.get('body') or '')]
+    if len(matches) > 1:
+        fail(f"#{parent}: multiple children match {key}; reconcile manually")
+    if not matches:
+        return None
+    return json.loads(gh(['api', f"repos/{{owner}}/{{repo}}/issues/{matches[0]['number']}"]))
+
+
+def list_issues() -> list[dict[str, Any]]:
+    """Every issue's number and body, read from the repository, not the search index."""
+    issues = json.loads(gh(['issue', 'list', '--state', 'all', '--limit', '10000', '--json', 'number,body']))
+    if len(issues) >= 10000:
+        fail('Child lookup reached its limit; refusing possible duplicate creation')
+    return issues
+
+
+def create_child(child: dict[str, Any], marker: str, parent: str) -> dict[str, Any]:
+    """Create one child, retrying a failed create a bounded number of times.
+
+    A failed call may still have created the issue, so every retry first looks
+    for the recovery marker and adopts a match instead of posting again.
+    """
+    payload = json.dumps({'title': child['title'], 'body': child['body'].rstrip() + '\n\n' + marker})
+    error = ''
+    for attempt in range(1, CREATE_ATTEMPTS + 1):
+        if attempt > 1:
+            time.sleep(CREATE_RETRY_DELAY * (attempt - 1))
+            found = find_marked_child(list_issues(), marker, parent, child['key'])
+            if found is not None:
+                return found
+        try:
+            created = json.loads(gh(['api', 'repos/{owner}/{repo}/issues', '--method', 'POST', '--input', '-'],
+                                   stdin=payload))
+        except (GhFailed, ValueError) as exc:
+            error = str(exc) or type(exc).__name__
+        else:
+            if isinstance(created, dict) and type(created.get('number')) is int and 'id' in created:
+                return created
+            error = 'the create response is not the created issue'
+        sys.stderr.write(f"#{parent}: creating child {child['key']} failed "
+                         f"(attempt {attempt} of {CREATE_ATTEMPTS}): {error}\n")
+    fail(f"#{parent}: child {child['key']} was not created after {CREATE_ATTEMPTS} attempts; "
+         "re-running this plan adopts it by its recovery marker if GitHub created it")
+
+
 def apply_children(
     entry: dict[str, Any],
     config: RubricConfig,
@@ -813,9 +873,7 @@ def apply_children(
         return
     if recovery is None or recovery_path is None:
         fail(f"#{entry['number']}: child recovery state is required before creation")
-    issues = json.loads(gh(['issue', 'list', '--state', 'all', '--limit', '10000', '--json', 'number,body']))
-    if len(issues) >= 10000:
-        fail('Child lookup reached its limit; refusing possible duplicate creation')
+    issues = list_issues()
     parent = str(entry['number'])
     linked = json.loads(gh(['api', f'repos/{{owner}}/{{repo}}/issues/{parent}/sub_issues', '--paginate', '--slurp']))
     linked_ids = {item['id'] for page in linked for item in page}
@@ -831,14 +889,9 @@ def apply_children(
             if marker not in created.get('body', ''):
                 fail(f"#{parent}: recorded child {child['key']} lost its recovery marker")
         else:
-            matches = [i for i in issues if marker in i.get('body', '')]
-            if len(matches) > 1:
-                fail(f"#{parent}: multiple children match {child['key']}; reconcile manually")
-            if matches:
-                created = json.loads(gh(['api', f"repos/{{owner}}/{{repo}}/issues/{matches[0]['number']}"]))
-            else:
-                created = json.loads(gh(['api', 'repos/{owner}/{repo}/issues', '--method', 'POST', '--input', '-'],
-                                       stdin=json.dumps({'title': child['title'], 'body': child['body'].rstrip()+'\n\n'+marker})))
+            created = find_marked_child(issues, marker, parent, child['key'])
+            if created is None:
+                created = create_child(child, marker, parent)
                 issues.append(created)
             record['number'] = created['number']
             save_child_recovery(recovery_path, recovery)
@@ -872,11 +925,20 @@ def apply_entry(
         if entry.get('comment') is None:
             return 'carried unchanged'
     number = str(entry["number"])
-    fields = 'state,labels,comments,assignees' + (',body' if bound else '')
+    fields = 'state,stateReason,labels,comments,assignees' + (',body' if bound else '')
     issue = json.loads(gh(["issue", "view", number, "--json", fields]))
     current = {label["name"] for label in issue.get("labels") or []}
     existing = {c.get("body", "").strip() for c in issue.get("comments") or []}
     if issue["state"] != "OPEN":
+        if agrees_with_close(entry, issue) and not require_open and not bound:
+            # A later grill pass agreeing with an earlier don't-build close:
+            # record its decision, but change no label or body and close nothing.
+            check_handback(entry, issue, config.hold_label)
+            if not close_confirmed:
+                fail(f"#{number}: a dont-build decision requires explicit confirmation")
+            if entry["comment"].strip() not in existing:
+                gh(["issue", "comment", number, "--body-file", "-"], stdin=entry["comment"])
+            return "already closed as not planned; decision recorded"
         if require_open or entry.get('decision_comment') or entry.get('children'):
             fail(f"#{number}: required handback work cannot be applied to a closed issue")
         return "skipped: already closed"
@@ -934,6 +996,21 @@ def apply_entry(
         else:
             notes.append("close recommended (stale-action: recommend)")
     return ", ".join(notes) or "labelled"
+
+
+def agrees_with_close(entry: dict[str, Any], issue: dict[str, Any]) -> bool:
+    """A dont-build decision on an issue already closed as not planned."""
+    text = entry.get('decision_comment')
+    decision = parse_decision(text) if isinstance(text, str) else None
+    return (
+        decision is not None
+        and decision['outcome'] == 'dont-build'
+        and entry['verdict'] == 'dont-build'
+        and entry.get('close_reason') == 'not planned'
+        and not entry.get('children')
+        and issue.get('state') == 'CLOSED'
+        and issue.get('stateReason') == 'NOT_PLANNED'
+    )
 
 
 def auto_closes(entry: dict[str, Any], config: RubricConfig) -> bool:

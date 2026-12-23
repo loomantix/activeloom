@@ -1294,17 +1294,95 @@ def test_handback_freshness_uses_the_exact_interview_decision(
     assert fake.verbs() == ['issue view']
 
 
-def test_handback_preserves_assignment_and_provisional_label(apply_mod: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_provisional_handback_resets_needs_label_changed_by_an_earlier_pass(
+    apply_mod: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Pass 1 moved the issue to needs: product-grill; a later grill pass returns provisional.
+    entry = _handback_entry('provisional')
+    current = {7: {'agent-bail: open-decision', 'needs: product-grill'}}
+    assert apply_mod.validate({'issues': [entry]}, REPO_LABELS, PRIORITY_TUPLE, current=current) == []
+    fake, _ = _run_main(apply_mod, monkeypatch, tmp_path, {'issues': [entry]},
+                        '--apply', '--confirm-summary', '--confirm-handback')
+    fake.issue['labels'] = [{'name': n} for n in sorted(current[7])]
+    fake.issue['comments'] = [{'body': entry['decision_comment'], 'createdAt': '2026-01-02T00:00:00Z'}]
+    assert apply_mod.main() == 0
+    edit = next(c for c in fake.calls if c[:2] == ['issue', 'edit'])
+    assert 'needs: grill' in edit[edit.index('--add-label') + 1]
+    assert 'needs: product-grill' in edit[edit.index('--remove-label') + 1]
+
+
+def test_handback_preserves_assignment(apply_mod: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
     entry = _handback_entry('provisional')
     fake = FakeGh(labels=('needs: product-grill',), comments=(entry['decision_comment'],))
+    fake.issue['assignees'] = [{'login': 'owner'}]
     monkeypatch.setattr(apply_mod, 'gh', fake)
     with pytest.raises(SystemExit):
         apply_mod.apply_entry(entry, _config(apply_mod))
     assert fake.verbs() == ['issue view']
-    fake.issue['assignees'] = [{'login': 'owner'}]
+
+
+def _closed(fake: FakeGh, reason: str) -> FakeGh:
+    fake.issue['state'] = 'CLOSED'
+    fake.issue['stateReason'] = reason
+    return fake
+
+
+def test_dont_build_on_a_not_planned_close_records_only_the_decision(
+    apply_mod: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = _handback_entry('dont-build')
+    fake = _closed(FakeGh(labels=('agent-bail: open-decision', 'needs: grill'),
+                          comments=(entry['decision_comment'],)), 'NOT_PLANNED')
+    monkeypatch.setattr(apply_mod, 'gh', fake)
+    note = apply_mod.apply_entry(entry, _config(apply_mod), close_confirmed=True)
+    assert 'already closed as not planned' in note
+    assert fake.writes() == [['issue', 'comment', '7', '--body-file', '-']]
+    fake.calls.clear()
+    fake.issue['comments'].insert(0, {'body': entry['comment'], 'createdAt': '2026-01-01T00:00:00Z'})
+    apply_mod.apply_entry(entry, _config(apply_mod), close_confirmed=True)
+    assert fake.writes() == []
+
+
+@pytest.mark.parametrize('outcome,reason,confirmed', [
+    ('dont-build', 'COMPLETED', True),
+    ('dont-build', 'NOT_PLANNED', False),
+    ('provisional', 'NOT_PLANNED', True),
+    ('permanent', 'NOT_PLANNED', True),
+    ('split', 'NOT_PLANNED', True),
+])
+def test_closed_issue_refuses_handbacks_that_disagree_with_the_close(
+    apply_mod: ModuleType, monkeypatch: pytest.MonkeyPatch, outcome: str, reason: str, confirmed: bool
+) -> None:
+    entry = _handback_entry(outcome)
+    fake = _closed(FakeGh(comments=(entry['decision_comment'],)), reason)
+    monkeypatch.setattr(apply_mod, 'gh', fake)
     with pytest.raises(SystemExit):
-        apply_mod.apply_entry(entry, _config(apply_mod))
-    assert fake.verbs() == ['issue view', 'issue view']
+        apply_mod.apply_entry(entry, _config(apply_mod), close_confirmed=confirmed)
+    assert fake.writes() == []
+
+
+def test_closed_dont_build_still_needs_a_current_decision(
+    apply_mod: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = _handback_entry('dont-build')
+    fake = _closed(FakeGh(), 'NOT_PLANNED')
+    monkeypatch.setattr(apply_mod, 'gh', fake)
+    with pytest.raises(SystemExit):
+        apply_mod.apply_entry(entry, _config(apply_mod), close_confirmed=True)
+    assert fake.writes() == []
+
+
+def test_main_applies_an_agreeing_dont_build_to_a_closed_issue(
+    apply_mod: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    entry = _handback_entry('dont-build')
+    fake, path = _run_main(apply_mod, monkeypatch, tmp_path, {'issues': [entry]},
+                           '--apply', '--confirm-summary', '--confirm-handback', '--confirm-close', '7')
+    _closed(fake, 'NOT_PLANNED')
+    fake.issue['comments'] = [{'body': entry['decision_comment'], 'createdAt': '2026-01-02T00:00:00Z'}]
+    assert apply_mod.main() == 0
+    assert [c[:2] for c in fake.writes()] == [['issue', 'comment']]
+    assert apply_mod.load_progress(path + '.applied.json') == {7}
 
 
 def test_provisional_handback_preserves_a_needs_prefixed_hold(
@@ -1448,6 +1526,113 @@ def test_handback_split_retries_created_child_after_link_failure(apply_mod: Modu
     assert saved and saved[0]['children']['7:bounded-task']['number'] == 8
     assert any(c[:3] == ['issue', 'edit', '8'] for c in calls)
     assert any(c[:3] == ['issue', 'edit', '7'] for c in calls)
+
+
+class FlakyCreateRemote:
+    """A split remote whose child creates fail as scripted.
+
+    Each script item is 'ok', 'fail' (gh exits non-zero, nothing created),
+    'fail-created' (gh exits non-zero after GitHub created the issue) or
+    'empty' (gh exits 0 with no output after creating the issue).
+    """
+
+    def __init__(self, entry: dict[str, Any], script: list[str]) -> None:
+        self.entry = entry
+        self.script = list(script)
+        self.children: list[dict[str, Any]] = []
+        self.posts = 0
+        self.calls: list[list[str]] = []
+
+    def __call__(self, args: list[str], *, stdin: str | None = None) -> str:
+        self.calls.append(args)
+        if args[:2] == ['issue', 'list']:
+            return json.dumps([{'number': c['number'], 'body': c['body']} for c in self.children])
+        if args[0] == 'api' and args[1].endswith('/sub_issues'):
+            return '[[]]' if '--method' not in args else '{}'
+        if args[0] == 'api' and args[1].endswith('/issues'):
+            self.posts += 1
+            step = self.script.pop(0) if self.script else 'ok'
+            if step == 'fail':
+                raise self.mod.GhFailed('unexpected end of JSON input')
+            child = {'id': 80 + len(self.children), 'number': 8 + len(self.children), **json.loads(stdin or '{}')}
+            self.children.append(child)
+            if step == 'fail-created':
+                raise self.mod.GhFailed('unexpected end of JSON input')
+            return '' if step == 'empty' else json.dumps(child)
+        if args[0] == 'api':
+            number = int(args[1].rsplit('/', 1)[1])
+            return json.dumps(next(c for c in self.children if c['number'] == number))
+        if args[:2] == ['issue', 'view']:
+            return json.dumps({
+                'state': 'OPEN', 'labels': [], 'assignees': [],
+                'comments': [{'body': self.entry['decision_comment'], 'createdAt': '2026-01-02T00:00:00Z'}]
+                if args[2] == '7' else [],
+            })
+        return ''
+
+
+def _run_flaky_split(
+    apply_mod: ModuleType, monkeypatch: pytest.MonkeyPatch, script: list[str],
+) -> tuple[FlakyCreateRemote, dict[str, Any]]:
+    entry = _handback_entry('split')
+    remote = FlakyCreateRemote(entry, script)
+    remote.mod = apply_mod  # type: ignore[attr-defined]
+    recovery = {'plan_sha256': 'test', 'children': {'7:bounded-task': {'nonce': 'c' * 32, 'number': None}}}
+    monkeypatch.setattr(apply_mod, 'gh', remote)
+    monkeypatch.setattr(apply_mod, 'save_child_recovery', lambda path, state: None)
+    monkeypatch.setattr(apply_mod.time, 'sleep', lambda seconds: None)
+    return remote, recovery
+
+
+@pytest.mark.parametrize('script,posts', [
+    (['fail'], 2),
+    (['fail', 'fail'], 3),
+    (['fail-created'], 1),
+    (['empty'], 1),
+    (['fail', 'fail-created'], 2),
+])
+def test_split_retries_a_failed_child_create_without_a_duplicate(
+    apply_mod: ModuleType, monkeypatch: pytest.MonkeyPatch, script: list[str], posts: int
+) -> None:
+    remote, recovery = _run_flaky_split(apply_mod, monkeypatch, script)
+    apply_mod.apply_entry(remote.entry, _config(apply_mod), child_recovery=recovery, child_recovery_file='state')
+    assert len(remote.children) == 1
+    assert remote.posts == posts
+    assert recovery['children']['7:bounded-task']['number'] == remote.children[0]['number']
+    assert any(c[:3] == ['issue', 'edit', '7'] for c in remote.calls)
+
+
+def test_split_child_create_gives_up_after_its_bound(
+    apply_mod: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    remote, recovery = _run_flaky_split(apply_mod, monkeypatch, ['fail'] * 5)
+    with pytest.raises(SystemExit):
+        apply_mod.apply_entry(remote.entry, _config(apply_mod), child_recovery=recovery, child_recovery_file='state')
+    assert remote.posts == apply_mod.CREATE_ATTEMPTS
+    assert remote.children == [] and recovery['children']['7:bounded-task']['number'] is None
+    assert not any(c[:2] == ['issue', 'edit'] for c in remote.calls)
+    err = capsys.readouterr().err
+    assert err.count('unexpected end of JSON input') == apply_mod.CREATE_ATTEMPTS
+    # A later run creates the child once.
+    apply_mod.apply_entry(remote.entry, _config(apply_mod), child_recovery=recovery, child_recovery_file='state')
+    assert len(remote.children) == 1
+
+
+def test_gh_hands_the_whole_payload_to_stdin_and_raises_a_retryable_failure(
+    apply_mod: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[Any] = []
+
+    def run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        seen.append(kwargs['input'])
+        return subprocess.CompletedProcess(cmd, 1, '', 'unexpected end of JSON input\n')
+
+    monkeypatch.setattr(apply_mod.subprocess, 'run', run)
+    payload = json.dumps({'title': 't', 'body': 'x' * 70000})
+    with pytest.raises(apply_mod.GhFailed) as raised:
+        apply_mod.gh(['api', 'repos/{owner}/{repo}/issues', '--method', 'POST', '--input', '-'], stdin=payload)
+    assert seen == [payload]
+    assert raised.value.code == 'unexpected end of JSON input'
 
 
 def test_handback_child_recovery_is_bound_to_the_exact_plan(
