@@ -562,6 +562,9 @@ def test_template_ships_in_the_variable_form(
         ("declare -x ANTHROPIC_MODEL=claude-other; claude -p /deepcritique", "ANTHROPIC_MODEL", "claude-other", "model"),
         ("(CLAUDE_CODE_EFFORT_LEVEL=low claude -p /deepcritique )", "CLAUDE_CODE_EFFORT_LEVEL", "low", "effort"),
         ("BIN=/opt/claude CLAUDE_CODE_EFFORT_LEVEL=low claude -p /deepcritique", "CLAUDE_CODE_EFFORT_LEVEL", "low", "effort"),
+        ("env ROOT=$(pwd) CLAUDE_CODE_EFFORT_LEVEL=low claude -p /deepcritique", "CLAUDE_CODE_EFFORT_LEVEL", "low", "effort"),
+        ("ROOT=$(git rev-parse --show-toplevel) ANTHROPIC_MODEL=other claude -p /deepcritique", "ANTHROPIC_MODEL", "other", "model"),
+        ("export ANTHROPIC_MODEL=other; env -u ANTHROPIC_MODEL claude -v; claude -p /deepcritique", "ANTHROPIC_MODEL", "other", "model"),
         ("CLAUDE_CODE_EFFORT_LEVEL=low timeout 3600 claude -p /deepcritique", "CLAUDE_CODE_EFFORT_LEVEL", "low", "effort"),
     ],
 )
@@ -605,6 +608,12 @@ def test_doctor_warns_on_a_matching_cli_variable_assigned_before_the_launch(tmp_
         "claude -p '/deepcritique'; export CLAUDE_CODE_EFFORT_LEVEL=low",
         "claude -p '/deepcritique CLAUDE_CODE_EFFORT_LEVEL=low'",
         "MY_ANTHROPIC_MODEL=x claude -p /deepcritique",
+        "ANTHROPIC_MODEL=$(printf '%s' model) claude -p /deepcritique",
+        "export CLAUDE_CODE_EFFORT_LEVEL=low; unset CLAUDE_CODE_EFFORT_LEVEL; claude -p /deepcritique",
+        "export CLAUDE_CODE_EFFORT_LEVEL=low; env -u CLAUDE_CODE_EFFORT_LEVEL claude -p /deepcritique",
+        "export ANTHROPIC_MODEL=other; env --unset=ANTHROPIC_MODEL claude -p /deepcritique",
+        "export ANTHROPIC_MODEL=other; export ANTHROPIC_MODEL=$MODEL; claude -p /deepcritique",
+        "export ANTHROPIC_MODEL=other; ANTHROPIC_MODEL=$MODEL claude -p /deepcritique",
     ],
 )
 def test_doctor_ignores_cli_variables_that_do_not_pin_the_launch(tmp_path: Path, hook: str) -> None:

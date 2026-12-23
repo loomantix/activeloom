@@ -29,7 +29,7 @@ class DoctorError(RuntimeError):
 _SHELL_WORDS = frozenset(
     {
         "if", "then", "for", "while", "until", "case", "{", "(", "!", ":", ".",
-        "source", "eval", "exec", "cd", "export", "declare", "typeset", "set", "test", "[", "[[",
+        "source", "eval", "exec", "cd", "export", "declare", "typeset", "set", "unset", "test", "[", "[[",
         "command", "builtin", "time", "true", "false",
     }
 )
@@ -37,7 +37,9 @@ _SHELL_WORDS = frozenset(
 
 def _hook_program(hook: str) -> str | None:
     """The first command word of a hook, or None when it cannot be resolved statically."""
-    for token in hook.split():
+    _, _, scan = _command_segments(hook)
+    for match in _PREFIX_WORD.finditer(scan):
+        token = match.group()
         if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", token):
             continue  # a leading environment assignment
         if token in _SHELL_WORDS or not re.fullmatch(r"[A-Za-z0-9_.+-]+", token):
@@ -102,8 +104,8 @@ def _setting_variable(engine: str, field: str) -> str:
     return f"AGENT_LOOP_{engine.upper()}_{field.upper()}"
 
 
-def _command_segments(hook: str) -> tuple[list[tuple[int, int]], set[int]]:
-    """Spans of the simple commands in a hook, and the offsets inside quotes.
+def _command_segments(hook: str) -> tuple[list[tuple[int, int]], set[int], str]:
+    """Return command spans, quoted offsets and a scan with substitutions masked.
 
     Commands split at unquoted ; & | and newlines outside `$(...)`.
     """
@@ -112,6 +114,8 @@ def _command_segments(hook: str) -> tuple[list[tuple[int, int]], set[int]]:
     start = 0
     quote = ""
     depth = 0
+    substitution = 0
+    scan = list(hook)
     index = 0
     while index < len(hook):
         char = hook[index]
@@ -127,16 +131,24 @@ def _command_segments(hook: str) -> tuple[list[tuple[int, int]], set[int]]:
         elif char in "'\"":
             quote = char
         elif hook.startswith("$(", index):
+            if not depth:
+                substitution = index
             depth += 1
             index += 1
+        elif char == "(" and depth:
+            depth += 1
         elif char == ")" and depth:
             depth -= 1
+            if not depth:
+                # Keep the leading $ and original offsets. The expansion is
+                # dynamic, but it must not split an assignment into words.
+                scan[substitution + 1 : index + 1] = "x" * (index - substitution)
         elif char in ";&|\n" and not depth:
             segments.append((start, index))
             start = index + 1
         index += 1
     segments.append((start, len(hook)))
-    return segments, quoted
+    return segments, quoted, "".join(scan)
 
 
 def _unquote(word: str) -> str:
@@ -154,48 +166,50 @@ def _assignment_literal(
     offset: int,
     *,
     allow_quoted_name: bool,
-) -> tuple[bool, HookLiteral | None]:
-    """Parse one assignment word; returns (is_assignment, literal_or_None)."""
+) -> tuple[str | None, HookLiteral | None]:
+    """Keep the assigned name even when a dynamic value supersedes a literal."""
     word = match.group()
     if allow_quoted_name:
         try:
             parts = shlex.split(word)
         except ValueError:
-            return False, None
+            return None, None
         if len(parts) != 1:
-            return False, None
+            return None, None
         name, sep, value = parts[0].partition("=")
         raw = word.partition("=")[2]
     else:
         name, sep, raw = word.partition("=")
         value = ""
     if not sep or not re.fullmatch(r"[A-Za-z_]\w*", name):
-        return False, None
+        return None, None
     if name not in fields or not raw or any(c in raw for c in "$`\\"):
-        return True, None
+        return name, None
     if not allow_quoted_name:
         try:
             parts = shlex.split(word)
         except ValueError:
-            return True, None
+            return name, None
         if len(parts) != 1:
-            return True, None
+            return name, None
         value = parts[0].partition("=")[2]
     if not value:
-        return True, None
+        return name, None
     start = offset + match.start()
     field = fields[name]
     variable = _setting_variable(engine, field)
     replacement = f'{name}="${variable}"'
-    return True, HookLiteral(engine, field, name, value, start, start + len(word), replacement)
+    return name, HookLiteral(engine, field, name, value, start, start + len(word), replacement)
 
 
-def _env_literals(engine: str, prefix: str, offset: int) -> list[HookLiteral]:
+def _env_literals(
+    engine: str, prefix: str, offset: int, exports: dict[str, HookLiteral]
+) -> list[HookLiteral]:
     """Read leading assignments and env operands without evaluating the hook."""
     fields = _ENV_FIELDS.get(engine)
     if not fields:
         return []
-    found: list[HookLiteral] = []
+    found = exports.copy()
     in_env = False
     words = _PREFIX_WORD.finditer(prefix)
     for match in words:
@@ -219,25 +233,37 @@ def _env_literals(engine: str, prefix: str, offset: int) -> list[HookLiteral]:
             in_env = True
             continue
         if in_env and word.startswith("-"):
-            if word in {"-u", "--unset", "-C", "--chdir"}:
+            if word in {"-i", "--ignore-environment", "-"}:
+                found.clear()
+            elif word in {"-u", "--unset"}:
+                operand = next(words, None)
+                if operand:
+                    found.pop(_unquote(operand.group()), None)
+            elif word.startswith(("--unset=", "-u")):
+                found.pop(_unquote(word.removeprefix("--unset=").removeprefix("-u")), None)
+            elif word in {"-C", "--chdir"}:
                 next(words, None)
             continue
         # Only env accepts quotes around the NAME part of NAME=value.
-        is_assign, literal = _assignment_literal(
+        name, literal = _assignment_literal(
             engine, fields, match, offset, allow_quoted_name=in_env
         )
-        if not is_assign:
+        if name is None:
             break
         if literal is not None:
-            found.append(literal)
-    return found
+            found[name] = literal
+        else:
+            found.pop(name, None)
+    return list(found.values())
 
 
-def _export_literals(engine: str, segment: str, offset: int) -> list[HookLiteral]:
-    """Read literal export / declare -x assignments in a segment before a launch."""
+def _update_exports(
+    engine: str, segment: str, offset: int, exports: dict[str, HookLiteral]
+) -> None:
+    """Track explicit exports and resets between simple commands."""
     fields = _ENV_FIELDS.get(engine)
     if not fields:
-        return []
+        return
     words = _PREFIX_WORD.finditer(segment)
     cmd = ""
     for match in words:
@@ -246,10 +272,15 @@ def _export_literals(engine: str, segment: str, offset: int) -> list[HookLiteral
             continue
         cmd = word
         break
+    if cmd == "unset":
+        for match in words:
+            if match.group() == "-f":
+                return
+            exports.pop(_unquote(match.group()), None)
+        return
     if cmd not in {"export", "declare", "typeset"}:
-        return []
+        return
     exported = cmd == "export"
-    found: list[HookLiteral] = []
     for match in words:
         word = match.group()
         if word == "--":
@@ -258,18 +289,20 @@ def _export_literals(engine: str, segment: str, offset: int) -> list[HookLiteral
             if "x" in word[1:]:
                 exported = True
             if "n" in word[1:] and cmd == "export":
-                return []
+                return
             continue
         if not exported:
-            return []
-        is_assign, literal = _assignment_literal(
+            return
+        name, literal = _assignment_literal(
             engine, fields, match, offset, allow_quoted_name=True
         )
-        if literal is not None:
-            found.append(literal)
-        elif not is_assign and not re.fullmatch(r"[A-Za-z_]\w*", _unquote(word)):
+        if name is not None:
+            if literal is not None:
+                exports[name] = literal
+            else:
+                exports.pop(name, None)
+        elif not re.fullmatch(r"[A-Za-z_]\w*", _unquote(word)):
             break
-    return found
 
 
 def _hook_literals(key: str, hook: str) -> list[HookLiteral]:
@@ -282,21 +315,20 @@ def _hook_literals(key: str, hook: str) -> list[HookLiteral]:
     """
     engine = REVIEW_HOOK_ENGINES[key]
     program = re.compile(rf"(?:^|(?<=[\s(]))(?![A-Za-z_]\w*=)(?:[^\s'\"]*/)?{engine}(?=\s|$)")
-    segments, quoted = _command_segments(hook)
+    segments, quoted, scan = _command_segments(hook)
     literals: list[HookLiteral] = []
-    pending_exports: list[HookLiteral] = []
+    exports: dict[str, HookLiteral] = {}
     for seg_start, seg_end in segments:
-        segment = hook[seg_start:seg_end]
+        segment = scan[seg_start:seg_end]
         launch = next(
             (m for m in program.finditer(segment) if seg_start + m.start() not in quoted), None
         )
         if launch is None:
             is_pipe = hook[seg_end : seg_end + 1] == "|" and hook[seg_end : seg_end + 2] != "||"
             if not is_pipe:
-                pending_exports.extend(_export_literals(engine, segment, seg_start))
+                _update_exports(engine, segment, seg_start, exports)
             continue
-        found: list[HookLiteral] = list(pending_exports)
-        pending_exports.clear()
+        found: list[HookLiteral] = []
 
         def add(
             field: str, flag: str, option: str, match: re.Match[str], span: str, prefix: str
@@ -326,9 +358,10 @@ def _hook_literals(key: str, hook: str) -> list[HookLiteral]:
             for match in _CODEX_CONFIG.finditer(segment, launch.end()):
                 name = match["key"]
                 add(_CODEX_CONFIG_FIELDS[name], f"-c {name}", f"-c {name}=", match, "token", f"{name}=")
-        found.extend(_env_literals(engine, segment[:launch.start()], seg_start))
-        literals += sorted(found, key=lambda literal: literal.start)
-    return literals
+        found.extend(_env_literals(engine, segment[:launch.start()], seg_start, exports))
+        literals.extend(found)
+    # A persistent export can reach several launches.
+    return sorted(set(literals), key=lambda literal: literal.start)
 
 
 def _warn(message: str) -> None:
