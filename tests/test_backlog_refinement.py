@@ -1337,9 +1337,38 @@ def test_dont_build_on_a_not_planned_close_records_only_the_decision(
     note = apply_mod.apply_entry(entry, _config(apply_mod), close_confirmed=True)
     assert 'already closed as not planned' in note
     assert fake.writes() == [['issue', 'comment', '7', '--body-file', '-']]
+    view = fake.calls[0]
+    assert 'stateReason' in view[view.index('--json') + 1].split(',')
     fake.calls.clear()
-    fake.issue['comments'].insert(0, {'body': entry['comment'], 'createdAt': '2026-01-01T00:00:00Z'})
+    fake.issue['comments'].append({'body': entry['comment'], 'createdAt': '2026-01-03T00:00:00Z'})
     apply_mod.apply_entry(entry, _config(apply_mod), close_confirmed=True)
+    assert fake.writes() == []
+
+
+@pytest.mark.parametrize('state,verb', [('CLOSED', None), ('OPEN', 'issue close')])
+def test_dont_build_rerun_resumes_after_its_comment_was_posted(
+    apply_mod: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, state: str, verb: str | None
+) -> None:
+    entry = _handback_entry('dont-build')
+    fake, _ = _run_main(apply_mod, monkeypatch, tmp_path, {'issues': [entry]},
+                        '--apply', '--confirm-summary', '--confirm-handback', '--confirm-close', '7')
+    fake.issue.update(state=state, stateReason='NOT_PLANNED' if state == 'CLOSED' else '')
+    fake.issue['comments'] = [{'body': entry['decision_comment'], 'createdAt': '2026-01-02T00:00:00Z'},
+                              {'body': entry['comment'], 'createdAt': '2026-01-03T00:00:00Z'}]
+    assert apply_mod.main() == 0
+    assert 'issue comment' not in fake.verbs()
+    assert verb is None or fake.verbs()[-1] == verb
+
+
+def test_handback_still_refuses_a_different_newer_refinement(
+    apply_mod: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = _handback_entry('dont-build')
+    fake = _closed(FakeGh(comments=(entry['decision_comment'],)), 'NOT_PLANNED')
+    fake.issue['comments'].append({'body': 'Backlog refinement: reassessed.', 'createdAt': '2026-01-03T00:00:00Z'})
+    monkeypatch.setattr(apply_mod, 'gh', fake)
+    with pytest.raises(SystemExit):
+        apply_mod.apply_entry(entry, _config(apply_mod), close_confirmed=True)
     assert fake.writes() == []
 
 
@@ -1621,6 +1650,29 @@ def test_split_retry_stops_when_listed_marker_is_gone_on_fetch(
     assert remote.calls[-1] == ['api', 'repos/{owner}/{repo}/issues/8']
 
 
+def test_split_retry_stops_when_an_earlier_create_appears_late(
+    apply_mod: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    remote, recovery = _run_flaky_split(apply_mod, monkeypatch, ['fail-created'])
+    lists = 0
+
+    def late_list(args: list[str], *, stdin: str | None = None) -> str:
+        nonlocal lists
+        response = remote(args, stdin=stdin)
+        if args[:2] == ['issue', 'list']:
+            lists += 1
+            if lists == 2:  # The lookup before the retry misses the created child.
+                return '[]'
+        return response
+
+    monkeypatch.setattr(apply_mod, 'gh', late_list)
+    with pytest.raises(SystemExit):
+        apply_mod.apply_entry(remote.entry, _config(apply_mod), child_recovery=recovery, child_recovery_file='state')
+    assert 'multiple children match bounded-task' in capsys.readouterr().err
+    assert remote.posts == 2
+    assert recovery['children']['7:bounded-task']['number'] is None
+
+
 def test_split_child_create_gives_up_after_its_bound(
     apply_mod: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1652,6 +1704,15 @@ def test_gh_hands_the_whole_payload_to_stdin_and_raises_a_retryable_failure(
         apply_mod.gh(['api', 'repos/{owner}/{repo}/issues', '--method', 'POST', '--input', '-'], stdin=payload)
     assert seen == [payload]
     assert raised.value.code == 'unexpected end of JSON input'
+
+
+def test_gh_timeout_is_a_retryable_failure(apply_mod: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    def run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        raise subprocess.TimeoutExpired(cmd, kwargs['timeout'])
+
+    monkeypatch.setattr(apply_mod.subprocess, 'run', run)
+    with pytest.raises(apply_mod.GhFailed, match='Timed out after'):
+        apply_mod.gh(['api', 'repos/{owner}/{repo}/issues'])
 
 
 def test_handback_child_recovery_is_bound_to_the_exact_plan(

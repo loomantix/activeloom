@@ -606,7 +606,10 @@ def check_handback(entry: dict[str, Any], issue: dict[str, Any], hold_label: str
         decision = parse_decision(text)
         if decision is None:
             fail(f"#{entry['number']}: post a current confirmed decision before applying")
-        comments = issue.get('comments', [])
+        # A re-run may find this entry's own comment already posted; it is newer
+        # than the decision but does not supersede it.
+        own = (entry.get('comment') or '').strip()
+        comments = [c for c in issue.get('comments', []) if c.get('body', '').strip() != own]
         record = latest_decision(comments, decision['kind'])
         if (
             not record
@@ -839,7 +842,9 @@ def create_child(child: dict[str, Any], marker: str, parent: str) -> dict[str, A
     """Create one child, retrying a failed create a bounded number of times.
 
     A failed call may still have created the issue, so every retry first looks
-    for the recovery marker and adopts a match instead of posting again.
+    for the recovery marker and adopts a match instead of posting again. A late
+    match can still appear after that lookup, so a retried create looks once more
+    and stops if another issue carries the marker.
     """
     payload = json.dumps({'title': child['title'], 'body': child['body'].rstrip() + '\n\n' + marker})
     error = ''
@@ -856,6 +861,9 @@ def create_child(child: dict[str, Any], marker: str, parent: str) -> dict[str, A
             error = str(exc) or type(exc).__name__
         else:
             if isinstance(created, dict) and type(created.get('number')) is int and 'id' in created:
+                if attempt > 1:
+                    others = [i for i in list_issues() if i['number'] != created['number']]
+                    find_marked_child([*others, created], marker, parent, child['key'])
                 return created
             error = 'the create response is not the created issue'
         sys.stderr.write(f"#{parent}: creating child {child['key']} failed "
