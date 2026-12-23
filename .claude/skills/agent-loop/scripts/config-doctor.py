@@ -74,6 +74,10 @@ _CODEX_CONFIG = re.compile(
     r"""(?P<value>\\"[^"\\]*\\"|"[^"]*"|'[^']*'|[^\s'"<>()\\]+)(?P=q))"""
 )
 _CODEX_CONFIG_FIELDS = {"model": "model", "model_reasoning_effort": "effort"}
+# The engine CLI's own model and effort variables, set in an assignment before
+# its launch word: `VAR=value claude`, `env VAR=value claude`. The Claude CLI
+# gives its effort variable precedence over `--effort`.
+_ENV_FIELDS = {"claude": {"ANTHROPIC_MODEL": "model", "CLAUDE_CODE_EFFORT_LEVEL": "effort"}}
 
 
 @dataclass(frozen=True)
@@ -141,7 +145,8 @@ def _unquote(word: str) -> str:
 
 
 def _hook_literals(key: str, hook: str) -> list[HookLiteral]:
-    """Model and effort flags with a literal value, in commands that run the hook's engine CLI.
+    """Model and effort flags with a literal value, in commands that run the hook's engine CLI,
+    and the CLI's own model and effort variables assigned before its launch word.
 
     A value that expands a variable is not a literal and is left alone, and so
     is flag-like text inside a quoted argument such as the prompt. A model flag
@@ -188,6 +193,17 @@ def _hook_literals(key: str, hook: str) -> list[HookLiteral]:
             for match in _CODEX_CONFIG.finditer(segment, launch.end()):
                 name = match["key"]
                 add(_CODEX_CONFIG_FIELDS[name], f"-c {name}", f"-c {name}=", match, "token", f"{name}=")
+        for name, field in _ENV_FIELDS.get(engine, {}).items():
+            assignment = re.compile(rf"(?<![^\s(])(?P<flag>{name})=(?P<value>{_WORD})")
+            for match in assignment.finditer(segment, 0, launch.start()):
+                value = _unquote(match["value"])
+                if seg_start + match.start() in quoted or not value or any(c in value for c in "$`\\"):
+                    continue
+                start, end = match.span("value")
+                variable = _setting_variable(engine, field)
+                found.append(
+                    HookLiteral(engine, field, name, value, seg_start + start, seg_start + end, f'"${variable}"')
+                )
         literals += sorted(found, key=lambda literal: literal.start)
     return literals
 

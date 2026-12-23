@@ -535,3 +535,64 @@ def test_template_ships_in_the_variable_form(
         ) in hook
         assert f'"$AGENT_LOOP_{engine.upper()}_EFFORT"' in hook
         assert module._hook_literals(key, hook) == []
+
+
+# The Claude CLI's own model and effort variables, assigned before its launch
+# word, defeat the pin exactly as a hard-coded flag does.
+@pytest.mark.parametrize(
+    ("command", "name", "value", "field"),
+    [
+        ("CLAUDE_CODE_EFFORT_LEVEL=low claude -p /deepcritique", "CLAUDE_CODE_EFFORT_LEVEL", "low", "effort"),
+        ("ANTHROPIC_MODEL=claude-other claude -p /deepcritique", "ANTHROPIC_MODEL", "claude-other", "model"),
+        (
+            "ANTHROPIC_MODEL='claude-other' CLAUDE_CODE_EFFORT_LEVEL=high claude -p /deepcritique",
+            "ANTHROPIC_MODEL",
+            "claude-other",
+            "model",
+        ),
+        ('env CLAUDE_CODE_EFFORT_LEVEL="low" claude -p /deepcritique', "CLAUDE_CODE_EFFORT_LEVEL", "low", "effort"),
+        ("CLAUDE_CODE_EFFORT_LEVEL=low timeout 3600 claude -p /deepcritique", "CLAUDE_CODE_EFFORT_LEVEL", "low", "effort"),
+    ],
+)
+def test_doctor_refuses_a_conflicting_cli_variable_assigned_before_the_launch(
+    tmp_path: Path, command: str, name: str, value: str, field: str
+) -> None:
+    project = _project(tmp_path)
+    _set_hooks(project, claude=command)
+    result = _run(
+        project,
+        path_stubs=("deepcritique", "claude", "timeout"),
+        args=("--settings-from-env",),
+        extra_env=PINNED,
+    )
+    assert result.returncode == 1
+    assert f"claude_review_hook passes {name} {value}" in result.stderr
+    assert f"claude {field} {PINNED[f'AGENT_LOOP_CLAUDE_{field.upper()}']}" in result.stderr
+    assert f"$AGENT_LOOP_CLAUDE_{field.upper()}" in result.stderr
+
+
+def test_doctor_warns_on_a_matching_cli_variable_assigned_before_the_launch(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    _set_hooks(project, claude="CLAUDE_CODE_EFFORT_LEVEL=high claude -p /deepcritique")
+    result = _run(project, args=("--settings-from-env",), extra_env=PINNED)
+    assert result.returncode == 0, result.stderr
+    assert "claude_review_hook passes CLAUDE_CODE_EFFORT_LEVEL high literally" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "hook",
+    [
+        'CLAUDE_CODE_EFFORT_LEVEL="$AGENT_LOOP_CLAUDE_EFFORT" claude -p /deepcritique',
+        "ANTHROPIC_MODEL=${AGENT_LOOP_CLAUDE_MODEL} claude -p /deepcritique",
+        # Another command's assignment, and the text in a quoted argument.
+        "CLAUDE_CODE_EFFORT_LEVEL=low echo x; claude -p /deepcritique",
+        "claude -p '/deepcritique CLAUDE_CODE_EFFORT_LEVEL=low'",
+        "MY_ANTHROPIC_MODEL=x claude -p /deepcritique",
+    ],
+)
+def test_doctor_ignores_cli_variables_that_do_not_pin_the_launch(tmp_path: Path, hook: str) -> None:
+    project = _project(tmp_path)
+    _set_hooks(project, claude=hook)
+    # No profile exists, so any literal the doctor found would fail resolution.
+    result = _run(project, path_stubs=("deepcritique", "claude", "echo"))
+    assert result.returncode == 0, result.stderr
