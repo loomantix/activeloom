@@ -161,11 +161,23 @@ def test_failed_command_that_merged_is_merged(helper: ModuleType, monkeypatch: p
     assert helper.merge(REPO, 42, HEAD, "staging", 3600)["state"] == "merged"
 
 
-def test_refused_command_stops(helper: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_failed_command_with_uncertain_outcome_stays_unconfirmed(
+    helper: ModuleType, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     github = serve(monkeypatch, helper, queue())
     github.action = subprocess.CompletedProcess(["gh"], 1, "", "head sha mismatch")
-    result = helper.merge(REPO, 42, HEAD, "staging", 3600)
-    assert (result["state"], result["reason"], result["detail"]) == ("stopped", "refused", "head sha mismatch")
+    with pytest.raises(ValueError, match="Could not confirm"):
+        helper.merge(REPO, 42, HEAD, "staging", 3600)
+    assert len(github.actions) == 1
+
+
+@pytest.mark.parametrize(("later", "expected"), [(queued(), "queued"), (queue(**MERGED), "merged")])
+def test_failed_command_observes_delayed_server_transition(
+    helper: ModuleType, monkeypatch: pytest.MonkeyPatch, later: dict[str, Any], expected: str,
+) -> None:
+    github = serve(monkeypatch, helper, queue(), queue(), queue(), later)
+    github.action = subprocess.CompletedProcess(["gh"], 1, "", "request timed out")
+    assert helper.merge(REPO, 42, HEAD, "staging", 3600)["state"] == expected
     assert len(github.actions) == 1
 
 

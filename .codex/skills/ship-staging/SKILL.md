@@ -207,8 +207,10 @@ is intentionally narrow: it ships staging-base PRs only.
      `python3 "$OUTBOX" discard --id "$NOTIFICATION_ID"`. When it is true, the
      PR can still merge: keep the intent and say so.
    - **1, unreadable or unconfirmed:** read the PR's `state` and
-     `isInMergeQueue` yourself before deciding. Keep the intent unless the PR is
-     neither merged nor queued, and never repeat the merge blindly.
+     `isInMergeQueue` yourself before deciding. Keep the intent while the action's
+     outcome is uncertain, even if the PR still appears open and outside the
+     queue. Report the unresolved ship for later reconciliation; never repeat
+     the merge blindly.
 
 8. Read the settled merge and confirm the intent with its merge commit. Only a
    confirmed intent is ever delivered. Any exit code but 0 here goes back to

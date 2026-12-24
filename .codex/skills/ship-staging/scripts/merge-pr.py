@@ -250,11 +250,10 @@ def merge(repo: str, pr: int, head: str, base: str, timeout: float) -> dict[str,
             continue
         if data["state"] == "MERGED" or data["isInMergeQueue"]:
             return {**chosen, **classify(data, head, timeout)}
-        if error and read_number:
-            return {
-                **chosen, "state": "stopped", "reason": "refused", "detail": error,
-                "head": data["headRefOid"], "in_queue": False,
-            }
+        if data["state"] != "OPEN" or data["headRefOid"] != head:
+            return {**chosen, **classify(data, head, timeout)}
+    if error:
+        raise ValueError(f"Could not confirm the merge after gh failed: {error}")
     raise ValueError("Could not confirm the merge; read the PR's state before trying again")
 
 
