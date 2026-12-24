@@ -204,11 +204,11 @@ Invoking this skill is the user's standing request to ship, into the integration
 
 ### Merge queue
 
-Record the queued PR in state.md with its approved head and leave its tab open, then carry on with other work. At each watchdog poll, run `python3 <ship-staging>/scripts/merge-pr.py status --repo $repo --pr <n> --head <approved head>`, where `<ship-staging>` is the skill directory you shipped with. It exits:
+Record the watched PR in state.md with its approved head and whether `ship-staging` reported queued or unresolved, and leave its tab open while carrying on with other work. At each watchdog poll, run `python3 <ship-staging>/scripts/merge-pr.py status --repo $repo --pr <n> --head <approved head>`, where `<ship-staging>` is the skill directory you shipped with. It exits:
 
-- **0, merged:** run `ship-staging <n> --yes --resume <approved head>`, then steps 3–6 of Shipping. With `approved_head` false, also alert that a different head landed.
+- **0, merged:** if `approved_head` is false, alert that a different head landed and stop this ship for reconciliation; do not resume or mark it shipped. Otherwise run `ship-staging <n> --yes --resume <approved head>`, then steps 3–6 of Shipping.
 - **3, queued:** keep watching. Start no second ship for this PR.
-- **4, stopped:** alert once per `reason`, quoting `reason` and `detail`, as a `ship-blocked` problem. With `in_queue` true (`timeout`, `unmergeable`, or a changed head) the PR can still merge, so keep the watch. With `in_queue` false, end the watch and drop the notification intent as `ship-staging` step 7 says.
+- **4, stopped:** alert once per `reason`, quoting `reason` and `detail`, as a `ship-blocked` problem. With `in_queue` true (`timeout`, `unmergeable`, or a changed head) the PR can still merge, so keep the watch. After an unresolved merge attempt, an open PR outside the queue is still uncertain: keep watching and retain the intent even if `status` says `not-queued` or `removed`, until a definitive outcome or manual reconciliation. Otherwise, with `in_queue` false, end the watch and drop the notification intent as `ship-staging` step 7 says.
 - **1, unreadable:** retry at the next poll; alert after three in a row.
 
 Never put a PR that left the queue back by yourself, even when its checks turn green again. It ships again only at a new head that passes the whole gate, or when the user tells you to.

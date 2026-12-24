@@ -232,15 +232,20 @@ is intentionally narrow: it ships staging-base PRs only.
      echo "PR merged into $MERGED_BASE, not staging; reconcile the ship" >&2
      exit 1
    fi
+   if [[ $(jq -r '.approved_head' <<<"$RESULT") != "true" ]]; then
+     python3 "$OUTBOX" discard --id "$NOTIFICATION_ID" \
+       || echo "warning: could not discard notification $NOTIFICATION_ID" >&2
+     echo "PR merged at a different head; reconcile the ship" >&2
+     exit 1
+   fi
    MERGE_SHA=$(jq -er '.merge_commit' <<<"$RESULT") || exit 1
    python3 "$OUTBOX" confirm --id "$NOTIFICATION_ID" --merge "$MERGE_SHA" \
      || echo "warning: could not confirm notification $NOTIFICATION_ID; it stays awaiting-merge" >&2
    ```
 
    A confirm failure does not undo or repeat the merge. Report it; re-run the
-   same `confirm` command once the outbox is writable. When `approved_head` is
-   false, GitHub merged a head this ship did not approve: finish the remaining
-   steps and report it first, as a problem.
+   same `confirm` command once the outbox is writable. A merge at an unapproved
+   head stops before confirmation or issue labelling and needs reconciliation.
 
 9. Mark linked open issues as on-staging. A closing keyword on a staging PR does
    not close the issue until the work later reaches the default branch, so open
