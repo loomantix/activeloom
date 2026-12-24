@@ -380,6 +380,13 @@ def test_sha_pins_need_containment_in_a_ref_fetched_from_upstream(root: str) -> 
         in provenance
     )
     assert "A new SHA that is an ancestor of the old one is a downgrade, which is a provenance change" in provenance
+    assert (
+        "when `<old-sha>` differs from `<sha>` and is not in the temporary repository, fetch the old pin's validated"
+        " ref with `git fetch --no-tags -- <url> <old-full-ref>` before checking"
+        " `git merge-base --is-ancestor <sha> <old-sha>`"
+        in provenance
+    )
+    assert "an unresolvable `<old-sha>` is never proof that the move is not a downgrade" in provenance
     assert "resolves across the fork network" in provenance
     assert "`git ls-remote` lists ref tips only, so none of them is containment evidence" in provenance
     assert "reachable from the upstream tag or branch it names" not in body
