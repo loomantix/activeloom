@@ -696,7 +696,7 @@ def test_doctor_ignores_wrapper_text_that_is_not_a_launch(tmp_path: Path, hook: 
 
 WRAPPER_STUBS = (
     "deepcritique", "claude", "codex", "echo", "printf", "grep", "nice", "nohup", "timeout",
-    "sudo", "xargs", "flock", "setsid", "stdbuf", "ionice", "taskset",
+    "sudo", "runuser", "doas", "xargs", "flock", "setsid", "stdbuf", "ionice", "taskset", "chrt", "mkdir", "git",
 )
 
 
@@ -714,6 +714,17 @@ WRAPPER_STUBS = (
         ("claude", "sudo -u test claude --effort low -p /deepcritique", "--effort", "low"),
         ("claude", "sudo -Eu test claude --effort low -p /deepcritique", "--effort", "low"),
         ("claude", "sudo -Eutest claude --effort low -p /deepcritique", "--effort", "low"),
+        ("claude", "sudo --user test claude --effort low -p /deepcritique", "--effort", "low"),
+        ("claude", 'sudo "ANTHROPIC_MODEL=claude-other" claude -p /deepcritique', "ANTHROPIC_MODEL", "claude-other"),
+        ("claude", "sudo -u reviewer 'CLAUDE_CODE_EFFORT_LEVEL=low' claude -p /deepcritique", "CLAUDE_CODE_EFFORT_LEVEL", "low"),
+        ("claude", "runuser -u test -- claude --effort low -p /deepcritique", "--effort", "low"),
+        ("claude", "runuser -u claude -- env ANTHROPIC_MODEL=claude-other claude -p /deepcritique", "ANTHROPIC_MODEL", "claude-other"),
+        ("claude", "doas -u test claude --effort low -p /deepcritique", "--effort", "low"),
+        ("claude", "nice -n 10 command -p claude --effort low -p /deepcritique", "--effort", "low"),
+        ("claude", "2> >(tee /tmp/log) claude --effort low -p /deepcritique", "--effort", "low"),
+        # A command that never launches ends the scan only as the segment's own command.
+        ("claude", "chrt --batch 0 systemd-run --uid git claude --effort low -p /deepcritique", "--effort", "low"),
+        ("claude", "flock --timeout 5 /tmp/test claude --effort low -p /deepcritique", "--effort", "low"),
         ("claude", "flock /tmp/test claude --effort low -p /deepcritique", "--effort", "low"),
         ("codex", "flock -w 5 -- /tmp/timeout codex exec -m gpt-other /deepcritique", "-m", "gpt-other"),
         ("claude", 'nice "env" \'CLAUDE_CODE_EFFORT_LEVEL=low\' claude -p /deepcritique', "CLAUDE_CODE_EFFORT_LEVEL", "low"),
@@ -775,6 +786,12 @@ def test_doctor_warns_on_a_matching_literal_behind_a_wrapper(tmp_path: Path) -> 
             "claude",
             "export CLAUDE_CODE_EFFORT_LEVEL=low; flock /tmp/l nice env -u CLAUDE_CODE_EFFORT_LEVEL claude -p /deepcritique",
         ),
+        ("codex", "mkdir -p /tmp/codex -m 700; codex exec deepcritique"),
+        ("codex", "sudo mkdir -p /tmp/codex -m 700; codex exec deepcritique"),
+        ("codex", "git -C /srv/codex commit -m fix; codex exec deepcritique"),
+        ("codex", "codex exec '/deepcritique'; # codex exec -m old"),
+        ("claude", "export CLAUDE_CODE_EFFORT_LEVEL=low; command -v claude; unset CLAUDE_CODE_EFFORT_LEVEL; claude -p /deepcritique"),
+        ("claude", "export CLAUDE_CODE_EFFORT_LEVEL=low; cd /srv/claude; unset CLAUDE_CODE_EFFORT_LEVEL; claude -p /deepcritique"),
         ("codex", "nice -n 10 echo codex exec -m x; codex exec deepcritique"),
         ("codex", "flock /tmp/l codex exec '/deepcritique -m x'"),
     ],

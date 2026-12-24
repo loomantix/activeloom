@@ -209,6 +209,11 @@ def _assignment_literal(
 _MENTION_COMMANDS = frozenset(
     {"echo", "printf", ":", "true", "false", "test", "[", "[[", "type", "which", "hash", "alias", "help", "man"}
 )
+# Ordinary commands that never run their arguments. They end the scan only as the
+# segment's own command: later in a segment the word may be a wrapper's operand.
+_NON_LAUNCHERS = frozenset(
+    {"cd", "chmod", "chown", "cp", "git", "ln", "ls", "mkdir", "mv", "rm", "touch"}
+)
 
 
 def _plain_word(word: str) -> str:
@@ -232,7 +237,12 @@ def _launch_words(segment: str) -> Iterator[re.Match[str]]:
 
 
 _OPTIONS_WITH_VALUE = {
-    "flock": {"-w", "--wait", "-E", "--conflict-exit-code"},
+    "doas": {"-a", "-C", "-u"},
+    "flock": {"-w", "--wait", "--timeout", "-E", "--conflict-exit-code"},
+    "runuser": {
+        "-u", "--user", "-g", "--group", "-G", "--supp-group",
+        "-s", "--shell", "-w", "--whitelist-environment",
+    },
     "timeout": {"-k", "--kill-after", "-s", "--signal"},
     "sudo": {
         "-u", "--user", "-g", "--group", "-D", "--chdir", "-R", "--chroot",
@@ -262,25 +272,32 @@ def _scan_launch_and_env(
 ) -> tuple[re.Match[str] | None, list[HookLiteral]]:
     """Locate the engine launch word after wrapper prefixes and collect its env literals.
 
-    A word the prefix parser does not know, such as `nice` or `xargs`
-    with any options and operands, does not end the scan. The scan skips it and
-    picks up at the next word it knows: an unquoted engine word is a launch, as
-    it was for every wrapper before the prefix parser, and `env`, `timeout`,
-    assignments and redirections keep their meaning. Only a command that prints
-    or tests its arguments ends the scan, so an engine word after `echo` stays
-    text. Assignments seen anywhere before the launch word stay in force: a
-    wrapper normally passes its environment on, and refusing a conflict is the
-    safe side when one does not.
+    A word the prefix parser does not know, such as `nice` or `xargs` and its
+    options, does not end the scan. The scan skips it and picks up at the next
+    word it knows: an unquoted engine word is a launch, as it was for every
+    wrapper before the prefix parser, and `env`, the wrappers in
+    `_OPTIONS_WITH_VALUE`, assignments and redirections keep their meaning. The
+    scan ends at a comment, at a command that prints, tests or looks up its
+    arguments, and at a segment whose own command never runs them. The operands
+    of a wrapper outside `_OPTIONS_WITH_VALUE` are not recognised, so one named
+    like a printing command or the engine can hide a literal. Assignments before
+    the launch word stay in force unless `env` or a later assignment removes
+    them: a wrapper normally passes its environment on, and refusing a conflict
+    is the safe side when one does not.
     """
     fields = _ENV_FIELDS.get(engine)
     found = exports.copy() if fields else {}
     in_env = False
     env_opts = False
     wrapper = ""
+    after_command = False
+    skipped = False
     words = _launch_words(segment)
     for match in words:
         word = match.group()
         plain = _plain_word(word)
+        if word.startswith("#"):
+            return None, []
         if wrapper:
             # A user, lock path or duration can itself look like a command.
             if plain.startswith("-") and plain not in {"-", "--"}:
@@ -295,6 +312,12 @@ def _scan_launch_and_env(
                 continue
             if positional:
                 continue
+        if after_command and plain.startswith("-"):
+            # `command -v` and `command -V` look a name up without running it.
+            if "v" in plain.lower():
+                return None, []
+            continue
+        after_command = word == "command"
         if word in {"(", ")", "{", "}", "!", "if", "then", "else", "do", "exec", "command", "time"}:
             continue
         if not in_env and word == "-p":
@@ -302,7 +325,9 @@ def _scan_launch_and_env(
         command = Path(plain).name if "=" not in plain and not plain.startswith("-") else ""
         if command in _OPTIONS_WITH_VALUE:
             wrapper = command
-            in_env = env_opts = False
+            # `sudo` takes assignments as operands, so their names may be quoted.
+            in_env = command == "sudo"
+            env_opts = False
             continue
         if command == "env":
             in_env = True
@@ -344,7 +369,7 @@ def _scan_launch_and_env(
                             next(words, None)
                         break
             continue
-        # Bare prefix assignments reject quotes around NAME; env operands accept them.
+        # Bare prefix assignments reject quotes around NAME; env and sudo operands accept them.
         name, literal = _assignment_literal(
             engine, fields or {}, match, offset, allow_quoted_name=in_env
         )
@@ -361,10 +386,11 @@ def _scan_launch_and_env(
             and Path(word).name == engine
         ):
             return match, list(found.values())
-        if command in _MENTION_COMMANDS:
+        if command in _MENTION_COMMANDS or (not skipped and command in _NON_LAUNCHERS):
             return None, []
         # An unknown wrapper, its option or operand, or the command an `env`
         # runs: skip it and keep looking for the launch word.
+        skipped = True
         in_env = False
         env_opts = False
     return None, []
