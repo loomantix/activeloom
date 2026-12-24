@@ -359,6 +359,14 @@ def test_a_glance_takes_only_its_result_marker_outcomes(outcome: str) -> None:
         ce.build_event(kind="glance", repo=REPO, outcome=outcome, pr=7, head=HEAD)
 
 
+@pytest.mark.parametrize("kind", ["build", "review-run", "ready-flip", "dep-fix"])
+@pytest.mark.parametrize("outcome", ["clean", "findings"])
+def test_only_glances_accept_the_new_outcomes(kind: str, outcome: str) -> None:
+    with pytest.raises(ce.EventError, match="invalid outcome"):
+        ce.build_event(kind=kind, repo=REPO, outcome=outcome, pr=7, head=HEAD,
+                       run_id="run-1" if kind == "review-run" else None)
+
+
 def test_a_review_run_still_requires_a_run_id(tmp_path: Path) -> None:
     refused = run(SOURCE, tmp_path / "events", "record", "--kind", "review-run", "--repo", REPO, "--pr", "1",
                   "--head", HEAD, "--outcome", "ended", "--source", "pr1-herder")

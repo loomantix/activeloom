@@ -70,8 +70,6 @@ OUTCOMES = {
     "ended",
     "blocked",
     "ready",
-    "clean",
-    "findings",
 }
 IDENTITY = ("kind", "repo", "issue", "pr", "head", "run_id", "outcome")
 FIELDS = {"schema", "id", "at", "source", *IDENTITY}
@@ -121,7 +119,10 @@ def validate(event: dict[str, Any]) -> dict[str, Any]:
         raise EventError("invalid schema")
     if event["kind"] not in KINDS:
         raise EventError("invalid kind")
-    if event["outcome"] not in OUTCOMES:
+    if event["kind"] == "glance":
+        if event["outcome"] not in GLANCE_OUTCOMES:
+            raise EventError("invalid outcome for glance")
+    elif event["outcome"] not in OUTCOMES:
         raise EventError("invalid outcome")
     if not isinstance(event["repo"], str) or not REPO_RE.fullmatch(event["repo"]):
         raise EventError("invalid repo")
@@ -138,11 +139,8 @@ def validate(event: dict[str, Any]) -> dict[str, Any]:
         raise EventError("pr required for this kind")
     if event["kind"] == "review-run" and event["run_id"] is None:
         raise EventError("run_id required for review-run")
-    if event["kind"] == "glance":
-        if event["run_id"] is not None:
-            raise EventError("run_id not allowed for glance")
-        if event["outcome"] not in GLANCE_OUTCOMES:
-            raise EventError("invalid outcome for glance")
+    if event["kind"] == "glance" and event["run_id"] is not None:
+        raise EventError("run_id not allowed for glance")
     if not isinstance(event["at"], str) or not TS_RE.fullmatch(event["at"]):
         raise EventError("invalid at")
     if event["id"] != event_id(event):
@@ -378,7 +376,7 @@ def _parser() -> argparse.ArgumentParser:
     record = commands.add_parser("record", help="persist one completion event")
     record.add_argument("--kind", required=True, choices=sorted(KINDS))
     record.add_argument("--repo", required=True)
-    record.add_argument("--outcome", required=True, choices=sorted(OUTCOMES))
+    record.add_argument("--outcome", required=True, choices=sorted(OUTCOMES | GLANCE_OUTCOMES))
     record.add_argument("--issue", type=int)
     record.add_argument("--pr", type=int)
     record.add_argument("--head")
