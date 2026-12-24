@@ -215,9 +215,21 @@ def _scan_launch_and_env(
     found = exports.copy() if fields else {}
     in_env = False
     env_opts = False
+    nice_opts = False
     words = _PREFIX_WORD.finditer(segment)
     for match in words:
         word = match.group()
+        if nice_opts:
+            # The adjustment in `nice [-n N | -nN | -N | --adjustment[=]N] ...` is optional.
+            if word in {"-n", "--adjustment"}:
+                next(words, None)
+                continue
+            if word == "--":
+                nice_opts = False
+                continue
+            if word.startswith("-"):
+                continue
+            nice_opts = False
         if word in {"(", ")", "{", "}", "!", "if", "then", "else", "do", "exec", "command", "time"}:
             continue
         if not in_env and word == "-p":
@@ -240,6 +252,9 @@ def _scan_launch_and_env(
                         next(words, None)
                     continue
                 break
+            continue
+        if "=" not in word and Path(word).name in {"nice", "nohup"}:
+            nice_opts = Path(word).name == "nice"
             continue
         if "=" not in word and Path(word).name == "env":
             in_env = True

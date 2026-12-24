@@ -637,3 +637,58 @@ def test_doctor_ignores_cli_variables_that_do_not_pin_the_launch(tmp_path: Path,
     # No profile exists, so any literal the doctor found would fail resolution.
     result = _run(project, path_stubs=("deepcritique", "claude", "echo"))
     assert result.returncode == 0, result.stderr
+
+
+# A scheduling wrapper before the launch word still carries the launch's literals.
+@pytest.mark.parametrize(
+    ("engine", "command", "flag", "value"),
+    [
+        ("claude", "nice claude --effort low -p /deepcritique", "--effort", "low"),
+        ("claude", "nice -n 10 claude --effort low -p /deepcritique", "--effort", "low"),
+        ("claude", "nice -n10 claude --effort low -p /deepcritique", "--effort", "low"),
+        ("claude", "nice -n -5 claude --effort low -p /deepcritique", "--effort", "low"),
+        ("claude", "nice -10 claude --effort low -p /deepcritique", "--effort", "low"),
+        ("claude", "nice --adjustment=10 claude --effort low -p /deepcritique", "--effort", "low"),
+        ("claude", "nice --adjustment 10 claude --effort low -p /deepcritique", "--effort", "low"),
+        ("claude", "nice -n 10 -- claude --effort low -p /deepcritique", "--effort", "low"),
+        ("claude", "nohup claude --effort low -p /deepcritique", "--effort", "low"),
+        ("claude", "timeout 3600 nice -n 10 nohup claude --effort low -p /deepcritique", "--effort", "low"),
+        ("claude", "nice -n 10 env CLAUDE_CODE_EFFORT_LEVEL=low claude -p /deepcritique", "CLAUDE_CODE_EFFORT_LEVEL", "low"),
+        ("claude", "ANTHROPIC_MODEL=claude-other nice -n 10 claude -p /deepcritique", "ANTHROPIC_MODEL", "claude-other"),
+        ("claude", "env ANTHROPIC_MODEL=claude-other nice claude -p /deepcritique", "ANTHROPIC_MODEL", "claude-other"),
+        ("codex", "nice -n 10 codex exec -m gpt-other /deepcritique", "-m", "gpt-other"),
+        ("codex", "nice -n10 codex exec -c model_reasoning_effort=high /deepcritique", "-c model_reasoning_effort", "high"),
+        ("codex", "nohup codex exec --model gpt-other /deepcritique", "--model", "gpt-other"),
+    ],
+)
+def test_doctor_refuses_a_conflicting_literal_behind_a_scheduling_wrapper(
+    tmp_path: Path, engine: str, command: str, flag: str, value: str
+) -> None:
+    project = _project(tmp_path)
+    _set_hooks(project, **{engine: command})
+    result = _run(
+        project,
+        path_stubs=("deepcritique", "claude", "codex", "nice", "nohup", "timeout"),
+        args=("--settings-from-env",),
+        extra_env=PINNED,
+    )
+    assert result.returncode == 1
+    field = "effort" if "effort" in flag.lower() else "model"
+    assert f"{engine}_review_hook passes {flag} {value}" in result.stderr
+    assert f"{engine} {field} {PINNED[f'AGENT_LOOP_{engine.upper()}_{field.upper()}']}" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "hook",
+    [
+        "echo nice claude --effort low; claude -p /deepcritique",
+        "nice echo claude --effort low; claude -p /deepcritique",
+        "nice -n 10 claude -p '/deepcritique --effort low'",
+    ],
+)
+def test_doctor_ignores_wrapper_text_that_is_not_a_launch(tmp_path: Path, hook: str) -> None:
+    project = _project(tmp_path)
+    _set_hooks(project, claude=hook)
+    # No profile exists, so any literal the doctor found would fail resolution.
+    result = _run(project, path_stubs=("deepcritique", "claude", "echo", "nice"))
+    assert result.returncode == 0, result.stderr
