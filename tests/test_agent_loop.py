@@ -3659,6 +3659,74 @@ def test_hooks_and_default_worker_run_background_tasks_in_the_foreground(
     assert set(values) == {"1"}
 
 
+@pytest.mark.parametrize("profile", [False, True])
+def test_hooks_and_default_worker_drop_an_inherited_claude_effort_and_model(
+    consumer: tuple[Path, Path, Path, Path],
+    tmp_path: Path,
+    profile: bool,
+) -> None:
+    # The Claude CLI's effort variable outranks --effort, so neither the
+    # launcher nor a login-shell startup file may set it for a hook. Its model
+    # variable ranks below --model: the launcher's value is dropped, and a
+    # startup file's stands as the CLI's configured default for `inherit`.
+    record = (
+        'printf "%s %s\\n" "${CLAUDE_CODE_EFFORT_LEVEL-unset}" "${ANTHROPIC_MODEL-unset}" '
+        '>> "$AGENT_STATE_DIR/claude-env.log"; '
+    )
+    _write_executable(
+        consumer[2] / "claude",
+        "#!/usr/bin/env bash\n"
+        + record
+        + "printf 'done\\n' > result.py\ngit add result.py\ngit commit -m 'fix: worker'\n",
+    )
+    if profile:
+        home = consumer[2].parent / "home"
+        home.mkdir(exist_ok=True)
+        (home / ".bash_profile").write_text(
+            "export CLAUDE_CODE_EFFORT_LEVEL=low ANTHROPIC_MODEL=profile-model\n",
+            encoding="utf-8",
+        )
+    result = _run(
+        consumer,
+        ["--issues", "19"],
+        issues=[_issue(19)],
+        config=_config_v3(
+            tmp_path,
+            worker_hook="",
+            validation_hook=record + "true",
+            codex_review_hook=record + _clean_v3_hook("codex"),
+            claude_review_hook=record + _clean_v3_hook("claude"),
+        ),
+        extra_env={"CLAUDE_CODE_EFFORT_LEVEL": "max", "ANTHROPIC_MODEL": "launcher-model"},
+        timeout=90,
+    )
+    assert result.returncode == 0, result.stderr + result.stdout
+    lines = (consumer[3] / "claude-env.log").read_text(encoding="utf-8").splitlines()
+    assert len(lines) >= 5
+    assert set(lines) == {"unset profile-model" if profile else "unset unset"}
+
+
+def test_readonly_profile_effort_stops_before_running_the_worker(
+    consumer: tuple[Path, Path, Path, Path], tmp_path: Path
+) -> None:
+    home = consumer[2].parent / "home"
+    home.mkdir(exist_ok=True)
+    (home / ".bash_profile").write_text(
+        "export CLAUDE_CODE_EFFORT_LEVEL=low\nreadonly CLAUDE_CODE_EFFORT_LEVEL\n",
+        encoding="utf-8",
+    )
+    result = _run(
+        consumer,
+        ["--issues", "19"],
+        issues=[_issue(19)],
+        config=_config_v3(tmp_path, setup_hook="", worker_hook='touch "$AGENT_STATE_DIR/worker-ran"'),
+    )
+    assert not (consumer[3] / "worker-ran").exists()
+    assert result.returncode != 0
+    log = next((tmp_path / "logs").glob("*/worker-attempt-1.log"))
+    assert "CLAUDE_CODE_EFFORT_LEVEL" in log.read_text(encoding="utf-8")
+
+
 def test_worker_capacity_failure_switches_to_the_pinned_fallback_once(
     consumer: tuple[Path, Path, Path, Path], tmp_path: Path
 ) -> None:
