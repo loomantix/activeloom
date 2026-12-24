@@ -70,10 +70,11 @@ is intentionally narrow: it ships staging-base PRs only.
 
    Exit 3 lists this repository's pending notifications. Step 11 refreshes
    that list after retrying confirmed intents. An
-   `awaiting-merge` intent whose PR has since merged is never retried on its
-   own: confirm it with `python3 "$OUTBOX" confirm --id <id> --merge <sha>`
-   using the PR's verified `mergeCommit`, or `discard` it if the PR closed
-   unmerged.
+   `awaiting-merge` intent whose PR has since merged is never retried or
+   confirmed on its own: finish it with `--resume <head>` at the head that
+   was approved for it, so step 8 checks the base and head before confirming,
+   or report it for reconciliation when that head is unknown. `discard` it if
+   the PR closed unmerged.
 
 3. Fetch PR state. Refuse before changing draft state unless the PR is
    open and targets `staging`. If it is a draft, mark it ready, refetch the same
