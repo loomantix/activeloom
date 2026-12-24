@@ -206,12 +206,15 @@ is intentionally narrow: it ships staging-base PRs only.
      a changed head, fresh checks and summary approval. When `in_queue` is
      false, drop the intent with
      `python3 "$OUTBOX" discard --id "$NOTIFICATION_ID"`. When it is true, the
-     PR can still merge: keep the intent and say so.
+     PR can still merge: keep the intent and say so. Without an orchestrator
+     watching the queue, tell the user to finish the ship with
+     `--resume $APPROVED_HEAD` once it merges.
    - **1, unreadable or unconfirmed:** read the PR's `state` and
      `isInMergeQueue` yourself before deciding. Keep the intent while the action's
      outcome is uncertain, even if the PR still appears open and outside the
      queue. Report the unresolved ship for later reconciliation; never repeat
-     the merge blindly.
+     the merge blindly. If the PR merges later, finish the ship with
+     `--resume $APPROVED_HEAD`.
 
 8. Read the settled merge and confirm the intent with its merge commit. Only a
    confirmed intent is ever delivered. Any exit code but 0 here goes back to
