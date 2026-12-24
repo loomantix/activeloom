@@ -692,3 +692,88 @@ def test_doctor_ignores_wrapper_text_that_is_not_a_launch(tmp_path: Path, hook: 
     # No profile exists, so any literal the doctor found would fail resolution.
     result = _run(project, path_stubs=("deepcritique", "claude", "echo", "nice"))
     assert result.returncode == 0, result.stderr
+
+
+WRAPPER_STUBS = (
+    "deepcritique", "claude", "codex", "echo", "printf", "grep", "nice", "nohup", "timeout",
+    "sudo", "xargs", "flock", "setsid", "stdbuf", "ionice", "taskset",
+)
+
+
+# A wrapper the prefix parser does not know, spelled in any way, still carries
+# the launch's literals: the scan skips it and finds the later engine word.
+@pytest.mark.parametrize(
+    ("engine", "command", "flag", "value"),
+    [
+        ("claude", "nohup -- claude --effort low -p /deepcritique", "--effort", "low"),
+        ("claude", "nice 2>/dev/null -n 10 claude --effort low -p /deepcritique", "--effort", "low"),
+        ("claude", "nice --adj 10 claude --effort low -p /deepcritique", "--effort", "low"),
+        ("claude", '"nice" -n 10 claude --effort low -p /deepcritique', "--effort", "low"),
+        ("claude", 'nice "-n" 10 claude --effort low -p /deepcritique', "--effort", "low"),
+        ("claude", "sudo -u reviewer claude --model claude-other -p /deepcritique", "--model", "claude-other"),
+        ("claude", "stdbuf -oL setsid claude --effort low -p /deepcritique", "--effort", "low"),
+        ("claude", "ionice -c 3 taskset -c 0,1 /usr/local/bin/claude --effort=low -p /deepcritique", "--effort", "low"),
+        ("codex", "xargs -0 codex exec -m gpt-other /deepcritique", "-m", "gpt-other"),
+        ("codex", "flock -w 5 /tmp/review.lock codex exec -c model_reasoning_effort=high /deepcritique", "-c model_reasoning_effort", "high"),
+        ("codex", "sudo -E nice -n 5 codex exec --model gpt-other /deepcritique", "--model", "gpt-other"),
+        # The Claude CLI variables stay in force across a wrapper, before it or after its options.
+        ("claude", "CLAUDE_CODE_EFFORT_LEVEL=low sudo -E claude -p /deepcritique", "CLAUDE_CODE_EFFORT_LEVEL", "low"),
+        ("claude", "sudo -u reviewer ANTHROPIC_MODEL=claude-other claude -p /deepcritique", "ANTHROPIC_MODEL", "claude-other"),
+        ("claude", "export CLAUDE_CODE_EFFORT_LEVEL=low; flock /tmp/review.lock claude -p /deepcritique", "CLAUDE_CODE_EFFORT_LEVEL", "low"),
+        ("claude", "nohup -- env ANTHROPIC_MODEL=claude-other claude -p /deepcritique", "ANTHROPIC_MODEL", "claude-other"),
+        # The scan cannot tell this mention from a launch, so it refuses the
+        # conflicting literal, as the scanner before the prefix parser did.
+        ("claude", "grep -q claude --model claude-other notes.txt; claude -p /deepcritique", "--model", "claude-other"),
+    ],
+)
+def test_doctor_refuses_a_conflicting_literal_behind_any_wrapper(
+    tmp_path: Path, engine: str, command: str, flag: str, value: str
+) -> None:
+    project = _project(tmp_path)
+    _set_hooks(project, **{engine: command})
+    result = _run(project, path_stubs=WRAPPER_STUBS, args=("--settings-from-env",), extra_env=PINNED)
+    assert result.returncode == 1
+    field = "effort" if "effort" in flag.lower() else "model"
+    assert f"{engine}_review_hook passes {flag} {value}" in result.stderr
+    assert f"{engine} {field} {PINNED[f'AGENT_LOOP_{engine.upper()}_{field.upper()}']}" in result.stderr
+
+
+def test_doctor_warns_on_a_matching_literal_behind_a_wrapper(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    _set_hooks(
+        project,
+        claude="sudo -u reviewer nice -n 10 claude --effort high -p /deepcritique",
+        codex="flock /tmp/review.lock codex exec -m codex-review /deepcritique",
+    )
+    result = _run(project, path_stubs=WRAPPER_STUBS, args=("--settings-from-env",), extra_env=PINNED)
+    assert result.returncode == 0, result.stderr
+    assert "claude_review_hook passes --effort high literally" in result.stderr
+    assert "codex_review_hook passes -m codex-review literally" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("engine", "hook"),
+    [
+        ("claude", '"echo" claude --effort low; claude -p /deepcritique'),
+        ("claude", "nohup echo claude --effort low; claude -p /deepcritique"),
+        ("claude", "sudo printf '%s\\n' claude --model x; claude -p /deepcritique"),
+        ("claude", "xargs echo claude --effort low; claude -p /deepcritique"),
+        ("claude", "sudo -u reviewer claude -p '/deepcritique --effort low'"),
+        ("claude", 'stdbuf -oL claude -p "/deepcritique --model x"'),
+        ("claude", "sudo -u reviewer 'claude --effort low'; claude -p /deepcritique"),
+        (
+            "claude",
+            "export CLAUDE_CODE_EFFORT_LEVEL=low; flock /tmp/l nice env -u CLAUDE_CODE_EFFORT_LEVEL claude -p /deepcritique",
+        ),
+        ("codex", "nice -n 10 echo codex exec -m x; codex exec deepcritique"),
+        ("codex", "flock /tmp/l codex exec '/deepcritique -m x'"),
+    ],
+)
+def test_doctor_ignores_engine_text_behind_a_wrapper_that_is_not_a_launch(
+    tmp_path: Path, engine: str, hook: str
+) -> None:
+    project = _project(tmp_path)
+    _set_hooks(project, **{engine: hook})
+    # No profile exists, so any literal the doctor found would fail resolution.
+    result = _run(project, path_stubs=WRAPPER_STUBS)
+    assert result.returncode == 0, result.stderr

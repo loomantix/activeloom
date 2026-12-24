@@ -203,6 +203,22 @@ def _assignment_literal(
     return name, HookLiteral(engine, field, name, value, start, start + len(word), replacement)
 
 
+# Commands that print, test or look up their arguments rather than run them.
+# The launch scan ends at one, so an engine word they print is not a launch.
+_MENTION_COMMANDS = frozenset(
+    {"echo", "printf", ":", "true", "false", "test", "[", "[[", "type", "which", "hash", "alias", "help", "man"}
+)
+
+
+def _plain_word(word: str) -> str:
+    """The word with its static quoting removed, or the word as written if it does not parse."""
+    try:
+        parts = shlex.split(word)
+    except ValueError:
+        return word
+    return parts[0] if len(parts) == 1 else word
+
+
 def _scan_launch_and_env(
     engine: str,
     segment: str,
@@ -210,26 +226,25 @@ def _scan_launch_and_env(
     quoted: set[int],
     exports: dict[str, HookLiteral],
 ) -> tuple[re.Match[str] | None, list[HookLiteral]]:
-    """Locate the engine launch word after wrapper prefixes and collect its env literals."""
+    """Locate the engine launch word after wrapper prefixes and collect its env literals.
+
+    A word the prefix parser does not know, such as `nice`, `sudo` or `xargs`
+    with any options and operands, does not end the scan. The scan skips it and
+    picks up at the next word it knows: an unquoted engine word is a launch, as
+    it was for every wrapper before the prefix parser, and `env`, `timeout`,
+    assignments and redirections keep their meaning. Only a command that prints
+    or tests its arguments ends the scan, so an engine word after `echo` stays
+    text. Assignments seen anywhere before the launch word stay in force: a
+    wrapper normally passes its environment on, and refusing a conflict is the
+    safe side when one does not.
+    """
     fields = _ENV_FIELDS.get(engine)
     found = exports.copy() if fields else {}
     in_env = False
     env_opts = False
-    nice_opts = False
     words = _PREFIX_WORD.finditer(segment)
     for match in words:
         word = match.group()
-        if nice_opts:
-            # The adjustment in `nice [-n N | -nN | -N | --adjustment[=]N] ...` is optional.
-            if word in {"-n", "--adjustment"}:
-                next(words, None)
-                continue
-            if word == "--":
-                nice_opts = False
-                continue
-            if word.startswith("-"):
-                continue
-            nice_opts = False
         if word in {"(", ")", "{", "}", "!", "if", "then", "else", "do", "exec", "command", "time"}:
             continue
         if not in_env and word == "-p":
@@ -252,9 +267,6 @@ def _scan_launch_and_env(
                         next(words, None)
                     continue
                 break
-            continue
-        if "=" not in word and Path(word).name in {"nice", "nohup"}:
-            nice_opts = Path(word).name == "nice"
             continue
         if "=" not in word and Path(word).name == "env":
             in_env = True
@@ -312,7 +324,12 @@ def _scan_launch_and_env(
             and Path(word).name == engine
         ):
             return match, list(found.values())
-        return None, []
+        if Path(_plain_word(word)).name in _MENTION_COMMANDS:
+            return None, []
+        # An unknown wrapper, its option or operand, or the command an `env`
+        # runs: skip it and keep looking for the launch word.
+        in_env = False
+        env_opts = False
     return None, []
 
 
