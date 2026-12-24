@@ -194,6 +194,7 @@ def test_unconfirmed_merge_is_not_reported_as_shipped(helper: ModuleType, monkey
     (queued(headRefOid="b" * 40), "head-changed", True),
     (removed(headRefOid="b" * 40), "head-changed", False),
     (queued(seconds=7200), "timeout", True),
+    (queue(timelineItems={"nodes": [{"__typename": "AddedToMergeQueueEvent", "createdAt": ago(7200)}]}), "timeout", True),
     (queue(state="CLOSED"), "closed", False),
     (queue(), "not-queued", False),
 ])

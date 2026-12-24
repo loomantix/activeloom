@@ -188,7 +188,8 @@ def classify(data: dict[str, Any], head: str, timeout: float, now: datetime | No
     # Out of the queue with no removal event: GitHub is still settling the merge.
     elapsed = queued_seconds(data, now or datetime.now(timezone.utc))
     if elapsed is not None and elapsed > timeout:
-        return stopped("timeout", f"queued for {int(elapsed)} seconds")
+        # No removal event, so the PR can still merge.
+        return {**stopped("timeout", f"queued for {int(elapsed)} seconds"), "in_queue": True}
     return {"state": "queued", "entry_state": entry_state, **base}
 
 
@@ -212,7 +213,7 @@ def wait(repo: str, pr: int, head: str, timeout: float, interval: float) -> dict
             if result["state"] != "queued":
                 return result
             if time.monotonic() >= deadline:
-                return {**result, "state": "stopped", "reason": "timeout", "detail": None}
+                return {**result, "state": "stopped", "reason": "timeout", "detail": None, "in_queue": True}
         except READ_ERRORS:
             failures += 1
             if failures >= MAX_READ_FAILURES:
