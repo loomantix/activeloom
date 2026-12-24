@@ -46,7 +46,8 @@ is intentionally narrow: it ships staging-base PRs only.
    - `--resume <head>`: finish a ship that was queued at that head. Set
      `APPROVED_HEAD=<head>`, run step 2, set
      `NOTIFICATION_ID="$CURRENT_REPO#<pr>"`, then continue from step 8. Skip
-     steps 3-7: the PR is already approved and queued.
+     steps 3-7: the PR is already approved and queued. Step 8 still verifies
+     that the settled merge targeted `staging`.
 2. Locate the notification outbox and confirm it can be written. It lives in
    the private state directory (`$XDG_STATE_HOME`, else `~/.local/state`, under
    `activeloom/ship-staging/`), outside any worktree, and holds identifiers,
@@ -221,6 +222,13 @@ is intentionally narrow: it ships staging-base PRs only.
    RESULT=$(python3 "$MERGE_HELPER" status --repo "$CURRENT_REPO" --pr <pr> \
      --head "$APPROVED_HEAD") || rc=$?
    [[ $rc -eq 0 ]] || exit "$rc"
+   MERGED_BASE=$(jq -er '.base_ref' <<<"$RESULT") || exit 1
+   if [[ "$MERGED_BASE" != "staging" ]]; then
+     python3 "$OUTBOX" discard --id "$NOTIFICATION_ID" \
+       || echo "warning: could not discard notification $NOTIFICATION_ID" >&2
+     echo "PR merged into $MERGED_BASE, not staging; reconcile the ship" >&2
+     exit 1
+   fi
    MERGE_SHA=$(jq -er '.merge_commit' <<<"$RESULT") || exit 1
    python3 "$OUTBOX" confirm --id "$NOTIFICATION_ID" --merge "$MERGE_SHA" \
      || echo "warning: could not confirm notification $NOTIFICATION_ID; it stays awaiting-merge" >&2

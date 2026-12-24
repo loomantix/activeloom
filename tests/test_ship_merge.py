@@ -217,6 +217,12 @@ def test_merge_of_another_head_is_flagged(helper: ModuleType, monkeypatch: pytes
     assert result["state"] == "merged" and result["approved_head"] is False
 
 
+def test_merged_status_preserves_the_target_branch(helper: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    serve(monkeypatch, helper, queue(**MERGED, baseRefName="main"))
+    result = helper.status(REPO, 42, HEAD, 3600)
+    assert result["state"] == "merged" and result["base_ref"] == "main"
+
+
 def test_wait_survives_a_failed_read_and_returns_the_merge(
     helper: ModuleType, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

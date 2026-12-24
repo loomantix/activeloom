@@ -161,7 +161,7 @@ def last_event(data: dict[str, Any]) -> dict[str, Any]:
 
 def classify(data: dict[str, Any], head: str, timeout: float, now: datetime | None = None) -> dict[str, Any]:
     in_queue = data["isInMergeQueue"]
-    base = {"head": data["headRefOid"], "in_queue": in_queue}
+    base = {"head": data["headRefOid"], "base_ref": data["baseRefName"], "in_queue": in_queue}
 
     def stopped(reason: str, detail: str | None = None) -> dict[str, Any]:
         return {"state": "stopped", "reason": reason, "detail": detail, **base}
