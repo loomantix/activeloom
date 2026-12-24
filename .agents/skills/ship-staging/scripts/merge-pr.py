@@ -27,6 +27,7 @@ DEFAULT_TIMEOUT = 3600
 SETTLE_SECONDS = 10
 CONFIRM_READS = 5
 MAX_READ_FAILURES = 5
+READ_ERRORS = (ValueError, OSError, subprocess.TimeoutExpired)
 
 QUERY = """
 query($owner: String!, $name: String!, $pr: Int!) {
@@ -212,7 +213,7 @@ def wait(repo: str, pr: int, head: str, timeout: float, interval: float) -> dict
                 return result
             if time.monotonic() >= deadline:
                 return {**result, "state": "stopped", "reason": "timeout", "detail": None}
-        except (ValueError, OSError, subprocess.TimeoutExpired):
+        except READ_ERRORS:
             failures += 1
             if failures >= MAX_READ_FAILURES:
                 raise
@@ -246,11 +247,9 @@ def merge(repo: str, pr: int, head: str, base: str, timeout: float) -> dict[str,
             time.sleep(2)
         try:
             data = read(repo, pr)
-        except (ValueError, OSError, subprocess.TimeoutExpired):
+        except READ_ERRORS:
             continue
-        if data["state"] == "MERGED" or data["isInMergeQueue"]:
-            return {**chosen, **classify(data, head, timeout)}
-        if data["state"] != "OPEN" or data["headRefOid"] != head:
+        if data["state"] != "OPEN" or data["isInMergeQueue"] or data["headRefOid"] != head:
             return {**chosen, **classify(data, head, timeout)}
     if error:
         raise ValueError(f"Could not confirm the merge after gh failed: {error}")
@@ -283,7 +282,7 @@ def main() -> int:
             result = status(args.repo, args.pr, args.head, args.timeout)
         else:
             result = wait(args.repo, args.pr, args.head, args.timeout, args.interval)
-    except (ValueError, OSError, subprocess.TimeoutExpired) as error:
+    except READ_ERRORS as error:
         print(f"Merge helper: {error}", file=sys.stderr)
         return 1
     print(json.dumps(result))
