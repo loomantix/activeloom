@@ -1,6 +1,6 @@
 ---
 name: hgrill
-description: Automated grill chain on herdr — one tab per issue runs grill or product-grill on each configured engine in turn, accepting every recommendation, then reconciles disputed calls and posts the biggest product calls and assumptions to the top of the issue for a human check.
+description: Automated grill chain on herdr — one tab per issue runs grill or product-grill on each configured engine in turn, preserving owner calls, then reconciles disputed calls and posts the biggest product calls and assumptions to the top of the issue for a human check.
 disable-model-invocation: true
 argument-hint: '<issue> [<issue> ...] | next <k> [--kind grill|product-grill]'
 ---
@@ -29,8 +29,8 @@ Touch only the chained issue and its own children: the children an earlier pass 
 
 Invoking this skill, or an instruction that schedules it under `/horch`, is the user's standing approval for each chained issue to:
 
-- accept every recommendation in every round;
-- confirm each summary and handback preview, including closes and split children;
+- accept recommendations that preserve every owner call in the brief;
+- confirm challenged summaries and approve handback previews that preserve those calls, including closes and split children;
 - post decision comments and let refinement apply its plan after every pass;
 - reopen an issue that a later pass reaches a build outcome on;
 - edit the top of the issue body with the assumptions block, and add the hold label.
@@ -128,12 +128,13 @@ Split one row below the driver's pane with one pane per engine, titled by engine
    ```
 
 3. **Answer** each time the session settles (`herdr agent wait g<n>-<engine> --until idle --until done --until blocked --timeout 600000`). Read the last ~120 lines and act on the final sentinel line:
-   - `round` → `Accept all recommendations as given. Continue to the next round.` A recommendation that would reverse an owner call is never accepted this way; name it instead:
-     - with no fact new since the owner's call, or only the strongest case a reconcile already recorded for the option the owner rejected → `Keep the owner's call on <call>; record your disagreement as a note in the decision comment. Accept all other recommendations as given. Continue to the next round.`
-     - citing such a new fact with its source → `Keep the owner's call on <call>; record the reversal and its new fact as proposed to the owner in the decision comment. Accept all other recommendations as given. Continue to the next round.`
+   - `round` → if all recommendations preserve owner calls, reply `Accept all recommendations as given. Continue to the next round.` A recommendation that would reverse an owner call is never accepted this way. In one reply, list every reversal by question number, using the matching response for each:
+     - with no fact new since the owner's call, or only the strongest case a reconcile already recorded for the option the owner rejected → `Keep the owner's call on <call>; record your disagreement as a note in the decision comment.`
+     - citing such a new fact with its source → `Keep the owner's call on <call>; record the reversal and its new fact as proposed to the owner in the decision comment.`
+     - End that reply with `Accept only the remaining recommendations that preserve all owner calls. Continue to the next round.`
    - `summary` with no challenge open → the **controversy challenge**: `Before I confirm: what are the most controversial calls made in this session? Give a recommendation for each in the same question format, then show the revised summary.` This opens a challenge; count it for the pass.
    - `summary` while a challenge is open → it is the revised summary answering that challenge, after any rounds the challenge raised. Confirm it without another challenge, which closes the challenge: `Confirmed: the understanding is shared. Proceed to the record and handback.` This is the only way a summary is confirmed, so every confirmed summary answers its own challenge, and a challenge ends at the summary that answers it.
-   - `handback` → `Approved as previewed, including any close and any split children.` If the preview reverses an owner call, answer instead `Keep the owner's call on <call>; revise the handback without that reversal and show the preview again.`
+   - `handback` → require a confirmed summary for the current decisions and no open challenge. Otherwise request the outstanding revised summary or a fresh summary and follow the summary rules above. Only then reply `Approved as previewed, including any close and any split children.` If the preview reverses an owner call, answer instead `Keep the owner's call on <call>; revise the handback without that reversal and show the preview again.`
    - `other` → answer it if this skill or the grill skill's contract decides it; otherwise it is a block.
    - No sentinel → prompt `End your last message with the HGRILL line the chain asked for.` Twice with no sentinel is a block.
    - Never pick an answer that drops scope the session recommended keeping, or that edits an issue other than #<n> and this chain's children.
@@ -142,11 +143,13 @@ Split one row below the driver's pane with one pane per engine, titled by engine
    - the session printed `HGRILL-DONE`;
    - `gh issue view <n> --json comments,state,labels` shows a new comment carrying `grill-decision kind: <kind>`, posted after this pass started.
 
-   That comment is complete only when it carries `Controversy challenge: ran <k> time(s), changed <c> call(s)` with `<k>` the number of challenges the driver sent this pass. Otherwise prompt the session `Your decision comment needs the line "Controversy challenge: ran <k> time(s), changed <c> call(s)", where <k> is <sent>. Edit that comment; do not post a new decision.` and read it again; still incomplete is a block.
+   Block if the driver cannot establish at least one completed challenge, confirmation of the latest summary and no open challenge. A comment edit cannot repair a skipped challenge.
+
+   That comment is complete only when it carries `Controversy challenge: ran <k> time(s), changed <c> call(s)` with `<k>` the number of challenges the driver sent this pass and `<c>` the number of distinct calls changed by those challenges (zero allowed). Otherwise prompt the session `Your decision comment needs the line "Controversy challenge: ran <k> time(s), changed <c> call(s)", where <k> is <sent>. Edit that comment; do not post a new decision.` and read it again; still incomplete is a block.
 
    Record the outcome, next, comment URL, challenge count and changed count, issue state and labels in `state.md`. `HGRILL-FAILED`, or a done line with no matching comment, is a block.
 
-   Then read the decision back while its session is open: `python3 -I $R check <n> --repo <repo> --kind <kind> --ignore-reentry`. On exit 4, retry a failed lookup; for an unreadable rule, prompt the session with the `report` and ask for a new decision comment that passes `validate`. Still exit 4 after that is a block. If `prior_decision` is not this comment, hgrill will not read a rule in it: say so in the final report.
+   Then read the decision back while its session is open: `python3 -I $R check <n> --repo <repo> --kind <kind> --ignore-reentry`. On exit 4, retry a failed lookup; for an unreadable rule, prompt the session with the `report` and ask for a new decision comment that passes `validate`. Still exit 4 after that is a block. If `prior_decision` is not this comment, hgrill will not read a rule in it: say so in the final report. For a replacement decision, repeat the challenge evidence check on that comment and update its URL and counts in `state.md` before advancing.
 
 6. **Reopen** only to overturn a don't-build: if an earlier pass in this chain closed the issue as `not planned` (outcome `dont-build`) and this pass reaches a build outcome, `gh issue reopen <n>` and say in one comment that pass <k> (<engine>) reached `<outcome>`, linking its decision. A close the handback made for any other reason stands.
 7. **Debris.** Compare `git status --porcelain` and `git worktree list` with the baseline. Remove new `__pycache__` directories. Anything else new is not yours to delete: note it in `state.md` and the final report.
@@ -156,7 +159,7 @@ A closed issue does not end the chain: later passes still grill it and may overt
 
 ### Reconcile
 
-After the last pass, the driver does this itself. Accepting every recommendation means the last pass wins every disagreement by position, not merit; this step re-decides those.
+After the last pass, the driver does this itself. Accepting all recommendations on open calls means the last pass wins every disagreement by position, not merit; this step re-decides those.
 
 1. Read, fresh: the issue body, labels and state, every pass's decision comment, and what each handback changed (labels, body rewrites, closes, children).
 2. List the **disputes**: every call where a later pass reversed, widened or narrowed an earlier one. Agreed calls are not reopened. An owner call is not a dispute and stays applied: each reversal a pass proposed for one goes to Assumptions as a ⚠ product call, and a disagreement noted without a new fact goes nowhere.
@@ -184,7 +187,8 @@ After reconcile, the driver does this itself.
 
    When the governing decision carries a re-entry line, list it as a product call: the issue stays blocked until those issues close, and accepting the block keeps its `needs:` label so the next `hgrill next` run can pick it up once they close.
 
-   Keep at most 5 product calls and 7 assumptions. Mark an entry ⚠ only when it was a dispute or a proposed reversal of an owner call.
+   Include every proposed owner reversal, including technical calls and proposals from correction passes. Group proposals by owner call and retain each new fact and source. Reserve places for these and any required re-entry call before filling the limit of 5 product calls and 7 assumptions. Mark an entry ⚠ only when it was a dispute or a proposed reversal of an owner call.
+   Keep the whole block under 500 words. Exceed the product-call and word limits only as needed to show all mandatory entries.
    - Product call: the call in one sentence, from the user's side; which passes made it; its **evidence** (a source, or `none — the passes' judgment`); and what users get instead if the owner reverses it. A ⚠ product call lists its options, marks the one applied, and gives the reconcile recommendation. A proposed reversal of an owner call marks the owner's call as applied, names the passes that proposed the reversal, and gives the new fact with its source in place of a recommendation.
    - Assumption: one sentence, which passes made or relied on it, and what changes if it is wrong. A ⚠ technical call names the reconcile result and its reason.
 
@@ -196,7 +200,7 @@ After reconcile, the driver does this itself.
    <!-- hgrill-assumptions:start -->
 
    > [!IMPORTANT]
-   > **Automated grill — needs a human check.** <engines with model and effort, in pinned order> grilled this issue on <yyyy-mm-dd> and accepted every recommendation. Check the product calls first: they are yours to make, and the passes made them for you. Once you have checked this block, tell any session you accept it, which records the sign-off (hgrill, Sign-off); removing `<hold label>` by hand leaves it half recorded.
+   > **Automated grill — needs a human check.** For decisions left open by the owner, <engines with model and effort, in pinned order> grilled this issue on <yyyy-mm-dd> and accepted every recommendation. Check the product calls first: your prior calls stay applied unless you change them. Once you have checked this block, tell any session you accept it, which records the sign-off (hgrill, Sign-off); removing `<hold label>` by hand leaves it half recorded.
 
    **Refuted and not resolved — a decision still rests on this:**
 
