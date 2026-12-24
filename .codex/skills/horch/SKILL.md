@@ -186,7 +186,7 @@ Invoking this skill is the user's standing request to ship, into the integration
    - **tests at the head:** `hloop`'s Ship step 1 (Tests at the head) has passed at that exact head, since CI on PRs to the integration branch may skip test jobs. Run it as written there when it has not; a failure, or tests skipped for a missing environment, fails the gate. A lane counts as passed at this head only through its own run here or a `reuse` decision from the comparator in [Test evidence reuse](references/evidence-reuse.md); `rerun`, a missing receipt or a comparator error means the lane runs;
    - **invariants:** herdr.md's [Invariant gate](../../references/herdr.md#invariant-gate) with `--ship` passes at that head against the target tip read fresh, re-run immediately before shipping after any wait. This applies to every alternative above, the zero-file comparison included;
    - everything the instruction file attaches to that PR is done.
-2. **Ship.** A verified zero-file comparison substitutes only for AI review evidence, never for `ship-staging` guardrails or repository merge authority. Follow `ship-staging` as written, with `--yes`. It merges with a merge commit and carries its own notification and labelling steps. A notification it reports as pending is a follow-up to alert, not a failed ship: never merge again or block the chain for it. Write any summary it needs from the PR title and body; nothing from evidence or reports. A merge command that exits non-zero can still have merged (local branch cleanup fails after the server merge): read the PR's `state` before treating it as a failure, and never retry a merge that already landed.
+2. **Ship.** A verified zero-file comparison substitutes only for AI review evidence, never for `ship-staging` guardrails or repository merge authority. Follow `ship-staging` as written, with `--yes --no-wait`. It merges by the method the base branch allows, or queues the PR when the branch requires a merge queue, and carries its own notification and labelling steps. A queued PR is not shipped, and neither is one it reports stopped with `in_queue` true or with its merge unresolved: go to [Merge queue](#merge-queue) for each and run steps 3–6 only after it merges. Before shipping a zero-file comparison, run `ship-staging`'s `merge-pr.py plan --repo $repo --pr <n>`: a queue can merge it onto a base you did not verify, and a squash drops the ancestry an ancestry-only repair exists to add. Block and alert in either case. A notification it reports as pending is a follow-up to alert, not a failed ship: never merge again or block the chain for it. Write any summary it needs from the PR title and body; nothing from evidence or reports. Never retry a merge that may already have landed.
 3. **Linked issues** (`ship.on_ship`): after a zero-file ship, leave linked issues unchanged and name them in the notification, because nothing landed. Otherwise `label` → each linked open issue carries `ship.label` (add it where the ship did not); `close` → close each linked open issue with one comment naming the merge commit; `none` → leave them.
 4. **After the ship:** run each `ship.post_ship_checks` command in the primary checkout. A failure is a problem to alert; the PR is still shipped.
 5. **Mark the tab finished, and leave it open.** With no herder for a zero-file comparison, record the ship and verified tree/ancestry result in local state and notify without opening a tab. Otherwise rename it `<n> ✓` by its tab ID. Prompt its herder to print this banner verbatim and do nothing else:
@@ -202,6 +202,17 @@ Invoking this skill is the user's standing request to ship, into the integration
    Notify `<repo>#<n>` `shipped to <integration branch>`. Then `python3 -I $C release --repo $repo --key pr-<n>`; exit 7 (still open on GitHub) leaves it to the next `gc`.
 
 6. **Follow on.** Tell every session whose PR now needs a merge from the new base, start the next queued work, and log the ship.
+
+### Merge queue
+
+Record the watched PR in state.md with its approved head and whether `ship-staging` reported queued or unresolved, and leave its tab open while carrying on with other work. At each watchdog poll, run `python3 <ship-staging>/scripts/merge-pr.py status --repo $repo --pr <n> --head <approved head>`, where `<ship-staging>` is the skill directory you shipped with. It exits:
+
+- **0, merged:** if `approved_head` is false, alert that a different head landed, drop the notification intent as `ship-staging` step 7 says, and stop this ship for reconciliation; do not resume or mark it shipped. Otherwise run `ship-staging <n> --yes --resume <approved head>`, then steps 3–6 of Shipping.
+- **3, queued:** keep watching. Start no second ship for this PR.
+- **4, stopped:** alert once per `reason`, quoting `reason` and `detail`, as a `ship-blocked` problem. With `in_queue` true (`timeout`, `unmergeable`, or a changed head) the PR can still merge, so keep the watch. After an unresolved merge attempt, an open PR outside the queue is still uncertain: keep watching and retain the intent even if `status` says `not-queued` or `removed`, until a definitive outcome or manual reconciliation. Otherwise, with `in_queue` false, end the watch and drop the notification intent as `ship-staging` step 7 says.
+- **1, unreadable:** retry at the next poll; alert after three in a row.
+
+Never put a PR that left the queue back by yourself, even when its checks turn green again. It ships again only at a new head that passes the whole gate, or when the user tells you to.
 
 ## Manual test offer
 
@@ -256,7 +267,7 @@ Anything that stops a ship or a chain remains a block on that transition: a gate
 
 A ship that merged but whose follow-up step failed is still shipped: banner the tab as shipped, and alert for the step that failed.
 
-**Retrying a blocked ship.** Run [Shipping](#shipping) again for a `ship-blocked` PR only when one of its gate inputs changed since the last refusal (the checks rollup, `mergeable`, the head, labels or shipping availability), and at most once per change. Success resolves the item; a failure raises it again without a new alert.
+**Retrying a blocked ship.** Run [Shipping](#shipping) again for a `ship-blocked` PR only when one of its gate inputs changed since the last refusal (the checks rollup, `mergeable`, the head, labels or shipping availability), and at most once per change. Success resolves the item; a failure raises it again without a new alert. A PR that left the merge queue follows [Merge queue](#merge-queue) instead.
 
 ## Talking to sessions
 

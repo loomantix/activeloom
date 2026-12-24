@@ -207,13 +207,19 @@ For the review protocol behind the chain, see your harness's `REVIEW_WORKFLOW.md
 
 `ship-staging` fits only repositories that integrate on a `staging` branch and promote to `main` separately. It ships with the Codex and Gemini harnesses, not Claude.
 
-`ship-staging <PR>` verifies the PR is open and targets `staging`, marks a draft ready, and checks CI and requested changes. Required and available checks must pass or be skipped/neutral; the helper then requires a fresh `MERGEABLE` result with `CLEAN` or `HAS_HOOKS` at the pinned head. Failed, cancelled, pending, missing CI, unreadable state, or a changed head stops shipment. A repository with zero required checks still needs available CI. Local tests-at-head and promotion gates remain required by their respective workflows. It then asks you to confirm and merges with a merge commit. After merging it:
+`ship-staging <PR>` verifies the PR is open and targets `staging`, marks a draft ready, and checks CI and requested changes. Required and available checks must pass or be skipped/neutral; the helper then requires a fresh `MERGEABLE` result with `CLEAN` or `HAS_HOOKS` at the pinned head. Failed, cancelled, pending, missing CI, unreadable state, or a changed head stops shipment. A repository with zero required checks still needs available CI. Local tests-at-head and promotion gates remain required by their respective workflows. It then asks you to confirm and merges at the pinned head:
+
+- with a merge commit when the branch allows one, which is the default;
+- with a squash when the repository settings or branch rules forbid merge commits; or
+- through the merge queue when the branch requires one. The queue picks the method, and a queued PR is reported as shipped only after it merges. If the PR is removed, conflicts, changes head or stays queued for over an hour, `ship-staging` stops with the reason and does not queue it again.
+
+A branch that allows only rebase merges is refused. After merging it:
 
 - labels the linked issues `status: on-staging` and removes `dev: agent`, so `issues ready` and `agent-loop` stop offering them;
 - fast-forwards your local staging checkout; and
 - delivers a short "what shipped" message to a Google Chat webhook through a durable outbox.
 
-The notification intent is recorded in a local outbox (under `$XDG_STATE_HOME`, else `~/.local/state`) before the merge and delivered after it. A missing `GCHAT_DEV_WEBHOOK_URL` / `GCHAT_DEV_WEBHOOK_FILE` or a failed post leaves the notification pending rather than blocking the merge; `notification-outbox.py flush --repo <owner/repo>` retries that repository’s pending notifications idempotently, posting only to the Google Chat host and refusing redirects. It refuses to merge unless the `status: on-staging` label exists and the outbox can record the intent. It does not close issues; they close when `staging` is promoted. It never squashes, rebases, or bypasses branch protection.
+The notification intent is recorded in a local outbox (under `$XDG_STATE_HOME`, else `~/.local/state`) before the merge and delivered after it. A missing `GCHAT_DEV_WEBHOOK_URL` / `GCHAT_DEV_WEBHOOK_FILE` or a failed post leaves the notification pending rather than blocking the merge; `notification-outbox.py flush --repo <owner/repo>` retries that repository’s pending notifications idempotently, posting only to the Google Chat host and refusing redirects. It refuses to merge unless the `status: on-staging` label exists and the outbox can record the intent. It does not close issues; they close when `staging` is promoted. It never rebases, enables auto-merge, or bypasses branch protection.
 
 ## Where to go next
 

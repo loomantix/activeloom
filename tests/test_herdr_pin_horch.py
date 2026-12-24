@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import importlib.util
 import json
+import tempfile
 import threading
 import time
 import tomllib
@@ -352,28 +353,29 @@ def test_main_reports_failures_with_a_nonzero_exit(state_dir: Path, monkeypatch:
     (b'{"id":"x","error":{"code":"not_found","message":"pane not found"}}\n', "pane not found"),
     (b"\xff\n", "invalid UTF-8"),
 ])
-def test_socket_error_response_is_an_rpc_error(tmp_path: Path, response: bytes, message: str) -> None:
+def test_socket_error_response_is_an_rpc_error(response: bytes, message: str) -> None:
     import socket as socketlib
 
-    path = tmp_path / "s.sock"
-    server = socketlib.socket(socketlib.AF_UNIX, socketlib.SOCK_STREAM)
-    server.bind(str(path))
-    server.listen(1)
+    with tempfile.TemporaryDirectory(prefix="herdr-sock-") as directory:
+        path = Path(directory) / "s.sock"
+        server = socketlib.socket(socketlib.AF_UNIX, socketlib.SOCK_STREAM)
+        server.bind(str(path))
+        server.listen(1)
 
-    def answer() -> None:
-        conn, _ = server.accept()
-        with conn:
-            conn.makefile("r").readline()
-            conn.sendall(response)
+        def answer() -> None:
+            conn, _ = server.accept()
+            with conn:
+                conn.makefile("r").readline()
+                conn.sendall(response)
 
-    thread = threading.Thread(target=answer)
-    thread.start()
-    try:
-        with pytest.raises(pin.RpcError, match=message):
-            pin.socket_rpc(str(path))("pane.report_metadata", {})
-    finally:
-        thread.join()
-        server.close()
+        thread = threading.Thread(target=answer)
+        thread.start()
+        try:
+            with pytest.raises(pin.RpcError, match=message):
+                pin.socket_rpc(str(path))("pane.report_metadata", {})
+        finally:
+            thread.join()
+            server.close()
 
 
 def test_save_is_atomic_and_leaves_no_temp_files(state_dir: Path) -> None:

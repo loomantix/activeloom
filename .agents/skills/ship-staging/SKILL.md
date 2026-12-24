@@ -14,8 +14,13 @@ is intentionally narrow: it ships staging-base PRs only.
 
 - Refuse when the PR base is not `staging`; production/main promotions need the
   repo's separate promotion or hotfix workflow.
-- Merge with `gh pr merge <pr> --merge --delete-branch --match-head-commit "$APPROVED_HEAD"`.
-- Never use `--admin`, `--squash`, `--rebase`, `--auto`, or `--no-verify`.
+- Merge only through `merge-pr.py merge`. It uses a merge commit when the base
+  branch allows one, a squash when it does not, and the merge queue when the
+  branch requires one, always at `$APPROVED_HEAD`.
+- Never use `--admin`, `--rebase`, `--auto`, or `--no-verify`, and never pick a
+  method other than the one the helper reports.
+- A queued PR is not shipped. Confirm the notification, label issues, and report
+  a ship only once GitHub reports the merge commit.
 - Mark an open draft PR ready before evaluating its merge gates. Stop if the
   ready transition fails or cannot be verified.
 - Stop on merge conflicts, blocked/dirty/unstable merge state, requested
@@ -35,7 +40,14 @@ is intentionally narrow: it ships staging-base PRs only.
 ## Process
 
 1. Parse the PR number from the first argument. Accept optional `--yes` only
-   when the user explicitly requested an automatic path.
+   when the user explicitly requested an automatic path. Two more options serve
+   an orchestrator that watches the merge queue itself:
+   - `--no-wait`: stop after step 7 when the PR is queued, and report it as queued.
+   - `--resume <head>`: finish a ship that was queued at that head. Set
+     `APPROVED_HEAD=<head>`, run step 2, set
+     `NOTIFICATION_ID="$CURRENT_REPO#<pr>"`, then continue from step 8. Skip
+     steps 3-7: the PR is already approved and queued. Step 8 still verifies
+     that the settled merge targeted `staging`.
 2. Locate the notification outbox and confirm it can be written. It lives in
    the private state directory (`$XDG_STATE_HOME`, else `~/.local/state`, under
    `activeloom/ship-staging/`), outside any worktree, and holds identifiers,
@@ -46,6 +58,7 @@ is intentionally narrow: it ships staging-base PRs only.
 
    ```bash
    OUTBOX=.agents/skills/ship-staging/scripts/notification-outbox.py
+   MERGE_HELPER=.agents/skills/ship-staging/scripts/merge-pr.py
    CURRENT_REPO=$(gh repo view --json nameWithOwner --jq '.nameWithOwner') || exit 1
    rc=0
    python3 "$OUTBOX" pending --repo "$CURRENT_REPO" || rc=$?
@@ -57,10 +70,11 @@ is intentionally narrow: it ships staging-base PRs only.
 
    Exit 3 lists this repository's pending notifications. Step 11 refreshes
    that list after retrying confirmed intents. An
-   `awaiting-merge` intent whose PR has since merged is never retried on its
-   own: confirm it with `python3 "$OUTBOX" confirm --id <id> --merge <sha>`
-   using the PR's verified `mergeCommit`, or `discard` it if the PR closed
-   unmerged.
+   `awaiting-merge` intent whose PR has since merged is never retried or
+   confirmed on its own: finish it with `--resume <head>` at the head that
+   was approved for it, so step 8 checks the base and head before confirming,
+   or report it for reconciliation when that head is unknown. `discard` it if
+   the PR closed unmerged.
 
 3. Fetch PR state. Refuse before changing draft state unless the PR is
    open and targets `staging`. If it is a draft, mark it ready, refetch the same
@@ -157,8 +171,11 @@ is intentionally narrow: it ships staging-base PRs only.
    printf '%s\n' "$MESSAGE" > "$MESSAGE_FILE"
    ```
 
-6. Unless `--yes` was explicitly requested, show the assembled message and exact
-   merge command, then ask the user to choose ship, edit summary, or cancel.
+6. Read how the PR will merge with
+   `python3 "$MERGE_HELPER" plan --repo "$CURRENT_REPO" --pr <pr>`. A failure
+   stops the ship. Unless `--yes` was explicitly requested, show the assembled
+   message, the route (`direct` or `queue`) and the method, then ask the user to
+   choose ship, edit summary, or cancel.
 7. Record the notification intent, then merge. The intent is keyed by
    `<repo>#<pr>` and keeps one request ID for its whole life, so re-running
    this step after an edited summary updates the same unmerged intent. If
@@ -173,26 +190,63 @@ is intentionally narrow: it ships staging-base PRs only.
    NOTIFICATION_ID=$(jq -r '.id' <<<"$RECORD")
    rm -f "$MESSAGE_FILE"
 
-   gh pr merge <pr> --merge --delete-branch --match-head-commit "$APPROVED_HEAD"
+   rc=0
+   RESULT=$(python3 "$MERGE_HELPER" merge --repo "$CURRENT_REPO" --pr <pr> \
+     --base staging --head "$APPROVED_HEAD") || rc=$?
    ```
 
-   A merge command that exits non-zero can still have merged (local branch
-   cleanup fails after the server merge), so read the PR's `state` before
-   treating it as a failure. If the PR did not merge, drop the intent with
-   `python3 "$OUTBOX" discard --id "$NOTIFICATION_ID"`, do not label issues,
-   and stop. A changed head requires fresh checks and summary approval.
+   The helper reads the PR back from GitHub, so its result is the outcome:
+   - **0, merged:** continue to step 8.
+   - **3, queued:** with `--no-wait`, report the PR as queued at
+     `$APPROVED_HEAD` and stop here, keeping the intent. Otherwise wait in the
+     background until it settles, for at most an hour in the queue, and handle
+     the new exit code by this same list:
+     `python3 "$MERGE_HELPER" wait --repo "$CURRENT_REPO" --pr <pr> --head "$APPROVED_HEAD"`.
+   - **4, stopped:** report `reason` and `detail`, label nothing, and stop. Do
+     not queue or merge the PR again; that needs the user's go-ahead and, after
+     a changed head, fresh checks and summary approval. When `in_queue` is
+     false, drop the intent with
+     `python3 "$OUTBOX" discard --id "$NOTIFICATION_ID"`. When it is true, the
+     PR can still merge: keep the intent and say so. Without an orchestrator
+     watching the queue, tell the user to finish the ship with
+     `--resume $APPROVED_HEAD` once it merges.
+   - **1, unreadable or unconfirmed:** read the PR's `state` and
+     `isInMergeQueue` yourself before deciding. Keep the intent while the action's
+     outcome is uncertain, even if the PR still appears open and outside the
+     queue. Report the unresolved ship for later reconciliation; never repeat
+     the merge blindly. If the PR merges later, finish the ship with
+     `--resume $APPROVED_HEAD`.
 
-8. Capture the merge commit and confirm the intent with it. Only a confirmed
-   intent is ever delivered.
+8. Read the settled merge and confirm the intent with its merge commit. Only a
+   confirmed intent is ever delivered. Any exit code but 0 here goes back to
+   step 7's list.
 
    ```bash
-   MERGE_SHA=$(gh pr view <pr> --json mergeCommit --jq '.mergeCommit.oid')
+   rc=0
+   RESULT=$(python3 "$MERGE_HELPER" status --repo "$CURRENT_REPO" --pr <pr> \
+     --head "$APPROVED_HEAD") || rc=$?
+   [[ $rc -eq 0 ]] || exit "$rc"
+   MERGED_BASE=$(jq -er '.base_ref' <<<"$RESULT") || exit 1
+   if [[ "$MERGED_BASE" != "staging" ]]; then
+     python3 "$OUTBOX" discard --id "$NOTIFICATION_ID" \
+       || echo "warning: could not discard notification $NOTIFICATION_ID" >&2
+     echo "PR merged into $MERGED_BASE, not staging; reconcile the ship" >&2
+     exit 1
+   fi
+   if [[ $(jq -r '.approved_head' <<<"$RESULT") != "true" ]]; then
+     python3 "$OUTBOX" discard --id "$NOTIFICATION_ID" \
+       || echo "warning: could not discard notification $NOTIFICATION_ID" >&2
+     echo "PR merged at a different head; reconcile the ship" >&2
+     exit 1
+   fi
+   MERGE_SHA=$(jq -er '.merge_commit' <<<"$RESULT") || exit 1
    python3 "$OUTBOX" confirm --id "$NOTIFICATION_ID" --merge "$MERGE_SHA" \
      || echo "warning: could not confirm notification $NOTIFICATION_ID; it stays awaiting-merge" >&2
    ```
 
    A confirm failure does not undo or repeat the merge. Report it; re-run the
-   same `confirm` command once the outbox is writable.
+   same `confirm` command once the outbox is writable. A merge at an unapproved
+   head stops before confirmation or issue labelling and needs reconciliation.
 
 9. Mark linked open issues as on-staging. A closing keyword on a staging PR does
    not close the issue until the work later reaches the default branch, so open
@@ -366,7 +420,7 @@ is intentionally narrow: it ships staging-base PRs only.
 
     ```text
     Shipped PR #<number> - <title>
-    Merge commit: <short-sha>
+    Merge commit: <short-sha> (<merge | squash | queue>)
     Ready transition: <marked ready | already ready>
     Issue discovery: <complete | degraded | failed>
     Issues marked status: on-staging: <#N, #M | none>
