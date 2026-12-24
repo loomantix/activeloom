@@ -351,45 +351,40 @@ def test_sha_pins_need_containment_in_a_ref_fetched_from_upstream(root: str) -> 
     provenance = preflight.split("**Provenance.**", 1)[1].split("**First-party review evidence.**", 1)[0]
     assert (
         "Any of these is a provenance change. So is an Actions or submodule SHA pin whose upstream containment"
-        " is not proven, including one whose upstream ref is unidentified." in provenance
+        " is not proven." in provenance
     )
-    assert "whether upstream containment is proven" not in provenance
     assert "a relative URL resolved against this repository's remote URL" in provenance
-    assert "`.gitmodules` `branch` names `refs/heads/<branch>`, never a tag" in provenance
-    assert "`branch = .` stands for the superproject branch the pin lands on, `<base-branch>`" in provenance
-    assert "when that name cannot be established, the ref is unidentified" in provenance
-    assert "So is a pin with no version comment or `branch`." in provenance
-    assert (
-        "`git ls-remote -- <url> refs/heads/<name> refs/tags/<name>` prints exactly, and a name printed under both"
-        " or neither is unidentified" in provenance
-    )
-    assert "For both actions and submodules, record the object ID from the exact full ref" in provenance
-    assert "Ignore suffix matches. A missing exact match leaves the ref unidentified." in provenance
-    assert "A failed fetch leaves the ref unidentified." in provenance
-    assert "In a new empty repository in a temporary directory, run `git fetch --no-tags -- <url> <full-ref>`" in provenance
-    assert "Require `git rev-parse FETCH_HEAD` to equal the recorded object ID before peeling any tag" in provenance
-    assert (
-        "A mismatch or read failure leaves containment unproven. Only then run "
-        "`git merge-base --is-ancestor <sha> FETCH_HEAD`; exit status 0 proves containment" in provenance
-    )
-    assert "in a successful `git ls-remote -- <url> <full-ref>` result" in provenance
     assert "Before running any command below, require a URL that starts with `https://`, `ssh://` or `git@`" in provenance
     assert "a SHA of 40 or 64 hex digits, and only letters, digits and `._/:@~+-` in every value" in provenance
     assert "A value that fails is never run, and containment is unproven." in provenance
+    assert "`.gitmodules` `branch` is `refs/heads/<branch>`, never a tag" in provenance
+    assert "`branch = .` is `<base-branch>`, the superproject branch the pin lands on" in provenance
+    assert "`git ls-remote -- <url> refs/heads/<name> refs/tags/<name>` prints exactly" in provenance
     assert (
-        "When the claimed ref is a tag and `git rev-parse 'FETCH_HEAD^{commit}'` is not `<sha>`, the label is unverified:"
+        "A named ref printed under both or neither, or a `branch = .` whose base branch is unknown, is unidentified:"
+        " containment is unproven, with no fallback." in provenance
+    )
+    assert "Record the object ID from the exact full ref in a successful `git ls-remote -- <url> <full-ref>` result" in provenance
+    assert "Ignore suffix matches such as `refs/heads/refs/heads/v1`; without an exact match the ref is unidentified." in provenance
+    assert (
+        "In a new empty temporary repository, run `git fetch --no-tags -- <url> <full-ref>`, and require"
+        " `git rev-parse FETCH_HEAD` to equal the recorded object ID before peeling any tag." in provenance
+    )
+    assert (
+        "Only then run `git merge-base --is-ancestor <sha> FETCH_HEAD`; exit status 0 proves containment."
+        " A failed command or a mismatch leaves containment unproven." in provenance
+    )
+    assert (
+        "When the named ref is a tag and `git rev-parse 'FETCH_HEAD^{commit}'` is not `<sha>`, the label is unverified:"
         " say so in the report, and take from → to and what changed upstream from the commits between the old and new"
         " SHA, not from the label's release notes." in provenance
     )
     assert (
-        "After the `FETCH_HEAD` checks, whenever the range replaces an old pin and `<old-sha>` differs from `<sha>`,"
-        " establish the direction of the move." in provenance
+        "When the range replaces an old pin with a different SHA, establish the direction of the move after the"
+        " checks above." in provenance
     )
-    assert "a newly added dependency has no old pin and skips this check" in provenance
-    assert (
-        "When `<old-sha>` is not in the temporary repository, first fetch the old pin's validated ref with"
-        " `git fetch --no-tags -- <url> <old-full-ref>`." in provenance
-    )
+    assert "fetch the old pin's validated ref first when `<old-sha>` is not in the temporary repository" in provenance
+    assert "A newly added dependency skips this check." in provenance
     assert "`git merge-base --is-ancestor <old-sha> <sha>` exits 0: a forward move." in provenance
     assert (
         "`git merge-base --is-ancestor <sha> <old-sha>` exits 0: a downgrade, which is a provenance change."
@@ -399,11 +394,7 @@ def test_sha_pins_need_containment_in_a_ref_fetched_from_upstream(root: str) -> 
         "Both exit 1: the histories diverged, as separate release branches do. Compare the two version labels, each"
         " verified by its own tag peeling to its own SHA; a lower new version is a downgrade." in provenance
     )
-    assert (
-        "Anything else leaves the direction unproven, which is also a provenance change: `<old-sha>` cannot be"
-        " resolved, a command fails, or the histories diverged and either label is unverified or is not a comparable"
-        " version." in provenance
-    )
+    assert "Anything else leaves the direction unproven, which is also a provenance change." in provenance
     assert (
         "A lookup by SHA through an API, `owner/repo@<sha>` or a commit page resolves across the fork network"
         in provenance
@@ -413,22 +404,44 @@ def test_sha_pins_need_containment_in_a_ref_fetched_from_upstream(root: str) -> 
     blocked = body.split("- `blocked` —", 1)[1].split("Post one PR comment", 1)[0]
     assert "a provenance change" in blocked
     assert (
-        "a SHA pin with no proven upstream containment, a downgrade, or a move whose direction is unproven" in blocked
+        "a SHA pin with no proven upstream containment (including a pin that names no ref and is not on the upstream"
+        " default branch), a downgrade, or a move whose direction is unproven" in blocked
     )
 
 
 @pytest.mark.parametrize("root", HARNESS_ROOTS)
-def test_first_party_review_evidence_is_independent_of_the_pin_authors(root: str) -> None:
+def test_a_pin_that_names_no_ref_is_checked_against_the_upstream_default_branch(root: str) -> None:
+    body = " ".join(_skill(root, "dep-analysis").split())
+    provenance = body.split("**Provenance.**", 1)[1].split("**First-party review evidence.**", 1)[0]
+    assert (
+        "A submodule with no `branch`, or an action with no version comment, is checked against the upstream default"
+        " branch: the `refs/heads/<branch>` on the `ref: … HEAD` line of `git ls-remote --symref -- <url> HEAD`."
+        " With no such line, containment is unproven." in provenance
+    )
+    assert (
+        "A commit not contained in that branch, such as one that exists only in a fork, is unproven; the report says"
+        " that naming the branch or version that contains it is the way to clear it." in provenance
+    )
+    assert "So is a pin with no version comment or `branch`." not in provenance
+
+
+@pytest.mark.parametrize("root", HARNESS_ROOTS)
+def test_first_party_review_evidence_accepts_an_explicit_human_acceptance(root: str) -> None:
     body = " ".join(_skill(root, "dep-analysis").split())
     evidence = body.split("**First-party review evidence.**", 1)[1].split("**Who consumes it.**", 1)[0]
-    assert "Prefer an approving review on the upstream change" in evidence
     assert (
-        "That human has write access to the upstream or this repository, as the forge reports it, and is independent:"
-        " someone other than the analysed PR's author, the authors and co-authors of its commits that change the pin,"
-        " and the authors and co-authors of the upstream commits that their own review or acceptance covers."
-        in evidence
+        "Prefer an independent approving review on the upstream change by a human with write access to the upstream"
+        " or this repository, as the forge reports it; link it and its covered commits." in evidence
     )
-    assert "is self-supplied and is not review evidence" in evidence
+    assert (
+        "Otherwise link a separate, explicit acceptance naming the exact target by a human with write access to this"
+        " repository, even one who wrote the pin change or the upstream commits." in evidence
+    )
+    assert (
+        "Opening the PR or writing the commits is not acceptance, a bot's or agent's acceptance does not count, and a"
+        " session never writes one on a person's behalf." in evidence
+    )
+    assert "self-supplied" not in evidence
 
 
 @pytest.mark.parametrize("root", HARNESS_ROOTS)
