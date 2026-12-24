@@ -2312,7 +2312,7 @@ def test_agy_enable_saves_the_plan_and_mode_after_confirmation(
     assert ("accept the risk" in phrase) is (plan == "consumer")
     status, output = active.enable_in_terminal(plan, phrase)
     assert status == 0, output
-    shown, prompt, _ = output.replace("\r\n", "\n").partition("To turn on automation")
+    shown, prompt, _ = output.replace("\r", "").partition("To turn on automation")
     assert prompt and active.load().agy_notice() in shown
     assert LEAK_MARKER not in output
     stored = active.stored()
