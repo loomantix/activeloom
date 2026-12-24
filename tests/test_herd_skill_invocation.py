@@ -311,3 +311,70 @@ def test_herd_skills_choose_engines_under_the_agy_policy(root: str, skill: str) 
         assert phrase in text, f"{root}/{skill}: missing {phrase!r}"
     # No herd skill but hreview hands a pass to the user.
     assert "--for-user" not in text
+
+
+def _hgrill_part(root: str, start: str, end: str) -> str:
+    text = (REPO_ROOT / root / "skills/hgrill/SKILL.md").read_text()
+    return " ".join(text.split(start, 1)[1].split(end, 1)[0].split())
+
+
+@pytest.mark.parametrize("root", ROOTS)
+def test_hgrill_brief_binds_owner_calls(root: str) -> None:
+    driver = _hgrill_part(root, "## The driver's chain", "### Re-entry rules")
+    assert "**Owner calls.**" in driver
+    assert "when its callout records the owner's acceptance" in driver
+    assert "each correction in `<file>`" in driver
+    assert "An owner call stays applied for the whole chain" in driver
+
+    brief = _hgrill_part(root, "### Each pass (strictly in order)", "3. **Answer**")
+    assert "reopen any call you disagree with, other than an owner call below, and put it in a round." in brief
+    assert "reopen any call you disagree with and put it in a round" not in brief
+    assert "- Owner calls: <each owner call" in brief
+    assert "they are binding inputs, not proposals" in brief
+    assert "only on a fact that is new since the owner's call and is not already a reconcile's strongest case" in brief
+    assert "A reversal never enters this pass's decision" in brief
+    assert "`Owner call kept; reversal proposed: <call> — new fact: <fact> (<source>)`" in brief
+
+
+@pytest.mark.parametrize("root", ROOTS)
+def test_hgrill_driver_never_accepts_an_owner_call_reversal(root: str) -> None:
+    answer = _hgrill_part(root, "3. **Answer**", "4. **Stalls and crashes**")
+    assert "A recommendation that would reverse an owner call is never accepted this way" in answer
+    assert "`Keep the owner's call on <call>; record your disagreement as a note in the decision comment." in answer
+    assert "`Keep the owner's call on <call>; record the reversal and its new fact as proposed to the owner" in answer
+    assert "If the preview reverses an owner call" in answer
+
+    reconcile = _hgrill_part(root, "### Reconcile", "### Assumptions")
+    assert "An owner call is not a dispute and stays applied" in reconcile
+    assumptions = _hgrill_part(root, "### Assumptions", "### Correction pass")
+    assert "Mark an entry ⚠ only when it was a dispute or a proposed reversal of an owner call." in assumptions
+    assert "A proposed reversal of an owner call marks the owner's call as applied" in assumptions
+    assert "propose reversing it. Options: (a) <your call>; (b) <reversal>. Applied now: (a)." in assumptions
+
+
+@pytest.mark.parametrize("root", ROOTS)
+def test_hgrill_challenges_every_summary_and_stays_finite(root: str) -> None:
+    answer = _hgrill_part(root, "3. **Answer**", "4. **Stalls and crashes**")
+    challenge = answer.index("`summary` with no challenge open → the **controversy challenge**")
+    confirm = answer.index("`summary` while a challenge is open →")
+    assert challenge < confirm
+    assert "This opens a challenge; count it for the pass." in answer
+    # The revised summary is confirmed without a second challenge, so the loop ends.
+    assert "Confirm it without another challenge, which closes the challenge" in answer
+    assert "This is the only way a summary is confirmed" in answer
+    for stale in ("the first time this pass", "after the controversy question", "`round` after that"):
+        assert stale not in answer
+    assert answer.count("Confirmed: the understanding is shared.") == 1
+
+
+@pytest.mark.parametrize("root", ROOTS)
+def test_hgrill_records_the_challenge_and_refuses_a_comment_without_it(root: str) -> None:
+    line = "`Controversy challenge: ran <k> time(s), changed <c> call(s)`"
+    brief = _hgrill_part(root, "### Each pass (strictly in order)", "3. **Answer**")
+    assert f"Your decision comment carries one line: {line}" in brief
+    landed = _hgrill_part(root, "5. **Landed**", "6. **Reopen**")
+    assert f"That comment is complete only when it carries {line}" in landed
+    assert "the number of challenges the driver sent this pass" in landed
+    assert "Edit that comment; do not post a new decision." in landed
+    assert "still incomplete is a block" in landed
+    assert "challenge count and changed count" in landed
