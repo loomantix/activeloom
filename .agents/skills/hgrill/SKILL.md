@@ -190,8 +190,6 @@ After reconcile, the driver does this itself.
    - Product call: the call in one sentence, from the user's side; which passes made it; its **evidence** (a source, or `none — the passes' judgment`); and what users get instead if the owner reverses it. A ⚠ product call lists its options, marks the one applied, and gives the reconcile recommendation. A proposed reversal of an owner call marks the owner's call as applied, names the passes that proposed the reversal, and gives the new fact with its source in place of a recommendation.
    - Assumption: one sentence, which passes made or relied on it, and what changes if it is wrong. A ⚠ technical call names the reconcile result and its reason.
 
-   Keep the whole block under 500 words.
-
 4. Prepend it to the body, re-reading the body right before the edit. Replace an existing block between the markers; never stack a second one. Leave out empty sections:
 
    ```markdown
