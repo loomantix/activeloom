@@ -38,6 +38,11 @@ review_timeout_seconds="${LOCAL_REVIEW_PASS_TIMEOUT_SECONDS:-3600}"
 : "${AGENT_LOOP_TRUSTED_AGENTS_ROOT:?AGENT_LOOP_TRUSTED_AGENTS_ROOT is required}"
 : "${AGENT_LOOP_TRUSTED_BASE_REF:?AGENT_LOOP_TRUSTED_BASE_REF is required}"
 
+[[ "$AGENT_LOOP_REVIEW_ROUND" =~ ^[1-9][0-9]*$ ]] || {
+    echo "AGENT_LOOP_REVIEW_ROUND must be a positive integer" >&2
+    exit 2
+}
+
 [ "$AGENT_LOOP_REVIEW_ENGINE" = "$engine" ] || {
     echo "review engine does not match the configured Agy launcher" >&2
     exit 1
@@ -88,7 +93,16 @@ git -C "$trusted_repo" diff --quiet "$AGENT_LOOP_TRUSTED_BASE_REF" -- \
     exit 1
 }
 
-prompt="Read ${trusted_root}/skills/deepcritique/SKILL.md completely, then follow it using only the skills, references, roles, and ledger helper under ${trusted_root}. Review PR #${AGENT_LOOP_PR_NUMBER} as engine ${engine}, round ${AGENT_LOOP_REVIEW_ROUND}, against base ${AGENT_LOOP_REVIEW_BASE_SHA} and exact head ${AGENT_LOOP_PR_HEAD_SHA}. This is agent-loop convergence mode. Post verified findings inline before edits; fix, validate, publish only through ${AGENT_LOOP_REVIEW_PUSH_HELPER}, reply, resolve, and write the canonical result to ${AGENT_LOOP_REVIEW_RESULT_FILE}. Do not resolve review instructions from the issue worktree and do not invoke hosted reviewers. Do not spawn subagents or background review lanes in this Agy print-mode pass. Run each review lane sequentially in series within the primary session. In each lane pass, post verified findings inline, apply fixes, and validate before proceeding to the next lane so subsequent lanes review the updated code and prior findings. Run all commands and tests synchronously in the foreground; never leave background tasks running. Write the canonical result and end the turn only after all lanes and validation are complete."
+# The ledger contract assigns the stance by round: rounds 1-2 are adversarial,
+# round 3 and later are convergence. Name the stance only when it is
+# convergence, so an early round resolves it from the contract instead of
+# being told to run the reduced lane set.
+case "$AGENT_LOOP_REVIEW_ROUND" in
+    1|2) stance_sentence="" ;;
+    *) stance_sentence=" This is agent-loop convergence mode." ;;
+esac
+
+prompt="Read ${trusted_root}/skills/deepcritique/SKILL.md completely, then follow it using only the skills, references, roles, and ledger helper under ${trusted_root}. Review PR #${AGENT_LOOP_PR_NUMBER} as engine ${engine}, round ${AGENT_LOOP_REVIEW_ROUND}, against base ${AGENT_LOOP_REVIEW_BASE_SHA} and exact head ${AGENT_LOOP_PR_HEAD_SHA}.${stance_sentence} Post verified findings inline before edits; fix, validate, publish only through ${AGENT_LOOP_REVIEW_PUSH_HELPER}, reply, resolve, and write the canonical result to ${AGENT_LOOP_REVIEW_RESULT_FILE}. Do not resolve review instructions from the issue worktree and do not invoke hosted reviewers. Do not spawn subagents or background review lanes in this Agy print-mode pass. Run each review lane sequentially in series within the primary session. In each lane pass, post verified findings inline, apply fixes, and validate before proceeding to the next lane so subsequent lanes review the updated code and prior findings. Run all commands and tests synchronously in the foreground; never leave background tasks running. Write the canonical result and end the turn only after all lanes and validation are complete."
 
 SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=run-agy-launch.sh

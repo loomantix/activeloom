@@ -1514,6 +1514,48 @@ def test_review_launcher_fails_closed_when_the_profile_lacks_the_engine(
     assert not fixture["argv_log"].exists()
 
 
+CONVERGENCE_SENTENCE = "This is agent-loop convergence mode."
+
+
+@pytest.mark.parametrize(
+    ("round_number", "convergence"),
+    [("1", False), ("2", False), ("3", True), ("4", True), ("12", True)],
+)
+def test_review_launcher_names_convergence_only_from_round_three(
+    tmp_path: Path, round_number: str, convergence: bool
+) -> None:
+    """Rounds 1-2 are adversarial by the ledger contract; the prompt must not override that."""
+    fixture = _review_launcher_fixture(
+        tmp_path, _profile(gemini={"model": "gemini-from-profile", "effort": "medium"})
+    )
+    fixture["env"]["AGENT_LOOP_REVIEW_ROUND"] = round_number
+
+    result = _run_review_launcher(fixture, "gemini")
+
+    assert result.returncode == 0, result.stderr
+    prompt = fixture["argv_log"].read_text(encoding="utf-8").splitlines()[-1]
+    assert f"round {round_number}, against base" in prompt
+    assert (CONVERGENCE_SENTENCE in prompt) is convergence
+    assert "adversarial" not in prompt
+    assert ".  " not in prompt
+
+
+@pytest.mark.parametrize("round_number", ["0", "03", "-1", "three", "3 ", ""])
+def test_review_launcher_refuses_a_malformed_round_before_launch(
+    tmp_path: Path, round_number: str
+) -> None:
+    fixture = _review_launcher_fixture(
+        tmp_path, _profile(gemini={"model": "gemini-from-profile", "effort": "medium"})
+    )
+    fixture["env"]["AGENT_LOOP_REVIEW_ROUND"] = round_number
+
+    result = _run_review_launcher(fixture, "gemini")
+
+    assert result.returncode != 0
+    assert "AGENT_LOOP_REVIEW_ROUND" in result.stderr
+    assert not fixture["argv_log"].exists()
+
+
 def test_isolated_run_completes_on_the_launchers_base_outside_the_source_checkout(
     consumer: tuple[Path, Path, Path, Path], tmp_path: Path
 ) -> None:
