@@ -25,7 +25,7 @@ it last.
 - The Claude root therefore holds `skills/ship-staging/` containing only the
   helper. Any root's session can then flush or inspect pending notifications
   with the same code.
-- The skill text and `check-pr-checks.py` stay Codex/Gemini-only. Adding a
+- The skill text, `check-pr-checks.py` and `merge-pr.py` stay Codex/Gemini-only. Adding a
   Claude `ship-staging` skill is a separate decision.
 
 ## Consequences

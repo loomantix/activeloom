@@ -1017,6 +1017,10 @@ harnesses:
         destination: .codex/skills/ship-staging/scripts/check-pr-checks.py
         substitutions: []
 
+      - source: .codex/skills/ship-staging/scripts/merge-pr.py
+        destination: .codex/skills/ship-staging/scripts/merge-pr.py
+        substitutions: []
+
       - source: .codex/skills/ship-staging/scripts/notification-outbox.py
         destination: .codex/skills/ship-staging/scripts/notification-outbox.py
         substitutions: []
@@ -1623,6 +1627,10 @@ harnesses:
 
       - source: .agents/skills/ship-staging/scripts/check-pr-checks.py
         destination: .agents/skills/ship-staging/scripts/check-pr-checks.py
+        substitutions: []
+
+      - source: .agents/skills/ship-staging/scripts/merge-pr.py
+        destination: .agents/skills/ship-staging/scripts/merge-pr.py
         substitutions: []
 
       - source: .agents/skills/ship-staging/scripts/notification-outbox.py
