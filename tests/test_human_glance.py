@@ -384,7 +384,7 @@ def test_sha_pins_need_containment_in_a_ref_fetched_from_upstream(root: str) -> 
         " checks above." in provenance
     )
     assert "fetch the old pin's validated ref first when `<old-sha>` is not in the temporary repository" in provenance
-    assert "A newly added dependency skips this check." in provenance
+    assert "A newly added dependency, or an `<old-sha>` equal to `<sha>`, skips this check." in provenance
     assert "`git merge-base --is-ancestor <old-sha> <sha>` exits 0: a forward move." in provenance
     assert (
         "`git merge-base --is-ancestor <sha> <old-sha>` exits 0: a downgrade, which is a provenance change."
@@ -392,9 +392,14 @@ def test_sha_pins_need_containment_in_a_ref_fetched_from_upstream(root: str) -> 
     )
     assert (
         "Both exit 1: the histories diverged, as separate release branches do. Compare the two version labels, each"
-        " verified by its own tag peeling to its own SHA; a lower new version is a downgrade." in provenance
+        " verified by its own tag peeling to its own SHA: a higher new version is a forward move, a lower one is a"
+        " downgrade, and labels that are equal, missing, unverified or not comparable leave the direction unproven."
+        in provenance
     )
-    assert "Anything else leaves the direction unproven, which is also a provenance change." in provenance
+    assert (
+        "Any other result leaves the direction unproven. An unproven direction is also a provenance change."
+        in provenance
+    )
     assert (
         "A lookup by SHA through an API, `owner/repo@<sha>` or a commit page resolves across the fork network"
         in provenance
