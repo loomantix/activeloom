@@ -176,6 +176,35 @@ def test_legacy_refuted_entry() -> None:
     assert so.allowed_answers(r1) == {"decide"}
 
 
+def test_legacy_proposed_owner_reversal_preserves_new_fact_in_snapshot_and_page() -> None:
+    body = (
+        f"{so.START}\n"
+        "> [!IMPORTANT]\n"
+        "> **Automated grill — needs a human check.** For decisions left open by the owner, "
+        "Engine A and Engine B grilled this issue on 2026-01-02 and accepted every recommendation. "
+        "Check the product calls first: your prior calls stay applied unless you change them.\n\n"
+        "**Product calls — yours to confirm:**\n"
+        "1. ⚠ **Keep CSV exports admin-only** — your call of 2025-12-01; Engine B proposes reversing it. "
+        "Options: (a) admin-only; (b) allow auditors. Applied now: (a). "
+        "New fact: audit policy now requires self-serve CSV export (`policy.md:14`).\n\n"
+        f"{PASSES}\n"
+        f"{so.END}\n"
+    )
+    snap = so.load_snapshot(REPO, 7, "Synthetic issue", body)
+    p1 = by_id(snap)["P1"]
+    assert p1["disputed"] is True
+    assert p1["options"] == [
+        {"key": "a", "text": "admin-only", "engines": ""},
+        {"key": "b", "text": "allow auditors", "engines": ""},
+    ]
+    assert p1["applied"] == "a"
+    assert p1["recommended"] is None
+    assert p1["detail"] == "New fact: audit policy now requires self-serve CSV export (`policy.md:14`)"
+    page = so.render_page([snap])
+    assert "New fact: audit policy now requires self-serve CSV export" in page
+    assert "policy.md:14" in page
+
+
 @pytest.mark.parametrize(
     "inner",
     [
@@ -1055,6 +1084,27 @@ def test_accept_callout_handles_a_wrapped_callout_and_model_names_with_dots() ->
         "> **Automated grill — checked and accepted by the issue owner on 2026-02-03.** Claude (Opus 5.5, medium) "
         "and Codex (gpt-6.1, medium) grilled this issue on 2026-01-02 and accepted every recommendation.\n\n"
     ) in flipped
+
+
+def test_accept_callout_handles_owner_calls_prefix() -> None:
+    body = (
+        f"{so.START}\n"
+        "> [!IMPORTANT]\n"
+        "> **Automated grill — needs a human check.** For decisions left open by the owner, "
+        "Engine A and Engine B grilled this issue on 2026-01-02 and accepted every recommendation. "
+        "Check the product calls first: your prior calls stay applied unless you change them.\n\n"
+        "**Assumptions:**\n1. **x** — a.\n"
+        f"{so.END}\n"
+    )
+    assert so.signoff_state(body, [HOLD], HOLD)["state"] == "held"
+    flipped = so.accept_callout(body, "2026-02-03")
+    assert (
+        "> **Automated grill — checked and accepted by the issue owner on 2026-02-03.** "
+        "For decisions left open by the owner, Engine A and Engine B grilled this issue on 2026-01-02 "
+        "and accepted every recommendation.\n\n"
+    ) in flipped
+    assert so.accept_callout(flipped, "2026-09-09") == flipped
+    assert so.signoff_state(flipped, [], HOLD)["state"] == "accepted"
 
 
 @pytest.mark.parametrize(

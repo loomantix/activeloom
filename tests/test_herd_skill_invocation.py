@@ -338,6 +338,11 @@ def test_hgrill_brief_binds_owner_calls(root: str) -> None:
 
 @pytest.mark.parametrize("root", ROOTS)
 def test_hgrill_driver_never_accepts_an_owner_call_reversal(root: str) -> None:
+    auth = _hgrill_part(root, "## Standing authorization", "## Settings")
+    assert "accept recommendations that preserve every owner call in the brief" in auth
+    assert "confirm challenged summaries and approve handback previews that preserve those calls" in auth
+    assert "accept every recommendation in every round" not in auth
+
     answer = _hgrill_part(root, "3. **Answer**", "4. **Stalls and crashes**")
     assert "A recommendation that would reverse an owner call is never accepted this way" in answer
     assert "In one reply, list every reversal by question number" in answer
@@ -345,7 +350,12 @@ def test_hgrill_driver_never_accepts_an_owner_call_reversal(root: str) -> None:
     assert "Accept all other recommendations" not in answer
     assert "`Keep the owner's call on <call>; record your disagreement as a note in the decision comment." in answer
     assert "`Keep the owner's call on <call>; record the reversal and its new fact as proposed to the owner" in answer
+    assert "Revise the summary without that reversal and show it again." in answer
+    assert "only when it preserves every owner call:" in answer
     assert "If the preview reverses an owner call" in answer
+
+    landed = _hgrill_part(root, "5. **Landed**", "6. **Reopen**")
+    assert "or if the landed decision reversed an owner call" in landed
 
     reconcile = _hgrill_part(root, "### Reconcile", "### Assumptions")
     assert "An owner call is not a dispute and stays applied" in reconcile
@@ -381,10 +391,12 @@ def test_hgrill_records_the_challenge_and_refuses_a_comment_without_it(root: str
     line = "`Controversy challenge: ran <k> time(s), changed <c> call(s)`"
     brief = _hgrill_part(root, "### Each pass (strictly in order)", "3. **Answer**")
     assert f"Your decision comment carries one line: {line}" in brief
+    assert "above any re-entry line and the trailing `grill-decision` marker" in brief
     landed = _hgrill_part(root, "5. **Landed**", "6. **Reopen**")
     assert "at least one completed challenge, confirmation of the latest summary and no open challenge" in landed
     assert "For a replacement decision, repeat the challenge evidence check on that comment" in landed
     assert f"That comment is complete only when it carries {line}" in landed
+    assert "above any re-entry line and the trailing `grill-decision` marker, still ends with `grill-decision kind: <kind>`" in landed
     assert "the number of challenges the driver sent this pass" in landed
     assert "Edit that comment; do not post a new decision." in landed
     assert "still incomplete is a block" in landed

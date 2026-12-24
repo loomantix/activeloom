@@ -179,13 +179,14 @@ LABELS = {
     "Options": "options",
     "Applied now": "applied",
     "Recommended": "recommended",
+    "New fact": "new_fact",
     "Evidence": "evidence",
     "If reversed": "if_reversed",
     "If wrong": "if_wrong",
     "Reconciled": "reconciled",
 }
 # The block template's label order; a repeat or a reversal means a label sat inside text.
-LABEL_ORDER = ("Options", "Applied now", "Recommended", "Evidence", "If reversed", "Reconciled", "If wrong")
+LABEL_ORDER = ("Options", "Applied now", "Recommended", "New fact", "Evidence", "If reversed", "Reconciled", "If wrong")
 LABEL_RE = re.compile(r"(?:^|(?<=[\s.;)]))(" + "|".join(map(re.escape, LABELS)) + r"):\s*")
 OPTION_SPLIT_RE = re.compile(r"(?:^|;\s*)\(([a-z])\)\s*")
 ENGINES_TAIL_RE = re.compile(r"\s+[—–]\s+([^—–]+?)\s*$")
@@ -272,6 +273,10 @@ def _parse_item(item_id: str, kind: str, text: str) -> dict[str, Any]:
             if name == "recommended" and remainder:
                 choice = f" ({item[name]})" if item[name] else ""
                 item["detail"] = (item["detail"] + " " if item["detail"] else "") + f"Recommended{choice}, {remainder}"
+        elif name == "new_fact":
+            cleaned = _strip_sentence(value)
+            if cleaned:
+                item["detail"] = (item["detail"] + " " if item["detail"] else "") + f"New fact: {cleaned}"
         else:
             item[name] = _strip_sentence(value)
     keys = {o["key"] for o in item["options"]}
