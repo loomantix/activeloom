@@ -319,6 +319,53 @@ def test_events_carry_identifiers_only(overrides: dict[str, object]) -> None:
         ce.build_event(**fields)
 
 
+def glance_args(outcome: str, *extra: str) -> list[str]:
+    return ["record", "--kind", "glance", "--repo", REPO, "--pr", "7", "--head", HEAD,
+            "--outcome", outcome, "--source", "pr7-herder", *extra]
+
+
+@pytest.mark.parametrize("outcome", ["clean", "findings", "blocked"])
+def test_a_glance_records_each_result_outcome_without_a_run_id(tmp_path: Path, outcome: str) -> None:
+    inbox = tmp_path / "events"
+    recorded = run(SOURCE, inbox, *glance_args(outcome))
+    assert recorded.returncode == 0, recorded.stdout
+    assert json.loads(recorded.stdout)["status"] == "recorded"
+    (event,) = json.loads(run(SOURCE, inbox, "pending").stdout)["events"]
+    assert (event["kind"], event["outcome"], event["pr"], event["head"], event["run_id"]) == (
+        "glance", outcome, 7, HEAD, None)
+
+
+@pytest.mark.parametrize(
+    ("args", "reason"),
+    [
+        (["--pr", "7"], "head required with pr"),
+        (["--head", HEAD], "issue or pr required"),
+        (["--issue", "3"], "pr required for this kind"),
+        (["--issue", "3", "--head", HEAD], "pr required for this kind"),
+        (["--pr", "7", "--head", HEAD, "--run-id", "run-1"], "run_id not allowed for glance"),
+    ],
+)
+def test_a_glance_needs_a_pr_and_head_and_takes_no_run_id(tmp_path: Path, args: list[str], reason: str) -> None:
+    inbox = tmp_path / "events"
+    refused = run(SOURCE, inbox, "record", "--kind", "glance", "--repo", REPO, "--outcome", "findings", *args)
+    assert refused.returncode == 2
+    assert json.loads(refused.stdout) == {"status": "invalid", "reason": reason}
+    assert json.loads(run(SOURCE, inbox, "pending").stdout) == {"events": [], "invalid": 0}
+
+
+@pytest.mark.parametrize("outcome", ["ended", "converged", "ready", "pr-opened"])
+def test_a_glance_takes_only_its_result_marker_outcomes(outcome: str) -> None:
+    with pytest.raises(ce.EventError, match="invalid outcome for glance"):
+        ce.build_event(kind="glance", repo=REPO, outcome=outcome, pr=7, head=HEAD)
+
+
+def test_a_review_run_still_requires_a_run_id(tmp_path: Path) -> None:
+    refused = run(SOURCE, tmp_path / "events", "record", "--kind", "review-run", "--repo", REPO, "--pr", "1",
+                  "--head", HEAD, "--outcome", "ended", "--source", "pr1-herder")
+    assert refused.returncode == 2
+    assert json.loads(refused.stdout) == {"status": "invalid", "reason": "run_id required for review-run"}
+
+
 def test_unknown_or_extra_fields_are_rejected(tmp_path: Path) -> None:
     event = ce.build_event(kind="build", repo=REPO, outcome="pr-opened", issue=3, pr=7, head=HEAD)
     with pytest.raises(ce.EventError):
