@@ -15,6 +15,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -219,6 +220,39 @@ def _plain_word(word: str) -> str:
     return parts[0] if len(parts) == 1 else word
 
 
+def _launch_words(segment: str) -> Iterator[re.Match[str]]:
+    """Remove shell redirections before any wrapper consumes its operands."""
+    words = _PREFIX_WORD.finditer(segment)
+    for match in words:
+        redir = _REDIR_OP.fullmatch(match.group())
+        if redir is None:
+            yield match
+        elif not redir.group(1):
+            next(words, None)
+
+
+_OPTIONS_WITH_VALUE = {
+    "flock": {"-w", "--wait", "-E", "--conflict-exit-code"},
+    "timeout": {"-k", "--kill-after", "-s", "--signal"},
+    "sudo": {
+        "-u", "--user", "-g", "--group", "-D", "--chdir", "-R", "--chroot",
+        "-p", "--prompt", "-C", "--close-from", "-T", "--command-timeout",
+        "-h", "--host", "-r", "--role", "-t", "--type",
+    },
+}
+
+
+def _takes_next_word(wrapper: str, option: str) -> bool:
+    options = _OPTIONS_WITH_VALUE[wrapper]
+    if option.startswith("--"):
+        return option in options
+    # A short option can end a bundle (-Eu test) or carry its value (-Eutest).
+    for index, char in enumerate(option[1:], 1):
+        if "-" + char in options:
+            return index == len(option) - 1
+    return False
+
+
 def _scan_launch_and_env(
     engine: str,
     segment: str,
@@ -228,7 +262,7 @@ def _scan_launch_and_env(
 ) -> tuple[re.Match[str] | None, list[HookLiteral]]:
     """Locate the engine launch word after wrapper prefixes and collect its env literals.
 
-    A word the prefix parser does not know, such as `nice`, `sudo` or `xargs`
+    A word the prefix parser does not know, such as `nice` or `xargs`
     with any options and operands, does not end the scan. The scan skips it and
     picks up at the next word it knows: an unquoted engine word is a launch, as
     it was for every wrapper before the prefix parser, and `env`, `timeout`,
@@ -242,37 +276,40 @@ def _scan_launch_and_env(
     found = exports.copy() if fields else {}
     in_env = False
     env_opts = False
-    words = _PREFIX_WORD.finditer(segment)
+    wrapper = ""
+    words = _launch_words(segment)
     for match in words:
         word = match.group()
+        plain = _plain_word(word)
+        if wrapper:
+            # A user, lock path or duration can itself look like a command.
+            if plain.startswith("-") and plain not in {"-", "--"}:
+                if _takes_next_word(wrapper, plain):
+                    next(words, None)
+                continue
+            positional = wrapper in {"flock", "timeout"}
+            wrapper = ""
+            if plain == "--":
+                if positional:
+                    next(words, None)
+                continue
+            if positional:
+                continue
         if word in {"(", ")", "{", "}", "!", "if", "then", "else", "do", "exec", "command", "time"}:
             continue
         if not in_env and word == "-p":
             continue
-        if not in_env:
-            redir = _REDIR_OP.fullmatch(word)
-            if redir is not None:
-                if not redir.group(1):
-                    next(words, None)
-                continue
-        if "=" not in word and Path(word).name == "timeout":
-            # Skip timeout options and duration in `timeout [OPTS] SECONDS env ...`.
-            for token_match in words:
-                token = token_match.group()
-                if token == "--":
-                    next(words, None)
-                    break
-                if token.startswith("-"):
-                    if token in {"-k", "--kill-after", "-s", "--signal"}:
-                        next(words, None)
-                    continue
-                break
+        command = Path(plain).name if "=" not in plain and not plain.startswith("-") else ""
+        if command in _OPTIONS_WITH_VALUE:
+            wrapper = command
+            in_env = env_opts = False
             continue
-        if "=" not in word and Path(word).name == "env":
+        if command == "env":
             in_env = True
             env_opts = True
             continue
-        if in_env and env_opts and word.startswith("-"):
+        if in_env and env_opts and plain.startswith("-"):
+            word = plain
             if word == "--":
                 env_opts = False
             elif word in {"-i", "--ignore-environment", "-"}:
@@ -280,9 +317,9 @@ def _scan_launch_and_env(
             elif word in {"-u", "--unset"}:
                 operand = next(words, None)
                 if operand:
-                    found.pop(_unquote(operand.group()), None)
+                    found.pop(_plain_word(operand.group()), None)
             elif word.startswith("--unset="):
-                found.pop(_unquote(word.removeprefix("--unset=")), None)
+                found.pop(word.removeprefix("--unset="), None)
             elif word in {"-C", "--chdir"}:
                 next(words, None)
             elif word.startswith("--chdir="):
@@ -296,11 +333,11 @@ def _scan_launch_and_env(
                     elif ch == "u":
                         rest = chars[idx + 1 :]
                         if rest:
-                            found.pop(_unquote(rest), None)
+                            found.pop(rest, None)
                         else:
                             operand = next(words, None)
                             if operand:
-                                found.pop(_unquote(operand.group()), None)
+                                found.pop(_plain_word(operand.group()), None)
                         break
                     elif ch == "C":
                         if not chars[idx + 1 :]:
@@ -324,7 +361,7 @@ def _scan_launch_and_env(
             and Path(word).name == engine
         ):
             return match, list(found.values())
-        if Path(_plain_word(word)).name in _MENTION_COMMANDS:
+        if command in _MENTION_COMMANDS:
             return None, []
         # An unknown wrapper, its option or operand, or the command an `env`
         # runs: skip it and keep looking for the launch word.
