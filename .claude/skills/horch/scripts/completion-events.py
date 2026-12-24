@@ -2,7 +2,7 @@
 """Durable completion-event inbox for the horch orchestrator.
 
 A session the orchestrator started records one event when it finishes (a build's
-draft PR, a review run's end, a ready flip). The orchestrator's blocking `wait`
+draft PR, a review run's end, an auto-glance result, a ready flip). The orchestrator's blocking `wait`
 returns as soon as an unacknowledged event is in the inbox, and otherwise after
 the 300-second watchdog interval, so a lost event only costs latency.
 
@@ -58,7 +58,9 @@ from typing import Any, Iterator
 
 SCHEMA = "horch-completion-event:v1"
 WATCHDOG_SECONDS = 300
-KINDS = {"build", "review-run", "ready-flip", "dep-fix"}
+KINDS = {"build", "review-run", "glance", "ready-flip", "dep-fix"}
+# A glance's outcomes are its `auto-glance-result:v1` marker values.
+GLANCE_OUTCOMES = {"clean", "findings", "blocked"}
 OUTCOMES = {
     "pr-opened",
     "question",
@@ -117,7 +119,10 @@ def validate(event: dict[str, Any]) -> dict[str, Any]:
         raise EventError("invalid schema")
     if event["kind"] not in KINDS:
         raise EventError("invalid kind")
-    if event["outcome"] not in OUTCOMES:
+    if event["kind"] == "glance":
+        if event["outcome"] not in GLANCE_OUTCOMES:
+            raise EventError("invalid outcome for glance")
+    elif event["outcome"] not in OUTCOMES:
         raise EventError("invalid outcome")
     if not isinstance(event["repo"], str) or not REPO_RE.fullmatch(event["repo"]):
         raise EventError("invalid repo")
@@ -130,10 +135,12 @@ def validate(event: dict[str, Any]) -> dict[str, Any]:
         raise EventError("issue or pr required")
     if pr is not None and head is None:
         raise EventError("head required with pr")
-    if event["kind"] in {"review-run", "ready-flip", "dep-fix"} and pr is None:
+    if event["kind"] in {"review-run", "glance", "ready-flip", "dep-fix"} and pr is None:
         raise EventError("pr required for this kind")
     if event["kind"] == "review-run" and event["run_id"] is None:
         raise EventError("run_id required for review-run")
+    if event["kind"] == "glance" and event["run_id"] is not None:
+        raise EventError("run_id not allowed for glance")
     if not isinstance(event["at"], str) or not TS_RE.fullmatch(event["at"]):
         raise EventError("invalid at")
     if event["id"] != event_id(event):
@@ -369,7 +376,7 @@ def _parser() -> argparse.ArgumentParser:
     record = commands.add_parser("record", help="persist one completion event")
     record.add_argument("--kind", required=True, choices=sorted(KINDS))
     record.add_argument("--repo", required=True)
-    record.add_argument("--outcome", required=True, choices=sorted(OUTCOMES))
+    record.add_argument("--outcome", required=True, choices=sorted(OUTCOMES | GLANCE_OUTCOMES))
     record.add_argument("--issue", type=int)
     record.add_argument("--pr", type=int)
     record.add_argument("--head")
