@@ -375,11 +375,21 @@ def test_hgrill_driver_never_accepts_an_owner_call_reversal(root: str) -> None:
     assert "An owner call is not a dispute and stays applied" in reconcile
     assumptions = _hgrill_part(root, "### Assumptions", "### Correction pass")
     assert "Include every proposed owner reversal, including technical calls and proposals from correction passes" in assumptions
+    assert "Group proposals by owner call under one `New fact:` label (semicolon-separated)" in assumptions
     assert "Exceed the product-call and word limits only as needed to show all mandatory entries" in assumptions
     assert "For decisions left open by the owner," in assumptions
     assert "Mark an entry ⚠ only when it was a dispute or a proposed reversal of an owner call." in assumptions
     assert "A proposed reversal of an owner call marks the owner's call as applied" in assumptions
-    assert "propose reversing it. Options: (a) <your call>; (b) <reversal>. Applied now: (a)." in assumptions
+    assert (
+        "propose reversing it. Options: (a) <your call>; (b) <reversal>. Applied now: (a). New fact: <fact> (<source>)."
+        in assumptions
+    )
+
+    correction = _hgrill_part(root, "### Correction pass", "### Owner corrections")
+    assert (
+        "A refuted premise that affects only an active owner call is resolved for the chain by surfacing the proposed reversal"
+        in correction
+    )
 
 
 @pytest.mark.parametrize("root", ROOTS)
@@ -408,7 +418,10 @@ def test_hgrill_records_the_challenge_and_refuses_a_comment_without_it(root: str
     assert "above any re-entry line and the trailing `grill-decision` marker" in brief
     landed = _hgrill_part(root, "5. **Landed**", "6. **Reopen**")
     assert "at least one completed challenge, confirmation of the latest summary and no open challenge" in landed
-    assert "For a replacement decision, repeat the challenge evidence check on that comment" in landed
+    assert (
+        "For a replacement decision, repeat the owner-call preservation and challenge evidence checks on that comment"
+        in landed
+    )
     assert f"That comment is complete only when it carries {line}" in landed
     assert "above any re-entry line and the trailing `grill-decision` marker, still ends with `grill-decision kind: <kind>`" in landed
     assert "the number of challenges the driver sent this pass" in landed

@@ -193,6 +193,7 @@ def test_legacy_proposed_owner_reversal_preserves_new_fact_in_snapshot_and_page(
     snap = so.load_snapshot(REPO, 7, "Synthetic issue", body)
     p1 = by_id(snap)["P1"]
     assert p1["disputed"] is True
+    assert p1["passes"] == "your call of 2025-12-01; Engine B proposes reversing it"
     assert p1["options"] == [
         {"key": "a", "text": "admin-only", "engines": ""},
         {"key": "b", "text": "allow auditors", "engines": ""},
@@ -200,9 +201,30 @@ def test_legacy_proposed_owner_reversal_preserves_new_fact_in_snapshot_and_page(
     assert p1["applied"] == "a"
     assert p1["recommended"] is None
     assert p1["detail"] == "New fact: audit policy now requires self-serve CSV export (`policy.md:14`)"
+    assert so.allowed_answers(p1) == {"confirm", "choose", "amend"}
+    so.validate_submission(all_confirm(snap), entry_for(snap))
+    so.validate_submission(_with(all_confirm(snap), "P1", answer="choose", option="b"), entry_for(snap))
     page = so.render_page([snap])
     assert "New fact: audit policy now requires self-serve CSV export" in page
     assert "policy.md:14" in page
+
+
+def test_legacy_grouped_owner_reversal_preserves_plural_new_facts() -> None:
+    body = (
+        f"{so.START}\n"
+        "**Product calls — yours to confirm:**\n"
+        "1. ⚠ **Keep CSV exports admin-only** — your call of 2025-12-01; Engine A, Engine B propose reversing it. "
+        "Options: (a) admin-only; (b) allow auditors. Applied now: (a). "
+        "New facts: audit policy requires self-serve export (`policy.md:14`); support load doubled (`ops.md:8`).\n\n"
+        f"{PASSES}\n"
+        f"{so.END}\n"
+    )
+    p1 = by_id(so.load_snapshot(REPO, 7, "Synthetic issue", body))["P1"]
+    assert p1["applied"] == "a"
+    assert (
+        p1["detail"] == "New facts: audit policy requires self-serve export (`policy.md:14`); "
+        "support load doubled (`ops.md:8`)"
+    )
 
 
 @pytest.mark.parametrize(
@@ -252,6 +274,10 @@ def test_legacy_option_structure_fails_closed(tail: str, message: str) -> None:
         "Options: (a) keep the old path. If wrong: revert — alpha; (b) two — beta. Applied now: (a).",
         # A repeated label would keep only its last value.
         "Evidence: one. Evidence: two.",
+        # Repeated or out-of-order New fact / New facts labels fail closed.
+        "Options: (a) one; (b) two. Applied now: (a). New fact: first. New fact: second.",
+        "Options: (a) one; (b) two. Applied now: (a). New fact: first. New facts: second.",
+        "Options: (a) one; (b) two. New fact: early. Applied now: (a).",
     ],
 )
 def test_legacy_field_labels_out_of_template_order_fail_closed(tail: str) -> None:

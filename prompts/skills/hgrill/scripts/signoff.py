@@ -180,13 +180,14 @@ LABELS = {
     "Applied now": "applied",
     "Recommended": "recommended",
     "New fact": "new_fact",
+    "New facts": "new_fact",
     "Evidence": "evidence",
     "If reversed": "if_reversed",
     "If wrong": "if_wrong",
     "Reconciled": "reconciled",
 }
 # The block template's label order; a repeat or a reversal means a label sat inside text.
-LABEL_ORDER = ("Options", "Applied now", "Recommended", "New fact", "Evidence", "If reversed", "Reconciled", "If wrong")
+LABEL_ORDER = ("options", "applied", "recommended", "new_fact", "evidence", "if_reversed", "reconciled", "if_wrong")
 LABEL_RE = re.compile(r"(?:^|(?<=[\s.;)]))(" + "|".join(map(re.escape, LABELS)) + r"):\s*")
 OPTION_SPLIT_RE = re.compile(r"(?:^|;\s*)\(([a-z])\)\s*")
 ENGINES_TAIL_RE = re.compile(r"\s+[—–]\s+([^—–]+?)\s*$")
@@ -248,7 +249,7 @@ def _parse_item(item_id: str, kind: str, text: str) -> dict[str, Any]:
     }
     pieces = LABEL_RE.split(rest)
     lead, labelled = pieces[0], list(zip(pieces[1::2], pieces[2::2]))
-    ranks = [LABEL_ORDER.index(label) for label, _ in labelled]
+    ranks = [LABEL_ORDER.index(LABELS[label]) for label, _ in labelled]
     if any(a >= b for a, b in zip(ranks, ranks[1:])):
         # Fail closed: a split field would drop or misfile text, such as a later option.
         order = ", ".join(label for label, _ in labelled)
@@ -276,7 +277,7 @@ def _parse_item(item_id: str, kind: str, text: str) -> dict[str, Any]:
         elif name == "new_fact":
             cleaned = _strip_sentence(value)
             if cleaned:
-                item["detail"] = (item["detail"] + " " if item["detail"] else "") + f"New fact: {cleaned}"
+                item["detail"] = (item["detail"] + " " if item["detail"] else "") + f"{label}: {cleaned}"
         else:
             item[name] = _strip_sentence(value)
     keys = {o["key"] for o in item["options"]}

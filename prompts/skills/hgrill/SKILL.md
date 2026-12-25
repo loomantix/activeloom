@@ -150,7 +150,7 @@ Split one row below the driver's pane with one pane per engine, titled by engine
 
    Record the outcome, next, comment URL, challenge count and changed count, issue state and labels in `state.md`. `HGRILL-FAILED`, or a done line with no matching comment, is a block.
 
-   Then read the decision back while its session is open: `python3 -I $R check <n> --repo <repo> --kind <kind> --ignore-reentry`. On exit 4, retry a failed lookup; for an unreadable rule, prompt the session with the `report` and ask for a new decision comment that passes `validate`. Still exit 4 after that is a block. If `prior_decision` is not this comment, hgrill will not read a rule in it: say so in the final report. For a replacement decision, repeat the challenge evidence check on that comment and update its URL and counts in `state.md` before advancing.
+   Then read the decision back while its session is open: `python3 -I $R check <n> --repo <repo> --kind <kind> --ignore-reentry`. On exit 4, retry a failed lookup; for an unreadable rule, prompt the session with the `report` and ask for a new decision comment that passes `validate`. Still exit 4 after that is a block. If `prior_decision` is not this comment, hgrill will not read a rule in it: say so in the final report. For a replacement decision, repeat the owner-call preservation and challenge evidence checks on that comment and update its outcome, next, URL and counts in `state.md` before advancing.
 6. **Reopen** only to overturn a don't-build: if an earlier pass in this chain closed the issue as `not planned` (outcome `dont-build`) and this pass reaches a build outcome, `gh issue reopen <n>` and say in one comment that pass <k> (<engine>) reached `<outcome>`, linking its decision. A close the handback made for any other reason stands.
 7. **Debris.** Compare `git status --porcelain` and `git worktree list` with the baseline. Remove new `__pycache__` directories. Anything else new is not yours to delete: note it in `state.md` and the final report.
 8. End the session, retitle the pane, notify `<engine>: <outcome>`, and start the next pass.
@@ -189,7 +189,7 @@ After reconcile, the driver does this itself.
 
    Every active owner call is a mandatory product entry, even without a reversal. Keep its original `your call of <yyyy-mm-dd>` attribution after the title, using the acceptance or correction date on first carry-forward. Reserve that wording for owner decisions.
 
-   Include every proposed owner reversal, including technical calls and proposals from correction passes. Group proposals by owner call and retain each new fact and source. Reserve places for all owner calls and any required re-entry call before filling the limit of 5 product calls and 7 assumptions. Mark an entry ⚠ only when it was a dispute or a proposed reversal of an owner call.
+   Include every proposed owner reversal, including technical calls and proposals from correction passes. Group proposals by owner call under one `New fact:` label (semicolon-separated) and retain each new fact and source. Reserve places for all owner calls and any required re-entry call before filling the limit of 5 product calls and 7 assumptions. Mark an entry ⚠ only when it was a dispute or a proposed reversal of an owner call.
    Keep the whole block under 500 words. Exceed the product-call and word limits only as needed to show all mandatory entries.
 
    - Product call: the call in one sentence, from the user's side; which passes made it; its **evidence** (a source, or `none — the passes' judgment`); and what users get instead if the owner reverses it. A ⚠ product call lists its options, marks the one applied, and gives the reconcile recommendation. A proposed reversal of an owner call marks the owner's call as applied, names the passes that proposed the reversal, and gives the new fact with its source in place of a recommendation.
@@ -246,7 +246,7 @@ A refuted premise means a decision was made on a false fact. Fix it here; never 
 
    Answer it as any other pass.
 
-2. Re-run Assumptions from step 1. A corrected premise goes to the checked list as `✅ <fact> (<source>; corrected in pass <k>)`.
+2. Re-run Assumptions from step 1. A corrected premise goes to the checked list as `✅ <fact> (<source>; corrected in pass <k>)`. A refuted premise that affects only an active owner call is resolved for the chain by surfacing the proposed reversal with that refuted fact in Assumptions, rather than running another correction pass or blocking.
 3. If a new check refutes something again, run a second correction pass the same way on the second engine of the pinned `order`. After that, any premise still refuted is a block: post the block with the `Refuted and not resolved` section, add the hold label, and follow [Blocks](#blocks).
 
 ### Owner corrections
