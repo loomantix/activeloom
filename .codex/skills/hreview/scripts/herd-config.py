@@ -65,6 +65,7 @@ run or a held lock (`release`; stderr or JSON reason `lock-held`, `pr-open`,
 `author unresolved [<reason>]: ...`, the reason being `needs-author`,
 `no-worker` or `no-reviewer`). 9 hgrill engine order refused (`grill-assign`,
 `grill-lookup`, `grill-complete`; stderr `grill order refused [<reason>]: ...`).
+10 gc partial cleanup error (`gc`; stderr `gc: <n> entries could not be collected; see their 'error'`).
 
 `resolve-author` decides a PR's author engine for hreview and auto-glance: an
 explicit `--author`, else the single engine the commit trailers name, else,
@@ -1585,7 +1586,7 @@ def _leases(store: Path, sha: str) -> list[tuple[Path, bool]]:
     refs = store / f"{sha}.refs"
     found: list[tuple[Path, bool]] = []
     if refs.is_dir():
-        for lease in sorted(refs.glob("*.json")):
+        for lease in sorted(path for path in refs.iterdir() if path.name.endswith(".json")):
             data = _read_json(lease)
             scratch = data.get("scratch") if isinstance(data, dict) else None
             found.append((lease, not isinstance(scratch, str) or Path(scratch).is_dir()))
@@ -1679,12 +1680,20 @@ def materialize_snapshot(
         reused = target.exists() or target.is_symlink()
         if reused and not _snapshot_ok(target, sha):
             # This run's own leases do not block it from repairing the snapshot.
-            others = [lease for lease, live in _leases(store, sha) if live and not _held_by(lease, scratch)]
+            try:
+                leases = _leases(store, sha)
+            except OSError as exc:
+                raise UsageError(f"snapshot {target} fails its checks and its leases at {store / f'{sha}.refs'} "
+                                 f"cannot be read ({_os_error(exc)}); leave it and report the block") from exc
+            others = [lease for lease, live in leases if live and not _held_by(lease, scratch)]
             if others:
                 holders = ", ".join(_lease_holder(lease) for lease in others)
                 raise UsageError(f"snapshot {target} fails its checks and another run holds a lease on it "
                                  f"({holders}); leave it for that run and report the block")
-            _remove_snapshot(store, sha)
+            _remove_snapshot(store, sha, remove_refs=False)
+            for lease, live in leases:
+                if not live:
+                    lease.unlink(missing_ok=True)
             reused = False
         if not reused:
             try:
@@ -1796,9 +1805,17 @@ def _paths_overlap(first: Path, second: Path) -> bool:
 PR_KEY_RE = re.compile(r"^pr-([1-9][0-9]{0,9})$")
 
 
+def _raise_os_error(exc: OSError) -> None:
+    raise exc
+
+
+def _has_private_findings(tree: Path) -> bool:
+    return any(path.name.startswith("private-") and path.name.endswith(".md") for path in tree.iterdir())
+
+
 def _newest_mtime(tree: Path) -> float:
     newest = tree.lstat().st_mtime
-    for directory, dirs, files in os.walk(tree):
+    for directory, dirs, files in os.walk(tree, onerror=_raise_os_error):
         for name in [*dirs, *files]:
             try:
                 newest = max(newest, (Path(directory) / name).lstat().st_mtime)
@@ -1808,7 +1825,7 @@ def _newest_mtime(tree: Path) -> float:
 
 
 def _check_local_inactive(key: str | None, tree: Path, idle_hours: float, now: float) -> None:
-    if any(tree.glob("private-*.md")):
+    if _has_private_findings(tree):
         raise ActiveError("private-findings", f"{tree} holds private security findings; "
                           "remove its private-*.md files once they are disclosed")
     if not PR_KEY_RE.match(key or ""):
@@ -1829,7 +1846,7 @@ def check_inactive(repo: str, skill: str, key: str | None, tree: Path, idle_hour
     lock = Path(state_paths(repo, skill, key)["lock"])
     if lock.exists():
         raise ActiveError("lock-held", f"{skill} holds its run lock at {lock}")
-    if any(tree.glob("private-*.md")):
+    if _has_private_findings(tree):
         raise ActiveError("private-findings", f"{tree} holds private security findings; "
                           "remove its private-*.md files once they are disclosed")
     match = PR_KEY_RE.match(key or "")

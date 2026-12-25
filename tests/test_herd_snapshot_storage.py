@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -252,13 +253,15 @@ def test_damaged_snapshot_is_rebuilt_only_without_live_leases(source: tuple[Path
 
 
 def test_run_repairs_its_own_damaged_snapshot(source: tuple[Path, str], env: Path) -> None:
-    first = snap(source, "pr-1")
+    first = snap(source, "pr-1", role="policy")
+    tooling = snap(source, "pr-1", role="tooling")
     snapshot = Path(first["path"])
     snapshot.chmod(0o755)
     (snapshot / "stray.pyc").write_text("x")
-    repaired = snap(source, "pr-1")
+    repaired = snap(source, "pr-1", role="policy")
     assert repaired["reused"] is False and repaired["lease"] == first["lease"]
-    assert not (snapshot / "stray.pyc").exists() and Path(first["lease"]).is_file()
+    assert not (snapshot / "stray.pyc").exists()
+    assert Path(first["lease"]).is_file() and Path(tooling["lease"]).is_file()
     assert entry.verify_checkout(snapshot, source[1], input_tree=True) is None
     assert worktrees(source[0]).count(str(snapshot)) == 1
 
@@ -272,6 +275,33 @@ def test_own_lease_does_not_hide_another_live_lease(source: tuple[Path, str], en
     with pytest.raises(herd.UsageError, match=r"another run holds a lease on it \(acme/widgets hloop pr-2 tooling\)"):
         snap(source, "pr-1")
     assert (snapshot / "stray.pyc").exists() and Path(other["lease"]).is_file()
+
+
+def test_corrupt_or_unreadable_refs_blocks_self_repair(
+    source: tuple[Path, str], env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = snap(source, "pr-1")
+    other = snap(source, "pr-2")
+    Path(other["lease"]).write_text("{not json")
+    snapshot = Path(first["path"])
+    snapshot.chmod(0o755)
+    (snapshot / "stray.pyc").write_text("x")
+    with pytest.raises(herd.UsageError, match=re.escape(other["lease"])):
+        snap(source, "pr-1")
+    assert (snapshot / "stray.pyc").exists()
+
+    refs = Path(first["lease"]).parent
+    iterdir = Path.iterdir
+
+    def deny_refs(path: Path) -> Any:
+        if path == refs:
+            raise PermissionError(13, "Permission denied", str(path))
+        return iterdir(path)
+
+    monkeypatch.setattr(Path, "iterdir", deny_refs)
+    with pytest.raises(herd.UsageError, match=r"cannot be read \(PermissionError:"):
+        snap(source, "pr-1")
+    assert (snapshot / "stray.pyc").exists()
 
 
 @pytest.mark.parametrize("damage", ["unlocked", "writable"])
@@ -580,6 +610,31 @@ def test_gc_counts_an_unreadable_lease_as_live(source: tuple[Path, str], env: Pa
     report = herd.collect_garbage(storage(env), 7, scratch=False)
     assert report["snapshots"][0]["reason"] == "leased"
     assert Path(result["path"]).is_dir()
+
+
+def test_gc_reports_unreadable_refs_and_unreadable_scratch_on_dry_run(
+    source: tuple[Path, str], env: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    result = snap(source, "job-1")
+    scratch_dir = Path(result["scratch"])
+    refs_dir = Path(result["lease"]).parent
+    age(Path(result["path"]).parent, 30 * DAY)
+    iterdir = Path.iterdir
+
+    def deny(path: Path) -> Any:
+        if path in (scratch_dir, refs_dir):
+            raise PermissionError(13, "Permission denied", str(path))
+        return iterdir(path)
+
+    monkeypatch.setattr(Path, "iterdir", deny)
+    (env / "herd.json").write_text(json.dumps({"schema_version": 1}))
+    assert herd.main(["gc", "--dry-run"]) == herd.CLEANUP_ERROR_EXIT
+    out, err = capsys.readouterr()
+    report = json.loads(out)
+    assert report["errors"] == 2 and "2 entries could not be collected" in err
+    assert {item["path"]: item["action"] for item in report["scratch"]}[result["scratch"]] == "error"
+    assert {item["path"]: item["action"] for item in report["snapshots"]}[result["path"]] == "error"
+    assert Path(result["path"]).is_dir() and scratch_dir.is_dir()
 
 
 def test_gc_cli_uses_configured_ttl(source: tuple[Path, str], env: Path, capsys: pytest.CaptureFixture[str]) -> None:
