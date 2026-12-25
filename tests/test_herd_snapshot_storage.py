@@ -478,6 +478,32 @@ def test_gc_protects_leased_and_recent_snapshots_and_reclaims_expired(
     assert Path(leased["path"]).is_dir()
 
 
+@pytest.mark.parametrize("blocked", ["scratch/acme__widgets/hgrill", "snapshots"])
+def test_gc_reports_listing_errors_and_continues(
+    source: tuple[Path, str], env: Path, monkeypatch: pytest.MonkeyPatch, blocked: str
+) -> None:
+    good = snap(source)
+    states(monkeypatch, {1: "MERGED"})
+    denied = storage(env) / blocked
+    denied.mkdir(parents=True, exist_ok=True)
+    iterdir = Path.iterdir
+
+    def listing(path: Path) -> Any:
+        if path == denied:
+            raise PermissionError(13, "Permission denied", str(path))
+        return iterdir(path)
+
+    monkeypatch.setattr(Path, "iterdir", listing)
+    report = herd.collect_garbage(storage(env), 7)
+    assert report["errors"] == 1
+    entries = {item["path"]: item for item in report["scratch"] + report["snapshots"]}
+    assert entries[str(denied)]["action"] == "error"
+    assert entries[str(denied)]["error"].startswith("PermissionError:")
+    assert entries[good["scratch"]]["action"] == "removed"
+    if blocked != "snapshots":
+        assert entries[good["path"]]["reason"] == "recent"
+
+
 def test_gc_records_an_undeletable_scratch_entry_and_continues(
     env: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

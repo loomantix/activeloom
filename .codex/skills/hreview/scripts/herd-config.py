@@ -1922,20 +1922,37 @@ def release_scratch(repo: str, skill: str, key: str | None, storage_root: Path,
     return {"scratch": str(scratch), "removed": True, "reason": reason, "released_leases": released, "kept": kept}
 
 
-def _scratch_units(base: Path) -> Iterator[tuple[str, str, str, Path]]:
-    """(repo, skill, key, directory) for every `<owner>__<name>/<skill>/<key>` directory under `base`."""
-    if not base.is_dir():
+def _subdirectories(base: Path, report: list[dict[str, Any]] | None) -> Iterator[Path]:
+    """Report discovery failures for gc. Legacy migration still propagates them."""
+    try:
+        children = sorted(base.iterdir()) if base.is_dir() else []
+    except OSError as exc:
+        if report is None:
+            raise
+        report.append({"path": str(base), "action": "error", "reason": "os-error", "error": _os_error(exc)})
         return
-    for owner_dir in sorted(base.iterdir()):
+    for child in children:
+        try:
+            if not child.is_symlink() and child.is_dir():
+                yield child
+        except OSError as exc:
+            if report is None:
+                raise
+            report.append({"path": str(child), "action": "error", "reason": "os-error", "error": _os_error(exc)})
+
+
+def _scratch_units(base: Path, report: list[dict[str, Any]] | None = None) -> Iterator[tuple[str, str, str, Path]]:
+    """(repo, skill, key, directory) for every `<owner>__<name>/<skill>/<key>` directory under `base`."""
+    for owner_dir in _subdirectories(base, report):
         owner, sep, name = owner_dir.name.partition("__")
         repo = f"{owner}/{name}"
-        if not sep or not owner_dir.is_dir() or owner_dir.is_symlink() or not REPO_RE.match(repo):
+        if not sep or not REPO_RE.match(repo):
             continue
-        for skill_dir in sorted(owner_dir.iterdir()):
-            if skill_dir.is_symlink() or not skill_dir.is_dir() or not SKILL_RE.match(skill_dir.name):
+        for skill_dir in _subdirectories(owner_dir, report):
+            if not SKILL_RE.match(skill_dir.name):
                 continue
-            for key_dir in sorted(skill_dir.iterdir()):
-                if not key_dir.is_symlink() and key_dir.is_dir() and KEY_RE.match(key_dir.name):
+            for key_dir in _subdirectories(skill_dir, report):
+                if KEY_RE.match(key_dir.name):
                     yield repo, skill_dir.name, key_dir.name, key_dir
 
 
@@ -1948,7 +1965,7 @@ def collect_garbage(storage_root: Path, ttl_days: int, idle_hours: float = DEFAU
     report: dict[str, Any] = {"dry_run": dry_run, "scratch": [], "snapshots": []}
     if scratch:
         _check_scratch_path(root, root / "scratch")
-        for repo, skill, key, directory in _scratch_units(root / "scratch"):
+        for repo, skill, key, directory in _scratch_units(root / "scratch", report["scratch"]):
             entry: dict[str, Any] = {"path": str(directory)}
             try:
                 if dry_run:
@@ -1964,9 +1981,7 @@ def collect_garbage(storage_root: Path, ttl_days: int, idle_hours: float = DEFAU
                 entry.update(action="error", reason="os-error", error=_os_error(exc))
             report["scratch"].append(entry)
     snapshots = root / "snapshots"
-    for store in sorted(snapshots.iterdir()) if snapshots.is_dir() else []:
-        if not store.is_dir() or store.is_symlink():
-            continue
+    for store in _subdirectories(snapshots, report["snapshots"]):
         try:
             report["snapshots"].extend(_collect_store(store, ttl_days, dry_run, moment))
         except OSError as exc:
