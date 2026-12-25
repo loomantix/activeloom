@@ -314,7 +314,7 @@ It never merges, never pushes to the PR (the reviewer may not either), and never
 
 What you type: `/hgrill 17`, `/hgrill 17 18 --kind product-grill`, or `/hgrill next 3` for the top of the grill queue.
 
-What appears: one `G<n>` tab per issue, at most three at once. In each, a driver session and a row of engine panes. Each engine runs the `grill` or `product-grill` skill on the issue in turn, with the driver answering as the issue owner: it accepts every recommendation, asks once per pass for the most controversial calls, and approves the handback.
+What appears: one `G<n>` tab per issue, at most three at once. In each, a driver session and a row of engine panes. Each engine runs the `grill` or `product-grill` skill on the issue in turn, with the driver answering as the issue owner: it accepts recommendations that preserve prior owner calls (surfacing proposed reversals backed by a new fact for the owner instead), challenges every summary for its most controversial calls before confirming, and approves the handback.
 
 After the last pass the driver itself reconciles the disputes (technical ones re-decided on merit, product ones left to you with a recommendation), checks the easy assumptions against the code and documentation, and runs a correction pass if one turns out to be false. It then puts an **assumptions block** at the top of the issue: the product calls the passes made for you, the assumptions they rest on, what was checked, and work owed to other issues. It adds the hold label so nothing picks the issue up until you have read it.
 
