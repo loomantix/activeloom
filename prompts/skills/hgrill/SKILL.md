@@ -80,7 +80,9 @@ Mirror the pin into `state.md` as printed: `chain_id`, `configured`, `excluded` 
 
 Also before the first pass, run `python3 -I $R check <n> --repo <repo> --kind <kind> --ignore-reentry` and read the comment at `prior_decision`, if any. When its prose, not a rule line, says when to chain the issue again, tell the user the condition with that URL in the driver pane, record the URL in `state.md`, and give the condition on the Done banner's `Re-chain condition` line. It is advice only: run the chain. On a non-zero exit, retry once, then say in the pane that the earlier decision could not be read, and run the chain.
 
-**Owner calls.** Also before the first pass, list the calls the issue owner made: each product call of the issue's assumptions block when its callout records the owner's acceptance ([Sign-off](#sign-off)), and, in a `--from correction --owner` run, each correction in `<file>`. Each goes into every pass's brief under `Owner calls`, with its source (the accepted block and its date, or the owner's corrections). Record their count in `state.md`. An owner call stays applied for the whole chain: a pass may propose reversing one, and the proposal goes to the owner (Each pass step 3, [Assumptions](#assumptions)).
+**Owner calls.** Before the first pass, list each product call of the issue's assumptions block when its callout records the owner's acceptance ([Sign-off](#sign-off)). From a held block, carry forward only entries marked `your call of <yyyy-mm-dd>` from a prior acceptance or correction. For a call with options, use the applied option. A wait lapses when all its blockers close.
+
+In a `--from correction --owner` run, add each correction in `<file>`. A newer owner correction supersedes the earlier call. Put each active call in every pass's brief under `Owner calls` with its source and date. Record their count in `state.md`. An owner call stays applied for the whole chain: a pass may propose reversing one, and the proposal goes to the owner (Each pass step 3, [Assumptions](#assumptions)).
 
 ### Re-entry rules
 
@@ -185,7 +187,9 @@ After reconcile, the driver does this itself.
 
    When the governing decision carries a re-entry line, list it as a product call: the issue stays blocked until those issues close, and accepting the block keeps its `needs:` label so the next `hgrill next` run can pick it up once they close.
 
-   Include every proposed owner reversal, including technical calls and proposals from correction passes. Group proposals by owner call and retain each new fact and source. Reserve places for these and any required re-entry call before filling the limit of 5 product calls and 7 assumptions. Mark an entry ⚠ only when it was a dispute or a proposed reversal of an owner call.
+   Every active owner call is a mandatory product entry, even without a reversal. Keep its original `your call of <yyyy-mm-dd>` attribution after the title, using the acceptance or correction date on first carry-forward. Reserve that wording for owner decisions.
+
+   Include every proposed owner reversal, including technical calls and proposals from correction passes. Group proposals by owner call and retain each new fact and source. Reserve places for all owner calls and any required re-entry call before filling the limit of 5 product calls and 7 assumptions. Mark an entry ⚠ only when it was a dispute or a proposed reversal of an owner call.
    Keep the whole block under 500 words. Exceed the product-call and word limits only as needed to show all mandatory entries.
 
    - Product call: the call in one sentence, from the user's side; which passes made it; its **evidence** (a source, or `none — the passes' judgment`); and what users get instead if the owner reverses it. A ⚠ product call lists its options, marks the one applied, and gives the reconcile recommendation. A proposed reversal of an owner call marks the owner's call as applied, names the passes that proposed the reversal, and gives the new fact with its source in place of a recommendation.

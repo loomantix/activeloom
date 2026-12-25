@@ -337,6 +337,20 @@ def test_hgrill_brief_binds_owner_calls(root: str) -> None:
 
 
 @pytest.mark.parametrize("root", ROOTS)
+def test_hgrill_preserves_prior_owner_calls_across_block_replacement(root: str) -> None:
+    driver = _hgrill_part(root, "## The driver's chain", "### Re-entry rules")
+    assert "From a held block, carry forward only entries marked `your call of <yyyy-mm-dd>`" in driver
+    assert "use the applied option" in driver
+    assert "A newer owner correction supersedes the earlier call" in driver
+    assert "A wait lapses when all its blockers close" in driver
+
+    assumptions = _hgrill_part(root, "### Assumptions", "### Correction pass")
+    assert "Every active owner call is a mandatory product entry, even without a reversal" in assumptions
+    assert "Keep its original `your call of <yyyy-mm-dd>` attribution" in assumptions
+    assert "Reserve places for all owner calls and any required re-entry call" in assumptions
+
+
+@pytest.mark.parametrize("root", ROOTS)
 def test_hgrill_driver_never_accepts_an_owner_call_reversal(root: str) -> None:
     auth = _hgrill_part(root, "## Standing authorization", "## Settings")
     assert "accept recommendations that preserve every owner call in the brief" in auth
