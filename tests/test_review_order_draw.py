@@ -391,6 +391,8 @@ def test_public_reservations_preserve_repository_boundaries(controller: ModuleTy
         controller._reserve_order(repo, 7, participants, lambda name=repo: (participants, name))
     for repo in ("a-b/c", "a/b-c"):
         assert controller._reserve_order(repo, 7, participants, NoDraw)[1] == repo
+    controller._reserve_order("Example/Repo", 8, participants, lambda: (participants, "mixed-case"))
+    assert controller._reserve_order("example/repo", 8, participants, NoDraw)[1] == "mixed-case"
 
 
 def test_same_host_concurrent_starts_commit_one_order(
@@ -481,6 +483,8 @@ def test_owner_transition_inherits_the_source_runs_order(
     forged: dict[str, Any] = {"state": "transitioned", "run": {**source, "actor": "someone-else"}}
     missing = controller._pinned_run(REPO, 7, forged, None)
     assert missing["unrecoverable"]
+    # An earlier profile reservation on this host must not deadlock explicit recovery.
+    controller._reserve_order(REPO, 7, ["claude", "codex"], lambda: (["claude", "codex"], RANDOM))
     for source_name in (None, "profile"):
         args = SimpleNamespace(repo=REPO, pr=7, tier="deep", order_source=source_name)
         with pytest.raises(controller.HandoffError, match="cannot be recovered"):

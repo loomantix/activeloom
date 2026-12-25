@@ -2475,7 +2475,9 @@ def _reserve_order(
                 _fail(f"the order reservation {path} is unreadable; it is never redrawn")
             if (
                 not isinstance(record, dict) or record.get("version") != 1
-                or record.get("repo") != repo or record.get("pr") != pr
+                or not isinstance(record.get("repo"), str)
+                or record["repo"].lower() != repo.lower()
+                or record.get("pr") != pr
                 or not isinstance(record.get("sequence"), list) or not isinstance(record.get("marker"), str)
                 or any(engine not in ENGINES for engine in record["sequence"])
             ):
@@ -2579,7 +2581,7 @@ def _plan_order(
     if (pinned or {}).get("unrecoverable") and source != "explicit":
         _fail("the transitioned run's reviewer order cannot be recovered; a new plan needs "
               "restart authority with --order-source explicit and an explicit --cycle or --chain")
-    if not pinned_sequence and source != "profile":
+    if not pinned_sequence and not (pinned or {}).get("unrecoverable") and source != "profile":
         # A failed publication leaves a commitment even without a sequenced run comment.
         if (_order_store(args.repo, args.pr) / f"pr-{args.pr}.json").exists():
             _fail("this PR has a pending profile order reservation; retry the original profile start")
