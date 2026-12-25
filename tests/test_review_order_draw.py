@@ -385,6 +385,14 @@ def test_pending_draw_rejects_conflicting_retries(
     assert remote.start(capsys, *flags)["sequence"] == ["claude", "codex"]
 
 
+def test_public_reservations_preserve_repository_boundaries(controller: ModuleType) -> None:
+    participants = ["codex", "claude"]
+    for repo in ("a-b/c", "a/b-c"):
+        controller._reserve_order(repo, 7, participants, lambda name=repo: (participants, name))
+    for repo in ("a-b/c", "a/b-c"):
+        assert controller._reserve_order(repo, 7, participants, NoDraw)[1] == repo
+
+
 def test_same_host_concurrent_starts_commit_one_order(
     controller: ModuleType,
 ) -> None:
@@ -442,7 +450,7 @@ def test_silent_stores_reserve_in_isolation(
     controller: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
     public = controller._order_store(REPO, 7)
-    assert public == tmp_path / "state" / "activeloom" / "review-order" / "example-repo"
+    assert public == tmp_path / "state" / "activeloom" / "review-order" / "example%2Frepo"
     monkeypatch.setattr(controller, "SILENT_SCOPE", (REPO, 7))
     stores = []
     for name in ("first-clone", "second-clone"):

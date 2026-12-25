@@ -2448,7 +2448,7 @@ def _order_store(repo: str, pr: int) -> Path:
     if SILENT_SCOPE is not None:
         return _silent_store_root(repo, pr) / "order"
     base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
-    return Path(base) / "activeloom" / "review-order" / repo.replace("/", "-").lower()
+    return Path(base) / "activeloom" / "review-order" / quote(repo.lower(), safe="")
 
 
 def _reserve_order(
