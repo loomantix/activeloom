@@ -268,6 +268,7 @@ def _validate_chain(chain: Any) -> dict[str, Any]:
         if (
             not isinstance(entry, dict)
             or set(entry) != {"pass", "engine"}
+            or not isinstance(entry["pass"], int)
             or isinstance(entry["pass"], bool)
             or entry["pass"] != number
             or entry["engine"] not in order
@@ -491,6 +492,8 @@ def parse_legacy(inner: str) -> dict[str, Any]:
             # An item, bullet or unknown heading outside the item sections would vanish.
             raise SignoffError(f"unrecognised line outside the item sections: {stripped[:80]}")
         elif section == "checked":
+            if TAG_ANY_RE.search(stripped):
+                raise SignoffError("checked entries carry no [hgrill: …] tag")
             m = BULLET_RE.match(stripped)
             if m:
                 checked.append(m.group(1).lstrip("✅").strip())

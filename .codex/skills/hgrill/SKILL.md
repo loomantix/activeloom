@@ -219,13 +219,13 @@ After reconcile, the driver does this itself.
    **Product calls — yours to confirm:**
 
    1. ⚠ **<the question, as the user experiences it>** [hgrill: <pattern>] — the passes disagreed. Options: (a) <option> — <passes>; (b) <option> — <passes>. Applied now: (<x>). Recommended: (<y>), because <reason>. Evidence: <source, or none — the passes' judgment>.
-   2. ⚠ **<owner call, as the user experiences it>** — your call of <yyyy-mm-dd>; <passes> propose reversing it. Options: (a) <your call>; (b) <reversal>. Applied now: (a). New fact: <fact> (<source>).
-   3. **<call, as the user experiences it>** [hgrill: added] — <passes>. Evidence: <source, or none — the passes' judgment>. If reversed: <what users get instead>.
+   2. **<call, as the user experiences it>** [hgrill: added] — <passes>. Evidence: <source, or none — the passes' judgment>. If reversed: <what users get instead>.
+   3. ⚠ **<owner call, as the user experiences it>** — your call of <yyyy-mm-dd>; <passes> propose reversing it. Options: (a) <your call>; (b) <reversal>. Applied now: (a). New fact: <fact> (<source>).
 
    **Assumptions:**
 
-   1. **<assumption>** — <passes>. If wrong: <consequence>.
-   2. ⚠ **<assumption behind a disputed technical call>** [hgrill: <pattern>; corrected=<k>] — <passes>. Reconciled: <kept / changed to> <position>, because <reason>. If wrong: <consequence>.
+   1. ⚠ **<assumption behind a disputed technical call>** [hgrill: <pattern>; corrected=<k>] — <passes>. Reconciled: <kept / changed to> <position>, because <reason>. If wrong: <consequence>.
+   2. **<assumption>** — <passes>. If wrong: <consequence>.
 
    **Checked, no longer assumptions:**
 

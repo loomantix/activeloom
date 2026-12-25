@@ -1702,6 +1702,7 @@ def test_ordinary_pattern_prose_is_not_a_field() -> None:
         ("**Exports are queued, not instant** —", "**Exports are queued, not instant** [hgrill: corrected=5,4] —", "strictly"),
         ("**Exports are queued, not instant** —", "**Exports are queued, not instant** [hgrill: corrected=4,4] —", "strictly"),
         ("- ❌ **The widget cache is per user** is", "- ❌ **The widget cache is per user** [hgrill: corrected=4] is", "refuted"),
+        ("- ✅ The export endpoint", "- ✅ [hgrill: split] The export endpoint", "checked"),
     ],
 )
 def test_prose_tags_fail_closed(old: str, new: str, message: str) -> None:
@@ -1767,6 +1768,7 @@ def test_v1_optional_fields_validate_and_enter_hashes_only_when_set() -> None:
             "engine, reason",
         ),
         (lambda s: s.update(chain=chain(corrections=[{"pass": 5, "engine": "claude"}])), "without gaps"),
+        (lambda s: s.update(chain=chain(corrections=[{"pass": 4.0, "engine": "claude"}])), "without gaps"),
         (lambda s: s.update(chain=chain(corrections=[{"pass": 4, "engine": "grok"}])), "without gaps"),
         (lambda s: s.update(chain=chain(("claude", "codex"), corrections=[{"pass": 3, "engine": "gemini"}])), "without gaps"),
         (lambda s: (s["items"][0].update(corrected_in=[4]), s.update(chain=chain())), "not a chain correction"),
