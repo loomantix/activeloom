@@ -440,10 +440,11 @@ def test_owner_transition_inherits_the_source_runs_order(
            "body": f"<!-- local-review-run:v1 id={run_id} tier=deep max-rounds=4 base={BASE} "
                    f"start-head={HEAD} supersedes=none content-sha256={run_id} -->\n{content}"}
     monkeypatch.setattr(controller, "_pr_comments", lambda *_: [row])
-    lifecycle = {"state": "transitioned", "run": {"commentId": 30, "actor": "old-actor", "id": run_id}}
+    source: dict[str, Any] = {"commentId": 30, "actor": "old-actor", "id": run_id}
+    lifecycle: dict[str, Any] = {"state": "transitioned", "run": source}
     pinned = controller._pinned_run(REPO, 7, lifecycle, None)
     assert pinned["sequence"] == ["claude", "codex"] and pinned["order"]["mode"] == "random"
-    forged = {**lifecycle, "run": {**lifecycle["run"], "actor": "someone-else"}}
+    forged: dict[str, Any] = {"state": "transitioned", "run": {**source, "actor": "someone-else"}}
     assert controller._pinned_run(REPO, 7, forged, None)["unrecoverable"]
     args = SimpleNamespace(repo=REPO, pr=7, tier="deep", order_source="profile")
     with pytest.raises(controller.HandoffError, match="cannot be recovered"):
