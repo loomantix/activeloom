@@ -341,7 +341,7 @@ A request for a full auto review chain means an outer orchestration loop, not
 one local skill invocation or several subagent lanes from the same engine.
 Resolve and report the engine sequence, tier, per-engine cap, mode, and tested
 launcher paths before spending a pass. Preserve a user-specified sequence.
-For a repeating Codex → Claude Code cycle, start with `--sequence codex,claude`.
+For a repeating Codex → Claude Code cycle, start with `--order-source explicit --cycle codex,claude`.
 A clean first cycle can converge. For a literal Codex → Claude Code → Codex
 plan, use the runner's finite `--chain codex,claude,codex`.
 The author engine is a required participant when named in the sequence, even

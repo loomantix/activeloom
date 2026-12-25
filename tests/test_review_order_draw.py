@@ -479,3 +479,28 @@ def test_owner_transition_inherits_the_source_runs_order(
             controller._resolve_order(args, None, "cycle", missing, False)
     args = SimpleNamespace(repo=REPO, pr=7, tier="deep", order_source="explicit")
     assert controller._resolve_order(args, "codex,claude", "cycle", missing, False)[0] == "codex,claude"
+
+
+def test_prepublication_validation_failure_does_not_reserve_or_deadlock(
+    remote: Remote, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    profile(tmp_path, "order_mode.deep=random", "order_mode.lean=random")
+    monkeypatch.setattr(remote.controller, "_ORDER_RNG", NoDraw())
+    # Mismatched tier/trigger fails before reserving, so the 2-engine lean order
+    # is never written and cannot deadlock the corrected 3-engine deep start.
+    with pytest.raises(remote.controller.HandoffError, match="must match the resolved tier"):
+        remote.start(capsys, "--order-source", "profile", "--trigger", "3", tier="lean")
+    assert not (remote.controller._order_store(REPO, 7) / "pr-7.json").exists()
+    # A scope checkpoint refusal also leaves no reservation behind.
+    monkeypatch.setattr(
+        remote.controller, "_scope_signals", lambda *_: {"behaviour_commits": 10, "missing_patch_files": []}
+    )
+    with pytest.raises(remote.controller.HandoffError, match="scope checkpoint"):
+        remote.start(capsys, "--order-source", "profile", "--trigger", "3", tier="deep")
+    assert not (remote.controller._order_store(REPO, 7) / "pr-7.json").exists()
+    monkeypatch.setattr(
+        remote.controller, "_scope_signals", lambda *_: {"behaviour_commits": 0, "missing_patch_files": []}
+    )
+    monkeypatch.setattr(remote.controller, "_ORDER_RNG", SimpleNamespace(randrange=lambda n: n - 1))
+    started = remote.start(capsys, "--order-source", "profile", "--trigger", "3", tier="deep")
+    assert started["sequence"] == ["gemini", "claude", "codex"]

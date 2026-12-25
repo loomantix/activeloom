@@ -1484,13 +1484,51 @@ def _disclose_order(fields: dict[str, Any]) -> None:
           file=sys.stderr)
 
 
+def _build_run_content(
+    base_content: str,
+    args: argparse.Namespace,
+    sequence: str | None,
+    mode: str,
+    order_marker: str | None,
+    transition_id: str | None,
+) -> str:
+    content = base_content
+    trigger = getattr(args, "trigger", None)
+    if trigger is not None:
+        labels = (
+            " → ".join(ENGINE_LABELS[e] for e in _parse_plan(sequence, mode))
+            if sequence is not None else "declared reviewers"
+        )
+        content = (
+            f"<!-- local-review-tier:v1 tier={args.tier} trigger={trigger} head={args.head} -->\n"
+            f"{args.tier.title()} review started at `{args.head[:12]}`: {labels}; "
+            f"up to {TIER_CAPS[args.tier]} passes per engine.\n\n"
+            f"<details>\n<summary>Scope and authorization</summary>\n\n{content}\n\n</details>"
+        )
+    if sequence is not None:
+        # Run v1 hashes arbitrary content, so this policy and its order
+        # provenance are bound without changing the vendored ledger's marker or
+        # digest contract.
+        if order_marker is not None:
+            content = f"{order_marker}\n\n{content}"
+        if mode == "chain":
+            content = f"<!-- local-review-plan:v1 mode=chain engines={sequence} -->\n\n{content}"
+        else:
+            content = (
+                f"<!-- local-review-sequence:v1 engines={sequence} -->\n\n{content}"
+            )
+    if transition_id is not None:
+        content = f"<!-- local-review-owner-transition:v1 id={transition_id} -->\n" + content
+    return content
+
+
 def _start_run_checked(args: argparse.Namespace) -> None:
     lifecycle, transition_id = _start_lifecycle(args)
     rows = _actor_comments(args.repo, args.pr)
     records = _run_records(rows)
     previous = records[-1] if records else None
-    content = _read_context(args.authorization_file).strip()
-    if not content:
+    base_content = _read_context(args.authorization_file).strip()
+    if not base_content:
         _fail("review-run authorization must not be empty")
     sequence = getattr(args, "sequence", None)
     mode = "cycle"
@@ -1504,6 +1542,7 @@ def _start_run_checked(args: argparse.Namespace) -> None:
     pinned = _pinned_run(args.repo, args.pr, lifecycle, previous)
     order_marker: str | None = None
     requested: list[str] | None = None
+    pending_profile: tuple[list[str], str, list[str]] | None = None
     if (
         sequence is None and args.restart and pinned is not None
         and getattr(args, "order_source", None) is None
@@ -1523,7 +1562,7 @@ def _start_run_checked(args: argparse.Namespace) -> None:
             and previous["tier"] == args.tier and previous["base"] == args.base
             and previous["start_head"] == args.head
         )
-        sequence, mode, order_marker, requested = _resolve_order(
+        sequence, mode, order_marker, requested, pending_profile = _plan_order(
             args, sequence, mode, pinned, replay_candidate
         )
     trigger = getattr(args, "trigger", None)
@@ -1532,34 +1571,11 @@ def _start_run_checked(args: argparse.Namespace) -> None:
             trigger == "none"
         ):
             _fail("review trigger must match the resolved tier")
-        labels = (
-            " → ".join(ENGINE_LABELS[e] for e in _parse_plan(sequence, mode))
-            if sequence is not None else "declared reviewers"
-        )
-        content = (
-            f"<!-- local-review-tier:v1 tier={args.tier} trigger={trigger} head={args.head} -->\n"
-            f"{args.tier.title()} review started at `{args.head[:12]}`: {labels}; "
-            f"up to {TIER_CAPS[args.tier]} passes per engine.\n\n"
-            f"<details>\n<summary>Scope and authorization</summary>\n\n{content}\n\n</details>"
-        )
     if sequence is not None:
         engines = _parse_plan(sequence, mode)
         if any(engines.count(engine) > TIER_CAPS[args.tier] for engine in engines):
             _fail("plan exceeds the tier's per-engine pass cap")
         sequence = ",".join(engines)
-        # Run v1 hashes arbitrary content, so this policy and its order
-        # provenance are bound without changing the vendored ledger's marker or
-        # digest contract.
-        if order_marker is not None:
-            content = f"{order_marker}\n\n{content}"
-        if mode == "chain":
-            content = f"<!-- local-review-plan:v1 mode=chain engines={sequence} -->\n\n{content}"
-        else:
-            content = (
-                f"<!-- local-review-sequence:v1 engines={sequence} -->\n\n{content}"
-            )
-    if transition_id is not None:
-        content = f"<!-- local-review-owner-transition:v1 id={transition_id} -->\n" + content
     scope_decision = getattr(args, "scope_decision", None)
     if getattr(args, "scope_decided_by", None) is not None and scope_decision is None:
         _fail("--scope-decided-by requires --scope-decision")
@@ -1567,7 +1583,6 @@ def _start_run_checked(args: argparse.Namespace) -> None:
         # A split creates new runs, so it is the user's; full auto splits via split-plan.
         _fail("a herder records only keep; a split is the user's, never a start-run")
     max_rounds = TIER_CAPS[args.tier]
-    order_fields = _order_output(sequence, mode, order_marker, requested)
     restart_from = getattr(args, "restart_from_run", None)
     replay_restart = False
     if restart_from is not None:
@@ -1585,14 +1600,17 @@ def _start_run_checked(args: argparse.Namespace) -> None:
                 _fail("restart parent already has a different successor")
             replay_restart = True
     if (
-        previous is not None
+        pending_profile is None
+        and previous is not None
         and previous_end is None
         and (not args.restart or replay_restart or getattr(args, "restart_intent", None))
         and previous["tier"] == args.tier
         and previous["base"] == args.base
         and previous["start_head"] == args.head
     ):
-        replay_content = content
+        replay_content = _build_run_content(
+            base_content, args, sequence, mode, order_marker, transition_id
+        )
         scope_match = re.search(
             r"<!-- local-review-scope:v1 [^\n]*decision=(?P<decision>keep|split) -->\n\n",
             previous["content"],
@@ -1626,6 +1644,7 @@ def _start_run_checked(args: argparse.Namespace) -> None:
                 _fail("active run differs from reserved restart")
             _verify_start_head(args.repo, args.pr, args.head)
             _require_lifecycle_owner(args.repo, args.pr, previous["run_id"])
+            order_fields = _order_output(sequence, mode, order_marker, requested)
             print(
                 json.dumps(
                     {
@@ -1658,9 +1677,6 @@ def _start_run_checked(args: argparse.Namespace) -> None:
     scope_signals: dict[str, Any] | None = None
     if scope_decision is not None:
         scope_signals = _scope_signals(args.repo, args.pr)
-        content = _with_scope_decision(
-            content, scope_signals, scope_decision, getattr(args, "scope_decided_by", None)
-        )
     if previous is not None and not args.restart:
         _fail("a local-review run already exists; an explicit restart is required")
     if previous is not None and previous_end is None and lifecycle["state"] != "transitioned":
@@ -1688,9 +1704,27 @@ def _start_run_checked(args: argparse.Namespace) -> None:
             or previous_end is None or previous_end["outcome"] != restart_record["ended_outcome"]
         ):
             _fail("policy restart parent or outcome changed")
+    _verify_start_head(args.repo, args.pr, args.head)
+    if _start_lifecycle(args)[0] != lifecycle:
+        _fail("PR lifecycle changed before run publication")
+    # Reserve and draw only after every pre-publication guard passes, so a
+    # rejected command never writes an irreversible local reservation.
+    if pending_profile is not None:
+        sequence, order_marker = _commit_profile_order(
+            args.repo, args.pr, *pending_profile
+        )
+    content = _build_run_content(
+        base_content, args, sequence, mode, order_marker, transition_id
+    )
+    if scope_decision is not None:
+        content = _with_scope_decision(
+            content, scope_signals, scope_decision, getattr(args, "scope_decided_by", None)
+        )
+    if restart_record is not None:
         content = _with_restart_marker(content, _restart_marker(
             restart_record, args.repo, args.pr, args.head, previous, previous_end,
         ))
+    order_fields = _order_output(sequence, mode, order_marker, requested)
     run_id = _run_digest(
         tier=args.tier,
         max_rounds=max_rounds,
@@ -1706,9 +1740,6 @@ def _start_run_checked(args: argparse.Namespace) -> None:
         f"content-sha256={run_id} -->"
     )
     body = f"{marker}\n{content}"
-    _verify_start_head(args.repo, args.pr, args.head)
-    if _start_lifecycle(args)[0] != lifecycle:
-        _fail("PR lifecycle changed before run publication")
     reserve = getattr(args, "restart_reserve", None)
     if reserve is not None:
         reserve(run_id)
@@ -2492,14 +2523,52 @@ def _pinned_run(
     return record
 
 
-def _resolve_order(
+def _commit_profile_order(
+    repo: str,
+    pr: int,
+    participants: list[str],
+    order_mode: str,
+    excluded_list: list[str],
+) -> tuple[str, str]:
+    """Reserve and verify a profile cycle order right before publication."""
+    positions = _required_positions(participants)
+
+    def draw() -> tuple[list[str], str]:
+        realized, order_mode_used, policy, reason = _assign_order(
+            participants, order_mode, positions
+        )
+        return realized, _order_marker(order_mode_used, policy, reason, excluded_list)
+
+    realized, marker = _reserve_order(repo, pr, participants, draw)
+    # Recheck the original evidence without sampling again on a retry.
+    if order_mode == "fixed":
+        legal = [participants]
+        expected = _order_marker("fixed", "none", "profile", excluded_list)
+    else:
+        legal = _legal_orders(participants, positions)
+        expected = (
+            _order_marker("fixed", "none", "constrained", excluded_list) if len(legal) == 1
+            else _order_marker("random", ORDER_POLICY, "drawn", excluded_list)
+        )
+    if realized not in legal or marker != expected:
+        _fail("reserved reviewer order conflicts with the profile or exclusions; retry the original inputs")
+    return ",".join(realized), marker
+
+
+def _plan_order(
     args: argparse.Namespace,
     sequence: str | None,
     mode: str,
     pinned: dict[str, Any] | None,
     replay: bool,
-) -> tuple[str | None, str, str | None, list[str] | None]:
-    """Return (realized plan, plan mode, order marker or None, requested plan)."""
+) -> tuple[
+    str | None,
+    str,
+    str | None,
+    list[str] | None,
+    tuple[list[str], str, list[str]] | None,
+]:
+    """Validate and resolve plan order without writing a local reservation."""
     source = getattr(args, "order_source", None)
     excluded = list(getattr(args, "exclude", None) or [])
     pinned_sequence = cast(list[str] | None, (pinned or {}).get("sequence"))
@@ -2510,25 +2579,25 @@ def _resolve_order(
     if (pinned or {}).get("unrecoverable") and source != "explicit":
         _fail("the transitioned run's reviewer order cannot be recovered; a new plan needs "
               "restart authority with --order-source explicit and an explicit --cycle or --chain")
-    if pinned is None and source != "profile":
-        # A failed publication leaves a commitment even without a run comment.
+    if not pinned_sequence and source != "profile":
+        # A failed publication leaves a commitment even without a sequenced run comment.
         if (_order_store(args.repo, args.pr) / f"pr-{args.pr}.json").exists():
             _fail("this PR has a pending profile order reservation; retry the original profile start")
     if source is None:
         if sequence is None:
-            return None, mode, None, None
+            return None, mode, None, None, None
         engines = _parse_plan(sequence, mode)
         if not replay:
             _fail("a fresh sequenced start requires --order-source profile or explicit; "
                   "an inheriting restart omits the plan instead")
         marker = pinned_order.get("marker") if engines == pinned_sequence and mode == pinned_mode else None
-        return ",".join(engines), mode, marker, engines
+        return ",".join(engines), mode, marker, engines, None
     if source == "explicit":
         if sequence is None:
             _fail("--order-source explicit requires an explicit --cycle or --chain")
         engines = _parse_plan(sequence, mode)
         if pinned_sequence and engines == pinned_sequence and mode == pinned_mode:
-            return ",".join(engines), mode, pinned_order.get("marker"), engines
+            return ",".join(engines), mode, pinned_order.get("marker"), engines, None
         if (
             pinned_sequence and pinned_order.get("mode") == "random"
             and set(engines) == set(pinned_sequence)
@@ -2536,8 +2605,8 @@ def _resolve_order(
             _fail("this PR's reviewer order was drawn; reshuffling the same roster is refused. "
                   "Keep the pinned order, or review on a replacement PR, which draws afresh")
         if mode == "chain" and len(engines) == 1:
-            return engines[0], mode, _order_marker("fixed", "none", "single", []), engines
-        return ",".join(engines), mode, _order_marker("explicit", "none", "named", []), engines
+            return engines[0], mode, _order_marker("fixed", "none", "single", []), engines, None
+        return ",".join(engines), mode, _order_marker("explicit", "none", "named", []), engines, None
     if mode == "chain":
         _fail("a profile order is a cycle; name a chain with --order-source explicit")
     configured, order_mode = _profile_plan(args.repo, args.tier)
@@ -2569,30 +2638,25 @@ def _resolve_order(
                 f"({','.join(pinned_sequence)} → {','.join(participants)}); a changed roster "
                 "needs restart authority with --order-source explicit and an explicit --cycle or --chain"
             )
-        return ",".join(pinned_sequence), mode, pinned_order.get("marker"), participants
+        return ",".join(pinned_sequence), mode, pinned_order.get("marker"), participants, None
     excluded_list = [f"{engine}:{reasons[engine]}" for engine in configured if engine in reasons]
-    positions = _required_positions(participants)
+    return None, mode, None, participants, (participants, order_mode, excluded_list)
 
-    def draw() -> tuple[list[str], str]:
-        realized, order_mode_used, policy, reason = _assign_order(
-            participants, order_mode, positions
-        )
-        return realized, _order_marker(order_mode_used, policy, reason, excluded_list)
 
-    realized, marker = _reserve_order(args.repo, args.pr, participants, draw)
-    # Recheck the original evidence without sampling again on a retry.
-    if order_mode == "fixed":
-        legal = [participants]
-        expected = _order_marker("fixed", "none", "profile", excluded_list)
-    else:
-        legal = _legal_orders(participants, positions)
-        expected = (
-            _order_marker("fixed", "none", "constrained", excluded_list) if len(legal) == 1
-            else _order_marker("random", ORDER_POLICY, "drawn", excluded_list)
-        )
-    if realized not in legal or marker != expected:
-        _fail("reserved reviewer order conflicts with the profile or exclusions; retry the original inputs")
-    return ",".join(realized), mode, marker, participants
+def _resolve_order(
+    args: argparse.Namespace,
+    sequence: str | None,
+    mode: str,
+    pinned: dict[str, Any] | None,
+    replay: bool,
+) -> tuple[str | None, str, str | None, list[str] | None]:
+    """Return (realized plan, plan mode, order marker or None, requested plan)."""
+    sequence, mode, marker, requested, pending_profile = _plan_order(
+        args, sequence, mode, pinned, replay
+    )
+    if pending_profile is not None:
+        sequence, marker = _commit_profile_order(args.repo, args.pr, *pending_profile)
+    return sequence, mode, marker, requested
 
 
 def _sequence_decision(
