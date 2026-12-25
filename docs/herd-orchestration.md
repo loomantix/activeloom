@@ -324,6 +324,14 @@ A chain that cannot settle until other issues close records a **re-entry rule** 
 
 It touches only the chained issue and its children.
 
+#### Agreement patterns in the assumptions block
+
+Each product call and assumption is labelled by how the original passes stated it, as a tag after its title such as `[hgrill: returned; corrected=4]`. `split`: the last pass took a new position after earlier passes disagreed. `alone`: the last pass took a new position against a single earlier one or earlier agreement. `returned`: the last pass went back to an earlier position that the pass just before it had left. `converged`: the last pass agreed with the one just before it. `added`: only the last pass raised the call. `corrected=<k>` names a correction pass that changed it. The driver judges which positions are the same, Reconcile lists each dispute's positions so you can check that judgement, and `signoff.py pattern` works out the label. Reconcile and correction passes don't vote.
+
+Consequence still picks which calls appear and every call keeps its full text. Within each section, disputes come first in the order split, alone, returned, converged, then additions, then unlabelled calls. The label says what happened, not whether a call is right; the sign-off page shows it as a badge and keeps its own grouping.
+
+Don't re-run a chain to get more votes on a call. In the [variance study](grill-variance.md), replicates repeated pass 1's earlier position and added new peripheral disputes, and whether replicates are independent is unproven. Use `--rechain` when facts or scope have changed.
+
 #### Rotating the grill order
 
 With a fixed order, one engine always goes first, so an engine's effect and the effect of its position cannot be told apart. `grill.order: random` lets a study separate them. Before the first pass, `herd-config.py grill-assign` works out the eligible engines itself, draws the order, and saves it in hgrill's state directory before any pass starts. The chain keeps that order when it is resumed and when the configuration changes. The assumptions block lists the passes in the order they ran and ends its `Passes:` line with `| Order: fixed` or `| Order: random (uniform-v1)`, plus any `; excluded: <engine> (<reason>)`.

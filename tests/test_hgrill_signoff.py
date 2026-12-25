@@ -1549,3 +1549,247 @@ def test_rule_added_during_partial_removal_with_stuck_hold(monkeypatch: pytest.M
     assert f'first run `gh issue edit 7 --repo {REPO} --add-label "needs: grill"`' in str(exc.value)
     if rule != RULE:
         assert "unreadable re-entry rule" in str(exc.value)
+
+
+# --- agreement patterns (#776) -------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "positions, pattern, disputed",
+    [
+        ("a,a,a", None, False),
+        ("a,a,-", None, False),
+        ("-,a,a", None, False),
+        ("a,-,-", None, False),
+        ("-,a,-", None, False),
+        ("a,-,a", None, False),
+        ("-,-,a", "added", False),
+        ("-,a", "added", False),
+        ("a,a,b", "alone", True),
+        ("a,-,b", "alone", True),
+        ("a,b,-", "alone", True),
+        ("a,b", "alone", True),
+        ("a,b,b", "converged", True),
+        ("a,b,a", "returned", True),
+        ("a,b,c", "split", True),
+        ("a,b,c,c", "converged", True),
+        ("a,b,c,a", "returned", True),
+        ("a,b,a,-,c", "split", True),
+    ],
+)
+def test_pattern_classification(positions: str, pattern: str | None, disputed: bool) -> None:
+    assert so.classify_positions(positions.split(",")) == (pattern, disputed)
+
+
+@pytest.mark.parametrize("positions", ["a", "-", "-,-", "-,-,-", "a,,b", "a,B", "a,b c", "a,toolongpositionlabel"])
+def test_pattern_classification_rejects_invalid_positions(positions: str) -> None:
+    with pytest.raises(so.SignoffError):
+        so.classify_positions(positions.split(","))
+
+
+@pytest.mark.parametrize(
+    "argv, code, out",
+    [
+        (["--positions", "a,b,a"], 0, {"pattern": "returned", "disputed": True}),
+        (["--positions", "-,-,a"], 0, {"pattern": "added", "disputed": False}),
+        (["--positions=-,a,a"], 0, {"pattern": None, "disputed": False}),
+        (["--positions", "a"], 1, None),
+        (["--positions", "-,-"], 1, None),
+        (["--positions", "a,?"], 1, None),
+    ],
+)
+def test_pattern_cli_prints_json(argv: list[str], code: int, out: dict[str, Any] | None) -> None:
+    proc = subprocess.run([sys.executable, str(SCRIPT), "pattern", *argv], capture_output=True, text=True, check=False)
+    assert proc.returncode == code
+    if out is None:
+        assert "error" in json.loads(proc.stderr)
+    else:
+        assert json.loads(proc.stdout) == out
+
+
+# Hashes computed with signoff.py before #776: blocks and items without the new
+# fields must keep them, or answers recorded against older pages stop matching.
+LEGACY_SNAPSHOT_HASH = "f2b5f5b167c6547279b330b4aaf064a520bcc65fd5c3aae856bacca5df0d509e"
+LEGACY_ITEM_HASHES = {
+    "R1": "68f8e942d26aefa36d22bb5e720764860639a8e5dfc8d7a3160fb4ffa4cb2a81",
+    "P1": "fc943d95c79b2b5c6328b366bce4f8f83e7e4cb57372ee59589e134c46d579b1",
+    "P2": "491d55fed07a177285f9678160cca10fe1885f683f28c5a110645dd8a1c06e2f",
+    "P3": "2d3d1fc7ceb3132482c3fe4871653345c73e7cdb5d2ec0c0abf2f789a678c683",
+    "P4": "98c3eaaff0f79403581d73f7cac2a1a13bb98616fdfb632550d25efbeccc7580",
+    "P5": "24e459eb80931b0f51fc68677b244ab5f53481598987dd425835b5000d638e6a",
+    "A1": "73371964794c181d15285e7e056d7e0e0f7ac6f15acd314d9fb876196172875b",
+    "A2": "262979c55f2f6d46bbb309e54229a36127d11cce6de0969cbc4297bea1519408",
+}
+V1_SNAPSHOT_HASH = "2a599a2fe91040db812fb042cea2fd8ad95a26292f23f05e2b76f35fb199bb80"
+V1_ITEM_HASHES = {
+    "P1": "a60484d99e116f430db7615185ce8746bdaaa473433510889126db2e7cb96a9e",
+    "A1": "168cdfeedadd1dd13d00c3caf1e4e8d66f1d477f82492f07b94530727e0b6b5f",
+}
+
+
+def test_existing_snapshot_and_item_hashes_are_unchanged() -> None:
+    snap = legacy()
+    assert snap.snapshot_hash == LEGACY_SNAPSHOT_HASH
+    assert {i["id"]: so.item_hash(i) for i in snap.items} == LEGACY_ITEM_HASHES
+    assert {i["id"]: i["item_hash"] for i in entry_for(snap)["items"]} == LEGACY_ITEM_HASHES
+    v1 = so.load_snapshot(REPO, 3, "t", v1_body(v1_snapshot()))
+    assert v1.snapshot_hash == V1_SNAPSHOT_HASH
+    assert {i["id"]: so.item_hash(i) for i in v1.items} == V1_ITEM_HASHES
+    assert all("pattern" not in i and "corrected_in" not in i for i in snap.items + v1.items)
+
+
+def tagged_body() -> str:
+    body = fixture_body()
+    for old, new in [
+        ("⚠ **Who can export a `report` → CSV?** —", "⚠ **Who can export a `report` → CSV?** [hgrill: returned; corrected=4,5] —"),
+        ("⚠ **How long are drafts kept?** —", "⚠ **How long are drafts kept?** [hgrill: split] —"),
+        ("**Exports are queued, not instant** —", "**Exports are queued, not instant** [hgrill: added] —"),
+        ("**The `queue` worker retries `3` times** —", "**The `queue` worker retries `3` times** [hgrill: corrected=4] —"),
+        ("⚠ **Auto-selecting the single match is safe** —", "⚠ **Auto-selecting the single match is safe** [hgrill: converged] —"),
+    ]:
+        assert body.count(old) == 1
+        body = body.replace(old, new)
+    return body
+
+
+def test_prose_tags_parse_into_optional_fields() -> None:
+    snap = so.load_snapshot(REPO, 7, "t", tagged_body())
+    items = by_id(snap)
+    assert (items["P1"]["pattern"], items["P1"]["corrected_in"]) == ("returned", [4, 5])
+    assert items["P2"]["pattern"] == "split" and "corrected_in" not in items["P2"]
+    assert items["P5"]["pattern"] == "added" and not items["P5"]["disputed"]
+    assert items["A1"]["corrected_in"] == [4] and "pattern" not in items["A1"]
+    assert items["A2"]["pattern"] == "converged"
+    for iid in ("R1", "P3", "P4"):
+        assert "pattern" not in items[iid] and "corrected_in" not in items[iid]
+    # The tag is metadata: every other field reads as in the untagged block.
+    base = by_id(legacy())
+    for iid, item in items.items():
+        rest = {k: v for k, v in item.items() if k not in ("pattern", "corrected_in")}
+        assert rest == base[iid]
+        assert (so.item_hash(item) == LEGACY_ITEM_HASHES[iid]) == (rest == item)
+
+
+def test_display_order_ignores_patterns() -> None:
+    ordered = [i["id"] for i in so.display_order(so.load_snapshot(REPO, 7, "t", tagged_body()).items)]
+    assert ordered == ["R1", "P1", "P2", "P3", "A2", "P4", "P5", "A1"]
+
+
+def test_ordinary_pattern_prose_is_not_a_field() -> None:
+    body = fixture_body().replace(
+        "**Exports are queued, not instant** — alpha, beta.", "**Exports are queued, not instant** — alpha, beta. Pattern: a,b,b."
+    )
+    p5 = by_id(so.load_snapshot(REPO, 7, "t", body))["P5"]
+    assert p5["passes"] == "alpha, beta. Pattern: a,b,b"
+    assert "pattern" not in p5
+
+
+@pytest.mark.parametrize(
+    "old, new, message",
+    [
+        ("**Exports are queued, not instant** —", "**Exports are queued, not instant** [hgrill: maybe] —", "malformed"),
+        ("**Exports are queued, not instant** —", "**Exports are queued, not instant** [hgrill:] —", "malformed"),
+        ("**Exports are queued, not instant** —", "**Exports are queued, not instant** [hgrill: added; added] —", "malformed"),
+        ("**Exports are queued, not instant** —", "**Exports are queued, not instant** [hgrill: corrected=4; added] —", "malformed"),
+        ("**Exports are queued, not instant** —", "**Exports are queued, not instant** [hgrill: corrected=4; corrected=5] —", "malformed"),
+        ("**Exports are queued, not instant** —", "**Exports are queued, not instant** [hgrill: added] [hgrill: corrected=4] —", "once"),
+        ("**Exports are queued, not instant** —", "**Exports are queued, not instant** — see [hgrill: added]", "once"),
+        ("**Exports are queued, not instant** —", "**Exports are queued [hgrill: added]** —", "once"),
+        ("**Exports are queued, not instant** —", "**Exports are queued, not instant** [HGRILL: added] —", "once"),
+        ("**Exports are queued, not instant** —", "**Exports are queued, not instant** [hgrill: split] —", "disputed"),
+        ("⚠ **How long are drafts kept?** —", "⚠ **How long are drafts kept?** [hgrill: added] —", "undisputed"),
+        ("**Exports are queued, not instant** —", "**Exports are queued, not instant** [hgrill: corrected=2] —", "from pass 3"),
+        ("**Exports are queued, not instant** —", "**Exports are queued, not instant** [hgrill: corrected=5,4] —", "strictly"),
+        ("**Exports are queued, not instant** —", "**Exports are queued, not instant** [hgrill: corrected=4,4] —", "strictly"),
+        ("- ❌ **The widget cache is per user** is", "- ❌ **The widget cache is per user** [hgrill: corrected=4] is", "refuted"),
+        ("- ✅ The export endpoint", "- ✅ [hgrill: split] The export endpoint", "checked"),
+    ],
+)
+def test_prose_tags_fail_closed(old: str, new: str, message: str) -> None:
+    body = fixture_body()
+    assert body.count(old) == 1
+    with pytest.raises(so.SignoffError, match=message):
+        so.load_snapshot(REPO, 7, "t", body.replace(old, new))
+
+
+def chain(order: tuple[str, ...] = ("claude", "codex", "gemini"), **changes: Any) -> dict[str, Any]:
+    value: dict[str, Any] = {"order": list(order), "mode": "fixed", "policy": None, "excluded": [], "corrections": []}
+    value.update(changes)
+    return value
+
+
+def test_v1_optional_fields_validate_and_enter_hashes_only_when_set() -> None:
+    snap = v1_snapshot()
+    snap["items"][0].update(pattern="returned", corrected_in=[4, 5])
+    snap["items"][1].update(pattern="added")
+    snap["chain"] = chain(
+        mode="random",
+        policy="uniform-v1",
+        corrections=[{"pass": 4, "engine": "claude"}, {"pass": 5, "engine": "codex"}],
+    )
+    loaded = so.load_snapshot(REPO, 3, "t", v1_body(snap))
+    p1, a1 = loaded.items
+    assert (p1["pattern"], p1["corrected_in"], a1["pattern"]) == ("returned", [4, 5], "added")
+    assert so.item_hash(p1) != V1_ITEM_HASHES["P1"] and loaded.snapshot_hash != V1_SNAPSHOT_HASH
+    two = v1_snapshot()
+    two["items"][0]["pattern"] = "alone"
+    two["chain"] = chain(("codex", "claude"), excluded=[{"engine": "gemini", "reason": "policy-ineligible"}])
+    so.load_snapshot(REPO, 3, "t", v1_body(two))
+
+
+@pytest.mark.parametrize(
+    "mutate, message",
+    [
+        (lambda s: s["items"][0].update(pattern=None), "omit it"),
+        (lambda s: s["items"][0].update(pattern="last-alone"), "must be one of"),
+        (lambda s: s["items"][0].update(pattern="added"), "undisputed"),
+        (lambda s: s["items"][1].update(pattern="split"), "disputed"),
+        (lambda s: s["items"][0].update(corrected_in=None), "omit it"),
+        (lambda s: s["items"][0].update(corrected_in=[]), "omit it"),
+        (lambda s: s["items"][0].update(corrected_in=4), "omit it"),
+        (lambda s: s["items"][0].update(corrected_in=[True]), "omit it"),
+        (lambda s: s["items"][0].update(corrected_in=[2]), "from pass 3"),
+        (lambda s: s["items"][0].update(corrected_in=[5, 4]), "strictly"),
+        (lambda s: s["items"].append({"id": "R1", "kind": "refuted", "title": "x", "corrected_in": [4]}), "refuted"),
+        (lambda s: s.update(chain=None), "omit it when unknown"),
+        (lambda s: s.update(chain={**chain(), "extra": 1}), "exactly"),
+        (lambda s: s.update(chain=chain(("claude",))), "at least two distinct"),
+        (lambda s: s.update(chain=chain(("claude", "claude"))), "at least two distinct"),
+        (lambda s: s.update(chain=chain(("claude", "grok"))), "at least two distinct"),
+        (lambda s: s.update(chain=chain(mode="random")), "mode and policy"),
+        (lambda s: s.update(chain=chain(policy="uniform-v1")), "mode and policy"),
+        (lambda s: s.update(chain=chain(mode="shuffled", policy=None)), "mode and policy"),
+        (lambda s: s.update(chain=chain(excluded=[{"engine": "claude", "reason": "unavailable"}])), "outside the order"),
+        (lambda s: s.update(chain=chain(("claude", "codex"), excluded=[{"engine": "gemini", "reason": "busy"}])), "reason"),
+        (
+            lambda s: s.update(
+                chain=chain(("claude", "codex"), excluded=[{"engine": "gemini", "reason": "unavailable", "detail": "x"}])
+            ),
+            "engine, reason",
+        ),
+        (lambda s: s.update(chain=chain(corrections=[{"pass": 5, "engine": "claude"}])), "without gaps"),
+        (lambda s: s.update(chain=chain(corrections=[{"pass": 4.0, "engine": "claude"}])), "without gaps"),
+        (lambda s: s.update(chain=chain(corrections=[{"pass": 4, "engine": "grok"}])), "without gaps"),
+        (lambda s: s.update(chain=chain(("claude", "codex"), corrections=[{"pass": 3, "engine": "gemini"}])), "without gaps"),
+        (lambda s: (s["items"][0].update(corrected_in=[4]), s.update(chain=chain())), "not a chain correction"),
+        (lambda s: (s["items"][0].update(pattern="converged"), s.update(chain=chain(("claude", "codex")))), "three original passes"),
+        (lambda s: (s["items"][0].update(pattern="returned"), s.update(chain=chain(("claude", "codex")))), "three original passes"),
+        (lambda s: (s["items"][0].update(pattern="split"), s.update(chain=chain(("claude", "codex")))), "three original passes"),
+    ],
+)
+def test_v1_optional_field_validation(mutate: Any, message: str) -> None:
+    snap = v1_snapshot()
+    mutate(snap)
+    with pytest.raises(so.SignoffError, match=message):
+        so.load_snapshot(REPO, 3, "t", v1_body(snap))
+
+
+def test_page_shows_pattern_and_correction_badges() -> None:
+    page = so.render_page([so.load_snapshot(REPO, 7, "t", tagged_body())])
+    data = json.loads(re.search(r'id="signoff-data">(.*?)</script>', page, re.S).group(1))  # type: ignore[union-attr]
+    p1 = next(i for i in data["issues"][0]["items"] if i["id"] == "P1")
+    assert (p1["pattern"], p1["corrected_in"]) == ("returned", [4, 5])
+    assert "'pattern: '+it.pattern" in so.PAGE_JS
+    assert "'corrected in pass '+it.corrected_in.join(', ')" in so.PAGE_JS
+    manifest = json.dumps(so.build_manifest([so.load_snapshot(REPO, 7, "t", tagged_body())]))
+    assert "returned" not in manifest

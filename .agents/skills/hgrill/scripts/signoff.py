@@ -42,6 +42,15 @@ Commands:
       sign-off before any edit. It decides
       nothing: run it only once the owner has accepted the whole block.
 
+  pattern --positions <p1>,<p2>[,...]
+      Read-only. Prints the agreement pattern of one call from its positions
+      in the chain's original passes, in pass order: a short lowercase label
+      per position (the driver judges which positions are the same; a merged
+      position is a new label) and `-` for a pass that was silent on the call.
+      Prints `{"pattern": <split|alone|returned|converged|added|null>,
+      "disputed": <bool>}`. Fewer than two passes, a malformed label, or every
+      pass silent exits 1.
+
 Only `record` edits an issue: its body and labels, never a comment. Exit codes:
 0 ok, 1 invalid input, block or inconsistent result, 2 usage or `gh` error.
 
@@ -53,8 +62,21 @@ The `hgrill-assumptions:v1` JSON copy sits inside the block markers as
               "disputed": bool, "options": [{"key": "a", "text": str,
               "engines": str}], "applied": "a"|null, "recommended": "a"|null,
               "passes": str, "evidence": str, "if_reversed": str,
-              "if_wrong": str, "reconciled": str, "detail": str}],
-   "checked": [str]}
+              "if_wrong": str, "reconciled": str, "detail": str,
+              "pattern": str, "corrected_in": [int]}],
+   "checked": [str],
+   "chain": {"order": [engine], "mode": "fixed"|"random",
+             "policy": null|"uniform-v1",
+             "excluded": [{"engine": engine, "reason": str}],
+             "corrections": [{"pass": int, "engine": engine}]}}
+
+`pattern`, `corrected_in` and `chain` are optional and omitted when absent
+(never null or empty); an item's hash covers them only when present, so items
+without them hash as they always did. `pattern` is one of PATTERNS and must
+agree with `disputed`; `corrected_in` lists correction passes, strictly
+increasing from pass 3. Refuted items carry neither. The prose block carries
+the same two fields as a tag directly after the bold title:
+`**Title** [hgrill: returned; corrected=4,5] — ...`.
 
 Its snapshot hash is sha256 over the canonical JSON (sorted keys, compact
 separators) of that object without any `snapshot_hash` key. A legacy block's
@@ -102,6 +124,19 @@ KINDS = {"product", "assumption", "refuted"}
 NOTE_MAX = 4000
 BODY_MAX = 256 * 1024
 TEXT_FIELDS = ("passes", "evidence", "if_reversed", "if_wrong", "reconciled", "detail")
+# Agreement patterns of the original passes (see `classify_positions`).
+PATTERNS = ("split", "alone", "returned", "converged", "added")
+DISPUTED_PATTERNS = frozenset({"split", "alone", "returned", "converged"})
+# With two original passes a dispute can only be `alone`.
+THREE_PASS_PATTERNS = frozenset({"split", "returned", "converged"})
+SILENT = "-"
+POSITION_RE = re.compile(r"^[a-z0-9]{1,16}\Z")
+FIRST_CORRECTION_PASS = 3
+# The chain pin's vocabulary, as herd-config.py records it.
+ENGINES = ("claude", "codex", "gemini")
+CHAIN_POLICIES = {"fixed": None, "random": "uniform-v1"}
+EXCLUSION_REASONS = ("unavailable", "policy-ineligible")
+CHAIN_KEYS = {"order", "mode", "policy", "excluded", "corrections"}
 
 HERE = Path(__file__).resolve().parent
 HERD_CONFIG = HERE.parent.parent / "hreview" / "scripts" / "herd-config.py"
@@ -142,6 +177,127 @@ def json_hash(snapshot: dict[str, Any]) -> str:
 
 def item_hash(item: dict[str, Any]) -> str:
     return sha256(canonical_json(item))
+
+
+# --- agreement patterns --------------------------------------------------------------
+
+
+def classify_positions(positions: list[str]) -> tuple[str | None, bool]:
+    """Return (pattern, disputed) for one call's positions in the original passes.
+
+    Silence (`-`) is ignored. One distinct position is `added` only when the
+    final original pass alone stated it, else no pattern. Several distinct
+    positions are a dispute, named by how the last speaker relates to the
+    earlier speakers.
+    """
+    if len(positions) < 2:
+        raise SignoffError("a pattern needs the positions of at least two original passes")
+    for position in positions:
+        if position != SILENT and not POSITION_RE.match(position):
+            raise SignoffError(f"invalid position {position!r}: use a short lowercase label, or - for a silent pass")
+    speakers = [(index, p) for index, p in enumerate(positions) if p != SILENT]
+    if not speakers:
+        raise SignoffError("every pass is silent: there is no position to classify")
+    if len({p for _, p in speakers}) == 1:
+        if len(speakers) == 1 and speakers[0][0] == len(positions) - 1:
+            return "added", False
+        return None, False
+    last, earlier = speakers[-1][1], [p for _, p in speakers[:-1]]
+    if last == earlier[-1]:
+        return "converged", True
+    if last in earlier:
+        return "returned", True
+    return ("split" if len(set(earlier)) > 1 else "alone"), True
+
+
+def _check_pattern(iid: str, pattern: Any, disputed: bool) -> None:
+    if not isinstance(pattern, str) or pattern not in PATTERNS:
+        raise SignoffError(f"{iid}: pattern must be one of {', '.join(PATTERNS)} (omit it when there is none)")
+    if (pattern in DISPUTED_PATTERNS) != disputed:
+        need = "a disputed (⚠) item" if pattern in DISPUTED_PATTERNS else "an undisputed item"
+        raise SignoffError(f"{iid}: pattern {pattern} belongs on {need}")
+
+
+def _check_corrected(iid: str, passes: Any) -> None:
+    if (
+        not isinstance(passes, list)
+        or not passes
+        or not all(isinstance(k, int) and not isinstance(k, bool) for k in passes)
+    ):
+        raise SignoffError(f"{iid}: corrected_in must be a non-empty list of pass numbers (omit it when there is none)")
+    if passes[0] < FIRST_CORRECTION_PASS or any(a >= b for a, b in zip(passes, passes[1:])):
+        raise SignoffError(f"{iid}: corrected_in must increase strictly from pass {FIRST_CORRECTION_PASS}")
+
+
+def _validate_chain(chain: Any) -> dict[str, Any]:
+    if not isinstance(chain, dict) or set(chain) != CHAIN_KEYS:
+        raise SignoffError(f"chain must be an object with exactly {', '.join(sorted(CHAIN_KEYS))} (omit it when unknown)")
+    order = chain["order"]
+    if (
+        not isinstance(order, list)
+        or len(order) < 2
+        or not all(isinstance(e, str) and e in ENGINES for e in order)
+        or len(set(order)) != len(order)
+    ):
+        raise SignoffError(f"chain order must list at least two distinct engines from {', '.join(ENGINES)}")
+    mode = chain["mode"]
+    if not isinstance(mode, str) or mode not in CHAIN_POLICIES or chain["policy"] != CHAIN_POLICIES[mode]:
+        raise SignoffError("chain mode and policy must be fixed with null, or random with uniform-v1")
+    excluded = chain["excluded"]
+    if not isinstance(excluded, list):
+        raise SignoffError("chain excluded must be a list")
+    seen: set[str] = set()
+    for entry in excluded:
+        if (
+            not isinstance(entry, dict)
+            or set(entry) != {"engine", "reason"}
+            or entry["engine"] not in ENGINES
+            or entry["engine"] in order
+            or entry["engine"] in seen
+            or entry["reason"] not in EXCLUSION_REASONS
+        ):
+            raise SignoffError(
+                "chain excluded entries must be {engine, reason}: an engine outside the order, listed once, "
+                f"with reason {' or '.join(EXCLUSION_REASONS)}"
+            )
+        seen.add(entry["engine"])
+    corrections = chain["corrections"]
+    if not isinstance(corrections, list):
+        raise SignoffError("chain corrections must be a list")
+    for number, entry in enumerate(corrections, start=len(order) + 1):
+        if (
+            not isinstance(entry, dict)
+            or set(entry) != {"pass", "engine"}
+            or not isinstance(entry["pass"], int)
+            or isinstance(entry["pass"], bool)
+            or entry["pass"] != number
+            or entry["engine"] not in order
+        ):
+            raise SignoffError(
+                f"chain corrections must be {{pass, engine}}, numbered from pass {len(order) + 1} without gaps, "
+                "each on an engine of the order"
+            )
+    return chain
+
+
+TAG_RE = re.compile(r"^\s*\[hgrill:([^\]]*)\]")
+TAG_ANY_RE = re.compile(r"\[\s*hgrill\s*:", re.I)
+CORRECTED_RE = re.compile(r"^corrected=([1-9][0-9]*(?:,[1-9][0-9]*)*)\Z")
+
+
+def _parse_tag(iid: str, body: str) -> dict[str, Any]:
+    """Parse `[hgrill: <pattern>; corrected=<k>,...]`; either part may stand alone, pattern first."""
+    meta: dict[str, Any] = {}
+    for part in (p.strip() for p in body.split(";")):
+        if part in PATTERNS and not meta:
+            meta["pattern"] = part
+        elif (m := CORRECTED_RE.match(part)) and "corrected_in" not in meta:
+            meta["corrected_in"] = [int(k) for k in m.group(1).split(",")]
+        else:
+            raise SignoffError(f"{iid}: malformed [hgrill: …] tag {body.strip()[:60]!r}")
+    if "corrected_in" in meta:
+        _check_corrected(iid, meta["corrected_in"])
+    return meta
 
 
 # --- block extraction ----------------------------------------------------------------
@@ -237,6 +393,16 @@ def _parse_item(item_id: str, kind: str, text: str) -> dict[str, Any]:
     if kind == "refuted" and text.startswith("❌"):
         text = text[1:].strip()
     title, rest = _title_and_rest(text)
+    meta: dict[str, Any] = {}
+    tag = TAG_RE.match(rest)
+    if tag:
+        meta, rest = _parse_tag(item_id, tag.group(1)), rest[tag.end() :]
+    if TAG_ANY_RE.search(title) or TAG_ANY_RE.search(rest):
+        raise SignoffError(f"{item_id}: an [hgrill: …] tag goes once, directly after the bold title")
+    if meta and kind == "refuted":
+        raise SignoffError(f"{item_id}: refuted entries carry no [hgrill: …] tag")
+    if "pattern" in meta:
+        _check_pattern(item_id, meta["pattern"], disputed)
     item: dict[str, Any] = {
         "id": item_id,
         "kind": kind,
@@ -288,6 +454,7 @@ def _parse_item(item_id: str, kind: str, text: str) -> dict[str, Any]:
     if kind == "assumption":
         # An assumption's ⚠ marks a reconciled dispute; it never takes option radios.
         item["options"], item["applied"], item["recommended"] = [], None, None
+    item.update(meta)
     return item
 
 
@@ -325,6 +492,8 @@ def parse_legacy(inner: str) -> dict[str, Any]:
             # An item, bullet or unknown heading outside the item sections would vanish.
             raise SignoffError(f"unrecognised line outside the item sections: {stripped[:80]}")
         elif section == "checked":
+            if TAG_ANY_RE.search(stripped):
+                raise SignoffError("checked entries carry no [hgrill: …] tag")
             m = BULLET_RE.match(stripped)
             if m:
                 checked.append(m.group(1).lstrip("✅").strip())
@@ -402,9 +571,24 @@ def validate_snapshot(snapshot: Any) -> dict[str, Any]:
                 raise SignoffError(f"{iid}: {name} must be a string")
         if not isinstance(item.get("disputed", False), bool):
             raise SignoffError(f"{iid}: disputed must be true or false")
+        if kind == "refuted" and ("pattern" in item or "corrected_in" in item):
+            raise SignoffError(f"{iid}: refuted items carry no pattern or corrected_in")
+        if "pattern" in item:
+            _check_pattern(iid, item["pattern"], item.get("disputed", False))
+        if "corrected_in" in item:
+            _check_corrected(iid, item["corrected_in"])
     checked = snapshot.get("checked", [])
     if not isinstance(checked, list) or not all(isinstance(c, str) for c in checked):
         raise SignoffError("snapshot checked must be a list of strings")
+    if "chain" in snapshot:
+        chain = _validate_chain(snapshot["chain"])
+        corrections = {entry["pass"] for entry in chain["corrections"]}
+        for item in items:
+            missing = [k for k in item.get("corrected_in", []) if k not in corrections]
+            if missing:
+                raise SignoffError(f"{item['id']}: corrected_in names pass {missing[0]}, which is not a chain correction")
+            if len(chain["order"]) == 2 and item.get("pattern") in THREE_PASS_PATTERNS:
+                raise SignoffError(f"{item['id']}: pattern {item['pattern']} needs three original passes; chain order has two")
     return snapshot
 
 
@@ -423,6 +607,10 @@ def _normalize_item(item: dict[str, Any]) -> dict[str, Any]:
     }
     for name in TEXT_FIELDS:
         out[name] = item.get(name, "")
+    # Present only when set, so an item without them keeps its hash.
+    for name in ("pattern", "corrected_in"):
+        if name in item:
+            out[name] = item[name]
     return out
 
 
@@ -678,6 +866,8 @@ function card(iss,it,refresh){
   head.appendChild(el('span','id',it.id));
   if(it.kind==='refuted')head.appendChild(el('span','badge bad','refuted'));
   if(it.disputed)head.appendChild(el('span','badge warn','⚠ disputed'));
+  if(it.pattern)head.appendChild(el('span','badge'+(it.disputed?' warn':''),'pattern: '+it.pattern));
+  if(it.corrected_in)head.appendChild(el('span','badge','corrected in pass '+it.corrected_in.join(', ')));
   if(it.kind!=='refuted')head.appendChild(el('span','badge',it.kind==='product'?'product call':it.kind));
   node.appendChild(inline(el('div','title'),it.title));
   function meta(label,text){if(!text)return;var m=el('div','meta');m.appendChild(el('b',null,label+': '));inline(m,text);node.appendChild(m);}
@@ -1158,6 +1348,11 @@ def record_signoff(repo: str, issue: int, hold_label: str, date: str) -> dict[st
     }
 
 
+def cmd_pattern(args: argparse.Namespace) -> dict[str, Any]:
+    pattern, disputed = classify_positions([p.strip() for p in args.positions.split(",")])
+    return {"pattern": pattern, "disputed": disputed}
+
+
 def cmd_state(args: argparse.Namespace) -> dict[str, Any]:
     refs = [parse_ref(r, args.repo) for r in args.refs]
     return {"issues": [issue_state(repo, issue, args.hold_label) for repo, issue in refs]}
@@ -1416,13 +1611,26 @@ def build_parser() -> argparse.ArgumentParser:
     record.add_argument("--repo")
     record.add_argument("--hold-label", required=True)
     record.add_argument("--date", default=time.strftime("%Y-%m-%d"))
+    pattern = sub.add_parser("pattern", help="print one call's agreement pattern from its pass positions (read-only)")
+    pattern.add_argument("--positions", required=True, help="comma-separated, in pass order; - for a silent pass")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if "--positions" in argv[:-1]:
+        # A silent first pass starts the value with `-`, which argparse reads as an option.
+        i = argv.index("--positions")
+        argv[i : i + 2] = [f"--positions={argv[i + 1]}"]
     args = build_parser().parse_args(argv)
     try:
-        commands = {"render": cmd_render, "serve": cmd_serve, "state": cmd_state, "record": cmd_record}
+        commands = {
+            "render": cmd_render,
+            "serve": cmd_serve,
+            "state": cmd_state,
+            "record": cmd_record,
+            "pattern": cmd_pattern,
+        }
         result = commands[args.command](args)
     except SignoffError as exc:
         print(json.dumps({"error": str(exc)}), file=sys.stderr)
