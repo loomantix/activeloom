@@ -19,13 +19,22 @@ failure is:
    The same holds for prose that tells the model, not the human, to start
    a skill ("Run `/auto-glance <n>` yourself"): Claude Code refuses that
    Skill call when the target is user-invoked.
+
+The tests at the end check the run controller's documented commands, flags
+and paths against its parser, and markdown anchor links against headings.
 """
 
 from __future__ import annotations
 
+import argparse
+import functools
+import importlib.util
+import os
 import re
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 import pytest
 import yaml
@@ -312,3 +321,289 @@ def test_telemetry_snapshot_follows_mandatory_review_identity() -> None:
     ) < refactorpass.index("Take the pass telemetry snapshot now")
     for skill in (critique, refactorpass):
         assert "telemetry not emitted: boundary unresolved" in skill
+
+
+# --- Documented controller commands and anchors agree with the code ----------
+#
+# The review workflow and the review skills carry the run controller's command
+# contract only as prose, in every harness root. These tests read that prose
+# for relationships the code can confirm, not for its wording.
+
+HARNESS_ROOTS = (".claude", ".codex", ".agents")
+CONTROLLER = "local-review-handoff.py"
+CONTROLLER_PATH = f"skills/critique/scripts/{CONTROLLER}"
+
+_FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+_INLINE_CODE = re.compile(r"(`+)(.+?)\1", re.S)
+_SUBCOMMAND = re.compile(r"[a-z][a-z0-9-]*")
+_LONG_FLAG = re.compile(r"--[a-z0-9][a-z0-9-]*")
+_SHELL_SEPARATORS = frozenset({"&&", "||", "|", ";"})
+_QUALIFIED_CONTROLLER = re.compile(rf"[\w.-]+(?:/[\w.-]+)*/{re.escape(CONTROLLER)}")
+_HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
+_HTML_ANCHOR = re.compile(r"""<a\s+(?:id|name)=["']([^"']+)["']""")
+_INLINE_LINK = re.compile(r"\[[^\]]*\]\(<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\)")
+_REFERENCE_LINK = re.compile(r"^ {0,3}\[[^\]]+\]:\s*<?([^\s>]+)")
+
+
+def _harness_markdown() -> list[Path]:
+    return sorted(
+        path for root in HARNESS_ROOTS for path in (REPO_ROOT / root).rglob("*.md")
+    )
+
+
+def _split_fences(text: str) -> tuple[list[str], list[str]]:
+    """Return (prose lines, fenced code block bodies) of a markdown document."""
+    prose: list[str] = []
+    blocks: list[str] = []
+    fence: str | None = None
+    body: list[str] = []
+    for line in text.splitlines():
+        if fence is None:
+            opened = _FENCE_OPEN.match(line)
+            if opened:
+                fence, body = opened.group(1), []
+            else:
+                prose.append(line)
+            continue
+        closing = line.strip()
+        if closing and set(closing) == {fence[0]} and len(closing) >= len(fence):
+            blocks.append("\n".join(body))
+            fence = None
+        else:
+            body.append(line)
+    if fence is not None:
+        blocks.append("\n".join(body))
+    return prose, blocks
+
+
+def _code_text(path: Path) -> list[str]:
+    """Every fenced block and inline code span of a markdown document."""
+    prose, blocks = _split_fences(path.read_text(encoding="utf-8"))
+    spans = [match.group(2) for match in _INLINE_CODE.finditer("\n".join(prose))]
+    return blocks + spans
+
+
+@functools.cache
+def _controller_commands() -> dict[str, frozenset[str]]:
+    """Each controller subcommand mapped to its long flags, from the real parser."""
+    path = REPO_ROOT / ".claude" / CONTROLLER_PATH
+    spec = importlib.util.spec_from_file_location("documented_controller", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    parser: argparse.ArgumentParser = module._parser()
+    subparsers = next(
+        action
+        for action in parser._actions
+        if isinstance(action, argparse._SubParsersAction)
+    )
+    return {
+        name: frozenset(
+            option for option in sub._option_string_actions if option.startswith("--")
+        )
+        for name, sub in subparsers.choices.items()
+    }
+
+
+def _documented_invocations(path: Path) -> Iterator[tuple[str, list[str]]]:
+    """Yield (subcommand, long flags) for each documented controller invocation.
+
+    A documented invocation is `local-review-handoff.py` followed by a word
+    inside a fenced block or an inline code span. That word is the subcommand.
+    Its flags are the `--long-flag` words after it, up to the end of the shell
+    command; a trailing backslash continues the command on the next line.
+    """
+    for code in _code_text(path):
+        for line in code.replace("\\\n", " ").splitlines():
+            _, found, rest = line.partition(CONTROLLER)
+            if not found:
+                continue
+            words = rest.split()
+            if not words or not _SUBCOMMAND.fullmatch(words[0]):
+                continue
+            flags: list[str] = []
+            for word in words[1:]:
+                if word in _SHELL_SEPARATORS:
+                    break
+                flag = _LONG_FLAG.match(word)
+                if flag:
+                    flags.append(flag.group(0))
+                if word.endswith(";"):
+                    break
+            yield words[0], flags
+
+
+def test_documented_controller_invocations_match_its_parser() -> None:
+    """Every documented controller subcommand and long flag exists in the parser.
+
+    A documented invocation is `local-review-handoff.py <subcommand>` inside a
+    fenced block or an inline code span of any markdown file in a harness root;
+    its flags are the `--long-flag` words that follow it in the same shell
+    command. Prose that names a command without the script name is not read.
+    A misspelled flag or a removed subcommand otherwise ships to every consumer
+    with CI green.
+    """
+    commands = _controller_commands()
+    problems: list[str] = []
+    seen = 0
+    for path in _harness_markdown():
+        for subcommand, flags in _documented_invocations(path):
+            seen += 1
+            where = path.relative_to(REPO_ROOT)
+            if subcommand not in commands:
+                problems.append(f"{where}: unknown subcommand `{subcommand}`")
+                continue
+            problems.extend(
+                f"{where}: `{subcommand}` has no flag `{flag}`"
+                for flag in flags
+                if flag not in commands[subcommand]
+            )
+    assert seen, "no documented controller invocation was found"
+    assert not problems, "\n".join(problems)
+
+
+def test_documented_controller_paths_name_their_own_root() -> None:
+    """A path to the controller names this harness root's copy, which exists.
+
+    Each root installs its own copy, and a consumer may install only one root,
+    so `.codex` prose pointing at `.claude/...` names a file that may not be there.
+    """
+    problems: list[str] = []
+    for path in _harness_markdown():
+        root = path.relative_to(REPO_ROOT).parts[0]
+        expected = f"{root}/{CONTROLLER_PATH}"
+        problems.extend(
+            f"{path.relative_to(REPO_ROOT)}: `{named}` is not `{expected}`"
+            for named in _QUALIFIED_CONTROLLER.findall(path.read_text(encoding="utf-8"))
+            if named != expected
+        )
+    for root in HARNESS_ROOTS:
+        assert (REPO_ROOT / root / CONTROLLER_PATH).is_file()
+    assert not problems, "\n".join(problems)
+
+
+def _command_inventory(root: str) -> tuple[set[str], set[str]]:
+    """The review workflow's listed controller commands and its disclaimed ones."""
+    text = " ".join(
+        (REPO_ROOT / root / "REVIEW_WORKFLOW.md").read_text(encoding="utf-8").split()
+    )
+    match = re.search(
+        r"Its commands are (.+?)\. It implements neither `([^`]+)` nor `([^`]+)`\.",
+        text,
+    )
+    assert match, f"{root}/REVIEW_WORKFLOW.md no longer states the command inventory"
+    return set(re.findall(r"`([a-z][a-z0-9-]*)`", match.group(1))), {
+        match.group(2),
+        match.group(3),
+    }
+
+
+# `.codex/REVIEW_WORKFLOW.md` documents each command where it is used and has no
+# inventory sentence.
+INVENTORY_ROOTS = (".claude", ".agents")
+
+
+@pytest.mark.parametrize("root", INVENTORY_ROOTS)
+def test_review_workflow_command_inventory_names_real_commands(root: str) -> None:
+    """Each listed command exists, and each disclaimed one does not."""
+    listed, disclaimed = _command_inventory(root)
+    commands = set(_controller_commands())
+    assert listed - commands == set()
+    assert disclaimed & commands == set()
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "the inventory sentence omits authorize-fix, recover-pass, "
+        "transition-run and user-handoff; remove this mark once it lists them"
+    ),
+)
+@pytest.mark.parametrize("root", INVENTORY_ROOTS)
+def test_review_workflow_command_inventory_is_complete(root: str) -> None:
+    """The inventory sentence lists every controller subcommand."""
+    listed, _ = _command_inventory(root)
+    assert set(_controller_commands()) - listed == set()
+
+
+def _github_slug(heading: str) -> str:
+    """The fragment GitHub generates for a heading's text."""
+    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", heading)
+    text = re.sub(r"<[^>]+>", "", text).strip().lower()
+    return re.sub(r"[^\w\- ]", "", text).replace(" ", "-")
+
+
+@functools.cache
+def _anchors(path: Path) -> frozenset[str]:
+    prose, _ = _split_fences(path.read_text(encoding="utf-8"))
+    seen: dict[str, int] = {}
+    anchors: set[str] = set()
+    for line in prose:
+        heading = _HEADING.match(line)
+        if heading:
+            slug = _github_slug(heading.group(1))
+            count = seen.get(slug, 0)
+            seen[slug] = count + 1
+            anchors.add(slug if count == 0 else f"{slug}-{count}")
+        anchors.update(_HTML_ANCHOR.findall(line))
+    return frozenset(anchors)
+
+
+def _link_targets(path: Path) -> Iterator[str]:
+    prose, _ = _split_fences(path.read_text(encoding="utf-8"))
+    for line in prose:
+        line = _INLINE_CODE.sub("", line)
+        yield from _INLINE_LINK.findall(line)
+        yield from _REFERENCE_LINK.findall(line)
+
+
+def _installed_location(path: Path) -> tuple[Path, Path | None]:
+    """Where a consumer receives this file, and its forge overlay directory.
+
+    `<root>/forges/<forge>/<rest>` is copied to `<root>/<rest>` for a consumer
+    of that forge, so its relative links resolve from there, and a target with
+    an overlay of the same forge resolves to that overlay.
+    """
+    parts = path.relative_to(REPO_ROOT).parts
+    if len(parts) > 3 and parts[1] == "forges":
+        root = REPO_ROOT / parts[0]
+        return root.joinpath(*parts[3:]), root / "forges" / parts[2]
+    return path, None
+
+
+def test_markdown_anchor_links_resolve() -> None:
+    """Every relative markdown link with a `#fragment` lands on a real anchor.
+
+    Covers inline and reference links outside code in every harness root's
+    markdown, whose target is a `.md` file inside this repository (a bare
+    `#fragment` targets the same file). The target must exist, and one of its
+    headings must GitHub-slugify to the fragment, or an `<a id>`/`<a name>`
+    must carry it. A heading rename otherwise breaks these links silently.
+    """
+    problems: list[str] = []
+    seen = 0
+    for path in _harness_markdown():
+        installed, overlay = _installed_location(path)
+        for target in _link_targets(path):
+            link, hashed, fragment = target.partition("#")
+            if not hashed or re.match(r"[a-z][a-z0-9+.-]*:", link):
+                continue
+            if link:
+                resolved = Path(os.path.normpath(installed.parent / unquote(link)))
+            else:
+                resolved = path
+            if resolved.suffix != ".md" or not resolved.is_relative_to(REPO_ROOT):
+                continue
+            if overlay is not None and resolved != path:
+                rel = resolved.relative_to(REPO_ROOT).parts
+                candidate = overlay.joinpath(*rel[1:])
+                if rel[0] == overlay.parts[-3] and candidate.is_file():
+                    resolved = candidate
+            seen += 1
+            where = f"{path.relative_to(REPO_ROOT)}: `{target}`"
+            if not resolved.is_file():
+                problems.append(f"{where} names a missing file")
+            elif unquote(fragment) not in _anchors(resolved):
+                problems.append(f"{where} matches no heading")
+    assert seen, "no anchored markdown link was found"
+    assert not problems, "\n".join(problems)
