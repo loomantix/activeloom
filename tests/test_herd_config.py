@@ -556,6 +556,37 @@ def test_user_args_omit_permission_flags_for_read_only(tmp_path: Path, capsys: p
     assert json.loads(capsys.readouterr().out) == ["--verbose"]
 
 
+@pytest.mark.parametrize(
+    ("entry", "read_only", "expected"),
+    [
+        ({}, False, ["--no-alt-screen"]),
+        ({}, True, ["--no-alt-screen"]),
+        ({"launch_args": ["--search"], "permission_off_args": ["--yolo"]}, False,
+         ["--search", "--yolo", "--no-alt-screen"]),
+        ({"launch_args": ["--no-alt-screen", "--search"]}, False, ["--no-alt-screen", "--search"]),
+        ({"launch_args": ["--no-alt-screen"]}, True, ["--no-alt-screen"]),
+        # A read-only launch drops permission_off_args, so the herd adds the flag back.
+        ({"permission_off_args": ["--no-alt-screen"]}, False, ["--no-alt-screen"]),
+        ({"permission_off_args": ["--no-alt-screen"]}, True, ["--no-alt-screen"]),
+    ],
+)
+def test_codex_user_args_pass_no_alt_screen_exactly_once(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], entry: dict[str, Any], read_only: bool, expected: list[str]
+) -> None:
+    path = tmp_path / "herd.json"
+    path.write_text(json.dumps({"schema_version": 1, "engines": {"codex": entry}}))
+    for extra in ([], ["--for-user"]):
+        argv = ["user-args", "--engine", "codex", "--path", str(path), *extra]
+        assert herd.main(argv + (["--read-only"] if read_only else [])) == 0
+        assert json.loads(capsys.readouterr().out) == expected
+
+
+@pytest.mark.parametrize("engine", ["claude", "gemini"])
+def test_no_alt_screen_is_added_to_codex_launches_only(engine: str) -> None:
+    entry: dict[str, list[str]] = {"launch_args": [], "permission_off_args": []}
+    assert herd.herd_launch_args(engine, entry, read_only=False) == []
+
+
 def test_unknown_user_engine_is_rejected() -> None:
     with pytest.raises(herd.ConfigError, match="unknown key 'agy'"):
         herd.validate_user({"schema_version": 1, "engines": {"agy": {}}})
@@ -590,6 +621,14 @@ def test_engine_without_permission_flags_stops_at_prompts(tmp_path: Path, capsys
             "turned_off_in_read_only": [],
         }
     }
+
+
+@pytest.mark.parametrize("field", ["launch_args", "permission_off_args"])
+def test_no_alt_screen_is_known_and_neutral(tmp_path: Path, capsys: pytest.CaptureFixture[str], field: str) -> None:
+    report = permissions(tmp_path, capsys, {"codex": {field: ["--no-alt-screen"]}}, "codex")["codex"]
+    assert report["unrecognized"] == []
+    assert report["turned_off"] == report["turned_off_in_read_only"] == []
+    assert report["stops_at_prompts"] is True and report["sandbox_without_approval"] is False
 
 
 def test_permission_flags_name_what_they_turn_off(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -853,6 +892,13 @@ def test_alias_repeating_a_herd_flag_is_reported(
 def test_alias_flag_the_herd_passes_itself_is_a_repeat(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     alias = alias_for(tmp_path, capsys, {}, "codex is aliased to `codex --model gpt-x'")
     assert alias["repeats"] == ["-m"]
+
+
+def test_alias_holding_no_alt_screen_repeats_the_herd_flag(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # Every herd Codex launch passes --no-alt-screen, so an alias that adds it makes the CLI exit.
+    alias = alias_for(tmp_path, capsys, {}, "codex is aliased to `codex --no-alt-screen'")
+    assert alias["repeats"] == alias["read_only_repeats"] == ["--no-alt-screen"]
+    assert alias["turned_off"] == []
 
 
 def test_alias_that_turns_a_check_off_reaches_read_only_sessions(

@@ -251,6 +251,29 @@ def test_damaged_snapshot_is_rebuilt_only_without_live_leases(source: tuple[Path
     assert worktrees(source[0]).count(str(snapshot)) == 1
 
 
+def test_run_repairs_its_own_damaged_snapshot(source: tuple[Path, str], env: Path) -> None:
+    first = snap(source, "pr-1")
+    snapshot = Path(first["path"])
+    snapshot.chmod(0o755)
+    (snapshot / "stray.pyc").write_text("x")
+    repaired = snap(source, "pr-1")
+    assert repaired["reused"] is False and repaired["lease"] == first["lease"]
+    assert not (snapshot / "stray.pyc").exists() and Path(first["lease"]).is_file()
+    assert entry.verify_checkout(snapshot, source[1], input_tree=True) is None
+    assert worktrees(source[0]).count(str(snapshot)) == 1
+
+
+def test_own_lease_does_not_hide_another_live_lease(source: tuple[Path, str], env: Path) -> None:
+    snap(source, "pr-1")
+    other = snap(source, "pr-2", role="tooling", skill="hloop")
+    snapshot = Path(other["path"])
+    snapshot.chmod(0o755)
+    (snapshot / "stray.pyc").write_text("x")
+    with pytest.raises(herd.UsageError, match=r"another run holds a lease on it \(acme/widgets hloop pr-2 tooling\)"):
+        snap(source, "pr-1")
+    assert (snapshot / "stray.pyc").exists() and Path(other["lease"]).is_file()
+
+
 @pytest.mark.parametrize("damage", ["unlocked", "writable"])
 def test_incomplete_snapshot_is_never_shared(source: tuple[Path, str], damage: str) -> None:
     first = snap(source)
@@ -453,6 +476,74 @@ def test_gc_protects_leased_and_recent_snapshots_and_reclaims_expired(
     later = herd.collect_garbage(storage(env), 7)
     assert {entry["path"]: entry["action"] for entry in later["snapshots"]}[released["path"]] == "removed"
     assert Path(leased["path"]).is_dir()
+
+
+def test_gc_records_an_undeletable_scratch_entry_and_continues(
+    env: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    primary, first = make_repo(env / "primary")
+    (primary / "second.txt").write_text("2\n")
+    git("add", ".", cwd=primary)
+    git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--quiet", "-m", "2", cwd=primary)
+    second = git("rev-parse", "HEAD", cwd=primary)
+    states(monkeypatch, {1: "MERGED", 2: "MERGED"})
+    stuck = snap((primary, first), "pr-1")
+    freed = snap((primary, second), "pr-2")
+    rmtree = herd.shutil.rmtree
+
+    def refuse(path: Any, *args: Any, **kwargs: Any) -> None:
+        # A file another user (a container's root) owns: chmod cannot help, deletion fails.
+        if Path(path) == Path(stuck["scratch"]):
+            raise PermissionError(13, "Permission denied", str(Path(path) / "root-owned"))
+        rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(herd.shutil, "rmtree", refuse)
+    report = herd.collect_garbage(storage(env), 7)
+    by_path = {item["path"]: item for item in report["scratch"]}
+    assert by_path[stuck["scratch"]]["action"] == "error"
+    assert by_path[stuck["scratch"]]["error"].startswith("PermissionError:")
+    assert by_path[freed["scratch"]]["action"] == "removed"
+    assert not Path(freed["scratch"]).exists() and Path(stuck["scratch"]).is_dir()
+    # The snapshots are still collected: the stuck run keeps its lease, the freed one was just
+    # stamped by its release, and the stuck run's lock is free again.
+    snapshots = {item["path"]: item for item in report["snapshots"]}
+    assert snapshots[stuck["path"]]["reason"] == "leased"
+    assert snapshots[freed["path"]] == {"path": freed["path"], "action": "kept", "reason": "recent"}
+    assert report["errors"] == 1
+    assert not Path(herd.state_paths(REPO, "hreview", "pr-1")["lock"]).exists()
+
+    (env / "herd.json").write_text(json.dumps({"schema_version": 1}))
+    assert herd.main(["gc"]) == herd.CLEANUP_ERROR_EXIT
+    out, err = capsys.readouterr()
+    assert json.loads(out)["errors"] == 1 and "1 entries could not be collected" in err
+
+
+def test_gc_records_an_undeletable_snapshot_and_continues(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    primary, first = make_repo(env / "primary")
+    (primary / "second.txt").write_text("2\n")
+    git("add", ".", cwd=primary)
+    git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--quiet", "-m", "2", cwd=primary)
+    second = git("rev-parse", "HEAD", cwd=primary)
+    results = [snap((primary, sha), f"pr-{index}") for index, sha in enumerate((first, second), 1)]
+    for result in results:
+        herd._remove_tree(Path(result["scratch"]))
+    age(Path(results[0]["path"]).parent, 30 * DAY)
+    remove = herd._remove_snapshot
+
+    def refuse(store: Path, sha: str, **kwargs: Any) -> None:
+        if sha == first:
+            raise PermissionError(13, "Permission denied", str(store / sha / "root-owned"))
+        remove(store, sha, **kwargs)
+
+    monkeypatch.setattr(herd, "_remove_snapshot", refuse)
+    report = herd.collect_garbage(storage(env), 7, scratch=False)
+    by_path = {item["path"]: item for item in report["snapshots"]}
+    assert by_path[results[0]["path"]]["action"] == "error"
+    assert by_path[results[1]["path"]]["action"] == "removed"
+    assert report["errors"] == 1
+    assert Path(results[0]["path"]).is_dir() and not Path(results[1]["path"]).exists()
 
 
 def test_gc_counts_an_unreadable_lease_as_live(source: tuple[Path, str], env: Path) -> None:
