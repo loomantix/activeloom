@@ -396,6 +396,8 @@ def test_start_binds_sequence_to_run_digest(
             "deep",
             "--authorization-file",
             str(authorization),
+            "--order-source",
+            "explicit",
             "--sequence",
             "codex,claude",
         ]

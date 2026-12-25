@@ -8,9 +8,11 @@ import contextlib
 import hashlib
 import importlib.util
 import io
+import itertools
 import json
 import os
 import re
+import secrets
 import shlex
 import subprocess
 import sys
@@ -95,6 +97,30 @@ RUN_END_V1_RE = re.compile(
     r"head=(?P<head>[0-9a-f]{40}) -->$",
     re.MULTILINE,
 )
+# Reviewer order provenance (ADR 0023), bound beside the sequence or plan
+# marker in hashed run content. `excluded` lists the configured engines left out
+# before assignment, each with an allowlisted reason.
+ORDER_SOURCES = ("profile", "explicit")
+EXCLUDE_REASONS = ("unavailable", "policy-ineligible", "authorship-ineligible")
+ORDER_POLICY = "uniform-v1"
+ORDER_V1_RE = re.compile(
+    r"<!-- local-review-order:v1 mode=(?P<mode>random|fixed|explicit) "
+    r"policy=(?P<policy>uniform-v1|none) "
+    r"reason=(?P<reason>drawn|profile|constrained|single|named) "
+    r"excluded=(?P<excluded>none|[a-z]+:[a-z-]+(?:,[a-z]+:[a-z-]+)*) -->"
+)
+# The legal (mode, policy, reason) combinations, with the plan mode each needs.
+ORDER_SHAPES = {
+    ("random", ORDER_POLICY, "drawn"): "cycle",
+    ("fixed", "none", "profile"): "cycle",
+    ("fixed", "none", "constrained"): "cycle",
+    ("fixed", "none", "single"): "chain",
+    ("explicit", "none", "named"): None,
+}
+ORDER_PREFIX_RE = r"(?:<!-- local-review-order:v1 [^\n]* -->\n\n)?"
+# Tests inject a seeded random.Random here; production always draws from
+# secrets.SystemRandom. There is deliberately no flag or environment variable.
+_ORDER_RNG: Any = None
 # Every Deep trigger the change matched, as the tier marker records them.
 TRIGGER_RE = re.compile(r"none|[1-6](?:,[1-6])*")
 PASS_V3_RE = re.compile(
@@ -256,7 +282,8 @@ def _profile_says_silent(repo: str) -> bool:
     return any(_silent_pattern_matches(p, repo) for p in patterns)
 
 
-def _silent_pinned(repo: str, pr: int) -> bool:
+def _silent_store_root(repo: str, pr: int) -> Path:
+    """This checkout's local store for one PR; raises HandoffError outside Git."""
     root = os.environ.get(SILENT_ROOT_ENV)
     if not root:
         result = subprocess.run(
@@ -264,9 +291,16 @@ def _silent_pinned(repo: str, pr: int) -> bool:
             capture_output=True, text=True, check=False,
         )
         if result.returncode != 0:
-            return False
+            _fail("the silent store needs a Git checkout")
         root = str(Path(result.stdout.strip()).resolve() / "activeloom-review")
-    store = Path(root) / f"{repo.replace('/', '-')}-{pr}".lower() / "silent"
+    return Path(root) / f"{repo.replace('/', '-')}-{pr}".lower()
+
+
+def _silent_pinned(repo: str, pr: int) -> bool:
+    try:
+        store = _silent_store_root(repo, pr) / "silent"
+    except HandoffError:
+        return False
     return (store / "mode.json").exists()
 
 
@@ -347,7 +381,8 @@ def _flatten_pages(value: Any, label: str = "PR-comment") -> list[dict[str, Any]
     return rows
 
 
-def _actor_comments(repo: str, pr: int) -> list[dict[str, Any]]:
+def _pr_comments(repo: str, pr: int) -> list[dict[str, Any]]:
+    """Every PR comment, of any actor; callers authenticate what they use."""
     if _on_gitlab():
         # The helper returns general MR notes only: never system, internal or
         # diff notes, and never a marker note of this actor that was edited.
@@ -364,6 +399,11 @@ def _actor_comments(repo: str, pr: int) -> list[dict[str, Any]]:
                 ]
             )
         )
+    return rows
+
+
+def _actor_comments(repo: str, pr: int) -> list[dict[str, Any]]:
+    rows = _pr_comments(repo, pr)
     actor = _current_actor()
     return [
         row
@@ -845,56 +885,61 @@ def _run_digest(
     )
 
 
+def _run_record(row: dict[str, Any]) -> dict[str, Any] | None:
+    """One run comment's digest-verified record, or None for any other comment."""
+    body = row.get("body")
+    comment_id = row.get("id")
+    if not isinstance(body, str) or not isinstance(comment_id, int):
+        return None
+    if not body.startswith("<!-- local-review-run:v1"):
+        return None
+    matches = list(RUN_V1_RE.finditer(body))
+    if (
+        len(matches) != 1
+        or matches[0].start() != 0
+        or not body[matches[0].end() :].startswith("\n")
+    ):
+        _fail("local-review run marker is malformed")
+    marker = matches[0]
+    content = body[marker.end() + 1 :]
+    supersedes_text = marker.group("supersedes")
+    supersedes = None if supersedes_text == "none" else int(supersedes_text)
+    max_rounds = int(marker.group("max_rounds"))
+    if max_rounds != TIER_CAPS[marker.group("tier")]:
+        _fail("local-review run tier and cap disagree")
+    expected = _run_digest(
+        tier=marker.group("tier"),
+        max_rounds=max_rounds,
+        base=marker.group("base"),
+        start_head=marker.group("start_head"),
+        supersedes=supersedes,
+        content=content,
+    )
+    if expected != marker.group("run_id") or expected != marker.group(
+        "content_sha"
+    ):
+        _fail("local-review run content digest is invalid")
+    sequence = _content_sequence(content)
+    plan_mode = _content_mode(content)
+    order = _content_order(content, sequence, plan_mode)
+    return {
+        "base": marker.group("base"),
+        "body": body,
+        "comment_id": comment_id,
+        "content": content,
+        "max_rounds": max_rounds,
+        "run_id": marker.group("run_id"),
+        "start_head": marker.group("start_head"),
+        "supersedes": supersedes,
+        "tier": marker.group("tier"),
+        "sequence": sequence,
+        "plan_mode": plan_mode,
+        "order": order,
+    }
+
+
 def _run_records(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    records: list[dict[str, Any]] = []
-    for row in rows:
-        body = row.get("body")
-        comment_id = row.get("id")
-        if not isinstance(body, str) or not isinstance(comment_id, int):
-            continue
-        if not body.startswith("<!-- local-review-run:v1"):
-            continue
-        matches = list(RUN_V1_RE.finditer(body))
-        if (
-            len(matches) != 1
-            or matches[0].start() != 0
-            or not body[matches[0].end() :].startswith("\n")
-        ):
-            _fail("local-review run marker is malformed")
-        marker = matches[0]
-        content = body[marker.end() + 1 :]
-        supersedes_text = marker.group("supersedes")
-        supersedes = None if supersedes_text == "none" else int(supersedes_text)
-        max_rounds = int(marker.group("max_rounds"))
-        if max_rounds != TIER_CAPS[marker.group("tier")]:
-            _fail("local-review run tier and cap disagree")
-        expected = _run_digest(
-            tier=marker.group("tier"),
-            max_rounds=max_rounds,
-            base=marker.group("base"),
-            start_head=marker.group("start_head"),
-            supersedes=supersedes,
-            content=content,
-        )
-        if expected != marker.group("run_id") or expected != marker.group(
-            "content_sha"
-        ):
-            _fail("local-review run content digest is invalid")
-        records.append(
-            {
-                "base": marker.group("base"),
-                "body": body,
-                "comment_id": comment_id,
-                "content": content,
-                "max_rounds": max_rounds,
-                "run_id": marker.group("run_id"),
-                "start_head": marker.group("start_head"),
-                "supersedes": supersedes,
-                "tier": marker.group("tier"),
-                "sequence": _content_sequence(content),
-                "plan_mode": _content_mode(content),
-            }
-        )
+    records = [record for record in map(_run_record, rows) if record is not None]
     records.sort(key=lambda record: cast(int, record["comment_id"]))
     canonical: list[dict[str, Any]] = []
     aliases: dict[int, int] = {}
@@ -1170,7 +1215,9 @@ def _with_scope_decision(
         + (f"by={decided_by} " if decided_by else "")
         + f"decision={decision} -->\n\n"
     )
-    plan = re.match(r"<!-- local-review-(?:sequence|plan):v1 [^\n]* -->\n\n", content)
+    plan = re.match(
+        r"<!-- local-review-(?:sequence|plan):v1 [^\n]* -->\n\n" + ORDER_PREFIX_RE, content
+    )
     at = plan.end() if plan else 0
     return content[:at] + marker + content[at:]
 
@@ -1395,11 +1442,46 @@ def _restart_marker(record: dict[str, Any], repo: str, pr: int, head: str,
 def _with_restart_marker(content: str, marker: str) -> str:
     prefix = re.match(
         r"(?:<!-- local-review-owner-transition:v1 [^\n]* -->\n)?"
-        r"(?:<!-- local-review-(?:sequence|plan):v1 [^\n]* -->\n\n)?"
+        r"(?:<!-- local-review-(?:sequence|plan):v1 [^\n]* -->\n\n" + ORDER_PREFIX_RE + ")?"
         r"(?:<!-- local-review-scope:v1 [^\n]* -->\n\n)?", content,
     )
     at = prefix.end() if prefix else 0
     return content[:at] + marker + "\n\n" + content[at:]
+
+
+def _order_output(
+    sequence: str | None, mode: str, marker: str | None, requested: list[str] | None
+) -> dict[str, Any]:
+    """The realized plan, kept apart from the requested one, for callers to use."""
+    if sequence is None:
+        return {}
+    order: dict[str, Any] | None = None
+    if marker is not None:
+        match = ORDER_V1_RE.fullmatch(marker)
+        assert match is not None
+        order = {key: match[key] for key in ("mode", "policy", "reason")}
+        order["excluded"] = [] if match["excluded"] == "none" else match["excluded"].split(",")
+    return {
+        "order": order,
+        "plan_mode": mode,
+        "requested": requested,
+        "sequence": _parse_plan(sequence, mode),
+    }
+
+
+def _disclose_order(fields: dict[str, Any]) -> None:
+    """State the coordination limit of a drawn order before it is published."""
+    if (fields.get("order") or {}).get("mode") != "random":
+        return
+    where = (
+        "this checkout's silent store only; another checkout's silent store cannot see it"
+        if SILENT_SCOPE is not None
+        else "this host, then published; a simultaneous start from another machine is "
+        "refused as a competing run, never redrawn"
+    )
+    print(f"local-review-handoff: reviewer order drawn ({ORDER_POLICY}) and reserved on {where}. "
+          "A controller older than order provenance ignores order_mode and runs the fixed order.",
+          file=sys.stderr)
 
 
 def _start_run_checked(args: argparse.Namespace) -> None:
@@ -1416,14 +1498,34 @@ def _start_run_checked(args: argparse.Namespace) -> None:
         sequence, mode = args.chain, "chain"
     elif getattr(args, "cycle", None) is not None:
         sequence = args.cycle
-    if sequence is None and args.restart and previous is not None:
-        # Preserve a declared cycle across a restart. Dropping the flag must not
-        # silently downgrade a sequenced run to one where every alternation
-        # guard is skipped; an explicit --sequence still overrides this.
-        previous_sequence = cast(list[str] | None, previous.get("sequence"))
-        if previous_sequence:
-            sequence = ",".join(previous_sequence)
-            mode = previous.get("plan_mode", "cycle")
+    previous_end = (
+        None if previous is None else _run_end(rows, cast(str, previous["run_id"]))
+    )
+    pinned = _pinned_run(args.repo, args.pr, lifecycle, previous)
+    order_marker: str | None = None
+    requested: list[str] | None = None
+    if (
+        sequence is None and args.restart and pinned is not None
+        and getattr(args, "order_source", None) is None
+        and not getattr(args, "exclude", None) and pinned.get("sequence")
+    ):
+        # Preserve a declared cycle and its order provenance across a restart.
+        # Dropping the flag must not silently downgrade a sequenced run to one
+        # where every alternation guard is skipped, nor draw its order again.
+        requested = cast(list[str], pinned["sequence"])
+        sequence = ",".join(requested)
+        mode = pinned.get("plan_mode", "cycle")
+        order_marker = (pinned.get("order") or {}).get("marker")
+    else:
+        # A replay of this unended run at the same inputs is not a fresh start.
+        replay_candidate = (
+            previous is not None and previous_end is None
+            and previous["tier"] == args.tier and previous["base"] == args.base
+            and previous["start_head"] == args.head
+        )
+        sequence, mode, order_marker, requested = _resolve_order(
+            args, sequence, mode, pinned, replay_candidate
+        )
     trigger = getattr(args, "trigger", None)
     if trigger is not None:
         if not TRIGGER_RE.fullmatch(trigger) or (args.tier == "lean") != (
@@ -1445,8 +1547,11 @@ def _start_run_checked(args: argparse.Namespace) -> None:
         if any(engines.count(engine) > TIER_CAPS[args.tier] for engine in engines):
             _fail("plan exceeds the tier's per-engine pass cap")
         sequence = ",".join(engines)
-        # Run v1 hashes arbitrary content, so this policy is bound without
-        # changing the vendored ledger's marker or digest contract.
+        # Run v1 hashes arbitrary content, so this policy and its order
+        # provenance are bound without changing the vendored ledger's marker or
+        # digest contract.
+        if order_marker is not None:
+            content = f"{order_marker}\n\n{content}"
         if mode == "chain":
             content = f"<!-- local-review-plan:v1 mode=chain engines={sequence} -->\n\n{content}"
         else:
@@ -1462,9 +1567,7 @@ def _start_run_checked(args: argparse.Namespace) -> None:
         # A split creates new runs, so it is the user's; full auto splits via split-plan.
         _fail("a herder records only keep; a split is the user's, never a start-run")
     max_rounds = TIER_CAPS[args.tier]
-    previous_end = (
-        None if previous is None else _run_end(rows, cast(str, previous["run_id"]))
-    )
+    order_fields = _order_output(sequence, mode, order_marker, requested)
     restart_from = getattr(args, "restart_from_run", None)
     replay_restart = False
     if restart_from is not None:
@@ -1502,7 +1605,7 @@ def _start_run_checked(args: argparse.Namespace) -> None:
                 )
             plan = re.match(
                 r"(?:<!-- local-review-owner-transition:v1 id=[0-9a-f]{64} -->\n)?"
-                r"<!-- local-review-(?:sequence|plan):v1 [^\n]* -->\n\n",
+                r"<!-- local-review-(?:sequence|plan):v1 [^\n]* -->\n\n" + ORDER_PREFIX_RE,
                 replay_content,
             )
             owner = re.match(r"<!-- local-review-owner-transition:v1 id=[0-9a-f]{64} -->\n", replay_content)
@@ -1533,6 +1636,7 @@ def _start_run_checked(args: argparse.Namespace) -> None:
                         "run_id": previous["run_id"],
                         "tier": args.tier,
                         "verified": True,
+                        **order_fields,
                     },
                     sort_keys=True,
                 )
@@ -1608,9 +1712,17 @@ def _start_run_checked(args: argparse.Namespace) -> None:
     reserve = getattr(args, "restart_reserve", None)
     if reserve is not None:
         reserve(run_id)
+    _disclose_order(order_fields)
     comment_id, replayed = _post_issue_comment(args.repo, args.pr, marker, body, lifecycle_write=True)
     _verify_start_head(args.repo, args.pr, args.head)
-    _require_lifecycle_owner(args.repo, args.pr, run_id)
+    try:
+        _require_lifecycle_owner(args.repo, args.pr, run_id)
+    except HandoffError as error:
+        if order_marker is None:
+            raise
+        _fail(f"{error}; another start published a competing run for this PR, as a "
+              "simultaneous start from another machine does. The PR is blocked and its "
+              "order is never redrawn: reconcile the competing runs first")
     print(
         json.dumps(
             {
@@ -1621,6 +1733,7 @@ def _start_run_checked(args: argparse.Namespace) -> None:
                 "run_id": run_id,
                 "tier": args.tier,
                 "verified": True,
+                **order_fields,
             },
             sort_keys=True,
         )
@@ -2171,6 +2284,298 @@ def _content_sequence(content: str) -> list[str] | None:
     return _parse_sequence(match.group(1))
 
 
+def _exclusion(value: str) -> str:
+    engine, _, reason = value.partition(":")
+    engine = "gemini" if engine == "antigravity" else engine
+    if engine not in ENGINES or reason not in EXCLUDE_REASONS:
+        raise argparse.ArgumentTypeError(
+            "must be <engine>:<reason>, the engine codex, claude or gemini and the reason "
+            + ", ".join(EXCLUDE_REASONS)
+        )
+    return f"{engine}:{reason}"
+
+
+def _order_marker(mode: str, policy: str, reason: str, excluded: list[str]) -> str:
+    return (
+        f"<!-- local-review-order:v1 mode={mode} policy={policy} reason={reason} "
+        f"excluded={','.join(excluded) or 'none'} -->"
+    )
+
+
+def _content_order(
+    content: str, sequence: list[str] | None, plan_mode: str
+) -> dict[str, Any] | None:
+    """The run's order provenance, or None for a markerless (unrecorded) run.
+
+    The marker must appear once, directly after the sequence or plan marker, and
+    agree with that plan; anything else is conflicting evidence and fails closed.
+    """
+    prefix = "<!-- local-review-order:"
+    if prefix not in content:
+        return None
+    content = re.sub(r"^<!-- local-review-owner-transition:v1 id=[0-9a-f]{64} -->\n", "", content)
+    plan = re.match(r"<!-- local-review-(?:sequence|plan):v1 [^\n]* -->\n\n", content)
+    at = plan.end() if plan else 0
+    line = content[at:].split("\n", 1)[0] if plan else ""
+    match = ORDER_V1_RE.fullmatch(line)
+    if (
+        sequence is None or match is None or content.count(prefix) != 1
+        or not content[at + len(line):].startswith("\n\n")
+    ):
+        _fail("local-review order evidence is malformed, duplicated or detached from its plan")
+    shape = (match["mode"], match["policy"], match["reason"])
+    excluded = [] if match["excluded"] == "none" else match["excluded"].split(",")
+    engines = [item.split(":", 1)[0] for item in excluded]
+    if (
+        shape not in ORDER_SHAPES
+        or ORDER_SHAPES[shape] not in (None, plan_mode)
+        or (match["reason"] == "single") != (plan_mode == "chain" and len(sequence) == 1)
+        or (excluded and match["mode"] == "explicit")
+        or any(item.split(":", 1)[1] not in EXCLUDE_REASONS for item in excluded)
+        or any(engine not in ENGINES or engine in sequence for engine in engines)
+        or len(set(engines)) != len(engines)
+    ):
+        _fail("local-review order evidence conflicts with its plan")
+    return {
+        "marker": match.group(0),
+        "mode": match["mode"],
+        "policy": match["policy"],
+        "reason": match["reason"],
+        "excluded": excluded,
+    }
+
+
+def _profile_plan(repo: str, tier: str) -> tuple[list[str], str]:
+    """The tier's configured order and order mode, read from the review profile."""
+    helper = Path(__file__).resolve().parents[2] / "review-setup/scripts/review-profile.py"
+    if not helper.is_file():
+        _fail(f"--order-source profile needs the review profile helper at {helper}")
+    result = subprocess.run(
+        [sys.executable, "-I", str(helper), "show", "--repo", repo],
+        capture_output=True, text=True, check=False,
+    )
+    try:
+        report = json.loads(result.stdout) if result.returncode == 0 else None
+    except json.JSONDecodeError:
+        report = None
+    if not isinstance(report, dict):
+        _fail("the review profile could not be read: "
+              + (result.stderr.strip() or "no diagnostic returned"))
+    order = (report.get("order") or {}).get(tier) if report.get("configured") else None
+    mode = (report.get("order_mode") or {}).get(tier, "fixed")
+    if (
+        not isinstance(order, list) or not order
+        or any(engine not in ENGINES for engine in order) or len(set(order)) != len(order)
+    ):
+        _fail(f"the review profile has no usable order.{tier}; run review-setup")
+    if mode not in ("fixed", "random"):
+        _fail(f"the review profile's order_mode.{tier} is not fixed or random")
+    return list(order), mode
+
+
+def _required_positions(participants: list[str]) -> dict[str, int]:
+    """Slots a rule pins before a profile cycle is drawn.
+
+    No current rule pins a slot in a profile cycle: the manual-chain rule that
+    lists the initiating engine first applies to explicit plans, and the author
+    takes no fixed position. A future rule returns its pins here, so drawing
+    stays uniform over the orders that remain legal.
+    """
+    return {}
+
+
+def _legal_orders(participants: list[str], positions: dict[str, int]) -> list[list[str]]:
+    return [
+        list(order) for order in itertools.permutations(participants)
+        if all(order.index(engine) == slot for engine, slot in positions.items()
+               if engine in order)
+    ]
+
+
+def _assign_order(
+    participants: list[str], mode: str, positions: dict[str, int], rng: Any = None
+) -> tuple[list[str], str, str, str]:
+    """Return (sequence, mode, policy, reason) for a profile cycle."""
+    if mode == "fixed":
+        return list(participants), "fixed", "none", "profile"
+    legal = _legal_orders(participants, positions)
+    if not legal:
+        _fail("no legal reviewer order satisfies the required positions; the run is blocked")
+    if len(legal) == 1:
+        return legal[0], "fixed", "none", "constrained"
+    rng = rng or _ORDER_RNG or secrets.SystemRandom()
+    return legal[rng.randrange(len(legal))], "random", ORDER_POLICY, "drawn"
+
+
+def _order_store(repo: str, pr: int) -> Path:
+    """Where this host reserves the PR's order before publishing it.
+
+    A silent PR keeps it beside its local ledger, so each silent store is
+    isolated; a public PR uses the user's state directory, shared by every
+    checkout on this host.
+    """
+    if SILENT_SCOPE is not None:
+        return _silent_store_root(repo, pr) / "order"
+    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    return Path(base) / "activeloom" / "review-order" / repo.replace("/", "-").lower()
+
+
+def _reserve_order(
+    repo: str, pr: int, participants: list[str], draw: Any
+) -> tuple[list[str], str]:
+    """Commit one order per PR on this host; replay it, never draw again.
+
+    `draw()` returns (sequence, marker) and runs only when no reservation exists.
+    The lock makes crashes, retries and concurrent same-host starts converge on
+    the first commitment.
+    """
+    import fcntl
+
+    store = _order_store(repo, pr)
+    store.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path = store / f"pr-{pr}.json"
+    descriptor = os.open(store / f"pr-{pr}.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if path.exists():
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                _fail(f"the order reservation {path} is unreadable; it is never redrawn")
+            if (
+                not isinstance(record, dict) or record.get("repo") != repo or record.get("pr") != pr
+                or not isinstance(record.get("sequence"), list) or not isinstance(record.get("marker"), str)
+            ):
+                _fail(f"the order reservation {path} is malformed; it is never redrawn")
+            if sorted(record["sequence"]) != sorted(participants):
+                _fail(
+                    "this PR's reserved reviewer order names other participants "
+                    f"({','.join(record['sequence'])}); a changed roster needs restart authority "
+                    "with --order-source explicit and an explicit --cycle or --chain"
+                )
+            return list(record["sequence"]), record["marker"]
+        sequence, marker = draw()
+        record = {"version": 1, "repo": repo, "pr": pr, "sequence": sequence, "marker": marker}
+        temporary = store / f".pr-{pr}.{os.getpid()}.tmp"
+        with open(temporary, "w", encoding="utf-8") as handle:
+            json.dump(record, handle, sort_keys=True)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+        directory = os.open(store, os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+        return sequence, marker
+
+
+def _pinned_run(
+    repo: str, pr: int, lifecycle: dict[str, Any], previous: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """The authenticated run whose order binds a new start on this PR.
+
+    After an ownership transition the source run belongs to the previous actor,
+    so it is read from the PR's full comments and verified by its digest.
+    """
+    if lifecycle.get("state") != "transitioned":
+        return previous
+    source = lifecycle.get("run") or {}
+    rows = [row for row in _pr_comments(repo, pr) if row.get("id") == source.get("commentId")
+            and isinstance(row.get("user"), dict) and row["user"].get("login") == source.get("actor")]
+    record = _run_record(rows[0]) if len(rows) == 1 else None
+    if record is None or record["run_id"] != source.get("id"):
+        return {"sequence": None, "unrecoverable": True}
+    return record
+
+
+def _resolve_order(
+    args: argparse.Namespace,
+    sequence: str | None,
+    mode: str,
+    pinned: dict[str, Any] | None,
+    replay: bool,
+) -> tuple[str | None, str, str | None, list[str] | None]:
+    """Return (realized plan, plan mode, order marker or None, requested plan)."""
+    source = getattr(args, "order_source", None)
+    excluded = list(getattr(args, "exclude", None) or [])
+    pinned_sequence = cast(list[str] | None, (pinned or {}).get("sequence"))
+    pinned_order = (pinned or {}).get("order") or {}
+    pinned_mode = (pinned or {}).get("plan_mode", "cycle")
+    if excluded and source != "profile":
+        _fail("--exclude applies only with --order-source profile")
+    if source is None:
+        if sequence is None:
+            return None, mode, None, None
+        engines = _parse_plan(sequence, mode)
+        if not replay:
+            _fail("a fresh sequenced start requires --order-source profile or explicit; "
+                  "an inheriting restart omits the plan instead")
+        marker = pinned_order.get("marker") if engines == pinned_sequence and mode == pinned_mode else None
+        return ",".join(engines), mode, marker, engines
+    if (pinned or {}).get("unrecoverable") and source == "profile":
+        _fail("the transitioned run's reviewer order cannot be recovered; a new plan needs "
+              "restart authority with --order-source explicit and an explicit --cycle or --chain")
+    if source == "explicit":
+        if sequence is None:
+            _fail("--order-source explicit requires an explicit --cycle or --chain")
+        engines = _parse_plan(sequence, mode)
+        if pinned_sequence and engines == pinned_sequence and mode == pinned_mode:
+            return ",".join(engines), mode, pinned_order.get("marker"), engines
+        if (
+            pinned_sequence and pinned_order.get("mode") == "random"
+            and sorted(engines) == sorted(pinned_sequence)
+        ):
+            _fail("this PR's reviewer order was drawn; reshuffling the same roster is refused. "
+                  "Keep the pinned order, or review on a replacement PR, which draws afresh")
+        if mode == "chain" and len(engines) == 1:
+            return engines[0], mode, _order_marker("fixed", "none", "single", []), engines
+        return ",".join(engines), mode, _order_marker("explicit", "none", "named", []), engines
+    if mode == "chain":
+        _fail("a profile order is a cycle; name a chain with --order-source explicit")
+    configured, order_mode = _profile_plan(args.repo, args.tier)
+    reasons: dict[str, str] = {}
+    for item in excluded:
+        engine, reason = item.split(":", 1)
+        if engine in reasons:
+            _fail(f"--exclude names {engine} more than once")
+        if engine not in configured:
+            _fail(f"--exclude names {engine}, which order.{args.tier} does not hold")
+        reasons[engine] = reason
+    participants = [engine for engine in configured if engine not in reasons]
+    if len(participants) < 2:
+        _fail(
+            f"{len(participants)} eligible engine(s) remain of order.{args.tier} "
+            f"({','.join(configured)}); a review cycle needs two or three distinct engines. "
+            "Name a one-engine --chain with --order-source explicit"
+        )
+    if sequence is not None and _parse_plan(sequence, mode) != participants:
+        _fail(
+            f"--cycle must be order.{args.tier} after the declared exclusions "
+            f"({','.join(participants)}); omissions, duplicates, substitutions and "
+            "reordering are refused, and every omitted engine needs --exclude <engine>:<reason>"
+        )
+    if pinned_sequence:
+        if pinned_mode != "cycle" or sorted(pinned_sequence) != sorted(participants):
+            _fail(
+                f"participation changed since this PR's order was pinned "
+                f"({','.join(pinned_sequence)} → {','.join(participants)}); a changed roster "
+                "needs restart authority with --order-source explicit and an explicit --cycle or --chain"
+            )
+        return ",".join(pinned_sequence), mode, pinned_order.get("marker"), participants
+    excluded_list = [f"{engine}:{reasons[engine]}" for engine in configured if engine in reasons]
+
+    def draw() -> tuple[list[str], str]:
+        realized, order_mode_used, policy, reason = _assign_order(
+            participants, order_mode, _required_positions(participants)
+        )
+        return realized, _order_marker(order_mode_used, policy, reason, excluded_list)
+
+    realized, marker = _reserve_order(args.repo, args.pr, participants, draw)
+    return ",".join(realized), mode, marker, participants
+
+
 def _sequence_decision(
     rows: list[dict[str, Any]], run: dict[str, Any], head: str
 ) -> dict[str, Any]:
@@ -2603,6 +3008,22 @@ def _parser() -> argparse.ArgumentParser:
     )
     plan.add_argument(
         "--chain", help="fixed engine steps, including repeats; no early exit"
+    )
+    start.add_argument(
+        "--order-source",
+        choices=ORDER_SOURCES,
+        # Omitted fields must not change reserved restart fingerprints.
+        default=argparse.SUPPRESS,
+        help="who chose this fresh sequenced start's plan: the review profile or the user",
+    )
+    start.add_argument(
+        "--exclude",
+        action="append",
+        type=_exclusion,
+        default=argparse.SUPPRESS,
+        metavar="ENGINE:REASON",
+        help="a configured engine this run leaves out, and why ("
+        + ", ".join(EXCLUDE_REASONS) + "); profile source only",
     )
     start.add_argument(
         "--scope-decision",

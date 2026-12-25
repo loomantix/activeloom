@@ -200,13 +200,16 @@ engine in a fresh terminal.
    ```bash
    local-review-handoff.py start-run --repo <owner/repo> --pr <number> \
      --head <head-sha> --base <base-sha> --tier <lean|deep> \
-     --authorization-file <private-file> --sequence <ordered-engines>
+     --authorization-file <private-file> \
+     --order-source explicit --cycle <ordered-engines>
    ```
 
    Include the author and every declared reviewer in `<ordered-engines>`, using
    the user's chosen order where specified (for example `codex,claude`). This
-   does not change the default reviewer selection above. Omit `--sequence` for
-   an explicitly requested unsequenced or solo review, not for a full chain.
+   does not change the default reviewer selection above. A fresh sequenced start
+   must name its `--order-source`: a manual chain is `explicit`, recorded as
+   such, and never drawn. Omit the plan for an explicitly requested unsequenced
+   or solo review, not for a full chain.
 
    When the target branch's effective GitHub rules require signed commits,
    `start-run` verifies GitHub's signature status for every commit introduced by

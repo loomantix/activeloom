@@ -157,6 +157,11 @@ so the engine CLI's own configured model applies.
 
 `review-profile.py order --tier <lean|deep> --repo <owner/repo>` prints the user's
 preferred engine order for `--cycle` when the user has not named a plan.
+The runner forwards its plan to `start-run` with `--order-source explicit`, so
+the controller records `local-review-order:v1 mode=explicit` and never draws:
+a tier whose `order_mode` is `random` is drawn only by a profile-sourced start,
+such as `hreview`'s. On a PR whose order was drawn, a restart that names the same
+engines in another order is refused.
 
 Codex can pin an optional capacity fallback alongside its primary model:
 

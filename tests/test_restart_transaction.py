@@ -281,7 +281,7 @@ def test_controller_recovers_uncertain_publication(
     def arguments() -> SimpleNamespace:
         return SimpleNamespace(repo="acme/widgets", pr=7, head=HEAD, base="f" * 40,
                                tier="lean", restart=True,
-                               scope_decision=scope, sequence="codex,claude",
+                               scope_decision=scope, sequence="codex,claude", order_source="explicit",
                                restart_approval_id=approval["id"],
                                authorization_file=str(authorization))
 

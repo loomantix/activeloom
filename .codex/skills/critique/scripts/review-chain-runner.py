@@ -4106,6 +4106,10 @@ class Runner:
                 config["tier"],
                 "--trigger",
                 str(self.args.trigger) if config["tier"] == "deep" else "none",
+                # The user named this plan; the controller records it as explicit
+                # and never draws a profile order for it.
+                "--order-source",
+                "explicit",
                 "--" + config["mode"],
                 config["plan"],
                 "--authorization-file",
