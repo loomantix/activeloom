@@ -9,7 +9,7 @@ argument-hint: '<issue> [<issue> ...] | next <k> [--kind grill|product-grill]'
 
 Usage:
 
-- `/hgrill <n> [<m> ...] [--kind grill|product-grill] [--rechain] [--ignore-reentry]` — chain each named issue. `--rechain` is the explicit request to chain again an issue whose block the owner already accepted (Dispatch step 2); give it `--kind`, because sign-off removed the `needs:` label step 3 reads. `--ignore-reentry` chains an issue although its [re-entry rule](#re-entry-rules) still waits on open issues; `next` never takes it.
+- `/hgrill <n> [<m> ...] [--kind grill|product-grill] [--rechain] [--ignore-reentry]` — chain each named issue. `--rechain` is the explicit request to chain again an issue whose block the owner already accepted (Dispatch step 2); give it `--kind`, because sign-off removed the `needs:` label step 3 reads. Chain again when facts or scope have changed, not to get more votes on a call: in a small sample, replicates repeated earlier positions and added peripheral disputes, and their independence is unproven ([variance study](https://github.com/loomantix/activeloom/blob/main/docs/grill-variance.md)). `--ignore-reentry` chains an issue although its [re-entry rule](#re-entry-rules) still waits on open issues; `next` never takes it.
 - `/hgrill next <k> [--kind grill|product-grill]` — chain the top `k` issues of the grill queue.
 - `/hgrill run <n> --kind <kind>` — internal: the driver inside one issue's tab. The dispatcher sends it.
 - `/hgrill run <n> --kind <kind> --from correction --owner <file>` — internal: the owner's sign-off rejected or amended some calls; `<file>` holds the corrections. Run [Correction pass](#correction-pass) with those corrections as its input, introduced as "The issue owner reviewed the assumptions block and made these corrections; they are decisions, not proposals", then redo [Assumptions](#assumptions) and post with the hold still on. Its engines come from [Owner corrections](#owner-corrections). The pass applies the owner's corrections and works out their consequences; it does not re-argue them.
@@ -164,12 +164,12 @@ A closed issue does not end the chain: later passes still grill it and may overt
 After the last pass, the driver does this itself. Accepting all recommendations on open calls means the last pass wins every disagreement by position, not merit; this step re-decides those.
 
 1. Read, fresh: the issue body, labels and state, every pass's decision comment, and what each handback changed (labels, body rewrites, closes, children).
-2. List the **disputes**: every call where a later pass reversed, widened or narrowed an earlier one. Agreed calls are not reopened. An owner call is not a dispute and stays applied: each reversal a pass proposed for one goes to Assumptions as a ⚠ product call, and a disagreement noted without a new fact goes nowhere.
+2. List the **disputes**: every call where a later pass reversed, widened or narrowed an earlier one. Agreed calls are not reopened. An owner call is not a dispute and stays applied: each reversal a pass proposed for one goes to Assumptions as a ⚠ product call, and a disagreement noted without a new fact goes nowhere. For each dispute, record its **positions** now, one per original pass in pinned order ([agreement pattern](#agreement-pattern)); this step's result does not change them.
 3. Sort each into technical or product (the product-call test in Assumptions step 2).
 4. **Technical dispute** — re-decide it on its merits. If it turns on a checkable fact, check it first under Assumptions step 3's rules. Which engine took a position, and whether it came first or last, count for nothing; when the reasons are equal, prefer the position that keeps more safety margin and is easier to reverse. Record `kept <position>` or `changed to <position>`, with a one-line reason.
 5. **Product dispute** — do not decide it. Record the options, the one currently applied, and your recommendation with its reason, judged as if none were applied. Give the strongest case for the option you do not recommend in one line. The owner chooses at sign-off.
 6. Collect every `Owed to other issues` line and every `Owed to #<child>:` line from the decisions and from step 4, deduplicated.
-7. If no dispute exists, skip to Assumptions. Otherwise post one decision comment, `## Reconcile — disputed calls (<yyyy-mm-dd>)`, listing each dispute and its result, with an `Owed to #<child>: <change>` line for each change a child with a pending interview carries, ending with the marker (same kind; outcome and next as the last pass's unless a changed call changes them). Carry the last pass's [re-entry line](#re-entry-rules) forward above it; whether the issue is blocked, and on what, is a technical call you may re-decide in step 4. Read the posted comment back as in Each pass step 5, and fix it yourself with a new decision comment. If any technical call changed, run refinement's handback with it (`assess <n> --decision <comment file>`, then apply), confirming under the standing authorization. A product dispute changes nothing on GitHub until the owner picks.
+7. If no dispute exists, skip to Assumptions. Otherwise post one decision comment, `## Reconcile — disputed calls (<yyyy-mm-dd>)`, listing each dispute, its positions in pass order and its result, with an `Owed to #<child>: <change>` line for each change a child with a pending interview carries, ending with the marker (same kind; outcome and next as the last pass's unless a changed call changes them). Carry the last pass's [re-entry line](#re-entry-rules) forward above it; whether the issue is blocked, and on what, is a technical call you may re-decide in step 4. Read the posted comment back as in Each pass step 5, and fix it yourself with a new decision comment. If any technical call changed, run refinement's handback with it (`assess <n> --decision <comment file>`, then apply), confirming under the standing authorization. A product dispute changes nothing on GitHub until the owner picks.
 
 ### Assumptions
 
@@ -193,8 +193,18 @@ After reconcile, the driver does this itself.
 
    Include every proposed owner reversal, including technical calls and proposals from correction passes. Group proposals by owner call under one `New fact:` label (semicolon-separated) and retain each new fact and source. Reserve places for all owner calls and any required re-entry call before filling the limit of 5 product calls and 7 assumptions. Mark an entry ⚠ only when it was a dispute or a proposed reversal of an owner call.
    Keep the whole block under 500 words. Exceed the product-call and word limits only as needed to show all mandatory entries.
+
+   Consequence selects the entries; every entry keeps its full text. Within each section, order them by [agreement pattern](#agreement-pattern): ⚠ `split`, ⚠ `alone`, ⚠ `returned`, ⚠ `converged`, `added`, then entries with no pattern, most consequential first within each.
    - Product call: the call in one sentence, from the user's side; which passes made it; its **evidence** (a source, or `none — the passes' judgment`); and what users get instead if the owner reverses it. A ⚠ product call lists its options, marks the one applied, and gives the reconcile recommendation. A proposed reversal of an owner call marks the owner's call as applied, names the passes that proposed the reversal, and gives the new fact with its source in place of a recommendation.
    - Assumption: one sentence, which passes made or relied on it, and what changes if it is wrong. A ⚠ technical call names the reconcile result and its reason.
+
+   #### Agreement pattern
+
+   Label each product call and assumption by how the chain's original passes stated it. Only original passes vote: Reconcile, correction passes and owner calls do not.
+   - **Positions**: one per original pass in pinned order, a short lowercase label per distinct position and `-` where that pass was silent on the call. You judge which positions are the same; a substantive merge is a new label. For a dispute, use the positions Reconcile recorded.
+   - `python3 -I $S pattern --positions <p1>,<p2>,…` prints `{"pattern", "disputed"}`. Put a non-null pattern in a tag directly after the bold title: `**<title>** [hgrill: <pattern>]`. `added` goes on an entry without ⚠; `split`, `alone`, `returned` and `converged` go on a ⚠ entry. An owner call, a proposed reversal of one, refuted and checked entries take no pattern.
+   - A pattern is fixed once the original passes have spoken; a redo of this block keeps it. A call a correction pass changed keeps its pattern and adds that pass: `[hgrill: <pattern>; corrected=<k>]`, several as `corrected=4,5`. A call a correction pass introduced carries `[hgrill: corrected=<k>]` only.
+   - A pattern says what happened, not that a call is right or uncertain. `signoff.py` refuses a malformed, repeated or misplaced tag.
 
 4. Prepend it to the body, re-reading the body right before the edit. Replace an existing block between the markers; never stack a second one. Leave out empty sections:
 
@@ -210,14 +220,14 @@ After reconcile, the driver does this itself.
 
    **Product calls — yours to confirm:**
 
-   1. ⚠ **<the question, as the user experiences it>** — the passes disagreed. Options: (a) <option> — <passes>; (b) <option> — <passes>. Applied now: (<x>). Recommended: (<y>), because <reason>. Evidence: <source, or none — the passes' judgment>.
+   1. ⚠ **<the question, as the user experiences it>** [hgrill: <pattern>] — the passes disagreed. Options: (a) <option> — <passes>; (b) <option> — <passes>. Applied now: (<x>). Recommended: (<y>), because <reason>. Evidence: <source, or none — the passes' judgment>.
    2. ⚠ **<owner call, as the user experiences it>** — your call of <yyyy-mm-dd>; <passes> propose reversing it. Options: (a) <your call>; (b) <reversal>. Applied now: (a). New fact: <fact> (<source>).
-   3. **<call, as the user experiences it>** — <passes>. Evidence: <source, or none — the passes' judgment>. If reversed: <what users get instead>.
+   3. **<call, as the user experiences it>** [hgrill: added] — <passes>. Evidence: <source, or none — the passes' judgment>. If reversed: <what users get instead>.
 
    **Assumptions:**
 
    1. **<assumption>** — <passes>. If wrong: <consequence>.
-   2. ⚠ **<assumption behind a disputed technical call>** — <passes>. Reconciled: <kept / changed to> <position>, because <reason>. If wrong: <consequence>.
+   2. ⚠ **<assumption behind a disputed technical call>** [hgrill: <pattern>; corrected=<k>] — <passes>. Reconciled: <kept / changed to> <position>, because <reason>. If wrong: <consequence>.
 
    **Checked, no longer assumptions:**
 
@@ -243,7 +253,7 @@ After reconcile, the driver does this itself.
 
 A refuted premise means a decision was made on a false fact. Fix it here; never hand it to the owner as a finding.
 
-1. Run one more pass on the first engine of the pinned `order`, same kind, invocation and brief (`pass <total+1> of <total+1>`), with this appended to the brief:
+1. Run one more pass on the first engine of the pinned `order`, same kind, invocation and brief (`pass <k> of <k>`, where `<k>` is one more than the chain's last pass so far, earlier correction passes included, so numbers run on across owner reviews), with this appended to the brief:
 
    ```text
    This is a correction pass. A read-only check after the last pass refuted these premises:
