@@ -2443,8 +2443,10 @@ def _reserve_order(
             except (OSError, ValueError):
                 _fail(f"the order reservation {path} is unreadable; it is never redrawn")
             if (
-                not isinstance(record, dict) or record.get("repo") != repo or record.get("pr") != pr
+                not isinstance(record, dict) or record.get("version") != 1
+                or record.get("repo") != repo or record.get("pr") != pr
                 or not isinstance(record.get("sequence"), list) or not isinstance(record.get("marker"), str)
+                or any(engine not in ENGINES for engine in record["sequence"])
             ):
                 _fail(f"the order reservation {path} is malformed; it is never redrawn")
             if sorted(record["sequence"]) != sorted(participants):
@@ -2505,6 +2507,13 @@ def _resolve_order(
     pinned_mode = (pinned or {}).get("plan_mode", "cycle")
     if excluded and source != "profile":
         _fail("--exclude applies only with --order-source profile")
+    if (pinned or {}).get("unrecoverable") and source != "explicit":
+        _fail("the transitioned run's reviewer order cannot be recovered; a new plan needs "
+              "restart authority with --order-source explicit and an explicit --cycle or --chain")
+    if pinned is None and source != "profile":
+        # A failed publication leaves a commitment even without a run comment.
+        if (_order_store(args.repo, args.pr) / f"pr-{args.pr}.json").exists():
+            _fail("this PR has a pending profile order reservation; retry the original profile start")
     if source is None:
         if sequence is None:
             return None, mode, None, None
@@ -2514,9 +2523,6 @@ def _resolve_order(
                   "an inheriting restart omits the plan instead")
         marker = pinned_order.get("marker") if engines == pinned_sequence and mode == pinned_mode else None
         return ",".join(engines), mode, marker, engines
-    if (pinned or {}).get("unrecoverable") and source == "profile":
-        _fail("the transitioned run's reviewer order cannot be recovered; a new plan needs "
-              "restart authority with --order-source explicit and an explicit --cycle or --chain")
     if source == "explicit":
         if sequence is None:
             _fail("--order-source explicit requires an explicit --cycle or --chain")
@@ -2525,7 +2531,7 @@ def _resolve_order(
             return ",".join(engines), mode, pinned_order.get("marker"), engines
         if (
             pinned_sequence and pinned_order.get("mode") == "random"
-            and sorted(engines) == sorted(pinned_sequence)
+            and set(engines) == set(pinned_sequence)
         ):
             _fail("this PR's reviewer order was drawn; reshuffling the same roster is refused. "
                   "Keep the pinned order, or review on a replacement PR, which draws afresh")
@@ -2565,14 +2571,27 @@ def _resolve_order(
             )
         return ",".join(pinned_sequence), mode, pinned_order.get("marker"), participants
     excluded_list = [f"{engine}:{reasons[engine]}" for engine in configured if engine in reasons]
+    positions = _required_positions(participants)
 
     def draw() -> tuple[list[str], str]:
         realized, order_mode_used, policy, reason = _assign_order(
-            participants, order_mode, _required_positions(participants)
+            participants, order_mode, positions
         )
         return realized, _order_marker(order_mode_used, policy, reason, excluded_list)
 
     realized, marker = _reserve_order(args.repo, args.pr, participants, draw)
+    # Recheck the original evidence without sampling again on a retry.
+    if order_mode == "fixed":
+        legal = [participants]
+        expected = _order_marker("fixed", "none", "profile", excluded_list)
+    else:
+        legal = _legal_orders(participants, positions)
+        expected = (
+            _order_marker("fixed", "none", "constrained", excluded_list) if len(legal) == 1
+            else _order_marker("random", ORDER_POLICY, "drawn", excluded_list)
+        )
+    if realized not in legal or marker != expected:
+        _fail("reserved reviewer order conflicts with the profile or exclusions; retry the original inputs")
     return ",".join(realized), mode, marker, participants
 
 

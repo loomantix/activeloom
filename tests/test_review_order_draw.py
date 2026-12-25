@@ -332,6 +332,8 @@ def test_restarts_inherit_the_pin_and_refuse_reshuffles(
     remote.end(again["run_id"])
     with pytest.raises(remote.controller.HandoffError, match="reshuffling the same roster is refused"):
         remote.start(capsys, "--restart", "--order-source", "explicit", "--cycle", "codex,claude,gemini")
+    with pytest.raises(remote.controller.HandoffError, match="reshuffling the same roster is refused"):
+        remote.start(capsys, "--restart", "--order-source", "explicit", "--chain", "codex,claude,gemini,codex")
     with pytest.raises(remote.controller.HandoffError, match="participation changed"):
         remote.start(capsys, "--restart", "--order-source", "profile", "--exclude", "gemini:unavailable")
     changed = remote.start(capsys, "--restart", "--order-source", "explicit", "--cycle", "claude,codex")
@@ -357,6 +359,30 @@ def test_uncertain_publication_replays_the_reserved_order(
     started = remote.start(capsys, "--order-source", "profile")
     assert calls == [6]
     assert started["sequence"] == list(list(itertools.permutations(["codex", "claude", "gemini"]))[1])
+
+
+def test_pending_draw_rejects_conflicting_retries(
+    remote: Remote, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    profile(tmp_path, "order_mode.deep=random")
+    flags = ("--order-source", "profile", "--exclude", "gemini:unavailable")
+    monkeypatch.setattr(remote.controller, "_ORDER_RNG", SimpleNamespace(randrange=lambda n: n - 1))
+    remote.fail_posts = 1
+    with pytest.raises(remote.controller.HandoffError, match="connection reset"):
+        remote.start(capsys, *flags)
+    monkeypatch.setattr(remote.controller, "_ORDER_RNG", NoDraw())
+    with pytest.raises(remote.controller.HandoffError, match="pending profile"):
+        remote.start(capsys, "--order-source", "explicit", "--cycle", "codex,claude")
+    with pytest.raises(remote.controller.HandoffError, match="pending profile"):
+        remote.start(capsys)
+    with pytest.raises(remote.controller.HandoffError, match="conflicts"):
+        remote.start(capsys, *flags[:-1], "gemini:policy-ineligible")
+    profile(tmp_path, "order_mode.deep=fixed")
+    with pytest.raises(remote.controller.HandoffError, match="conflicts"):
+        remote.start(capsys, *flags)
+    assert remote.remote.rows == []
+    profile(tmp_path, "order_mode.deep=random")
+    assert remote.start(capsys, *flags)["sequence"] == ["claude", "codex"]
 
 
 def test_same_host_concurrent_starts_commit_one_order(
@@ -445,7 +471,11 @@ def test_owner_transition_inherits_the_source_runs_order(
     pinned = controller._pinned_run(REPO, 7, lifecycle, None)
     assert pinned["sequence"] == ["claude", "codex"] and pinned["order"]["mode"] == "random"
     forged: dict[str, Any] = {"state": "transitioned", "run": {**source, "actor": "someone-else"}}
-    assert controller._pinned_run(REPO, 7, forged, None)["unrecoverable"]
-    args = SimpleNamespace(repo=REPO, pr=7, tier="deep", order_source="profile")
-    with pytest.raises(controller.HandoffError, match="cannot be recovered"):
-        controller._resolve_order(args, None, "cycle", {"sequence": None, "unrecoverable": True}, False)
+    missing = controller._pinned_run(REPO, 7, forged, None)
+    assert missing["unrecoverable"]
+    for source_name in (None, "profile"):
+        args = SimpleNamespace(repo=REPO, pr=7, tier="deep", order_source=source_name)
+        with pytest.raises(controller.HandoffError, match="cannot be recovered"):
+            controller._resolve_order(args, None, "cycle", missing, False)
+    args = SimpleNamespace(repo=REPO, pr=7, tier="deep", order_source="explicit")
+    assert controller._resolve_order(args, "codex,claude", "cycle", missing, False)[0] == "codex,claude"
