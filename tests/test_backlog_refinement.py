@@ -355,6 +355,73 @@ def test_bail_report_is_bucket_a_normalization(bail_mod: ModuleType) -> None:
     assert bail_mod.is_bucket_a(issue_none, "agent-bail: unlisted") is False
 
 
+@pytest.mark.parametrize(
+    "category",
+    ["stale", "Stale", " stale ", "agent-bail: stale", "agent-bail:stale", "AGENT-BAIL:  Stale"],
+)
+def test_bail_report_near_miss_category_forms_match_without_warning(
+    bail_mod: ModuleType, capsys: pytest.CaptureFixture[str], category: str
+) -> None:
+    issue = {
+        "number": 7,
+        "_bail_labels": ["agent-bail: stale"],
+        "_rca": {"bucket": "B", "category": category},
+    }
+    assert bail_mod.is_bucket_a(issue, "agent-bail: stale") is False
+    assert bail_mod.warn_unmatched_stub(issue) is False
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize(
+    "category",
+    ["stale-issue", "agent-bail stale", "bail: stale", "", "spec-gap"],
+)
+def test_bail_report_warns_when_stub_category_matches_no_label(
+    bail_mod: ModuleType, capsys: pytest.CaptureFixture[str], category: str
+) -> None:
+    issue = {
+        "number": 7,
+        "_bail_labels": ["agent-bail: stale"],
+        "_rca": {"bucket": "B", "category": category},
+    }
+    # The recorded bucket B is ignored and the legacy default (A) applies.
+    assert bail_mod.is_bucket_a(issue, "agent-bail: stale") is True
+    assert bail_mod.warn_unmatched_stub(issue) is True
+    err = capsys.readouterr().err
+    assert "issue #7" in err
+    assert "bucket B" in err
+    assert "agent-bail: stale" in err
+
+
+@pytest.mark.parametrize("rca", [None, {}, {"bucket": "", "category": "x"}, {"bucket": "C", "category": "x"}])
+def test_bail_report_no_warning_without_usable_bucket(
+    bail_mod: ModuleType, capsys: pytest.CaptureFixture[str], rca: dict[str, str] | None
+) -> None:
+    issue = {"number": 7, "_bail_labels": ["agent-bail: stale"], "_rca": rca}
+    assert bail_mod.warn_unmatched_stub(issue) is False
+    assert capsys.readouterr().err == ""
+
+
+def test_bail_report_main_warns_on_unmatched_stub(
+    bail_mod: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def fake_run_gh(args: list[str]) -> Any:
+        if args[:2] == ["issue", "list"]:
+            return [{
+                "number": 7, "title": "t", "state": "OPEN", "url": "u",
+                "updatedAt": "2026-01-01T00:00:00Z",
+                "labels": [{"name": "agent-bail: stale"}],
+            }]
+        return {"comments": [{"body": "<!-- agent-loop-rca\ncategory: stale-issue\nbucket: B\n-->"}]}
+
+    monkeypatch.setattr(bail_mod, "run_gh", fake_run_gh)
+    monkeypatch.setattr(bail_mod.sys, "argv", ["bail-report.py"])
+    assert bail_mod.main() == 0
+    captured = capsys.readouterr()
+    assert "issue #7" in captured.err
+    assert "BUCKET A" in captured.out
+
+
 def test_candidates_backfill_gaps_requires_grill_interview_labels(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -143,34 +143,51 @@ def link_issues(source: int, relation: str, target: int) -> int:
     else:
         print(f"#{blocked_num} already has 'Blocked by #{blocking_num}' — skipping")
 
-    # Write the reciprocal blocking reference second.
+    # Write the reciprocal blocking reference second. The blocked side is
+    # already linked at this point, so any exit here — the fresh read as well
+    # as the write — leaves a half-written link that needs the repair command.
     if not blocking_has:
-        current_blocking_body = fetch_body(blocking_num)
-        if has_ref(current_blocking_body, "Blocks", blocked_num):
-            print(f"#{blocking_num} already has 'Blocks #{blocked_num}' — skipping")
-        else:
-            new_blocking_body = add_ref(current_blocking_body, f"- Blocks #{blocked_num}")
-            try:
+        try:
+            current_blocking_body = fetch_body(blocking_num)
+            if has_ref(current_blocking_body, "Blocks", blocked_num):
+                print(f"#{blocking_num} already has 'Blocks #{blocked_num}' — skipping")
+            else:
+                new_blocking_body = add_ref(
+                    current_blocking_body, f"- Blocks #{blocked_num}"
+                )
                 set_body(blocking_num, new_blocking_body)
                 print(f"#{blocking_num}: added 'Blocks #{blocked_num}'")
-            except SystemExit as exc:
-                if exc.code != 0:
-                    blocked_state = (
-                        "was updated with" if wrote_blocked else "already had"
-                    )
-                    sys.stderr.write(
-                        f"\nERROR: #{blocked_num} {blocked_state} 'Blocked by #{blocking_num}', "
-                        f"but updating #{blocking_num} with 'Blocks #{blocked_num}' failed.\n"
-                        f"To repair the reciprocal link manually, run:\n"
-                        f"  python3 {sys.argv[0]} {blocking_num} blocks {blocked_num}\n"
-                    )
-                raise
+        except SystemExit as exc:
+            if exc.code != 0:
+                blocked_state = (
+                    "was updated with" if wrote_blocked else "already had"
+                )
+                sys.stderr.write(
+                    f"\nERROR: #{blocked_num} {blocked_state} 'Blocked by #{blocking_num}', "
+                    f"but updating #{blocking_num} with 'Blocks #{blocked_num}' failed.\n"
+                    f"To repair the reciprocal link manually, run:\n"
+                    f"  python3 {sys.argv[0]} {blocking_num} blocks {blocked_num}\n"
+                )
+            raise
     else:
         print(f"#{blocking_num} already has 'Blocks #{blocked_num}' — skipping")
 
-    # Verify both final bodies to ensure the link state is consistent.
-    final_blocked = fetch_body(blocked_num)
-    final_blocking = fetch_body(blocking_num)
+    # Verify both final bodies to ensure the link state is consistent. A failed
+    # read here says nothing about the link itself, so report it as unverified
+    # rather than broken.
+    try:
+        final_blocked = fetch_body(blocked_num)
+        final_blocking = fetch_body(blocking_num)
+    except SystemExit as exc:
+        if exc.code != 0:
+            sys.stderr.write(
+                f"\nERROR: the updates above completed, but reading #{blocked_num} "
+                f"and #{blocking_num} back to verify the link failed, so "
+                f"verification could not be performed.\n"
+                f"Re-running is safe — it skips refs that are already present:\n"
+                f"  python3 {sys.argv[0]} {blocking_num} blocks {blocked_num}\n"
+            )
+        raise
     if not has_ref(final_blocked, "Blocked by", blocking_num) or not has_ref(
         final_blocking, "Blocks", blocked_num
     ):

@@ -1,6 +1,7 @@
 """Unit tests for `.claude/skills/issues/scripts/link.py`."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 
@@ -151,3 +152,71 @@ def test_link_issues_emits_repair_guidance_on_reciprocal_failure(
     assert "#20 was updated with 'Blocked by #10'" in err
     assert "updating #10 with 'Blocks #20' failed" in err
     assert "To repair the reciprocal link manually" in err
+
+
+def _fetch_failing_on_call(
+    bodies: dict[int, str], fail_num: int, fail_on_call: int
+) -> Callable[[int], str]:
+    """A fake `fetch_body` that exits like the real one on the Nth read of one issue."""
+    calls = {fail_num: 0}
+
+    def fake_fetch_body(num: int) -> str:
+        if num == fail_num:
+            calls[fail_num] += 1
+            if calls[fail_num] == fail_on_call:
+                raise SystemExit(1)
+        return bodies[num]
+
+    return fake_fetch_body
+
+
+def test_link_issues_repair_guidance_when_reciprocal_read_fails(
+    link_mod: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bodies = {10: "Issue 10 description", 20: "Issue 20 description"}
+
+    def fake_set_body(num: int, body: str) -> None:
+        bodies[num] = body
+
+    # #10 is read once in preflight; the second read is the fresh copy taken
+    # after #20 has already been written.
+    monkeypatch.setattr(link_mod, "fetch_body", _fetch_failing_on_call(bodies, 10, 2))
+    monkeypatch.setattr(link_mod, "set_body", fake_set_body)
+
+    with pytest.raises(SystemExit) as excinfo:
+        link_mod.link_issues(10, "blocks", 20)
+
+    assert excinfo.value.code == 1
+    assert link_mod.has_ref(bodies[20], "Blocked by", 10)
+    assert not link_mod.has_ref(bodies[10], "Blocks", 20)
+    err = capsys.readouterr().err
+    assert "#20 was updated with 'Blocked by #10'" in err
+    assert "updating #10 with 'Blocks #20' failed" in err
+    assert "blocks 20" in err
+
+
+def test_link_issues_reports_unverified_when_verification_read_fails(
+    link_mod: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bodies = {10: "Issue 10 description", 20: "Issue 20 description"}
+
+    def fake_set_body(num: int, body: str) -> None:
+        bodies[num] = body
+
+    # #20 is read in preflight and again before its write; the third read is
+    # the verification read after both writes landed.
+    monkeypatch.setattr(link_mod, "fetch_body", _fetch_failing_on_call(bodies, 20, 3))
+    monkeypatch.setattr(link_mod, "set_body", fake_set_body)
+
+    with pytest.raises(SystemExit) as excinfo:
+        link_mod.link_issues(10, "blocks", 20)
+
+    assert excinfo.value.code == 1
+    assert link_mod.has_ref(bodies[20], "Blocked by", 10)
+    assert link_mod.has_ref(bodies[10], "Blocks", 20)
+    err = capsys.readouterr().err
+    assert "verification could not be performed" in err
+    assert "Re-running is safe" in err
+    assert "blocks 20" in err
+    assert "Dependency link verification failed" not in err
+    assert "failed.\nTo repair the reciprocal link" not in err
