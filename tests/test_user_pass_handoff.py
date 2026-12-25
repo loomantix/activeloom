@@ -166,6 +166,30 @@ def test_handoff_renders_each_engines_launch_preflight_and_skill(
     assert "refactorpass" not in block
 
 
+@pytest.mark.parametrize("launch_args", [[], ["--no-alt-screen"]])
+def test_codex_user_pass_from_user_args_runs_inline_once(
+    controller: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    worktree: Path,
+    tmp_path: Path,
+    launch_args: list[str],
+) -> None:
+    spec = importlib.util.spec_from_file_location(
+        "user_handoff_herd_config", ROOT / "prompts/skills/hreview/scripts/herd-config.py"
+    )
+    assert spec and spec.loader
+    herd = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(herd)
+    config = tmp_path / "herd.json"
+    config.write_text(json.dumps({"schema_version": 1, "engines": {"codex": {"launch_args": launch_args}}}))
+    assert herd.main(["user-args", "--engine", "codex", "--for-user", "--path", str(config)]) == 0
+    user_args = json.loads(capsys.readouterr().out)
+    wire(controller, monkeypatch, [], record=run_record("lean", ["codex", "claude"]))
+    line = launch_line(render(controller, capsys, args(worktree, launch_arg=user_args)))
+    assert line[3:] == ["codex", "-m", "example-model", "-c", 'model_reasoning_effort="high"', "--no-alt-screen"]
+
+
 def test_lean_first_pass_names_refactorpass_and_inherit_omits_the_model(
     controller: ModuleType,
     monkeypatch: pytest.MonkeyPatch,

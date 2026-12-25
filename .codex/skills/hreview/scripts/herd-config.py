@@ -65,6 +65,7 @@ run or a held lock (`release`; stderr or JSON reason `lock-held`, `pr-open`,
 `author unresolved [<reason>]: ...`, the reason being `needs-author`,
 `no-worker` or `no-reviewer`). 9 hgrill engine order refused (`grill-assign`,
 `grill-lookup`, `grill-complete`; stderr `grill order refused [<reason>]: ...`).
+10 gc partial cleanup error (`gc`; stderr `gc: <n> entries could not be collected; see their 'error'`).
 
 `resolve-author` decides a PR's author engine for hreview and auto-glance: an
 explicit `--author`, else the single engine the commit trailers name, else,
@@ -144,6 +145,7 @@ DEFAULT_IDLE_HOURS = 24
 ACTIVE_EXIT = 7
 AUTHOR_EXIT = 8
 GRILL_ORDER_EXIT = 9
+CLEANUP_ERROR_EXIT = 10
 GRILL_ORDERS = ("fixed", "random")
 
 
@@ -787,6 +789,8 @@ PERMISSION_FLAGS: dict[str, dict[str, FlagValues]] = {
         "--ask-for-approval": CODEX_APPROVAL,
         "-s": CODEX_SANDBOX,
         "--sandbox": CODEX_SANDBOX,
+        # Display only: the TUI runs inline and keeps the pane's scrollback.
+        "--no-alt-screen": {None: (None, False)},
     },
     "gemini": {
         "--dangerously-skip-permissions": {None: ("every permission check", True)},
@@ -809,10 +813,13 @@ CODEX_CONFIG_KEYS: dict[str, FlagValues] = {
     },
 }
 CODEX_CONFIG_FLAGS = ("-c", "--config")
+# Flags `user-args` adds to every launch unless herd.json already holds them.
+# Codex panes run inline so the record of a finished session stays scrollable.
+HERD_ADDED_ARGS: dict[str, tuple[str, ...]] = {"codex": ("--no-alt-screen",)}
 # Flags every herd launch passes itself, outside herd.json.
 HERD_FLAGS = {
     "claude": ("--model", "--effort"),
-    "codex": ("-m",),
+    "codex": ("-m", *HERD_ADDED_ARGS["codex"]),
     "gemini": ("--model", "--effort"),
 }
 HERD_READ_ONLY_FLAGS = {
@@ -1015,6 +1022,16 @@ def permission_report(
 # --- shell aliases ---------------------------------------------------------------
 
 ENGINE_CLIS = {"claude": "claude", "codex": "codex", "gemini": "agy"}
+
+
+def herd_launch_args(engine: str, entry: dict[str, list[str]], read_only: bool) -> list[str]:
+    """The user's argv for one launch, plus each herd-added flag it does not already hold.
+
+    The Codex CLI exits on a repeated flag, so a flag already in herd.json is not added again.
+    """
+    launch = entry["launch_args"] + ([] if read_only else entry["permission_off_args"])
+    present = {arg.split("=", 1)[0] for arg in launch if arg.startswith("-")}
+    return launch + [arg for arg in HERD_ADDED_ARGS.get(engine, ()) if arg not in present]
 ALIAS_PATTERNS = (
     re.compile(r"^(?P<cli>\S+) is aliased to [`'‘](?P<body>.*)['’]$"),  # bash
     re.compile(r"^(?P<cli>\S+) is an alias for (?P<body>.*)$"),  # zsh
@@ -1569,11 +1586,25 @@ def _leases(store: Path, sha: str) -> list[tuple[Path, bool]]:
     refs = store / f"{sha}.refs"
     found: list[tuple[Path, bool]] = []
     if refs.is_dir():
-        for lease in sorted(refs.glob("*.json")):
+        for lease in sorted(path for path in refs.iterdir() if path.name.endswith(".json")):
             data = _read_json(lease)
             scratch = data.get("scratch") if isinstance(data, dict) else None
             found.append((lease, not isinstance(scratch, str) or Path(scratch).is_dir()))
     return found
+
+
+def _lease_holder(lease: Path) -> str:
+    """The run a lease names (`owner/name skill key role`), or the lease file when it is unreadable."""
+    data = _read_json(lease)
+    fields = [data.get(name) for name in ("repo", "skill", "key", "role")] if isinstance(data, dict) else []
+    if fields and all(isinstance(value, str) and value for value in fields):
+        return " ".join(fields)
+    return str(lease)
+
+
+def _held_by(lease: Path, scratch: Path) -> bool:
+    data = _read_json(lease)
+    return isinstance(data, dict) and data.get("scratch") == str(scratch)
 
 
 def _stamp(store: Path, sha: str) -> None:
@@ -1648,10 +1679,21 @@ def materialize_snapshot(
             _write_atomic(store / "store.json", {"git_common_dir": str(common)})
         reused = target.exists() or target.is_symlink()
         if reused and not _snapshot_ok(target, sha):
-            if any(live for _, live in _leases(store, sha)):
-                raise UsageError(f"snapshot {target} fails its checks and another run holds a lease on it; "
-                                 "leave it for that run and report the block")
-            _remove_snapshot(store, sha)
+            # This run's own leases do not block it from repairing the snapshot.
+            try:
+                leases = _leases(store, sha)
+            except OSError as exc:
+                raise UsageError(f"snapshot {target} fails its checks and its leases at {store / f'{sha}.refs'} "
+                                 f"cannot be read ({_os_error(exc)}); leave it and report the block") from exc
+            others = [lease for lease, live in leases if live and not _held_by(lease, scratch)]
+            if others:
+                holders = ", ".join(_lease_holder(lease) for lease in others)
+                raise UsageError(f"snapshot {target} fails its checks and another run holds a lease on it "
+                                 f"({holders}); leave it for that run and report the block")
+            _remove_snapshot(store, sha, remove_refs=False)
+            for lease, live in leases:
+                if not live:
+                    lease.unlink(missing_ok=True)
             reused = False
         if not reused:
             try:
@@ -1763,9 +1805,17 @@ def _paths_overlap(first: Path, second: Path) -> bool:
 PR_KEY_RE = re.compile(r"^pr-([1-9][0-9]{0,9})$")
 
 
+def _raise_os_error(exc: OSError) -> None:
+    raise exc
+
+
+def _has_private_findings(tree: Path) -> bool:
+    return any(path.name.startswith("private-") and path.name.endswith(".md") for path in tree.iterdir())
+
+
 def _newest_mtime(tree: Path) -> float:
     newest = tree.lstat().st_mtime
-    for directory, dirs, files in os.walk(tree):
+    for directory, dirs, files in os.walk(tree, onerror=_raise_os_error):
         for name in [*dirs, *files]:
             try:
                 newest = max(newest, (Path(directory) / name).lstat().st_mtime)
@@ -1775,7 +1825,7 @@ def _newest_mtime(tree: Path) -> float:
 
 
 def _check_local_inactive(key: str | None, tree: Path, idle_hours: float, now: float) -> None:
-    if any(tree.glob("private-*.md")):
+    if _has_private_findings(tree):
         raise ActiveError("private-findings", f"{tree} holds private security findings; "
                           "remove its private-*.md files once they are disclosed")
     if not PR_KEY_RE.match(key or ""):
@@ -1796,7 +1846,7 @@ def check_inactive(repo: str, skill: str, key: str | None, tree: Path, idle_hour
     lock = Path(state_paths(repo, skill, key)["lock"])
     if lock.exists():
         raise ActiveError("lock-held", f"{skill} holds its run lock at {lock}")
-    if any(tree.glob("private-*.md")):
+    if _has_private_findings(tree):
         raise ActiveError("private-findings", f"{tree} holds private security findings; "
                           "remove its private-*.md files once they are disclosed")
     match = PR_KEY_RE.match(key or "")
@@ -1889,20 +1939,37 @@ def release_scratch(repo: str, skill: str, key: str | None, storage_root: Path,
     return {"scratch": str(scratch), "removed": True, "reason": reason, "released_leases": released, "kept": kept}
 
 
-def _scratch_units(base: Path) -> Iterator[tuple[str, str, str, Path]]:
-    """(repo, skill, key, directory) for every `<owner>__<name>/<skill>/<key>` directory under `base`."""
-    if not base.is_dir():
+def _subdirectories(base: Path, report: list[dict[str, Any]] | None) -> Iterator[Path]:
+    """Report discovery failures for gc. Legacy migration still propagates them."""
+    try:
+        children = sorted(base.iterdir()) if base.is_dir() else []
+    except OSError as exc:
+        if report is None:
+            raise
+        report.append({"path": str(base), "action": "error", "reason": "os-error", "error": _os_error(exc)})
         return
-    for owner_dir in sorted(base.iterdir()):
+    for child in children:
+        try:
+            if not child.is_symlink() and child.is_dir():
+                yield child
+        except OSError as exc:
+            if report is None:
+                raise
+            report.append({"path": str(child), "action": "error", "reason": "os-error", "error": _os_error(exc)})
+
+
+def _scratch_units(base: Path, report: list[dict[str, Any]] | None = None) -> Iterator[tuple[str, str, str, Path]]:
+    """(repo, skill, key, directory) for every `<owner>__<name>/<skill>/<key>` directory under `base`."""
+    for owner_dir in _subdirectories(base, report):
         owner, sep, name = owner_dir.name.partition("__")
         repo = f"{owner}/{name}"
-        if not sep or not owner_dir.is_dir() or owner_dir.is_symlink() or not REPO_RE.match(repo):
+        if not sep or not REPO_RE.match(repo):
             continue
-        for skill_dir in sorted(owner_dir.iterdir()):
-            if skill_dir.is_symlink() or not skill_dir.is_dir() or not SKILL_RE.match(skill_dir.name):
+        for skill_dir in _subdirectories(owner_dir, report):
+            if not SKILL_RE.match(skill_dir.name):
                 continue
-            for key_dir in sorted(skill_dir.iterdir()):
-                if not key_dir.is_symlink() and key_dir.is_dir() and KEY_RE.match(key_dir.name):
+            for key_dir in _subdirectories(skill_dir, report):
+                if KEY_RE.match(key_dir.name):
                     yield repo, skill_dir.name, key_dir.name, key_dir
 
 
@@ -1915,7 +1982,7 @@ def collect_garbage(storage_root: Path, ttl_days: int, idle_hours: float = DEFAU
     report: dict[str, Any] = {"dry_run": dry_run, "scratch": [], "snapshots": []}
     if scratch:
         _check_scratch_path(root, root / "scratch")
-        for repo, skill, key, directory in _scratch_units(root / "scratch"):
+        for repo, skill, key, directory in _scratch_units(root / "scratch", report["scratch"]):
             entry: dict[str, Any] = {"path": str(directory)}
             try:
                 if dry_run:
@@ -1926,18 +1993,31 @@ def collect_garbage(storage_root: Path, ttl_days: int, idle_hours: float = DEFAU
                 entry["action"] = "removed"
             except ActiveError as exc:
                 entry.update(action="kept", reason=exc.reason)
+            except OSError as exc:
+                # One entry that cannot be read or deleted must not stop the rest of the collection.
+                entry.update(action="error", reason="os-error", error=_os_error(exc))
             report["scratch"].append(entry)
     snapshots = root / "snapshots"
-    for store in sorted(snapshots.iterdir()) if snapshots.is_dir() else []:
-        if not store.is_dir() or store.is_symlink():
-            continue
-        with _store_lock(store, blocking=False) as held:
-            if not held:
-                report["snapshots"].append({"path": str(store), "action": "kept", "reason": "store-busy"})
-                continue
-            shas = {path.name.removesuffix(".refs") for path in store.iterdir()} - {".lock", "store.json"}
-            for sha in sorted(name for name in shas if SHA_RE.match(name)):
-                entry = {"path": str(store / sha)}
+    for store in _subdirectories(snapshots, report["snapshots"]):
+        try:
+            report["snapshots"].extend(_collect_store(store, ttl_days, dry_run, moment))
+        except OSError as exc:
+            report["snapshots"].append({"path": str(store), "action": "error", "reason": "os-error",
+                                        "error": _os_error(exc)})
+    report["errors"] = sum(entry["action"] == "error" for entry in [*report["scratch"], *report["snapshots"]])
+    return report
+
+
+def _collect_store(store: Path, ttl_days: int, dry_run: bool, moment: float) -> list[dict[str, Any]]:
+    """Collect one snapshot store; a snapshot that cannot be removed is reported and the rest continue."""
+    entries: list[dict[str, Any]] = []
+    with _store_lock(store, blocking=False) as held:
+        if not held:
+            return [{"path": str(store), "action": "kept", "reason": "store-busy"}]
+        shas = {path.name.removesuffix(".refs") for path in store.iterdir()} - {".lock", "store.json"}
+        for sha in sorted(name for name in shas if SHA_RE.match(name)):
+            entry: dict[str, Any] = {"path": str(store / sha)}
+            try:
                 leases = _leases(store, sha)
                 live = [lease for lease, alive in leases if alive]
                 if not dry_run:
@@ -1952,8 +2032,15 @@ def collect_garbage(storage_root: Path, ttl_days: int, idle_hours: float = DEFAU
                     if not dry_run:
                         _remove_snapshot(store, sha)
                     entry.update(action="removed", reason="expired")
-                report["snapshots"].append(entry)
-    return report
+            except OSError as exc:
+                entry.update(action="error", reason="os-error", error=_os_error(exc))
+            entries.append(entry)
+    return entries
+
+
+def _os_error(exc: OSError) -> str:
+    """The failing call's error class, message and path: never file contents."""
+    return f"{type(exc).__name__}: {exc}"
 
 
 def migrate_legacy(legacy_root: Path, idle_hours: float = DEFAULT_IDLE_HOURS, dry_run: bool = False,
@@ -4112,7 +4199,7 @@ def main(argv: list[str] | None = None) -> int:
             _emit(read_user(args.path or user_config_path()))
         elif args.command == "user-args":
             entry = read_user(args.path or user_config_path())["config"]["engines"][args.engine]
-            launch = entry["launch_args"] + ([] if args.read_only else entry["permission_off_args"])
+            launch = herd_launch_args(args.engine, entry, args.read_only)
             if ENGINE_CLIS[args.engine] == "agy" and not args.for_user:
                 check = agy_check(launch)
                 if not check["launch_permitted"]:
@@ -4186,7 +4273,12 @@ def main(argv: list[str] | None = None) -> int:
                 ttl = args.ttl_days if args.ttl_days is not None else storage["snapshot_ttl_days"]
                 if ttl < 1:
                     raise UsageError("--ttl-days must be at least 1")
-                _emit(collect_garbage(root, ttl, args.idle_hours, not args.snapshots_only, args.dry_run))
+                collected = collect_garbage(root, ttl, args.idle_hours, not args.snapshots_only, args.dry_run)
+                _emit(collected)
+                if collected["errors"]:
+                    print(f"gc: {collected['errors']} entries could not be collected; see their `error`",
+                          file=sys.stderr)
+                    return CLEANUP_ERROR_EXIT
         elif args.command == "migrate-legacy":
             storage_root = Path(read_user(user_config_path())["config"]["storage"]["root"])
             _emit(migrate_legacy(args.legacy_root or legacy_scratch_root(), args.idle_hours, args.dry_run,
