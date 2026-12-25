@@ -160,13 +160,17 @@ commit_, before exiting:
 
    ```
    <!-- agent-loop-rca
-   category: <agent-bail category>
+   category: <the requested label without its prefix, e.g. stale>
    bucket: A|B
    preventable: yes|no
    what-could-differ: <one line — the answer, or "nothing: inherent">
    rubric-impact: <which rubric §2 transformation or §3 disqualifier this sharpens>
    -->
    ```
+
+   `category` must name the `agent-bail:` label requested above: `stale` and
+   `agent-bail: stale` both match, any other spelling does not, and the report
+   then ignores the stub's `bucket` with a warning.
 
 Bucket **A** (`stale` / `spec-gap` / `loop-mechanics`) = preventable; a bail
 here means refinement or the loop should have caught it. Bucket **B** (the rest)

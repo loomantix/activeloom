@@ -130,14 +130,41 @@ def _normalize_category(name: str) -> str:
     return name.strip().casefold().removeprefix(BAIL_PREFIX).strip()
 
 
+def _recorded_bucket(rca: dict[str, str]) -> str | None:
+    bucket = str(rca.get("bucket", "")).upper()
+    return bucket if bucket in {"A", "B"} else None
+
+
 def is_bucket_a(issue: dict[str, Any], category: str) -> bool:
     """Use the consumer-recorded RCA bucket, falling back for legacy comments."""
     rca = issue.get("_rca") or {}
-    bucket = str(rca.get("bucket", "")).upper()
+    bucket = _recorded_bucket(rca)
     recorded_category = _normalize_category(str(rca.get("category", "")))
-    if bucket in {"A", "B"} and recorded_category == _normalize_category(category):
+    if bucket and recorded_category == _normalize_category(category):
         return bucket == "A"
     return category in DEFAULT_BUCKET_A
+
+
+def warn_unmatched_stub(issue: dict[str, Any]) -> bool:
+    """Warn when a stub's usable bucket will be ignored because its category
+    names none of the issue's bail labels. Returns whether it warned."""
+    rca = issue.get("_rca") or {}
+    bucket = _recorded_bucket(rca)
+    if not bucket:
+        return False
+    recorded = _normalize_category(str(rca.get("category", "")))
+    labels = issue.get("_bail_labels") or []
+    if any(recorded == _normalize_category(label) for label in labels):
+        return False
+    print(
+        f"warning: issue #{issue.get('number', '?')} has an RCA stub with "
+        f"bucket {bucket} but category {rca.get('category', '')!r} matches none "
+        f"of its labels {sorted(labels)}, so the default bucket applies. Write "
+        f"the category as one of those labels, with or without the "
+        f"'{BAIL_PREFIX}' prefix.",
+        file=sys.stderr,
+    )
+    return True
 
 
 def parse_args() -> argparse.Namespace:
@@ -161,6 +188,7 @@ def main() -> int:
 
     for issue in bailed:
         issue["_rca"] = None if args.no_stubs else parse_rca_stub(issue["number"])
+        warn_unmatched_stub(issue)
 
     by_category: dict[str, list[dict[str, Any]]] = {}
     for issue in bailed:

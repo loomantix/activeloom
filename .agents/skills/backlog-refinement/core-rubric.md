@@ -198,13 +198,17 @@ When an `agent-loop` iteration exits **without a PR**, the inner agent, before e
 
    ```
    <!-- agent-loop-rca
-   category: <agent-bail category>
+   category: <the requested label without its prefix, e.g. stale>
    bucket: A|B
    preventable: yes|no
    what-could-differ: <one line — the §1/§2 answer, or "nothing: inherent">
    rubric-impact: <which §2 transformation or §3 disqualifier this sharpens>
    -->
    ```
+
+   `category` must name the `agent-bail:` label requested above: `stale` and
+   `agent-bail: stale` both match, any other spelling does not, and the report
+   then ignores the stub's `bucket` with a warning.
 
 The loop does not set `needs:` or priority labels; the next refinement pass adds them through the **backfill** bucket.
 
