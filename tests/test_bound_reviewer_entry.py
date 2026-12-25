@@ -208,7 +208,7 @@ def test_bound_pass(tmp_path: Path, legacy: bool, silent: bool) -> None:
     authorization.write_text("Synthetic local review authorization.")
     run = json.loads(subprocess.check_output(
         ["python3", "-IB", checked["controller"], "start-run", "--head", head, "--base", base,
-         "--repo", "sample/project", "--pr", "3", "--tier", "deep", "--cycle", "gemini,codex",
+         "--repo", "sample/project", "--pr", "3", "--tier", "deep", "--order-source", "explicit", "--cycle", "gemini,codex",
          "--authorization-file", authorization], cwd=candidate, env=env, text=True))
     assert run["verified"] and run["first_round"] == 1 and run["max_rounds"] == 4
     enter = ("enter", "--skill", "deepcritique", "--receipt", context["receipt"],

@@ -123,6 +123,8 @@ def test_a_decision_is_bound_after_the_engine_plan(
         monkeypatch,
         tmp_path,
         signals(commits=10, files=["scripts/large.sh"]),
+        "--order-source",
+        "explicit",
         "--cycle",
         "claude,gemini",
         "--scope-decision",
@@ -132,6 +134,7 @@ def test_a_decision_is_bound_after_the_engine_plan(
     assert record["sequence"] == ["claude", "gemini"]
     assert record["content"].startswith(
         "<!-- local-review-sequence:v1 engines=claude,gemini -->\n\n"
+        "<!-- local-review-order:v1 mode=explicit policy=none reason=named excluded=none -->\n\n"
         "<!-- local-review-scope:v1 behaviour-commits=10 missing-patch-files=1 "
         "decision=keep -->\n\n"
     )

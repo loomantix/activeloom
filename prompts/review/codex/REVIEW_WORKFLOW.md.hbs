@@ -183,13 +183,16 @@ engine in a fresh terminal.
    ```bash
    local-review-handoff.py start-run --repo <owner/repo> --pr <number> \
      --head <head-sha> --base <base-sha> --tier <lean|deep> \
-     --authorization-file <private-file> --sequence <ordered-engines>
+     --authorization-file <private-file> \
+     --order-source explicit --cycle <ordered-engines>
    ```
 
    Include the author and every declared reviewer in `<ordered-engines>`, using
    the user's chosen order where specified (for example `codex,claude`). This
-   does not change the default reviewer selection above. Omit `--sequence` for
-   an explicitly requested unsequenced or solo review, not for a full chain.
+   does not change the default reviewer selection above. A fresh sequenced start
+   must name its `--order-source`: a manual chain is `explicit`, recorded as
+   such, and never drawn. Omit the plan for an explicitly requested unsequenced
+   or solo review, not for a full chain.
 
    When the target branch's effective GitHub rules require signed commits,
    `start-run` verifies GitHub's signature status for every commit introduced by
@@ -338,7 +341,7 @@ A request for a full auto review chain means an outer orchestration loop, not
 one local skill invocation or several subagent lanes from the same engine.
 Resolve and report the engine sequence, tier, per-engine cap, mode, and tested
 launcher paths before spending a pass. Preserve a user-specified sequence.
-For a repeating Codex → Claude Code cycle, start with `--sequence codex,claude`.
+For a repeating Codex → Claude Code cycle, start with `--order-source explicit --cycle codex,claude`.
 A clean first cycle can converge. For a literal Codex → Claude Code → Codex
 plan, use the runner's finite `--chain codex,claude,codex`.
 The author engine is a required participant when named in the sequence, even

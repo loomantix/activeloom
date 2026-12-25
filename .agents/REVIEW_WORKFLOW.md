@@ -570,7 +570,8 @@ scope approvals and declare a fresh roster. Never forge an old-actor terminal
 marker, import its attestations or replace a pinned active runner's controls.
 
 For a requested alternating chain, record its ordered participants with
-`start-run --sequence gemini,claude` (or the user's chosen order). The author
+`start-run --order-source explicit --cycle gemini,claude` (or the user's chosen
+order); a fresh sequenced start without `--order-source` is refused. The author
 remains a required participant when named, separate from independent reviewer
 coverage. Before each leg, call `next-pass --repo <owner/repo> --pr <number>
 --head <exact-head-sha>` and authorize its returned engine and per-engine round.
@@ -579,7 +580,7 @@ engines, and the controller repeats that cycle rather than taking a spelled-out
 round trip. List the initiating engine first. A clean first cycle can converge
 without a return pass when every participant holds evidence at the exact
 current head. For literal
-repeated steps, use the runner's finite `--chain` instead of `--sequence`.
+repeated steps, use the runner's finite `--chain` instead of `--cycle`.
 
 Convergence requires every participant's latest attestation on the current
 head. Any material fix requires a later clean or minor pass by a different

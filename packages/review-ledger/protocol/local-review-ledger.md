@@ -186,6 +186,53 @@ on the pull request rather than resting on whoever remembered it. Narrowing to
 solo late in a pull request's life is equally legitimate; post the narrowed
 roster and it becomes an ordered, visible link in the chain.
 
+### Reviewer order
+
+A fresh sequenced `start-run` names who chose its plan with
+`--order-source profile|explicit`; the controller refuses one without it and
+never infers the source from the engines. An inheriting restart omits both the
+plan and the source.
+
+- `explicit`: the user named the `--cycle` or `--chain`. It runs as given,
+  repeated slots and manual initiation rules included.
+- `profile`: the controller reads `order.<tier>` and `order_mode.<tier>` from
+  the review profile. Every configured engine the run leaves out needs
+  `--exclude <engine>:<reason>`, the reason `unavailable`, `policy-ineligible`
+  or `authorship-ineligible`. A `--cycle`, if given, must equal the configured
+  order after those exclusions. One remaining engine cannot form a cycle: name a
+  one-engine `--chain` with `explicit`. Under `random`, the controller draws
+  uniformly from the legal orders (`uniform-v1`), records a sole legal order as
+  `fixed` with reason `constrained`, and blocks when none is legal.
+
+The run's hashed content binds the realized order beside the sequence or plan
+marker:
+
+```text
+<!-- local-review-order:v1 mode=random|fixed|explicit policy=uniform-v1|none reason=drawn|profile|constrained|single|named excluded=<engine:reason[,…]|none> -->
+```
+
+A run without it is unrecorded, never `fixed`. A duplicated marker, or one that
+disagrees with its plan, fails closed. `start-run` returns the realized
+`sequence` separately from the `requested` plan. Rosters, panes, announcements
+and recovery use `sequence`, which `next-pass` reads from the same marker.
+
+**One order per PR.** Every later run on the PR inherits the realized order,
+across restarts, replays, owner transitions and scope keeps; nothing redraws
+it. A start that names the same engines in a different order than a drawn one
+is refused. Changed participation, or an order the controller cannot recover,
+needs restart authority (`--restart` from the user, or `--restart-approval-id`)
+with `--order-source explicit` and an explicit plan. A replacement PR draws
+afresh.
+
+**Coordination.** The starting host reserves the order before drawing (under
+`$XDG_STATE_HOME/activeloom/review-order/`), so a crash, a retry or a concurrent
+start on that host replays the first commitment. The run is then published, and
+the PR-wide lifecycle is checked again: a simultaneous start from another
+machine is refused as a competing run and blocks the PR; no order is redrawn. A
+silent PR reserves inside its local store, so two silent stores for one PR
+cannot see each other's order. A controller older than this marker ignores
+`order_mode` and runs the fixed order. See decision record 0023.
+
 ## Coverage and completeness
 
 Coverage is computed from actor-owned attestations naming the pull request's

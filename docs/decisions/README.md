@@ -37,6 +37,7 @@ presumed accidental.
 | 0020 | [The ship-staging outbox is vendored per root](0020-ship-staging-outbox-is-vendored-per-root.md) — one helper source in every root; the skill itself stays Codex/Gemini-only                     |
 | 0021 | [Herd review inputs are shared snapshots off tmpfs](0021-herd-snapshot-storage.md) — one read-only worktree per object store and commit, leased per run, collected by TTL                        |
 | 0022 | [GitLab is a second forge](0022-gitlab-forge-abstraction.md) — forge config keys, Free-tier spike results, fail-closed capability probes, operation-level seams                                  |
+| 0023 | [Reviewer order is drawn once per PR](0023-reviewer-order-is-drawn-once-per-pr.md) — the controller draws inside its reservation, pins the order in hashed run content, never redraws            |
 
 Most records here are parity divergences, and those are the ones
 `parity-allowlist.yml` cites. A record may also fix a vocabulary that several

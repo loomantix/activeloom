@@ -363,13 +363,14 @@ def test_start_run_includes_tier_without_repeating_authorization(
     monkeypatch.setattr(handoff, "_post_issue_comment", post)
     args = SimpleNamespace(
         repo="example/repo", pr=7, base="b" * 40, head="a" * 40,
-        tier=tier, trigger=trigger, restart=False, cycle="codex,claude",
+        tier=tier, trigger=trigger, restart=False, cycle="codex,claude", order_source="explicit",
         authorization_file=str(authorization),
     )
     parsed = real_handoff._parser().parse_args([
         "start-run", "--repo", args.repo, "--pr", "7", "--head", args.head,
         "--base", args.base, "--tier", tier, "--trigger", trigger,
-        "--cycle", "codex,claude", "--authorization-file", str(authorization),
+        "--order-source", "explicit", "--cycle", "codex,claude",
+        "--authorization-file", str(authorization),
     ])
     assert parsed.trigger == trigger
     handoff._start_run(args)
@@ -402,7 +403,7 @@ def test_start_run_rejects_trigger_that_does_not_match_tier(
     authorization.write_text("Explicit review authorization.")
     args = SimpleNamespace(
         repo="example/repo", pr=7, base="b" * 40, head="a" * 40,
-        tier=tier, trigger=trigger, restart=False, cycle="codex,claude",
+        tier=tier, trigger=trigger, restart=False, cycle="codex,claude", order_source="explicit",
         authorization_file=str(authorization),
     )
     with pytest.raises(handoff.HandoffError, match="must match the resolved tier"):
@@ -1390,7 +1391,8 @@ def test_aborted_restart_replays_only_its_matching_successor(
     monkeypatch.setattr(h, '_post_issue_comment', unexpected_post)
     args = SimpleNamespace(repo='example/repo', pr=1, head='a' * 40, base='b' * 40,
                            tier='deep', restart=True, restart_from_run=parent_id,
-                           chain='codex,claude', authorization_file=str(authorization))
+                           chain='codex,claude', order_source='explicit',
+                           authorization_file=str(authorization))
     if conflict:
         # Invalid chains now fail at the earlier shared lifecycle gate.
         message = ('lifecycle' if conflict in ('parent', 'unended') else
