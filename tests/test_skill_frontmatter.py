@@ -336,9 +336,11 @@ CONTROLLER_PATH = f"skills/critique/scripts/{CONTROLLER}"
 _FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _INLINE_CODE = re.compile(r"(`+)(.+?)\1", re.S)
 _SUBCOMMAND = re.compile(r"[a-z][a-z0-9-]*")
-_LONG_FLAG = re.compile(r"--[a-z0-9][a-z0-9-]*")
+# `\w` takes in `_`, so a malformed `--repo_name` is read whole, not as `--repo`.
+_LONG_FLAG = re.compile(r"--[\w-]+")
 _SHELL_SEPARATORS = frozenset({"&&", "||", "|", ";"})
 _QUALIFIED_CONTROLLER = re.compile(rf"[\w.-]+(?:/[\w.-]+)*/{re.escape(CONTROLLER)}")
+_CONTROLLER_ALIAS = re.compile(rf"`(\w+)` = `[^`\s]*/{re.escape(CONTROLLER)}`")
 _HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
 _HTML_ANCHOR = re.compile(r"""<a\s+(?:id|name)=["']([^"']+)["']""")
 _INLINE_LINK = re.compile(r"\[[^\]]*\]\(<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\)")
@@ -376,9 +378,9 @@ def _split_fences(text: str) -> tuple[list[str], list[str]]:
     return prose, blocks
 
 
-def _code_text(path: Path) -> list[str]:
+def _code_text(text: str) -> list[str]:
     """Every fenced block and inline code span of a markdown document."""
-    prose, blocks = _split_fences(path.read_text(encoding="utf-8"))
+    prose, blocks = _split_fences(text)
     spans = [match.group(2) for match in _INLINE_CODE.finditer("\n".join(prose))]
     return blocks + spans
 
@@ -408,40 +410,44 @@ def _controller_commands() -> dict[str, frozenset[str]]:
 def _documented_invocations(path: Path) -> Iterator[tuple[str, list[str]]]:
     """Yield (subcommand, long flags) for each documented controller invocation.
 
-    A documented invocation is `local-review-handoff.py` followed by a word
-    inside a fenced block or an inline code span. That word is the subcommand.
-    Its flags are the `--long-flag` words after it, up to the end of the shell
-    command; a trailing backslash continues the command on the next line.
+    A documented invocation is the controller's name followed by a word inside
+    a fenced block or an inline code span. The name is `local-review-handoff.py`,
+    or `$X` where the document defines `` `X` = `<path>/local-review-handoff.py` ``.
+    The word is the subcommand. Its flags are the `--long-flag` words after it,
+    up to the end of the shell command or the next invocation; a trailing
+    backslash continues the command on the next line.
     """
-    for code in _code_text(path):
+    text = path.read_text(encoding="utf-8")
+    names = [re.escape(CONTROLLER)] + [
+        rf"(?<![\w$])\${re.escape(alias)}" for alias in _CONTROLLER_ALIAS.findall(text)
+    ]
+    controller = re.compile(rf"(?:{'|'.join(names)})(?=\s)")
+    for code in _code_text(text):
         for line in code.replace("\\\n", " ").splitlines():
-            _, found, rest = line.partition(CONTROLLER)
-            if not found:
-                continue
-            words = rest.split()
-            if not words or not _SUBCOMMAND.fullmatch(words[0]):
-                continue
-            flags: list[str] = []
-            for word in words[1:]:
-                if word in _SHELL_SEPARATORS:
-                    break
-                flag = _LONG_FLAG.match(word)
-                if flag:
-                    flags.append(flag.group(0))
-                if word.endswith(";"):
-                    break
-            yield words[0], flags
+            found = list(controller.finditer(line))
+            ends = [match.start() for match in found[1:]] + [len(line)]
+            for match, end in zip(found, ends):
+                words = line[match.end() : end].split()
+                if not words or not _SUBCOMMAND.fullmatch(words[0]):
+                    continue
+                flags: list[str] = []
+                for word in words[1:]:
+                    if word in _SHELL_SEPARATORS:
+                        break
+                    flag = _LONG_FLAG.match(word)
+                    if flag:
+                        flags.append(flag.group(0))
+                    if word.endswith(";"):
+                        break
+                yield words[0], flags
 
 
 def test_documented_controller_invocations_match_its_parser() -> None:
     """Every documented controller subcommand and long flag exists in the parser.
 
-    A documented invocation is `local-review-handoff.py <subcommand>` inside a
-    fenced block or an inline code span of any markdown file in a harness root;
-    its flags are the `--long-flag` words that follow it in the same shell
-    command. Prose that names a command without the script name is not read.
-    A misspelled flag or a removed subcommand otherwise ships to every consumer
-    with CI green.
+    See `_documented_invocations` for what counts as one; prose that names a
+    command without the controller's name or alias is not read. A misspelled
+    flag or a removed subcommand otherwise ships to every consumer with CI green.
     """
     commands = _controller_commands()
     problems: list[str] = []
@@ -483,24 +489,32 @@ def test_documented_controller_paths_name_their_own_root() -> None:
 
 
 def _command_inventory(root: str) -> tuple[set[str], set[str]]:
-    """The review workflow's listed controller commands and its disclaimed ones."""
+    """The review workflow's listed controller commands and its disclaimed ones.
+
+    The disclaimer is the sentence naming "neither `a` nor `b`"; the inventory
+    is the sentence before it, and every backticked name in it is listed.
+    """
     text = " ".join(
         (REPO_ROOT / root / "REVIEW_WORKFLOW.md").read_text(encoding="utf-8").split()
     )
-    match = re.search(
-        r"Its commands are (.+?)\. It implements neither `([^`]+)` nor `([^`]+)`\.",
-        text,
-    )
-    assert match, f"{root}/REVIEW_WORKFLOW.md no longer states the command inventory"
-    return set(re.findall(r"`([a-z][a-z0-9-]*)`", match.group(1))), {
-        match.group(2),
-        match.group(3),
-    }
+    sentences = re.split(r"(?<=[.!?])\s+", text)
+    for index, sentence in enumerate(sentences[1:], start=1):
+        disclaimed = re.search(r"neither `([^`]+)` nor `([^`]+)`", sentence)
+        if disclaimed:
+            listed = re.findall(r"`([a-z][a-z0-9-]*)`", sentences[index - 1])
+            return set(listed), set(disclaimed.groups())
+    raise AssertionError(f"{root}/REVIEW_WORKFLOW.md no longer disclaims two commands")
 
 
 # `.codex/REVIEW_WORKFLOW.md` documents each command where it is used and has no
 # inventory sentence.
 INVENTORY_ROOTS = (".claude", ".agents")
+
+# Subcommands the inventory sentence is known to leave out, though it calls the
+# list complete. Remove a name once the sentence lists it; any other omission fails.
+INVENTORY_KNOWN_OMISSIONS = frozenset(
+    {"authorize-fix", "recover-pass", "transition-run", "user-handoff"}
+)
 
 
 @pytest.mark.parametrize("root", INVENTORY_ROOTS)
@@ -512,39 +526,39 @@ def test_review_workflow_command_inventory_names_real_commands(root: str) -> Non
     assert disclaimed & commands == set()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "the inventory sentence omits authorize-fix, recover-pass, "
-        "transition-run and user-handoff; remove this mark once it lists them"
-    ),
-)
 @pytest.mark.parametrize("root", INVENTORY_ROOTS)
 def test_review_workflow_command_inventory_is_complete(root: str) -> None:
-    """The inventory sentence lists every controller subcommand."""
+    """The inventory lists every controller subcommand but the known omissions."""
     listed, _ = _command_inventory(root)
-    assert set(_controller_commands()) - listed == set()
+    assert set(_controller_commands()) - listed == INVENTORY_KNOWN_OMISSIONS
 
 
 def _github_slug(heading: str) -> str:
-    """The fragment GitHub generates for a heading's text."""
+    """The fragment GitHub generates for a heading's text, before deduplication."""
     text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", heading)
-    text = re.sub(r"<[^>]+>", "", text).strip().lower()
-    return re.sub(r"[^\w\- ]", "", text).replace(" ", "-")
+    # An HTML tag drops out of the rendered text; inside a code span it is literal.
+    text = "".join(
+        part if part.startswith("`") else re.sub(r"<[^>]+>", "", part)
+        for part in re.split(r"(`[^`]*`)", text)
+    )
+    return re.sub(r"[^\w\- ]", "", text.strip().lower()).replace(" ", "-")
 
 
 @functools.cache
 def _anchors(path: Path) -> frozenset[str]:
     prose, _ = _split_fences(path.read_text(encoding="utf-8"))
-    seen: dict[str, int] = {}
+    # GitHub's slugger: a taken slug gets the next free `-N` of its base slug.
+    taken: dict[str, int] = {}
     anchors: set[str] = set()
     for line in prose:
         heading = _HEADING.match(line)
         if heading:
-            slug = _github_slug(heading.group(1))
-            count = seen.get(slug, 0)
-            seen[slug] = count + 1
-            anchors.add(slug if count == 0 else f"{slug}-{count}")
+            base = slug = _github_slug(heading.group(1))
+            while slug in taken:
+                taken[base] += 1
+                slug = f"{base}-{taken[base]}"
+            taken[slug] = 0
+            anchors.add(slug)
         anchors.update(_HTML_ANCHOR.findall(line))
     return frozenset(anchors)
 
@@ -557,18 +571,25 @@ def _link_targets(path: Path) -> Iterator[str]:
         yield from _REFERENCE_LINK.findall(line)
 
 
-def _installed_location(path: Path) -> tuple[Path, Path | None]:
-    """Where a consumer receives this file, and its forge overlay directory.
+def _installs(path: Path) -> Iterator[tuple[Path, Path | None]]:
+    """Each place a consumer receives this file, with that consumer's overlay.
 
-    `<root>/forges/<forge>/<rest>` is copied to `<root>/<rest>` for a consumer
-    of that forge, so its relative links resolve from there, and a target with
-    an overlay of the same forge resolves to that overlay.
+    `<root>/forges/<forge>/<rest>` replaces `<root>/<rest>` for a consumer of
+    that forge, so its relative links resolve from there. A shared file ships
+    to consumers without an overlay, and to each forge whose overlay does not
+    replace it. Under an overlay, a link target the overlay replaces resolves
+    to the overlay's copy.
     """
     parts = path.relative_to(REPO_ROOT).parts
+    root = REPO_ROOT / parts[0]
     if len(parts) > 3 and parts[1] == "forges":
-        root = REPO_ROOT / parts[0]
-        return root.joinpath(*parts[3:]), root / "forges" / parts[2]
-    return path, None
+        yield root.joinpath(*parts[3:]), root / "forges" / parts[2]
+        return
+    yield path, None
+    forges = root / "forges"
+    for forge in sorted(forges.iterdir()) if forges.is_dir() else ():
+        if not forge.joinpath(*parts[1:]).is_file():
+            yield path, forge
 
 
 def test_markdown_anchor_links_resolve() -> None:
@@ -576,34 +597,39 @@ def test_markdown_anchor_links_resolve() -> None:
 
     Covers inline and reference links outside code in every harness root's
     markdown, whose target is a `.md` file inside this repository (a bare
-    `#fragment` targets the same file). The target must exist, and one of its
-    headings must GitHub-slugify to the fragment, or an `<a id>`/`<a name>`
-    must carry it. A heading rename otherwise breaks these links silently.
+    `#fragment` targets the same file), as each forge's consumer receives it.
+    The target must exist, and one of its headings must GitHub-slugify to the
+    fragment, or an `<a id>`/`<a name>` must carry it. A heading rename
+    otherwise breaks these links silently.
     """
     problems: list[str] = []
-    seen = 0
+    checked: set[tuple[Path, str, Path]] = set()
     for path in _harness_markdown():
-        installed, overlay = _installed_location(path)
-        for target in _link_targets(path):
-            link, hashed, fragment = target.partition("#")
-            if not hashed or re.match(r"[a-z][a-z0-9+.-]*:", link):
-                continue
-            if link:
-                resolved = Path(os.path.normpath(installed.parent / unquote(link)))
-            else:
-                resolved = path
-            if resolved.suffix != ".md" or not resolved.is_relative_to(REPO_ROOT):
-                continue
-            if overlay is not None and resolved != path:
-                rel = resolved.relative_to(REPO_ROOT).parts
-                candidate = overlay.joinpath(*rel[1:])
-                if rel[0] == overlay.parts[-3] and candidate.is_file():
-                    resolved = candidate
-            seen += 1
-            where = f"{path.relative_to(REPO_ROOT)}: `{target}`"
-            if not resolved.is_file():
-                problems.append(f"{where} names a missing file")
-            elif unquote(fragment) not in _anchors(resolved):
-                problems.append(f"{where} matches no heading")
-    assert seen, "no anchored markdown link was found"
+        for installed, overlay in _installs(path):
+            for target in _link_targets(path):
+                link, hashed, fragment = target.partition("#")
+                if not hashed or re.match(r"[a-z][a-z0-9+.-]*:", link):
+                    continue
+                if not link:
+                    resolved = path
+                else:
+                    resolved = Path(os.path.normpath(installed.parent / unquote(link)))
+                    if not resolved.is_relative_to(REPO_ROOT):
+                        continue
+                    rel = resolved.relative_to(REPO_ROOT).parts
+                    if overlay is not None and rel[0] == overlay.parts[-3]:
+                        candidate = overlay.joinpath(*rel[1:])
+                        if candidate.is_file():
+                            resolved = candidate
+                if resolved.suffix != ".md" or (path, target, resolved) in checked:
+                    continue
+                checked.add((path, target, resolved))
+                where = f"{path.relative_to(REPO_ROOT)}: `{target}`"
+                if overlay is not None:
+                    where += f" ({overlay.name})"
+                if not resolved.is_file():
+                    problems.append(f"{where} names a missing file")
+                elif unquote(fragment) not in _anchors(resolved):
+                    problems.append(f"{where} matches no heading")
+    assert checked, "no anchored markdown link was found"
     assert not problems, "\n".join(problems)
