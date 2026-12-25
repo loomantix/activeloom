@@ -46,10 +46,11 @@ def start(
     *extra: str,
     rows: list[dict[str, Any]] | None = None,
     reserved: bool = False,
+    posted: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     authorization = tmp_path / "authorization.txt"
     authorization.write_text("Review the scoped change.")
-    posted: list[dict[str, Any]] = []
+    posted = [] if posted is None else posted
     remote = ControllerRemote.for_controller(controller)
     remote.rows = list(rows or [])
     monkeypatch.setattr(controller, "_scope_signals", lambda *_: signals)
@@ -591,19 +592,37 @@ def test_scope_stop_reserves_the_users_own_keep(
 
 
 @pytest.mark.parametrize(
-    ("decider", "refused"),
-    [(["--scope-decided-by", "herder"], True), (["--scope-decided-by", "user"], False), ([], False)],
+    ("decider", "reserved", "refused"),
+    [
+        (["--scope-decided-by", "herder"], True, True),
+        (["--scope-decided-by", "user"], True, False),
+        # No decider is not the user: the same test the approval path applies.
+        ([], True, True),
+        # With the stop off, every documented form, and an omitted decider, still starts.
+        (["--scope-decided-by", "herder"], False, False),
+        (["--scope-decided-by", "user"], False, False),
+        ([], False, False),
+    ],
 )
-def test_scope_stop_on_a_first_run_refuses_only_a_herder_keep(
+def test_scope_stop_on_a_first_run_refuses_any_keep_the_user_did_not_make(
     controller: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
-    decider: list[str], refused: bool,
+    decider: list[str], reserved: bool, refused: bool,
 ) -> None:
     args = ("--scope-decision", "keep", *decider)
+    posted: list[dict[str, Any]] = []
     if refused:
         with pytest.raises(controller.HandoffError, match="scope-decision stop"):
-            start(controller, monkeypatch, tmp_path, signals(commits=6), *args, reserved=True)
+            start(
+                controller, monkeypatch, tmp_path, signals(commits=6), *args,
+                reserved=reserved, posted=posted,
+            )
+        assert posted == []
     else:
-        assert start(controller, monkeypatch, tmp_path, signals(commits=6), *args, reserved=True)
+        start(
+            controller, monkeypatch, tmp_path, signals(commits=6), *args,
+            reserved=reserved, posted=posted,
+        )
+        assert len(posted) == 1
 
 
 @pytest.mark.parametrize(

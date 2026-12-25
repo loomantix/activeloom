@@ -1543,11 +1543,12 @@ def _start_run_checked(args: argparse.Namespace) -> None:
         _fail("restart successor differs or has ended; refusing another budget")
     if (
         scope_decision is not None
-        and getattr(args, "scope_decided_by", None) == "herder"
+        and getattr(args, "scope_decided_by", None) != "user"
         and getattr(args, "restart_reserve", None) is None
         and _scope_reserved_for_user(_restart_helper())
     ):
         # First, typed-restart and transitioned runs; an approval checks at reservation.
+        # The same not-user test as the approval path: an omitted decider is not the user.
         _fail("scope-decision stop; the user decides this PR's scope")
 
     scope_signals: dict[str, Any] | None = None
