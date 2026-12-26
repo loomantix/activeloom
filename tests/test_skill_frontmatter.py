@@ -335,12 +335,17 @@ CONTROLLER_PATH = f"skills/critique/scripts/{CONTROLLER}"
 
 _FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _INLINE_CODE = re.compile(r"(`+)(.+?)\1", re.S)
-_SUBCOMMAND = re.compile(r"[a-z][a-z0-9-]*")
-# `\w` takes in `_`, so a malformed `--repo_name` is read whole, not as `--repo`.
-_LONG_FLAG = re.compile(r"--[\w-]+")
 _SHELL_SEPARATORS = frozenset({"&&", "||", "|", ";"})
+_QUOTES = "\"'"
 _QUALIFIED_CONTROLLER = re.compile(rf"[\w.-]+(?:/[\w.-]+)*/{re.escape(CONTROLLER)}")
-_CONTROLLER_ALIAS = re.compile(rf"`(\w+)` = `[^`\s]*/{re.escape(CONTROLLER)}`")
+# Any path into a harness root's skill scripts, read to its end, so a misspelled
+# file name (in an alias definition or anywhere else) is caught, not skipped.
+_SKILL_SCRIPT_PATH = re.compile(
+    r"(?<![\w.-])(?:\.claude|\.codex|\.agents)/skills/[\w.-]+/scripts/[^\s`'\"()\[\],;:]+"
+)
+_CONTROLLER_ALIAS = re.compile(
+    rf"`(\w+)`\s*=\s*`(?:[^`\s]*/)?{re.escape(CONTROLLER)}`"
+)
 _HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
 _HTML_ANCHOR = re.compile(r"""<a\s+(?:id|name)=["']([^"']+)["']""")
 _INLINE_LINK = re.compile(r"\[[^\]]*\]\(<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\)")
@@ -379,9 +384,15 @@ def _split_fences(text: str) -> tuple[list[str], list[str]]:
 
 
 def _code_text(text: str) -> list[str]:
-    """Every fenced block and inline code span of a markdown document."""
+    """Every fenced block and inline code span of a markdown document.
+
+    A newline inside a code span renders as a space, so a wrapped span is one line.
+    """
     prose, blocks = _split_fences(text)
-    spans = [match.group(2) for match in _INLINE_CODE.finditer("\n".join(prose))]
+    spans = [
+        match.group(2).replace("\n", " ")
+        for match in _INLINE_CODE.finditer("\n".join(prose))
+    ]
     return blocks + spans
 
 
@@ -408,38 +419,42 @@ def _controller_commands() -> dict[str, frozenset[str]]:
 
 
 def _documented_invocations(path: Path) -> Iterator[tuple[str, list[str]]]:
-    """Yield (subcommand, long flags) for each documented controller invocation.
+    """Yield (subcommand, flags) for each documented controller invocation.
 
-    A documented invocation is the controller's name followed by a word inside
-    a fenced block or an inline code span. The name is `local-review-handoff.py`,
-    or `$X` where the document defines `` `X` = `<path>/local-review-handoff.py` ``.
-    The word is the subcommand. Its flags are the `--long-flag` words after it,
-    up to the end of the shell command or the next invocation; a trailing
-    backslash continues the command on the next line.
+    A documented invocation is a word naming the controller followed by more
+    words, inside a fenced block or an inline code span. A word names the
+    controller when, without its quotes, it is `local-review-handoff.py`, ends
+    in `/local-review-handoff.py`, or is `$X` or `${X}` where the document
+    defines `` `X` = `<path>/local-review-handoff.py` ``. The next word is the
+    subcommand, whatever it is. Its flags are every word after it that starts
+    with `-` (read up to any `=value`), up to the end of the shell command or the
+    next invocation; a trailing backslash continues the command on the next line.
     """
     text = path.read_text(encoding="utf-8")
-    names = [re.escape(CONTROLLER)] + [
-        rf"(?<![\w$])\${re.escape(alias)}" for alias in _CONTROLLER_ALIAS.findall(text)
-    ]
-    controller = re.compile(rf"(?:{'|'.join(names)})(?=\s)")
+    aliases = _CONTROLLER_ALIAS.findall(text)
+    names = {f"${alias}" for alias in aliases} | {f"${{{alias}}}" for alias in aliases}
+
+    def names_controller(word: str) -> bool:
+        word = word.strip(_QUOTES)
+        return word in names or word == CONTROLLER or word.endswith(f"/{CONTROLLER}")
+
     for code in _code_text(text):
         for line in code.replace("\\\n", " ").splitlines():
-            found = list(controller.finditer(line))
-            ends = [match.start() for match in found[1:]] + [len(line)]
-            for match, end in zip(found, ends):
-                words = line[match.end() : end].split()
-                if not words or not _SUBCOMMAND.fullmatch(words[0]):
-                    continue
+            words = line.split()
+            starts = [i for i, word in enumerate(words) if names_controller(word)]
+            for start, end in zip(starts, starts[1:] + [len(words)]):
+                if start + 1 == end:
+                    continue  # the bare name, as prose mentions it
                 flags: list[str] = []
-                for word in words[1:]:
+                for word in words[start + 2 : end]:
                     if word in _SHELL_SEPARATORS:
                         break
-                    flag = _LONG_FLAG.match(word)
-                    if flag:
-                        flags.append(flag.group(0))
+                    bare = word.strip(_QUOTES).rstrip(";")
+                    if bare.startswith("-"):
+                        flags.append(bare.partition("=")[0])
                     if word.endswith(";"):
                         break
-                yield words[0], flags
+                yield words[start + 1].strip(_QUOTES), flags
 
 
 def test_documented_controller_invocations_match_its_parser() -> None:
@@ -460,7 +475,7 @@ def test_documented_controller_invocations_match_its_parser() -> None:
                 problems.append(f"{where}: unknown subcommand `{subcommand}`")
                 continue
             problems.extend(
-                f"{where}: `{subcommand}` has no flag `{flag}`"
+                f"{where}: `{subcommand}` has no option `{flag}`"
                 for flag in flags
                 if flag not in commands[subcommand]
             )
@@ -473,15 +488,25 @@ def test_documented_controller_paths_name_their_own_root() -> None:
 
     Each root installs its own copy, and a consumer may install only one root,
     so `.codex` prose pointing at `.claude/...` names a file that may not be there.
+    Every path to a skill script under a harness root must also exist, so a
+    misspelled controller name in an alias definition fails here instead of
+    silently dropping that alias's invocations from the parser check.
     """
     problems: list[str] = []
     for path in _harness_markdown():
-        root = path.relative_to(REPO_ROOT).parts[0]
+        where = path.relative_to(REPO_ROOT)
+        root = where.parts[0]
+        text = path.read_text(encoding="utf-8")
         expected = f"{root}/{CONTROLLER_PATH}"
         problems.extend(
-            f"{path.relative_to(REPO_ROOT)}: `{named}` is not `{expected}`"
-            for named in _QUALIFIED_CONTROLLER.findall(path.read_text(encoding="utf-8"))
+            f"{where}: `{named}` is not `{expected}`"
+            for named in _QUALIFIED_CONTROLLER.findall(text)
             if named != expected
+        )
+        problems.extend(
+            f"{where}: `{named}` does not exist"
+            for named in _SKILL_SCRIPT_PATH.findall(text)
+            if not (REPO_ROOT / named.rstrip(".")).exists()
         )
     for root in HARNESS_ROOTS:
         assert (REPO_ROOT / root / CONTROLLER_PATH).is_file()
@@ -492,7 +517,7 @@ def _command_inventory(root: str) -> tuple[set[str], set[str]]:
     """The review workflow's listed controller commands and its disclaimed ones.
 
     The disclaimer is the sentence naming "neither `a` nor `b`"; the inventory
-    is the sentence before it, and every backticked name in it is listed.
+    is the sentence before it, and every backticked span in it is listed.
     """
     text = " ".join(
         (REPO_ROOT / root / "REVIEW_WORKFLOW.md").read_text(encoding="utf-8").split()
@@ -501,7 +526,7 @@ def _command_inventory(root: str) -> tuple[set[str], set[str]]:
     for index, sentence in enumerate(sentences[1:], start=1):
         disclaimed = re.search(r"neither `([^`]+)` nor `([^`]+)`", sentence)
         if disclaimed:
-            listed = re.findall(r"`([a-z][a-z0-9-]*)`", sentences[index - 1])
+            listed = re.findall(r"`([^`]+)`", sentences[index - 1])
             return set(listed), set(disclaimed.groups())
     raise AssertionError(f"{root}/REVIEW_WORKFLOW.md no longer disclaims two commands")
 
@@ -559,7 +584,8 @@ def _anchors(path: Path) -> frozenset[str]:
                 slug = f"{base}-{taken[base]}"
             taken[slug] = 0
             anchors.add(slug)
-        anchors.update(_HTML_ANCHOR.findall(line))
+        # An `<a id>` inside a code span is a literal example, not an anchor.
+        anchors.update(_HTML_ANCHOR.findall(_INLINE_CODE.sub("", line)))
     return frozenset(anchors)
 
 
@@ -571,24 +597,52 @@ def _link_targets(path: Path) -> Iterator[str]:
         yield from _REFERENCE_LINK.findall(line)
 
 
+# A consumer without a forge overlay is on GitHub.
+DEFAULT_FORGE = "github"
+
+
+@functools.cache
+def _skill_forges() -> dict[str, frozenset[str]]:
+    """`scripts/skill-forges.txt`: each skill installed only for the forges named."""
+    forges: dict[str, frozenset[str]] = {}
+    text = (REPO_ROOT / "scripts/skill-forges.txt").read_text(encoding="utf-8")
+    for line in text.splitlines():
+        entry = line.partition("#")[0].strip()
+        if entry:
+            skill, _, names = entry.partition(":")
+            forges[skill.strip()] = frozenset(names.split())
+    return forges
+
+
+def _ships_to(rest: tuple[str, ...], forge: str) -> bool:
+    """Whether a shared file at `<root>/<rest>` is installed for `forge`."""
+    if len(rest) > 2 and rest[0] == "skills":
+        return forge in _skill_forges().get(rest[1], frozenset({forge}))
+    return True
+
+
 def _installs(path: Path) -> Iterator[tuple[Path, Path | None]]:
     """Each place a consumer receives this file, with that consumer's overlay.
 
     `<root>/forges/<forge>/<rest>` replaces `<root>/<rest>` for a consumer of
     that forge, so its relative links resolve from there. A shared file ships
     to consumers without an overlay, and to each forge whose overlay does not
-    replace it. Under an overlay, a link target the overlay replaces resolves
-    to the overlay's copy.
+    replace it, unless `scripts/skill-forges.txt` keeps its skill from that
+    forge. Under an overlay, a link target the overlay replaces resolves to the
+    overlay's copy.
     """
     parts = path.relative_to(REPO_ROOT).parts
     root = REPO_ROOT / parts[0]
     if len(parts) > 3 and parts[1] == "forges":
         yield root.joinpath(*parts[3:]), root / "forges" / parts[2]
         return
-    yield path, None
+    if _ships_to(parts[1:], DEFAULT_FORGE):
+        yield path, None
     forges = root / "forges"
     for forge in sorted(forges.iterdir()) if forges.is_dir() else ():
-        if not forge.joinpath(*parts[1:]).is_file():
+        if not forge.joinpath(*parts[1:]).is_file() and _ships_to(
+            parts[1:], forge.name
+        ):
             yield path, forge
 
 
@@ -597,13 +651,15 @@ def test_markdown_anchor_links_resolve() -> None:
 
     Covers inline and reference links outside code in every harness root's
     markdown, whose target is a `.md` file inside this repository (a bare
-    `#fragment` targets the same file), as each forge's consumer receives it.
+    `#fragment` targets the same file), as each forge's consumer receives it;
+    the target must be installed for that forge too.
     The target must exist, and one of its headings must GitHub-slugify to the
     fragment, or an `<a id>`/`<a name>` must carry it. A heading rename
     otherwise breaks these links silently.
     """
     problems: list[str] = []
     checked: set[tuple[Path, str, Path]] = set()
+    absent: set[tuple[Path, str, str]] = set()
     for path in _harness_markdown():
         for installed, overlay in _installs(path):
             for target in _link_targets(path):
@@ -617,10 +673,13 @@ def test_markdown_anchor_links_resolve() -> None:
                     if not resolved.is_relative_to(REPO_ROOT):
                         continue
                     rel = resolved.relative_to(REPO_ROOT).parts
+                    forge = DEFAULT_FORGE if overlay is None else overlay.name
                     if overlay is not None and rel[0] == overlay.parts[-3]:
                         candidate = overlay.joinpath(*rel[1:])
                         if candidate.is_file():
                             resolved = candidate
+                    if rel[0] in HARNESS_ROOTS and not _ships_to(rel[1:], forge):
+                        absent.add((path, target, forge))
                 if resolved.suffix != ".md" or (path, target, resolved) in checked:
                     continue
                 checked.add((path, target, resolved))
@@ -631,5 +690,10 @@ def test_markdown_anchor_links_resolve() -> None:
                     problems.append(f"{where} names a missing file")
                 elif unquote(fragment) not in _anchors(resolved):
                     problems.append(f"{where} matches no heading")
+    problems.extend(
+        f"{path.relative_to(REPO_ROOT)}: `{target}` names a file {forge} "
+        "consumers do not receive"
+        for path, target, forge in sorted(absent)
+    )
     assert checked, "no anchored markdown link was found"
     assert not problems, "\n".join(problems)
