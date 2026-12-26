@@ -19,6 +19,8 @@ REPO = "example/project"
 HEAD = "a" * 40
 MERGE = "c" * 40
 LINEAR = {"type": "required_linear_history"}
+DIRECT = {"route": "direct", "method": "merge"}
+QUEUE = {"route": "queue", "method": "squash"}
 
 
 def ago(seconds: int) -> str:
@@ -109,23 +111,76 @@ def test_direct_merge_uses_the_allowed_method(
 ) -> None:
     github = serve(monkeypatch, helper, pull(**changes), pull(**changes, **MERGED))
     github.rules = rules
-    result = helper.merge(REPO, 42, HEAD, "staging", 3600)
+    result = helper.merge(REPO, 42, HEAD, "staging", 3600, route="direct", method=method)
     assert result["state"] == "merged"
     assert result["merge_commit"] == MERGE
     assert github.actions == [("pr", "merge", "42", f"--{method}", "--delete-branch", "--match-head-commit", HEAD)]
+
+
+@pytest.mark.parametrize(("before", "after", "rules", "detail"), [
+    (pull(), pull(), [LINEAR], "approved direct/merge, now direct/squash"),
+    (pull(), queue(), [], "approved direct/merge, now queue/squash"),
+    (queue(), pull(), [], "approved queue/squash, now direct/merge"),
+    (queue(), queue(mergeQueue={"configuration": {"mergeMethod": "MERGE"}}), [],
+     "approved queue/squash, now queue/merge"),
+])
+def test_merge_refuses_a_plan_that_changed_after_approval(
+    helper: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    before: dict[str, Any], after: dict[str, Any], rules: list[dict[str, Any]], detail: str,
+) -> None:
+    github = serve(monkeypatch, helper, before, after)
+    monkeypatch.setattr("sys.argv", ["merge-pr.py", "plan", "--repo", REPO, "--pr", "42"])
+    assert helper.main() == 0
+    approved = json.loads(capsys.readouterr().out)
+    github.rules = rules
+    monkeypatch.setattr("sys.argv", [
+        "merge-pr.py", "merge", "--repo", REPO, "--pr", "42", "--head", HEAD, "--base", "staging",
+        "--route", approved["route"], "--method", approved["method"],
+    ])
+    assert helper.main() == 4
+    result = json.loads(capsys.readouterr().out)
+    assert (result["state"], result["reason"], result["detail"]) == ("stopped", "plan-changed", detail)
+    assert result["in_queue"] is False
+    assert not github.actions
+
+
+@pytest.mark.parametrize("missing", ["--route", "--method"])
+def test_merge_requires_the_approved_plan(
+    helper: ModuleType, monkeypatch: pytest.MonkeyPatch, missing: str,
+) -> None:
+    github = serve(monkeypatch, helper, pull())
+    argv = ["merge-pr.py", "merge", "--repo", REPO, "--pr", "42", "--head", HEAD, "--base", "staging"]
+    for flag, value in (("--route", "direct"), ("--method", "merge")):
+        if flag != missing:
+            argv += [flag, value]
+    monkeypatch.setattr("sys.argv", argv)
+    with pytest.raises(SystemExit) as error:
+        helper.main()
+    assert error.value.code == 2
+    assert not github.actions
+
+
+@pytest.mark.parametrize("harness", [".codex", ".agents"])
+def test_skill_passes_the_approved_plan_to_the_merge(harness: str) -> None:
+    text = (ROOT / harness / "skills/ship-staging/SKILL.md").read_text(encoding="utf-8")
+    planned = text.index('"$MERGE_HELPER" plan ')
+    merged = text.index('"$MERGE_HELPER" merge ')
+    assert planned < text.index("MERGE_ROUTE=$(jq") < text.index("MERGE_METHOD=$(jq") < merged
+    command = text[merged:text.index("|| rc=$?", merged)]
+    assert '--route "$MERGE_ROUTE" --method "$MERGE_METHOD"' in command
 
 
 def test_rebase_only_branch_refuses(helper: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
     github = serve(monkeypatch, helper, pull(squashMergeAllowed=False))
     github.rules = [LINEAR]
     with pytest.raises(ValueError, match="neither"):
-        helper.merge(REPO, 42, HEAD, "staging", 3600)
+        helper.merge(REPO, 42, HEAD, "staging", 3600, **DIRECT)
     assert not github.actions
 
 
 def test_queue_required_enqueues_at_the_approved_head(helper: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
     github = serve(monkeypatch, helper, queue(), queued())
-    result = helper.merge(REPO, 42, HEAD, "staging", 3600)
+    result = helper.merge(REPO, 42, HEAD, "staging", 3600, route="queue", method="squash")
     assert (result["state"], result["route"], result["method"]) == ("queued", "queue", "squash")
     assert "merge_commit" not in result
     [action] = github.actions
@@ -139,7 +194,7 @@ def test_merge_never_repeats_a_queued_or_landed_merge(
     helper: ModuleType, monkeypatch: pytest.MonkeyPatch, state: dict[str, Any], expected: str,
 ) -> None:
     github = serve(monkeypatch, helper, state)
-    assert helper.merge(REPO, 42, HEAD, "staging", 3600)["state"] == expected
+    assert helper.merge(REPO, 42, HEAD, "staging", 3600, **DIRECT)["state"] == expected
     assert not github.actions
 
 
@@ -151,14 +206,14 @@ def test_merge_refuses_a_changed_pr(
 ) -> None:
     github = serve(monkeypatch, helper, pull(**changes))
     with pytest.raises(ValueError):
-        helper.merge(REPO, 42, HEAD, "staging", 3600)
+        helper.merge(REPO, 42, HEAD, "staging", 3600, **DIRECT)
     assert not github.actions
 
 
 def test_failed_command_that_merged_is_merged(helper: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
     github = serve(monkeypatch, helper, pull(), pull(**MERGED))
     github.action = subprocess.CompletedProcess(["gh"], 1, "", "could not delete local branch")
-    assert helper.merge(REPO, 42, HEAD, "staging", 3600)["state"] == "merged"
+    assert helper.merge(REPO, 42, HEAD, "staging", 3600, **DIRECT)["state"] == "merged"
 
 
 def test_failed_command_with_uncertain_outcome_stays_unconfirmed(
@@ -167,7 +222,7 @@ def test_failed_command_with_uncertain_outcome_stays_unconfirmed(
     github = serve(monkeypatch, helper, queue())
     github.action = subprocess.CompletedProcess(["gh"], 1, "", "head sha mismatch")
     with pytest.raises(ValueError, match="Could not confirm"):
-        helper.merge(REPO, 42, HEAD, "staging", 3600)
+        helper.merge(REPO, 42, HEAD, "staging", 3600, **QUEUE)
     assert len(github.actions) == 1
 
 
@@ -177,14 +232,14 @@ def test_failed_command_observes_delayed_server_transition(
 ) -> None:
     github = serve(monkeypatch, helper, queue(), queue(), queue(), later)
     github.action = subprocess.CompletedProcess(["gh"], 1, "", "request timed out")
-    assert helper.merge(REPO, 42, HEAD, "staging", 3600)["state"] == expected
+    assert helper.merge(REPO, 42, HEAD, "staging", 3600, **QUEUE)["state"] == expected
     assert len(github.actions) == 1
 
 
 def test_unconfirmed_merge_is_not_reported_as_shipped(helper: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
     serve(monkeypatch, helper, pull())
     with pytest.raises(ValueError, match="Could not confirm"):
-        helper.merge(REPO, 42, HEAD, "staging", 3600)
+        helper.merge(REPO, 42, HEAD, "staging", 3600, **DIRECT)
 
 
 @pytest.mark.parametrize(("state", "reason", "in_queue"), [

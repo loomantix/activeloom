@@ -16,7 +16,8 @@ is intentionally narrow: it ships staging-base PRs only.
   repo's separate promotion or hotfix workflow.
 - Merge only through `merge-pr.py merge`. It uses a merge commit when the base
   branch allows one, a squash when it does not, and the merge queue when the
-  branch requires one, always at `$APPROVED_HEAD`.
+  branch requires one, always at `$APPROVED_HEAD` and only by the route and
+  method approved in step 6.
 - Never use `--admin`, `--rebase`, `--auto`, or `--no-verify`, and never pick a
   method other than the one the helper reports.
 - A queued PR is not shipped. Confirm the notification, label issues, and report
@@ -171,11 +172,20 @@ is intentionally narrow: it ships staging-base PRs only.
    printf '%s\n' "$MESSAGE" > "$MESSAGE_FILE"
    ```
 
-6. Read how the PR will merge with
-   `python3 "$MERGE_HELPER" plan --repo "$CURRENT_REPO" --pr <pr>`. A failure
-   stops the ship. Unless `--yes` was explicitly requested, show the assembled
-   message, the route (`direct` or `queue`) and the method, then ask the user to
-   choose ship, edit summary, or cancel.
+6. Read how the PR will merge:
+
+   ```bash
+   PLAN=$(python3 "$MERGE_HELPER" plan --repo "$CURRENT_REPO" --pr <pr>) || exit 1
+   MERGE_ROUTE=$(jq -er '.route' <<<"$PLAN") || exit 1
+   MERGE_METHOD=$(jq -er '.method' <<<"$PLAN") || exit 1
+   ```
+
+   A failure stops the ship. Unless `--yes` was explicitly requested, show the
+   assembled message, the route (`direct` or `queue`) and the method, then ask
+   the user to choose ship, edit summary, or cancel. This one plan is what step 7
+   carries out, with `--yes` too: pass its values on, and read a new plan only to
+   ask for approval again.
+
 7. Record the notification intent, then merge. The intent is keyed by
    `<repo>#<pr>` and keeps one request ID for its whole life, so re-running
    this step after an edited summary updates the same unmerged intent. If
@@ -192,7 +202,8 @@ is intentionally narrow: it ships staging-base PRs only.
 
    rc=0
    RESULT=$(python3 "$MERGE_HELPER" merge --repo "$CURRENT_REPO" --pr <pr> \
-     --base staging --head "$APPROVED_HEAD") || rc=$?
+     --base staging --head "$APPROVED_HEAD" \
+     --route "$MERGE_ROUTE" --method "$MERGE_METHOD") || rc=$?
    ```
 
    The helper reads the PR back from GitHub, so its result is the outcome:
@@ -204,7 +215,9 @@ is intentionally narrow: it ships staging-base PRs only.
      `python3 "$MERGE_HELPER" wait --repo "$CURRENT_REPO" --pr <pr> --head "$APPROVED_HEAD"`.
    - **4, stopped:** report `reason` and `detail`, label nothing, and stop. Do
      not queue or merge the PR again; that needs the user's go-ahead and, after
-     a changed head, fresh checks and summary approval. When `in_queue` is
+     a changed head, fresh checks and summary approval. `plan-changed` means the
+     base branch now requires another route or method and nothing was merged; the
+     go-ahead must be for the new plan. When `in_queue` is
      false, drop the intent with
      `python3 "$OUTBOX" discard --id "$NOTIFICATION_ID"`. When it is true, the
      PR can still merge: keep the intent and say so. Without an orchestrator

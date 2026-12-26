@@ -38,7 +38,7 @@ _SHELL_WORDS = frozenset(
 
 def _hook_program(hook: str) -> str | None:
     """The first command word of a hook, or None when it cannot be resolved statically."""
-    _, _, scan = _command_segments(hook)
+    _, _, scan, _ = _command_segments(hook)
     for match in _PREFIX_WORD.finditer(scan):
         token = match.group()
         if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", token):
@@ -106,17 +106,53 @@ def _setting_variable(engine: str, field: str) -> str:
     return f"AGENT_LOOP_{engine.upper()}_{field.upper()}"
 
 
-def _command_segments(hook: str) -> tuple[list[tuple[int, int]], set[int], str]:
-    """Return command spans, quoted offsets and a scan with substitutions masked.
+def _substitution_end(hook: str, start: int) -> int | None:
+    """Offset of the `)` closing the `$(` at `start`, or None when it never closes.
 
-    Commands split at unquoted ; & | and newlines outside `$(...)`.
+    Quotes inside a substitution open a context of their own, even when the
+    substitution itself sits inside double quotes.
+    """
+    stack = ["("]
+    index = start + 2
+    while index < len(hook):
+        char = hook[index]
+        if char == "\\":
+            index += 2
+            continue
+        if stack[-1] == '"':
+            if char == '"':
+                stack.pop()
+            elif hook.startswith("$(", index):
+                stack.append("(")
+                index += 1
+        elif char == "'":
+            close = hook.find("'", index + 1)
+            if close < 0:
+                return None
+            index = close
+        elif char in '"(':
+            stack.append(char)
+        elif char == ")":
+            stack.pop()
+            if not stack:
+                return index
+        index += 1
+    return None
+
+
+def _command_segments(
+    hook: str,
+) -> tuple[list[tuple[int, int]], set[int], str, list[tuple[int, int]]]:
+    """Return command spans, quoted offsets, a scan with substitutions masked, and their bodies.
+
+    Commands split at unquoted ; & | and newlines outside `$(...)`. The bodies
+    are the outermost `$(...)` commands, quoted or not; single quotes hold none.
     """
     segments: list[tuple[int, int]] = []
     quoted: set[int] = set()
     start = 0
     quote = ""
-    depth = 0
-    substitution = 0
+    substitutions: list[tuple[int, int]] = []
     scan = list(hook)
     index = 0
     while index < len(hook):
@@ -126,31 +162,29 @@ def _command_segments(hook: str) -> tuple[list[tuple[int, int]], set[int], str]:
                 quoted.update((index, index + 1))
             index += 2
             continue
+        if quote != "'" and hook.startswith("$(", index):
+            end = _substitution_end(hook, index)
+            if end is not None:
+                # Keep the leading $ and original offsets. The expansion is
+                # dynamic, but it must not split a word or a command.
+                substitutions.append((index + 2, end))
+                scan[index + 1 : end + 1] = "x" * (end - index)
+                if quote:
+                    quoted.update(range(index, end + 1))
+                index = end + 1
+                continue
         if quote:
             quoted.add(index)
             if char == quote:
                 quote = ""
         elif char in "'\"":
             quote = char
-        elif hook.startswith("$(", index):
-            if not depth:
-                substitution = index
-            depth += 1
-            index += 1
-        elif char == "(" and depth:
-            depth += 1
-        elif char == ")" and depth:
-            depth -= 1
-            if not depth:
-                # Keep the leading $ and original offsets. The expansion is
-                # dynamic, but it must not split an assignment into words.
-                scan[substitution + 1 : index + 1] = "x" * (index - substitution)
-        elif char in ";&|\n" and not depth:
+        elif char in ";&|\n":
             segments.append((start, index))
             start = index + 1
         index += 1
     segments.append((start, len(hook)))
-    return segments, quoted, "".join(scan)
+    return segments, quoted, "".join(scan), substitutions
 
 
 def _unquote(word: str) -> str:
@@ -510,18 +544,37 @@ def _hook_literals(key: str, hook: str) -> list[HookLiteral]:
     is flag-like text inside a quoted argument such as the prompt. A model flag
     is replaced whole by a form that drops it for a pinned model of `inherit`.
     """
-    engine = REVIEW_HOOK_ENGINES[key]
-    segments, quoted, scan = _command_segments(hook)
+    # A persistent export can reach several launches.
+    literals = set(_scan_commands(REVIEW_HOOK_ENGINES[key], hook, {}, {}, set()))
+    return sorted(literals, key=lambda literal: literal.start)
+
+
+def _scan_commands(
+    engine: str,
+    hook: str,
+    exports: dict[str, HookLiteral],
+    shell_vars: dict[str, HookLiteral | None],
+    exported_names: set[str],
+) -> list[HookLiteral]:
+    """The literals of one command list, starting from the caller's shell state."""
+    segments, quoted, scan, substitutions = _command_segments(hook)
     literals: list[HookLiteral] = []
-    exports: dict[str, HookLiteral] = {}
-    shell_vars: dict[str, HookLiteral | None] = {}
-    exported_names: set[str] = set()
     scopes: list[tuple[dict[str, HookLiteral], dict[str, HookLiteral | None], set[str]]] = []
     for seg_start, seg_end in segments:
         segment = scan[seg_start:seg_end]
         for idx, ch in enumerate(segment):
             if ch == "(" and seg_start + idx not in quoted:
                 scopes.append((exports.copy(), shell_vars.copy(), exported_names.copy()))
+        for body_start, body_end in substitutions:
+            if seg_start <= body_start < seg_end:
+                # A substitution runs in a subshell that inherits the state so
+                # far. Blanking what precedes it keeps every offset absolute.
+                body = " " * body_start + hook[body_start:body_end]
+                literals.extend(
+                    _scan_commands(
+                        engine, body, exports.copy(), shell_vars.copy(), exported_names.copy()
+                    )
+                )
         launch, env_lits = _scan_launch_and_env(engine, segment, seg_start, quoted, exports)
         if launch is None:
             next_pipe = hook[seg_end : seg_end + 1] == "|" and hook[seg_end : seg_end + 2] != "||"
@@ -569,8 +622,7 @@ def _hook_literals(key: str, hook: str) -> list[HookLiteral]:
         for idx, ch in enumerate(segment):
             if ch == ")" and seg_start + idx not in quoted and scopes:
                 exports, shell_vars, exported_names = scopes.pop()
-    # A persistent export can reach several launches.
-    return sorted(set(literals), key=lambda literal: literal.start)
+    return literals
 
 
 def _warn(message: str) -> None:

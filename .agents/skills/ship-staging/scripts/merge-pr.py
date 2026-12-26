@@ -2,7 +2,9 @@
 """Merge a PR at its approved head, directly or through the base branch's merge queue.
 
 - `plan` reads how the base branch merges: `queue`, or `direct` with a method.
-- `merge` performs that merge once. A queued PR is not merged.
+- `merge` performs that merge once, by the approved route and method only: it
+  stops with `plan-changed` when the base branch now requires another. A queued
+  PR is not merged.
 - `status` reads a queued PR once; `wait` repeats it until the PR settles.
 
 Every command prints one JSON object. `state` is `merged`, `queued` or `stopped`,
@@ -221,7 +223,10 @@ def wait(repo: str, pr: int, head: str, timeout: float, interval: float) -> dict
         time.sleep(max(0.0, min(interval, deadline - time.monotonic())) or 1)
 
 
-def merge(repo: str, pr: int, head: str, base: str, timeout: float) -> dict[str, Any]:
+def merge(
+    repo: str, pr: int, head: str, base: str, timeout: float, *, route: str, method: str,
+) -> dict[str, Any]:
+    """`route` and `method` are the approved plan; a different fresh plan stops the merge."""
     data = read(repo, pr)
     if data["state"] == "MERGED" or data["isInMergeQueue"]:
         return classify(data, head, timeout)
@@ -230,6 +235,12 @@ def merge(repo: str, pr: int, head: str, base: str, timeout: float) -> dict[str,
     if data["headRefOid"] != head:
         raise ValueError("PR head changed; refresh the ship preflight")
     chosen = plan(repo, data)
+    if chosen != {"route": route, "method": method}:
+        return {
+            "state": "stopped", "reason": "plan-changed",
+            "detail": f"approved {route}/{method}, now {chosen['route']}/{chosen['method']}",
+            "head": data["headRefOid"], "base_ref": data["baseRefName"], "in_queue": False,
+        }
     if chosen["route"] == "queue":
         # `gh pr merge` can enable auto-merge here instead of queueing; the
         # mutation only queues, and GitHub checks the head atomically.
@@ -270,6 +281,8 @@ def main() -> int:
         command.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT, help="seconds allowed in the queue")
         if name == "merge":
             command.add_argument("--base", required=True)
+            command.add_argument("--route", required=True, choices=("direct", "queue"), help="the approved plan's route")
+            command.add_argument("--method", required=True, help="the approved plan's method")
         if name == "wait":
             command.add_argument("--interval", type=float, default=30)
     args = parser.parse_args()
@@ -278,7 +291,9 @@ def main() -> int:
             print(json.dumps(plan(args.repo, read(args.repo, args.pr))))
             return 0
         if args.command == "merge":
-            result = merge(args.repo, args.pr, args.head, args.base, args.timeout)
+            result = merge(
+                args.repo, args.pr, args.head, args.base, args.timeout, route=args.route, method=args.method,
+            )
         elif args.command == "status":
             result = status(args.repo, args.pr, args.head, args.timeout)
         else:
