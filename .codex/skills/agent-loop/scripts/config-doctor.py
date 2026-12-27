@@ -11,6 +11,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -197,9 +198,31 @@ def _unquote(word: str) -> str:
 
 # These commands use an engine name as data. Nested substitutions in their
 # arguments are scanned independently before this check.
-_MENTION_COMMAND = re.compile(
-    r"^\s*(?:[^\s=]*/)?(?:echo|printf|:|true|false|test|\[\[?|type|which|hash|alias|help|man|command\s+-[vV])(?=\s)"
-)
+_MENTION_COMMANDS = {
+    "echo", "printf", ":", "true", "false", "test", "[", "[[", "type", "which", "hash", "alias", "help", "man",
+}
+
+
+def _mentions_only(segment: str) -> bool:
+    """Look past assignments and simple wrappers to the command consuming the arguments."""
+    try:
+        words = iter(shlex.split(segment))
+    except ValueError:
+        return False
+    for word in words:
+        if re.match(r"[A-Za-z_][A-Za-z0-9_]*=", word):
+            continue
+        if word == "command":
+            word = next(words, "")
+            if word in ("-v", "-V"):
+                return True
+            if word in ("-p", "--"):
+                continue
+        name = Path(word).name
+        if name in {"env", "exec", "builtin"}:
+            continue
+        return name in _MENTION_COMMANDS
+    return False
 
 
 def _hook_literals(key: str, hook: str) -> list[HookLiteral]:
@@ -215,7 +238,7 @@ def _hook_literals(key: str, hook: str) -> list[HookLiteral]:
         literals.extend(_hook_literals(key, hook[body_start:body_end]))
     for seg_start, seg_end in segments:
         segment = scan[seg_start:seg_end]
-        if _MENTION_COMMAND.match(segment):
+        if _mentions_only(segment):
             continue
         launch = next(
             (m for m in program.finditer(segment) if seg_start + m.start() not in quoted),
