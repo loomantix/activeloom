@@ -13,6 +13,7 @@
 # references another skill's files without declaring it required, or invokes
 # one without declaring it at all.
 
+afk: | agent-loop
 agent-loop: critique issues review-setup | deepcritique grill handoff refactorpass reviewit
 auto-glance: critique dep-analysis hreview review-setup |
 backlog-refinement: | agent-loop grill issues product-grill review-setup

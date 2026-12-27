@@ -5,6 +5,9 @@
 /.agents/forges/gitlab/skills/hreview/SKILL.md linguist-generated=true
 /.agents/references/herdr.md linguist-generated=true
 /.agents/references/local-review-ledger.md linguist-generated=true
+/.agents/skills/afk/SKILL.md linguist-generated=true
+/.agents/skills/afk/references/lessons.md linguist-generated=true
+/.agents/skills/afk/references/starter-list.md linguist-generated=true
 /.agents/skills/auto-glance/SKILL.md linguist-generated=true
 /.agents/skills/backlog-refinement/SETUP.md linguist-generated=true
 /.agents/skills/backlog-refinement/SKILL.md linguist-generated=true
@@ -44,6 +47,9 @@
 /.claude/forges/gitlab/skills/hreview/SKILL.md linguist-generated=true
 /.claude/references/herdr.md linguist-generated=true
 /.claude/references/local-review-ledger.md linguist-generated=true
+/.claude/skills/afk/SKILL.md linguist-generated=true
+/.claude/skills/afk/references/lessons.md linguist-generated=true
+/.claude/skills/afk/references/starter-list.md linguist-generated=true
 /.claude/skills/auto-glance/SKILL.md linguist-generated=true
 /.claude/skills/backlog-refinement/SETUP.md linguist-generated=true
 /.claude/skills/backlog-refinement/SKILL.md linguist-generated=true
@@ -83,6 +89,9 @@
 /.codex/forges/gitlab/skills/hreview/SKILL.md linguist-generated=true
 /.codex/references/herdr.md linguist-generated=true
 /.codex/references/local-review-ledger.md linguist-generated=true
+/.codex/skills/afk/SKILL.md linguist-generated=true
+/.codex/skills/afk/references/lessons.md linguist-generated=true
+/.codex/skills/afk/references/starter-list.md linguist-generated=true
 /.codex/skills/auto-glance/SKILL.md linguist-generated=true
 /.codex/skills/backlog-refinement/SETUP.md linguist-generated=true
 /.codex/skills/backlog-refinement/SKILL.md linguist-generated=true

@@ -1,0 +1,741 @@
+"""Contract for the afk helper (`afk/scripts/afk.py`).
+
+A plan's approvals end when its run does, learning never widens what a run may
+do, and nothing recorded is lost when a session is killed.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "prompts/skills/afk/scripts/afk.py"
+HARNESSES = {"claude": ".claude", "codex": ".codex", "gemini": ".agents"}
+
+spec = importlib.util.spec_from_file_location("afk", SCRIPT)
+assert spec and spec.loader
+afk = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(afk)
+
+START = datetime(2030, 1, 7, 15, 0, tzinfo=timezone.utc)
+LIVE = {"machine": "box", "space": "", "pid": 100, "since": "then"}
+
+
+class World:
+    """One machine and checkout, with a clock the test moves and a session it can kill."""
+
+    def __init__(self, tmp: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+        self.tmp, self.capsys = tmp, capsys
+        self.time = START
+        self.session: dict[str, Any] = dict(LIVE)
+        self.states: dict[Any, str] = {}
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp / "config"))
+        monkeypatch.setenv("XDG_STATE_HOME", str(tmp / "state"))
+        monkeypatch.setattr(afk, "now", lambda: self.time)
+        monkeypatch.setattr(afk, "machine", lambda: "box")
+        monkeypatch.setattr(afk, "this_session", lambda: dict(self.session))
+        monkeypatch.setattr(afk, "session_state", lambda session: self.states.get(session["pid"], "live"))
+        self.here = {"checkout": "/work/app/.git", "repo": "github.com/example/app"}
+        monkeypatch.setattr(afk, "checkout", lambda: dict(self.here))
+        # Preflight must not depend on the computer the tests run on.
+        for probe in ("probe_worktree", "probe_github", "probe_signing", "probe_sleep"):
+            monkeypatch.setattr(afk, probe, lambda: ("pass", "stubbed"))
+        monkeypatch.setattr(afk, "run_command", lambda *_, **__: (0, ""))
+
+    @property
+    def lessons(self) -> Path:
+        return self.tmp / "config/activeloom/afk/lessons.json"
+
+    def journal(self, run: str) -> Path:
+        return self.tmp / "state/activeloom/afk/runs" / run / "journal.jsonl"
+
+    def ok(self, *argv: Any) -> dict[str, Any]:
+        self.capsys.readouterr()
+        assert afk.main([str(arg) for arg in argv]) == 0
+        result: dict[str, Any] = json.loads(self.capsys.readouterr().out)
+        return result
+
+    def no(self, *argv: Any, code: int = 3) -> str:
+        self.capsys.readouterr()
+        with pytest.raises(SystemExit) as stopped:
+            afk.main([str(arg) for arg in argv])
+        assert stopped.value.code == code
+        return self.capsys.readouterr().err
+
+    def file(self, value: Any) -> Path:
+        path = self.tmp / "input.json"
+        path.write_text(json.dumps(value))
+        return path
+
+    def plan(self, **changes: Any) -> str:
+        run: str = self.ok("plan", self.file(plan(**changes)))["run"]
+        return run
+
+    def started(self, **changes: Any) -> str:
+        run = self.plan(**changes)
+        self.ok("start", run, "--engine", "claude")
+        return run
+
+    def kill(self) -> None:
+        """The session dies and the owner opens a new one."""
+        self.states[self.session["pid"]] = "gone"
+        self.session = {**self.session, "pid": self.session["pid"] + 1}
+
+    def forward(self, **amount: float) -> None:
+        self.time += timedelta(**amount)
+
+    def finish(self, run: str) -> None:
+        """Park what is left, close, and say no loaded lesson's situation came up."""
+        for item in self.ok("status", run)["items"]:
+            if item["state"] in ("not-started", "started"):
+                self.ok("item", run, item["id"], "parked", "--needs", "an answer")
+        self.ok("close", run, "work_done")
+        for lesson in self.ok("learn", run)["lessons_to_judge"]:
+            self.ok("outcome", run, lesson, "--arose", "no")
+        self.ok("learned", run)
+
+    def blocked_run(self, cause: str = "tool-missing", operation: str = "test") -> tuple[str, int]:
+        run = self.started()
+        return run, self.ok("blocker", run, cause, operation)["blocker"]
+
+
+@pytest.fixture
+def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> World:
+    return World(tmp_path, monkeypatch, capsys)
+
+
+def plan(**changes: Any) -> dict[str, Any]:
+    value: dict[str, Any] = {
+        "schema_version": 1,
+        "end_time": None,
+        "contact": None,
+        "items": [{"id": "1", "summary": "Fix the filter", "ref": "issue:12"}, {"id": "2", "summary": "Tidy the docs"}],
+        "approvals": [{"quote": "yes to 1", "items": ["1"], "actions": ["push-branch", "open-draft-pr"]}],
+        "exclusions": [],
+    }
+    return {**value, **changes}
+
+
+BLANKET = [{"quote": "accept all", "items": "all", "actions": ["push-branch"]}]
+
+
+def proposal(kind: str, body: dict[str, Any], blockers: list[int], **extra: Any) -> dict[str, Any]:
+    stronger = afk.TYPES[: afk.TYPES.index(kind)]
+    skipped = {name: "not-knowable-beforehand" for name in stronger}
+    return {"type": kind, "body": body, "selectors": {}, "blockers": blockers, "skipped": skipped, **extra}
+
+
+PROBE = {"probe": "command-present", "args": {"command": "psql"}}
+
+
+# --- end time -----------------------------------------------------------------
+
+
+def test_an_open_ended_plan_only_says_so(world: World) -> None:
+    assert world.ok("end-time") == {"end_time": None, "notice": "End time: none"}
+    run = world.started()
+    status = world.ok("status", run)
+    assert status["notice"] == "End time: none" and status["minutes_left"] is None
+
+
+def test_notice_names_the_time_and_the_open_ended_choice(world: World) -> None:
+    result = world.ok("end-time", "3h")
+    end = datetime.fromisoformat(result["end_time"])
+    assert end == START + timedelta(hours=3)
+    assert f"will stop at {end.astimezone():%H:%M %Z}" in result["notice"]
+    assert "including work you approved by name" in result["notice"]
+    assert "leave out the end time" in result["notice"] and "?" not in result["notice"]
+    run = world.plan(end_time=result["end_time"])
+    assert world.ok("start", run, "--engine", "claude")["notice"] == result["notice"]
+
+
+@pytest.mark.parametrize(("text", "minutes"), [("90m", 90), ("1h30m", 90), ("2d", 2880), ("1d 2h", 1560)])
+def test_durations(text: str, minutes: int) -> None:
+    assert afk.resolve_end(text, START) == START + timedelta(minutes=minutes)
+
+
+@pytest.mark.parametrize(("text", "clock"), [("7am", (7, 0)), ("12am", (0, 0)), ("5:30pm", (17, 30)), ("17:30", (17, 30))])
+def test_clock_times_mean_the_next_one(text: str, clock: tuple[int, int]) -> None:
+    end = afk.resolve_end(text, START)
+    assert (end.hour, end.minute) == clock
+    assert START < end <= START + timedelta(hours=25)
+
+
+@pytest.mark.parametrize("text", ["", "0h", "soon", "25:00", "13pm", "7", "-3h", "2020-01-01T00:00:00+00:00"])
+def test_unclear_or_past_end_times_are_refused(text: str) -> None:
+    with pytest.raises(afk.Invalid):
+        afk.resolve_end(text, START)
+
+
+def test_a_plan_must_state_its_end_time(world: World) -> None:
+    value = plan()
+    del value["end_time"]
+    assert "end_time" in world.no("plan", world.file(value), code=2)
+    world.no("plan", world.file(plan(end_time="2030-01-08T07:00:00")), code=2)  # no offset
+    assert "end-time-passed" in world.no("plan", world.file(plan(end_time="2029-01-08T07:00:00+00:00")))
+
+
+@pytest.mark.parametrize("approvals", [plan()["approvals"], BLANKET], ids=["named", "blanket"])
+def test_every_approval_stops_at_the_end_time(world: World, approvals: list[Any]) -> None:
+    run = world.started(end_time=(START + timedelta(hours=1)).isoformat(), approvals=approvals)
+    world.ok("item", run, "1", "started")
+    sent = world.ok("act", run, "1", "push-branch")["action"]
+    world.forward(hours=1)
+    world.ok("done", run, sent, "done")  # already sent, so its result is still recorded
+    assert "end-time-passed" in world.no("act", run, "1", "push-branch")
+    assert "end-time-passed" in world.no("item", run, "2", "started")
+    assert "end-time-passed" in world.no("change-end", run, "3h")
+    assert world.ok("close", run, "end_time")["not_reached"] == ["1", "2"]
+
+
+def test_restart_after_the_end_time_only_wraps_up(world: World) -> None:
+    run = world.started(end_time=(START + timedelta(hours=1)).isoformat())
+    world.kill()
+    world.forward(hours=2)
+    assert world.ok("start", run, "--engine", "claude")["phase"] == "wrap-up"
+    assert "end-time-passed" in world.no("item", run, "1", "started")
+
+
+def test_the_owner_can_set_move_and_remove_the_end_time(world: World) -> None:
+    run = world.started()
+    assert "will stop at" in world.ok("change-end", run, "2h")["notice"]
+    assert world.ok("status", run)["minutes_left"] == 120
+    assert world.ok("change-end", run, "none")["notice"] == "End time: none"
+    world.forward(days=30)
+    assert world.ok("status", run)["phase"] == "work"
+
+
+# --- approvals ----------------------------------------------------------------
+
+
+def test_only_approved_actions_on_started_items_are_allowed(world: World) -> None:
+    run = world.started()
+    assert "item-not-started" in world.no("act", run, "1", "push-branch")
+    world.ok("item", run, "1", "started")
+    world.ok("item", run, "2", "started")
+    assert "not-approved" in world.no("act", run, "1", "comment")
+    assert "not-approved" in world.no("act", run, "2", "push-branch")
+    assert "not-in-plan" in world.no("act", run, "3", "push-branch")
+    assert world.ok("act", run, "1", "push-branch")["allowed"] is True
+
+
+@pytest.mark.parametrize("action", ["merge", "deploy", "publish", "release"])
+def test_no_plan_can_approve_a_merge_or_release(world: World, action: str) -> None:
+    world.no("plan", world.file(plan(approvals=[{"quote": "yes", "items": "all", "actions": [action]}])), code=2)
+
+
+def test_approvals_survive_a_kill_and_a_long_gap_but_not_a_close(world: World) -> None:
+    run = world.started()
+    world.ok("item", run, "1", "started")
+    world.kill()
+    world.forward(days=45)
+    resumed = world.ok("start", run, "--engine", "claude")
+    assert resumed["resumed"] and resumed["minutes_since_planned"] == 45 * 24 * 60
+    done = world.ok("act", run, "1", "push-branch")["action"]
+    world.ok("done", run, done, "done")
+    world.ok("close", run, "owner_stop")
+    assert "closed" in world.no("act", run, "1", "push-branch")
+    assert "never reopened" in world.no("start", run, "--engine", "claude")
+    assert "yes to 1" not in (world.journal(run).parent / "handoff.json").read_text()
+
+
+def test_a_past_approval_never_reaches_a_new_run(world: World) -> None:
+    world.finish(world.started())
+    run = world.started(approvals=[])
+    world.ok("item", run, "1", "started")
+    assert "not-approved" in world.no("act", run, "1", "push-branch")
+
+
+def test_an_edited_plan_is_not_trusted(world: World) -> None:
+    run = world.started()
+    path = world.journal(run).parent / "handoff.json"
+    value = json.loads(path.read_text())
+    value["approvals"][0]["actions"].append("comment")
+    path.write_text(json.dumps(value))
+    assert "changed after the owner confirmed it" in world.no("act", run, "1", "comment", code=4)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"approvals": [{"quote": "yes", "items": ["9"], "actions": ["comment"]}]},
+        {"approvals": [{"quote": "", "items": "all", "actions": ["comment"]}]},
+        {"approvals": [{"quote": "use ghp_" + "a" * 36, "items": "all", "actions": ["comment"]}]},
+        {"items": []},
+        {"items": [{"id": "1", "summary": "a"}, {"id": "1", "summary": "b"}]},
+        {"contact": {"notifier": "pager", "tested": False}},
+        {"contact": {"notifier": "pager", "tested": True, "command": "notify-send hi"}},
+        {"auto_approve": True},
+    ],
+)
+def test_malformed_plans_are_refused(world: World, bad: dict[str, Any]) -> None:
+    world.no("plan", world.file(plan(**bad)), code=2)
+
+
+def test_the_owner_is_reachable_only_through_a_tested_notifier(world: World) -> None:
+    notify = [{"quote": "ping me", "items": "all", "actions": ["notify-owner"]}]
+    run = world.started(approvals=notify)
+    assert "no-contact" in world.no("act", run, "1", "notify-owner")
+    world.finish(run)
+    run = world.started(approvals=notify, contact={"notifier": "pager", "tested": True})
+    assert world.ok("act", run, "1", "notify-owner")["allowed"]
+
+
+# --- journal ------------------------------------------------------------------
+
+
+def test_a_killed_run_keeps_its_blockers_and_drops_only_a_torn_line(world: World) -> None:
+    run, number = world.blocked_run()
+    with open(world.journal(run), "ab") as handle:
+        handle.write(b'{"n": 4, "at": "20')
+    world.kill()
+    world.ok("start", run, "--engine", "claude")
+    assert [event["n"] for event in world.ok("report", run)["blockers"]] == [number]
+    assert b'"at": "20' in (world.journal(run).parent / "journal.quarantine").read_bytes()
+    assert world.ok("blocker", run, "quota", "ci")["blocker"] == number + 2
+
+
+def test_a_damaged_middle_line_stops_the_run(world: World) -> None:
+    run, _ = world.blocked_run()
+    lines = world.journal(run).read_bytes().splitlines(keepends=True)
+    world.journal(run).write_bytes(lines[0] + b"garbage\n" + b"".join(lines[2:]))
+    assert "line 2 is damaged" in world.no("status", run, code=4)
+
+
+def test_an_interrupted_outside_action_must_be_settled_first(world: World) -> None:
+    run = world.started()
+    world.ok("item", run, "1", "started")
+    action = world.ok("act", run, "1", "open-draft-pr")["action"]
+    world.kill()
+    assert world.ok("start", run, "--engine", "claude")["unfinished_actions"][0]["n"] == action
+    assert "unfinished-action" in world.no("act", run, "1", "push-branch")
+    assert "unfinished-action" in world.no("close", run, "owner_stop")
+    assert world.ok("done", run, action, "unclear")["state"] == "parked"
+    assert "item-not-started" in world.no("act", run, "1", "open-draft-pr")
+
+
+def test_work_done_needs_every_item_finished_or_parked(world: World) -> None:
+    run = world.started()
+    assert "work-left" in world.no("close", run, "work_done")
+    assert "end-time-not-reached" in world.no("close", run, "end_time")
+
+
+# --- several runs -------------------------------------------------------------
+
+
+def test_one_open_run_per_checkout_even_when_its_session_died(world: World) -> None:
+    world.started()
+    world.kill()
+    other = world.plan()
+    assert "open-run" in world.no("start", other, "--engine", "claude")
+
+
+def test_a_live_or_unknown_session_is_not_taken_over(world: World) -> None:
+    run = world.started()
+    world.session = {**world.session, "pid": 200}
+    assert "live-session" in world.no("start", run, "--engine", "claude")
+    world.states[100] = "unknown"
+    assert "session-unknown" in world.no("start", run, "--engine", "claude")
+    world.ok("start", run, "--engine", "claude", "--owner-says-gone")
+
+
+def test_two_unidentified_sessions_are_not_the_same_session(world: World) -> None:
+    world.session = {"machine": "box", "space": "", "pid": None, "since": None}
+    world.states[None] = "unknown"
+    run = world.started()
+    assert "session-unknown" in world.no("start", run, "--engine", "claude")
+
+
+def test_runs_elsewhere_count_against_the_machine_until_shown_to_be_gone(world: World) -> None:
+    for index in range(2):
+        world.here = {"checkout": f"/work/{index}/.git", "repo": f"github.com/example/{index}"}
+        world.session = {**LIVE, "pid": index + 1}
+        world.states[index + 1] = "unknown"
+        world.started()
+    world.here = {"checkout": "/work/new/.git", "repo": "github.com/example/new"}
+    world.session = {**LIVE, "pid": 9}
+    run = world.plan()
+    assert "too-many-runs" in world.no("start", run, "--engine", "claude")
+    world.states[1] = "gone"
+    world.ok("start", run, "--engine", "claude")
+
+
+def test_a_plan_runs_only_where_it_was_made(world: World) -> None:
+    run = world.plan()
+    world.here["checkout"] = "/work/other/.git"
+    assert "other-checkout" in world.no("start", run, "--engine", "claude")
+
+
+# --- lessons: what may apply on its own ---------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("kind", "body", "status"),
+    [
+        ("probe", PROBE, "active"),
+        ("setting", {"setting": "max_parallel_jobs", "value": 1}, "active"),
+        ("setting", {"setting": "min_free_disk_gb", "value": 50}, "active"),
+        ("setting", {"setting": "max_parallel_jobs", "value": 8}, "pending"),
+        ("setting", {"setting": "min_free_disk_gb", "value": 5}, "pending"),
+        ("question", {"text": "Which account should imports use?"}, "pending"),
+        ("rule", {"text": "Run one build at a time"}, "pending"),
+        ("recovery", {"text": "Restart the test database"}, "pending"),
+    ],
+)
+def test_only_probes_and_tighter_limits_apply_without_the_owner(
+    world: World, kind: str, body: dict[str, Any], status: str
+) -> None:
+    run, number = world.blocked_run()
+    made = world.ok("propose", run, world.file(proposal(kind, body, [number])))
+    assert made["status"] == status
+    loaded = [item["id"] for item in world.ok("preflight", "--engine", "claude")["lessons"]]
+    assert (made["lesson"] in loaded) == (status == "active")
+    if status == "pending":
+        assert "owner-only" in world.no("lessons", "accept", made["lesson"])
+        world.ok("lessons", "accept", made["lesson"], "--owner-accepted")
+        assert made["lesson"] in [item["id"] for item in world.ok("preflight", "--engine", "claude")["lessons"]]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"command": "make fix"},
+        {"approved": True},
+        {"actions": ["push-branch"]},
+        {"type": "script"},
+        {"type": "approval"},
+        {"body": {"text": "ok", "command": "make fix"}},
+        {"body": {"text": "run `make fix` first"}},
+        {"body": {"text": "then $(make fix)"}},
+        {"body": {"text": "see https://example.com"}},
+        {"body": {"text": "a\nb"}},
+        {"body": {"text": "x" * 201}},
+        {"body": {"text": "token ghp_" + "a" * 36}},
+        {"type": "probe", "body": {"probe": "shell", "args": {}}},
+        {"type": "probe", "body": {"probe": "command-present", "args": {"command": "psql; true"}}},
+        {"type": "setting", "body": {"setting": "allow_merge", "value": 1}},
+        {"type": "setting", "body": {"setting": "max_retries", "value": 9999}},
+        {"selectors": {"space": "home"}},
+    ],
+)
+def test_lessons_cannot_hold_commands_approvals_or_new_kinds(world: World, change: dict[str, Any]) -> None:
+    run, number = world.blocked_run()
+    value = {**proposal("rule", {"text": "Build one at a time"}, [number]), **change}
+    world.no("propose", run, world.file(value), code=2)
+    assert not world.lessons.exists()
+
+
+def test_tightest_limit_wins_whatever_its_place(world: World) -> None:
+    run, number = world.blocked_run("machine-resources", "build")
+    second = world.ok("blocker", run, "machine-resources", "build")["blocker"]
+    wide = proposal("setting", {"setting": "max_load_percent", "value": 50}, [number])
+    world.ok("propose", run, world.file(wide))
+    near = proposal("setting", {"setting": "max_load_percent", "value": 90}, [second], selectors={"repo": world.here["repo"]})
+    made = world.ok("propose", run, world.file(near))
+    assert made["status"] == "pending"
+    world.ok("lessons", "accept", made["lesson"], "--owner-accepted")
+    assert world.ok("preflight", "--engine", "claude")["settings"]["max_load_percent"]["value"] == 50
+
+
+def test_lessons_stay_in_their_place(world: World) -> None:
+    run, number = world.blocked_run()
+    world.no("propose", run, world.file(proposal("probe", PROBE, [number], selectors={"repo": "github.com/example/else"})))
+    world.ok("propose", run, world.file(proposal("probe", PROBE, [number], selectors={"repo": world.here["repo"], "engine": "claude"})))
+    assert world.ok("preflight", "--engine", "claude")["lessons"]
+    assert not world.ok("preflight", "--engine", "codex")["lessons"]
+    world.here["repo"] = "github.com/example/else"
+    assert not world.ok("preflight", "--engine", "claude")["lessons"]
+
+
+def test_a_stronger_type_cannot_be_passed_over_silently(world: World) -> None:
+    run, number = world.blocked_run()
+    value = {**proposal("rule", {"text": "Build one at a time"}, [number]), "skipped": {}}
+    assert "probe, question, setting" in world.no("propose", run, world.file(value))
+
+
+# --- lessons: the loop --------------------------------------------------------
+
+
+def accepted_recovery(world: World) -> str:
+    run, number = world.blocked_run()
+    made: str = world.ok("propose", run, world.file(proposal("recovery", {"text": "Install the client"}, [number])))["lesson"]
+    world.ok("lessons", "accept", made, "--owner-accepted")
+    world.finish(run)
+    return made
+
+
+def test_a_blocker_changes_the_next_plan_and_a_repeat_escalates(world: World) -> None:
+    before = world.ok("preflight", "--engine", "claude")
+    lesson = accepted_recovery(world)
+    after = world.ok("preflight", "--engine", "claude")
+    assert not before["lessons"] and [item["id"] for item in after["lessons"]] == [lesson]
+
+    run, number = world.blocked_run()
+    assert [item["id"] for item in world.ok("learn", run)["blockers"][0]["candidates"]] == [lesson]
+    matched = world.ok("match", run, number, lesson)
+    assert matched["failed"] == 1 and matched["stronger_types"] == ["probe", "question", "setting", "rule"]
+    stronger = world.ok("propose", run, world.file(proposal("probe", PROBE, [number], replaces=lesson)))
+    assert stronger["status"] == "active"
+    checks = world.ok("preflight", "--engine", "claude")
+    assert [item["id"] for item in checks["lessons"]] == [stronger["lesson"]]
+    assert any(check.get("lesson") == stronger["lesson"] for check in checks["checks"])
+
+
+def test_with_and_without_a_lesson_under_the_same_conditions(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The same missing tool: found only mid-run without the lesson, before leaving with it."""
+    monkeypatch.setattr(afk.shutil, "which", lambda name, **_: None if name == "psql" else f"/bin/{name}")
+
+    def failures() -> list[str]:
+        return [check["check"] for check in world.ok("preflight", "--engine", "claude")["checks"] if check["result"] == "fail"]
+
+    assert failures() == []
+    run, number = world.blocked_run()
+    world.ok("propose", run, world.file(proposal("probe", PROBE, [number])))
+    assert failures() == ["command-present"]
+    monkeypatch.setattr(afk.shutil, "which", lambda name, **_: f"/bin/{name}")
+    assert failures() == []  # clean control: the lesson raises nothing when the tool is there
+
+
+def test_a_remedy_still_waiting_for_the_owner_has_not_failed(world: World) -> None:
+    run, number = world.blocked_run()
+    lesson = world.ok("propose", run, world.file(proposal("rule", {"text": "Install it first"}, [number])))["lesson"]
+    world.finish(run)
+    run, number = world.blocked_run()
+    matched = world.ok("match", run, number, lesson)
+    assert (matched["repeats"], matched["failed"], matched["next"]) == (1, 0, "none")
+    assert "not-failed" in world.no("propose", run, world.file(proposal("probe", PROBE, [number], replaces=lesson)))
+
+
+def test_replacing_a_limit_waits_for_the_owner_and_keeps_it_meanwhile(world: World) -> None:
+    run, number = world.blocked_run("machine-resources", "build")
+    limit = world.ok("propose", run, world.file(proposal("setting", {"setting": "max_parallel_jobs", "value": 1}, [number])))["lesson"]
+    world.finish(run)
+    run, number = world.blocked_run("machine-resources", "build")
+    world.ok("match", run, number, limit)
+    disk = {"probe": "disk-free", "args": {"gb": 20}}
+    made = world.ok("propose", run, world.file(proposal("probe", disk, [number], replaces=limit)))
+    assert made["status"] == "pending"
+    assert world.ok("preflight", "--engine", "claude")["settings"]["max_parallel_jobs"]["value"] == 1
+
+
+def test_an_exhausted_remedy_goes_to_the_owner_and_still_applies(world: World) -> None:
+    run, number = world.blocked_run()
+    lesson = world.ok("propose", run, world.file(proposal("probe", PROBE, [number])))["lesson"]
+    assert "not-failed" in world.no("lessons", "exhausted", lesson)
+    world.finish(run)
+    run, number = world.blocked_run()
+    assert world.ok("match", run, number, lesson)["next"] == "mark it as an owner action"
+    world.ok("lessons", "exhausted", lesson)
+    after = world.ok("preflight", "--engine", "claude")
+    assert [item["id"] for item in after["owner_actions"]] == [lesson] == [item["id"] for item in after["lessons"]]
+
+
+def test_a_crash_between_the_two_writes_counts_a_blocker_once(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    lesson = accepted_recovery(world)
+    run, number = world.blocked_run()
+    with monkeypatch.context() as broken:
+        def crash(*_: Any, **__: Any) -> None:
+            raise KeyboardInterrupt
+        broken.setattr(afk.Run, "append", crash)
+        with pytest.raises(KeyboardInterrupt):
+            afk.main(["match", run, str(number), lesson])
+    assert world.ok("match", run, number, lesson)["repeats"] == 1
+
+
+def test_learning_is_complete_only_when_everything_is_judged(world: World) -> None:
+    lesson = accepted_recovery(world)
+    run, number = world.blocked_run("quota", "ci")
+    assert "still-open" in world.no("learned", run)
+    world.ok("close", run, "owner_stop")
+    assert world.ok("preflight", "--engine", "claude")["learn_first"] == [run]
+    assert "unfinished-learning" in world.no("learned", run)
+    world.ok("dismiss", run, number, "one-off")
+    assert lesson in world.no("learned", run)
+    assert world.ok("outcome", run, lesson, "--arose", "yes")["held"] == 1
+    world.ok("learned", run)
+    assert "already-learned" in world.no("learn", run)
+    assert world.ok("preflight", "--engine", "claude")["learn_first"] == []
+
+
+def test_unused_lessons_are_offered_for_retirement_but_safety_ones_never(world: World) -> None:
+    run, number = world.blocked_run()
+    second = world.ok("blocker", run, "quota", "ci")["blocker"]
+    plain = world.ok("propose", run, world.file(proposal("probe", PROBE, [number])))["lesson"]
+    quota = {"probe": "disk-free", "args": {"gb": 1}}
+    world.ok("propose", run, world.file(proposal("probe", quota, [second], safety=True)))
+    world.finish(run)
+    for _ in range(afk.RETIRE_AFTER):
+        world.finish(world.started())
+    assert world.ok("preflight", "--engine", "claude")["offer_to_retire"] == [plain]
+
+
+def test_too_many_lessons_stop_a_run_and_are_never_dropped(world: World) -> None:
+    run = world.started()
+    made = []
+    for index in range(afk.MAX_RULES + 1):
+        number = world.ok("blocker", run, "agent-error", "build")["blocker"]
+        made.append(world.ok("propose", run, world.file(proposal("rule", {"text": f"Rule {index}"}, [number])))["lesson"])
+    world.ok("lessons", "accept", *made[:-1], "--owner-accepted")
+    assert "over-budget" in world.no("lessons", "accept", made[-1], "--owner-accepted")
+    world.finish(run)
+    store = json.loads(world.lessons.read_text())
+    store["lessons"][-1]["status"] = "active"
+    world.lessons.write_text(json.dumps(store))
+    assert "lessons-over-budget" in world.no("start", world.plan(), "--engine", "claude")
+
+
+# --- lessons: the file --------------------------------------------------------
+
+
+@pytest.mark.parametrize("content", ["{", "[]", '{"schema_version": 2, "next_id": 1, "lessons": [], "retired": []}'])
+def test_an_unreadable_or_newer_lessons_file_blocks_runs_untouched(world: World, content: str) -> None:
+    run = world.plan()
+    world.lessons.parent.mkdir(parents=True)
+    world.lessons.write_text(content)
+    world.no("start", run, "--engine", "claude", code=4)
+    world.no("preflight", "--engine", "claude", code=4)
+    assert world.lessons.read_text() == content
+    assert "owner-only" in world.no("lessons", "reset")
+    kept = world.ok("lessons", "reset", "--owner-accepted")["previous_file"]
+    assert Path(kept).read_text() == content
+    world.ok("start", run, "--engine", "claude")
+
+
+def test_restore_brings_back_the_copy_before_the_last_change(world: World) -> None:
+    run, number = world.blocked_run()
+    second = world.ok("blocker", run, "quota", "ci")["blocker"]
+    first = world.ok("propose", run, world.file(proposal("probe", PROBE, [number])))["lesson"]
+    world.ok("propose", run, world.file(proposal("probe", {"probe": "docker-responds", "args": {}}, [second])))
+    world.lessons.unlink()
+    assert "a backup exists" in world.no("lessons", "list", code=4)
+    world.ok("lessons", "restore", "--owner-accepted")
+    assert [item["id"] for item in world.ok("lessons", "list")["lessons"]] == [first]
+
+
+def test_an_interrupted_write_leaves_the_old_file(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    accepted_recovery(world)
+    before = world.lessons.read_bytes()
+
+    def crash(*_: Any) -> None:
+        raise KeyboardInterrupt
+    with monkeypatch.context() as broken:
+        broken.setattr(afk.os, "replace", crash)
+        with pytest.raises(KeyboardInterrupt):
+            afk.write_private(world.lessons, {})
+    assert world.lessons.read_bytes() == before
+    assert not list(world.lessons.parent.glob(".lessons*"))
+
+
+def test_files_are_private(world: World) -> None:
+    run, number = world.blocked_run()
+    world.ok("propose", run, world.file(proposal("probe", PROBE, [number])))
+    for path in (world.lessons, world.journal(run), world.journal(run).parent / "handoff.json"):
+        assert path.stat().st_mode & 0o077 == 0
+        assert path.parent.stat().st_mode & 0o077 == 0
+
+
+# --- the machine --------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("output", "result"),
+    [(" sleep                0 (sleep prevented by x)", "pass"), (" displaysleep 10\n sleep 15", "warn"), ("", "ask")],
+)
+def test_mac_sleep_setting_from_sample_output(monkeypatch: pytest.MonkeyPatch, output: str, result: str) -> None:
+    """Sample text only; not a live macOS check."""
+    monkeypatch.setattr(afk.sys, "platform", "darwin")
+    monkeypatch.setattr(afk, "run_command", lambda *_, **__: (0, output))
+    assert afk.probe_sleep()[0] == result
+
+
+def test_a_session_is_gone_only_when_that_is_certain(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(afk, "machine", lambda: "box")
+    monkeypatch.setattr(afk, "pid_space", lambda: "a")
+    table: dict[int, Any] = {os.getpid(): (1, "now", "python"), 100: (1, "then", "claude")}
+    monkeypatch.setattr(afk, "process_facts", table.get)
+    session = {"machine": "box", "space": "a", "pid": 100, "since": "then"}
+    assert afk.session_state(session) == "live"
+    assert afk.session_state({**session, "since": "earlier"}) == "gone"  # the number was reused
+    assert afk.session_state({**session, "pid": 101}) == "gone"
+    assert afk.session_state({**session, "pid": None}) == "unknown"
+    assert afk.session_state({**session, "machine": "other"}) == "unknown"
+    assert afk.session_state({**session, "space": "b"}) == "unknown"
+    del table[os.getpid()]
+    assert afk.session_state({**session, "pid": 101}) == "unknown"
+
+
+@pytest.mark.parametrize(
+    ("url", "name"),
+    [
+        ("git@github.com:Example/App.git", "github.com/example/app"),
+        ("https://user:secret@github.com/example/app", "github.com/example/app"),
+        ("ssh://git@host.example:2222/group/sub/app.git", "host.example/group/sub/app"),
+        ("/srv/git/app.git", None),
+    ],
+)
+def test_repository_names_agree_across_url_forms(url: str, name: str | None) -> None:
+    assert afk.canonical_remote(url) == name
+
+
+def test_worktrees_share_one_identity_and_the_command_line_works(tmp_path: Path) -> None:
+    env = {**os.environ, "XDG_CONFIG_HOME": str(tmp_path / "c"), "XDG_STATE_HOME": str(tmp_path / "s")}
+    repo, tree = tmp_path / "repo", tmp_path / "tree"
+
+    def git(*argv: str) -> None:
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@invalid", "-c", "commit.gpgsign=false", *argv],
+            check=True, capture_output=True,
+        )
+    git("init", "-q", str(repo))
+    git("-C", str(repo), "commit", "-q", "--allow-empty", "-m", "x")
+    git("-C", str(repo), "worktree", "add", "-q", str(tree))
+
+    def call(cwd: Path, *argv: str, text: str = "") -> dict[str, Any]:
+        done = subprocess.run(
+            [sys.executable, "-I", str(SCRIPT), *argv], cwd=cwd, env=env, input=text, capture_output=True, text=True
+        )
+        assert done.returncode == 0, done.stderr
+        result: dict[str, Any] = json.loads(done.stdout)
+        return result
+
+    run = call(repo, "plan", "-", text=json.dumps(plan()))["run"]
+    call(repo, "start", run, "--engine", "claude")
+    call(tree, "item", run, "1", "started")
+    assert call(tree, "act", run, "1", "push-branch")["allowed"] is True
+
+
+# --- distribution -------------------------------------------------------------
+
+
+FILES = ("SKILL.md", "references/lessons.md", "references/starter-list.md", "scripts/afk.py")
+
+
+@pytest.mark.parametrize("harness", sorted(HARNESSES))
+def test_each_harness_ships_the_whole_skill_and_none_of_the_users_files(harness: str) -> None:
+    rows = yaml.safe_load((ROOT / "scripts/sync-targets.yml").read_text())["harnesses"][harness]["targets"]
+    base = f"{HARNESSES[harness]}/skills/afk"
+    assert {row["source"] for row in rows if "/afk/" in row.get("source", "")} == {f"{base}/{name}" for name in FILES}
+    assert (ROOT / base / "scripts/afk.py").read_bytes() == SCRIPT.read_bytes()
+    text = (ROOT / base / "SKILL.md").read_text()
+    assert f"--engine {harness}" in text and "<<" not in text
+
+
+@pytest.mark.parametrize("harness", sorted(HARNESSES))
+def test_the_skill_names_only_commands_the_helper_has(harness: str) -> None:
+    base = ROOT / HARNESSES[harness] / "skills/afk"
+    text = "".join((base / name).read_text() for name in FILES[:3])
+    commands = set(next(action.choices for action in afk.build_parser()._actions if action.dest == "command"))
+    named = set(re.findall(r"`A ([a-z][a-z-]*)", text))
+    assert named and named <= commands
+    assert "herdr" not in text
