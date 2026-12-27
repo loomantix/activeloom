@@ -96,8 +96,11 @@ class HookLiteral:
         return f"AGENT_LOOP_{self.engine.upper()}_{self.field.upper()}"
 
 
+_CASE = re.compile(r"(?<![\w-])case\s+\S+\s+in\b")
+
+
 def _substitution_end(hook: str, start: int) -> int | None:
-    """Offset of the `)` closing the `$(` at `start`, or None when it never closes.
+    """Offset of the `)` closing the `$(`, `<(` or `>(` at `start`, or None when it never closes.
 
     Quotes inside a substitution open a context of their own, even when the
     substitution itself sits inside double quotes.
@@ -135,8 +138,10 @@ def _command_segments(
 ) -> tuple[list[tuple[int, int]], set[int], str, list[tuple[int, int]]]:
     """Return command spans, quoted offsets, a scan with substitutions masked, and their bodies.
 
-    Commands split at unquoted ; & | and newlines outside `$(...)`. The bodies
-    are the outermost `$(...)` commands, quoted or not; single quotes hold none.
+    Commands split at unquoted ; & | and newlines outside substitutions. The
+    bodies are the outermost `$(...)` commands, quoted or not, and unquoted
+    `<(...)` and `>(...)` ones; single quotes hold none. When the scanner cannot
+    tell where a substitution ends, everything after it is a body too.
     """
     segments: list[tuple[int, int]] = []
     quoted: set[int] = set()
@@ -146,6 +151,7 @@ def _command_segments(
     scan = list(hook)
     index = 0
     word_start = True
+    open_ended = False
     while index < len(hook):
         char = hook[index]
         # Mask the whole comment so quotes and substitutions in examples
@@ -163,15 +169,21 @@ def _command_segments(
                 quoted.update((index, index + 1))
             index += 2
             continue
-        if quote != "'" and hook.startswith("$(", index):
+        if (quote != "'" and hook.startswith("$(", index)) or (
+            not quote and hook.startswith(("<(", ">("), index)
+        ):
             end = _substitution_end(hook, index)
+            # The `)` after a `case` pattern looks like the end of the substitution.
+            if not open_ended:
+                open_ended = end is None or bool(_CASE.search(hook, index + 2, end))
+                substitutions.append((index + 2, len(hook) if open_ended or end is None else end))
             if end is not None:
-                # Keep the leading $ and original offsets. The expansion is
-                # dynamic, but it must not split a word or a command.
-                substitutions.append((index + 2, end))
+                # Keep the leading character and original offsets. The expansion
+                # is dynamic, but it must not split a word or a command.
                 scan[index + 1 : end + 1] = "x" * (end - index)
                 if quote:
                     quoted.update(range(index, end + 1))
+                word_start = False
                 index = end + 1
                 continue
         if quote:
@@ -203,25 +215,51 @@ _MENTION_COMMANDS = {
 }
 
 
+# Options of the wrappers `_mentions_only` looks past: those that stand alone,
+# and those whose value is the next word.
+_WRAPPER_OPTIONS: dict[str, tuple[set[str], set[str]]] = {
+    "env": ({"-", "-i", "--ignore-environment", "-v", "--debug"}, {"-u", "--unset", "-C", "--chdir"}),
+    "exec": ({"-c", "-l", "-cl", "-lc"}, {"-a"}),
+    "command": ({"-p"}, set()),
+    "builtin": (set(), set()),
+}
+
+
 def _mentions_only(segment: str) -> bool:
-    """Look past assignments and simple wrappers to the command consuming the arguments."""
+    """Whether the command consuming the arguments only prints or looks them up.
+
+    Looks past assignments and simple wrappers. Any word it does not know, such
+    as another wrapper option, makes the answer False, so the segment is checked.
+    """
     try:
-        words = iter(shlex.split(segment))
+        words = shlex.split(segment)
     except ValueError:
         return False
-    for word in words:
+    wrapper = ""
+    while words:
+        word = words.pop(0)
+        # A redirection target is not the command.
+        if "<" in word or ">" in word:
+            return False
+        if wrapper and word.startswith("-"):
+            flags, valued = _WRAPPER_OPTIONS[wrapper]
+            if word == "--":
+                wrapper = ""
+            elif wrapper == "command" and re.fullmatch(r"-p*[vV][pvV]*", word):
+                return True
+            elif word in valued:
+                # An expansion can supply more words than the option takes.
+                if not words or re.search(r"[$`<>]", words.pop(0)):
+                    return False
+            elif word not in flags and not re.fullmatch(r"--(?:unset|chdir)=[^$`<>]+", word):
+                return False
+            continue
         if re.match(r"[A-Za-z_][A-Za-z0-9_]*=", word):
             continue
-        if word == "command":
-            word = next(words, "")
-            if word in ("-v", "-V"):
-                return True
-            if word in ("-p", "--"):
-                continue
         name = Path(word).name
-        if name in {"env", "exec", "builtin"}:
-            continue
-        return name in _MENTION_COMMANDS
+        if name not in _WRAPPER_OPTIONS:
+            return name in _MENTION_COMMANDS
+        wrapper = name
     return False
 
 
@@ -231,17 +269,27 @@ def _hook_literals(key: str, hook: str) -> list[HookLiteral]:
     A value that expands a variable is not a literal and is left alone.
     """
     engine = REVIEW_HOOK_ENGINES[key]
-    program = re.compile(rf"(?:^|(?<=[\s(]))(?:[^\s'\"]*/)?{engine}(?=\s|$)")
+    program = re.compile(rf"(?:^|(?<=[\s()]))(?:[^\s'\"]*/)?{engine}(?=\s|$)")
     segments, quoted, scan, substitutions = _command_segments(hook)
     literals: list[HookLiteral] = []
     for body_start, body_end in substitutions:
         literals.extend(_hook_literals(key, hook[body_start:body_end]))
     for seg_start, seg_end in segments:
         segment = scan[seg_start:seg_end]
+        # A mention command consumes its words up to an unquoted `)`. What follows
+        # one, as after a `case` pattern, may be a command of its own.
+        launch_from = 0
         if _mentions_only(segment):
-            continue
+            launch_from = next(
+                (i for i, char in enumerate(segment) if char == ")" and seg_start + i not in quoted),
+                len(segment),
+            )
         launch = next(
-            (m for m in program.finditer(segment) if seg_start + m.start() not in quoted),
+            (
+                m
+                for m in program.finditer(segment)
+                if m.start() >= launch_from and seg_start + m.start() not in quoted
+            ),
             None,
         )
         if launch is None:

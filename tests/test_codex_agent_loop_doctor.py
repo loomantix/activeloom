@@ -288,6 +288,17 @@ def test_escaped_quote_literal_that_disagrees_is_still_refused(tmp_path: Path) -
         'echo "$(env LANG="en US" printf %s claude --effort low)"; claude -p hello',
         'echo "$(command printf %s claude --effort low)"; claude -p hello',
         'echo "$(LC_ALL=C command -v claude --effort low)"; claude -p hello',
+        "env -i printf %s claude --effort low; claude -p hello",
+        "env - printf %s claude --effort low; claude -p hello",
+        "env -u NAME printf %s claude --effort low; claude -p hello",
+        "env --unset=NAME -C /tmp A=1 printf %s claude --effort low; claude -p hello",
+        "exec -a name printf %s claude --effort low; claude -p hello",
+        "command -p -v claude --effort low; claude -p hello",
+        "command -pv claude --effort low; claude -p hello",
+        "command -p -- printf %s claude --effort low; claude -p hello",
+        'printf %s "<(claude --effort low)" ">(claude --effort low)"; claude -p hello',
+        "printf %s '>(claude --effort low -p hello)'; claude -p hello",
+        "printf %s > >(printf %s claude --effort low); claude -p hello",
     ],
 )
 def test_flag_text_inside_a_quoted_argument_is_not_a_literal(
@@ -315,6 +326,21 @@ def test_commented_substitution_is_not_a_launch(tmp_path: Path) -> None:
     'claude --effort low --print "a quoted --effort high prompt"',
     'echo "$(LC_ALL=C command claude --effort low)"',
     'echo "$(env printf %s "$(claude --effort low)")"',
+    "env -i claude --effort low -p hello",
+    "env -u NAME claude --effort low -p hello",
+    "env -u printf claude --effort low -p hello",
+    "env -C printf claude --effort low -p hello",
+    "env -u $NAMES printf claude --effort low -p hello",
+    "env --unknown printf claude --effort low -p hello",
+    "exec -a printf claude --effort low -p hello",
+    "command -p claude --effort low -p hello",
+    "command -- claude --effort low -p hello",
+    ">/tmp/printf claude --effort low -p hello",
+    "printf %s > >(printf %s <(claude --effort low -p hello))",
+    "cat <(case x in x) claude --effort low -p hello;; esac)",
+    "printf %s > >(case x in x) claude --effort low -p hello;; esac)",
+    "printf %s > >(cat)#tag; claude --effort low -p hello",
+    "claude --mcp-config <(cat a; cat b) --effort low -p hello",
 ])
 def test_a_real_literal_outside_quotes_is_still_caught(tmp_path: Path, hook: str) -> None:
     """The quoted-span exclusion must not swallow an actual command-line flag."""
@@ -341,3 +367,32 @@ def test_a_literal_in_a_command_substitution_is_checked(
     result = _run(project, "--settings-from-env", env_settings=PINNED)
     assert result.returncode == code, result.stderr
     assert f"passes --effort {effort}" in result.stderr
+
+
+@pytest.mark.parametrize("command", [
+    "printf test > >(claude --effort {effort} -p hello)",
+    "cat <(claude --effort {effort} -p hello)",
+])
+@pytest.mark.parametrize(("effort", "code"), [("low", 1), ("medium", 0)])
+def test_a_literal_in_a_process_substitution_is_checked(
+    tmp_path: Path, command: str, effort: str, code: int
+) -> None:
+    project = _project(
+        tmp_path,
+        claude_hook=command.format(effort=effort) + TAIL,
+        codex_hook=CODEX_VARIABLE_HOOK,
+    )
+    result = _run(project, "--settings-from-env", env_settings=PINNED)
+    assert result.returncode == code, result.stderr
+    assert f"passes --effort {effort}" in result.stderr
+
+
+def test_a_quoted_process_substitution_is_not_a_launch(tmp_path: Path) -> None:
+    project = _project(
+        tmp_path,
+        claude_hook='printf test ">(claude --effort low -p hello)"; ' + CLAUDE_VARIABLES,
+        codex_hook=CODEX_VARIABLE_HOOK,
+    )
+    result = _run(project, "--settings-from-env", env_settings=PINNED)
+    assert result.returncode == 0, result.stderr
+    assert "--effort low" not in result.stderr
