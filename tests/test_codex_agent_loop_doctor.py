@@ -310,6 +310,8 @@ def test_escaped_quote_literal_that_disagrees_is_still_refused(tmp_path: Path) -
         "CLAUDE=claude; echo \"$CLAUDE\" --effort low; claude -p hello",
         "HOME=/home/claude claude -c -p 'use claude --effort low'",
         "echo ${CLAUDE_BIN}; claude -p hello",
+        "alias claude; claude -p hello",
+        'out="$(echo claude --effort low)"; claude -p hello',
     ],
 )
 def test_flag_text_inside_a_quoted_argument_is_not_a_literal(
@@ -413,6 +415,21 @@ def test_commented_substitution_is_not_a_launch(tmp_path: Path) -> None:
     "echo ${| claude --effort low; }",
     r"echo \>| claude --effort low",
     r"echo \>& claude --effort low",
+    "echo 'claude --effort low' | tee >(bash)",
+    "printf %s 'claude --effort low' | tee >(sh)",
+    "FOO=1 source <(echo claude --effort low)",
+    "builtin . <(echo claude --effort low)",
+    "if true; then source <(echo claude --effort low); fi",
+    "{ source <(echo claude --effort low); }",
+    "echo claude --effort low | FOO=1 source /dev/stdin",
+    "echo claude --effort low > >(builtin source /dev/stdin)",
+    "FOO=1 $(echo claude --effort low)",
+    "exec $(echo claude --effort low)",
+    "env FOO=1 $(echo claude --effort low)",
+    "if true; then $(echo claude --effort low); fi",
+    "{ $(echo claude --effort low); }",
+    "FOO=1 `echo claude --effort low`",
+    "alias run='claude --effort low'; run",
 ])
 def test_a_real_literal_outside_quotes_is_still_caught(tmp_path: Path, hook: str) -> None:
     """The quoted-span exclusion must not swallow an actual command-line flag."""

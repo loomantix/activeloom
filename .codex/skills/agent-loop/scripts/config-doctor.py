@@ -343,6 +343,8 @@ def _mentions_only(segment: str) -> bool:
             continue
         name = Path(word).name
         if name not in _WRAPPER_OPTIONS:
+            if name == "alias":
+                return not any("=" in arg for arg in words)
             return name in _MENTION_COMMANDS
         wrapper = name
     return False
@@ -418,13 +420,54 @@ def _quoted_text(scan: str, quoted: set[int], start: int, end: int) -> list[str]
 
 
 _SHELLS = {"sh", "bash", "dash", "zsh", "ksh"}
+_SHELL_KEYWORDS = {"if", "then", "elif", "else", "while", "until", "do", "{", "!", "time", "coproc"}
 _ASSIGNMENT = re.compile(r"([A-Za-z_]\w*)\+?=")
+
+
+def _leading_command(words: list[str]) -> str | None:
+    """The command word after leading keywords, assignments and wrappers, or None if none yet."""
+    remaining = list(words)
+    wrapper = ""
+    while remaining:
+        word = remaining.pop(0)
+        if wrapper and word.startswith("-"):
+            flags, valued = _WRAPPER_OPTIONS[wrapper]
+            if word == "--":
+                wrapper = ""
+            elif word in valued:
+                if not remaining:
+                    return None
+                remaining.pop(0)
+            elif word not in flags and not re.fullmatch(r"--(?:unset|chdir)=.+", word):
+                return None
+            continue
+        if _ASSIGNMENT.match(word) or (not wrapper and word in _SHELL_KEYWORDS):
+            continue
+        name = Path(word).name
+        if name in _WRAPPER_OPTIONS:
+            wrapper = name
+            continue
+        return word
+    return None
+
+
+def _in_command_position(prefix: str) -> bool:
+    """Whether a substitution after `prefix` sits where the shell runs its output as a command."""
+    if prefix.rstrip('"').endswith("="):
+        return False
+    cleaned = prefix.strip(' \t\n"$(')
+    if not cleaned:
+        return True
+    words = [_shell_value(match.group()) for match in _PROGRAM.finditer(cleaned)]
+    return _leading_command(words) is None
 
 
 def _runs_input(segment: str) -> bool:
     """Whether a command runs text it is given: a shell, `eval` or `source`."""
     words = [_shell_value(match.group()) for match in _PROGRAM.finditer(segment)]
-    return words[:1] in (["."], ["source"]) or any(Path(word).name in _SHELLS | {"eval"} for word in words)
+    return _leading_command(words) in (".", "source") or any(
+        Path(word).name in _SHELLS | {"eval"} for word in words
+    )
 
 
 def _command_text_start(segment: str) -> int | None:
@@ -460,23 +503,28 @@ def _hook_literals(
     # Text piped into a shell runs, however many commands it passes through.
     runs = [_runs_input(scan[start:end]) for start, end in segments]
     fed = [False] * len(segments)
-    for index in range(len(segments) - 2, -1, -1):
-        start, end = segments[index]
-        piped = hook[end] == "|" and start < end and hook[end + 1 : end + 2] != "|"
-        # The empty segment inside `|&`.
-        piped = piped or (hook[end] == "&" and start == end and hook[end - 1 : end] == "|")
-        fed[index] = piped and (runs[index + 1] or fed[index + 1])
-    literals: list[HookLiteral] = []
+    sub_segments: list[tuple[int, str, int]] = []
     for body_start, body_end in substitutions:
         body = hook[body_start:body_end]
         if hook[body_start - 1] == "`":
             body = re.sub(r"\\([`$\\])", r"\1", body)
         index = next(i for i, (_, end) in enumerate(segments) if body_start <= end)
-        seg_start, _ = segments[index]
-        # `$(echo ...)` in place of a command runs what it prints.
-        command = not hook[seg_start : body_start - 1].strip(' \t\n"$(')
         if hook[body_start - 2 : body_start] == ">(" and _runs_input(body):
             fed[index] = True
+        sub_segments.append((body_start, body, index))
+    for index in range(len(segments) - 2, -1, -1):
+        start, end = segments[index]
+        piped = hook[end] == "|" and start < end and hook[end + 1 : end + 2] != "|"
+        # The empty segment inside `|&`.
+        piped = piped or (hook[end] == "&" and start == end and hook[end - 1 : end] == "|")
+        fed[index] = fed[index] or (piped and (runs[index + 1] or fed[index + 1]))
+    literals: list[HookLiteral] = []
+    for body_start, body, index in sub_segments:
+        seg_start, _ = segments[index]
+        # `$(echo ...)` in place of a command runs what it prints.
+        is_procsub = hook[body_start - 2 : body_start] in ("<(", ">(")
+        prefix_end = body_start - (1 if hook[body_start - 1] == "`" else 2)
+        command = not is_procsub and _in_command_position(hook[seg_start:prefix_end])
         literals.extend(_hook_literals(key, body, names, printed or runs[index] or fed[index] or command))
     for (seg_start, seg_end), is_fed in zip(segments, fed, strict=True):
         segment = scan[seg_start:seg_end]
