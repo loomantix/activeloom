@@ -59,28 +59,14 @@ RETIRED_KEYS = ("claude_effort_policy", "worker_model", "worker_fallback_model",
 REVIEW_HOOK_ENGINES = {"claude_review_hook": "claude", "codex_review_hook": "codex"}
 PROFILE_HELPER = ".codex/skills/critique/scripts/review-profile.py"
 
-# One shell word: a quoted string or an unquoted run up to whitespace,
-# quotes, redirection, or grouping.
-_WORD = r"""(?:\$'(?:[^'\\]|\\.)*'|"[^"]*"|'[^']*'|[^\s'"<>()]+)"""
-_FLAG_PATTERNS = {
-    "claude": (
-        ("model", re.compile(rf"(?<![\w-])(?P<flag>--model)(?:=|\s+)(?P<value>{_WORD})")),
-        ("effort", re.compile(rf"(?<![\w-])(?P<flag>--effort)(?:=|\s+)(?P<value>{_WORD})")),
-    ),
-    "codex": (
-        (
-            "model",
-            re.compile(rf"(?<![\w-])(?P<flag>-m\s+|--model(?:=|\s+))(?P<value>{_WORD})"),
-        ),
-    ),
-}
-# `codex -c key=value`, with the token optionally quoted and the TOML value
-# optionally quoted inside it.
-_CODEX_CONFIG = re.compile(
-    r"""(?<![\w-])(?:-c|--config)(?:=|\s+)"""
-    r"""(?P<token>(?P<q>['"]?)(?P<key>model|model_reasoning_effort)="""
-    r"""(?P<value>\$'(?:[^'\\]|\\.)*'|\\"[^"\\]*\\"|"[^"]*"|'[^']*'|[^\s'"<>()\\]+)(?P=q))"""
+# Keep adjacent quoted and unquoted pieces together until quote removal.
+_SHELL_WORD = r"""(?:\$'(?:[^'\\]|\\.)*'|\$(?!')|[^$\s()<>\\"']|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+"""
+_PROGRAM = re.compile(rf"(?<![^\s()<>]){_SHELL_WORD}(?=[\s()<>]|$)")
+_ARGUMENT = re.compile(
+    rf"(?P<redirect>(?:(?<!\S)\d+)?(?:&>>?|<<<|<<-?|<>|<&|>>|>&|>\||[<>]))\s*{_SHELL_WORD}"
+    rf"|(?P<word>{_SHELL_WORD})"
 )
+_FLAGS = {"claude": {"--model": "model", "--effort": "effort"}, "codex": {"-m": "model", "--model": "model"}}
 _CODEX_CONFIG_FIELDS = {"model": "model", "model_reasoning_effort": "effort"}
 
 
@@ -157,7 +143,7 @@ def _single_quote_end(text: str, start: int) -> int | None:
 
 def _engine_word(word: str, engine: str) -> bool:
     try:
-        name = shlex.split(word)[0]
+        name = _shell_value(word)
         # `${CLAUDE_BIN:-claude}` runs its default.
         default = re.fullmatch(r"\$\{\w+:?[-=](.+)\}", name)
         # A package runner names a package, perhaps with a version.
@@ -222,8 +208,10 @@ def _command_segments(
                 open_ended = end is None or (char != "`" and bool(_CASE.search(hook, body, end)))
                 substitutions.append((body, len(hook) if open_ended or end is None else end))
             if end is not None:
-                # Keep the leading character and original offsets. The expansion
-                # is dynamic, but it must not split a word or a command.
+                # A process substitution passes a dynamic path, even as the
+                # target of another redirect. Keep it as one argument.
+                if char in "<>":
+                    scan[index] = "$"
                 scan[index + 1 : end + 1] = "x" * (end - index)
                 if quote:
                     quoted.update(range(index, end + 1))
@@ -319,12 +307,35 @@ def _mentions_only(segment: str) -> bool:
     return False
 
 
-_VALUED_WRAPPER_FLAGS = {flag for _, valued in _WRAPPER_OPTIONS.values() for flag in valued}
+def _shell_value(word: str) -> str:
+    # shlex understands ordinary quote concatenation but treats the ANSI-C
+    # quoting prefix as a literal dollar sign.
+    word = re.sub(r"\$'(?:[^'\\]|\\.)*'", lambda m: shlex.quote(_unquote(m[0])), word)
+    try:
+        return shlex.split(word)[0]
+    except (ValueError, IndexError):
+        return word
 
-# A flag quoted as one whole word is still a flag.
-_QUOTED_FLAG = re.compile(
-    r"""(?<!\S)(?:\$'(?P<ansi>--?[\w-]+(?:=[^\s"'\\$`]*)?)'|(?P<q>["'])(?P<plain>--?[\w-]+(?:=[^\s"'\\$`]*)?)(?P=q))(?=\s|$)"""
-)
+
+def _argument_literals(engine: str, tail: str) -> list[HookLiteral]:
+    # Bash removes redirects and their targets before passing argv. Substitutions
+    # in those targets have already been scanned independently.
+    tail = tail.replace("\\\n", "")
+    args = [_shell_value(m["word"]) for m in _ARGUMENT.finditer(tail) if m["word"]]
+    literals = []
+    for index, arg in enumerate(args):
+        flag, equals, value = arg.partition("=")
+        if not equals:
+            value = args[index + 1] if index + 1 < len(args) else ""
+        field = _FLAGS[engine].get(flag)
+        if engine == "codex" and flag in ("-c", "--config"):
+            key, _, value = value.partition("=")
+            field = _CODEX_CONFIG_FIELDS.get(key)
+            flag = f"-c {key}"
+            value = _unquote(value)
+        if field and value and not any(char in value for char in "$`\\"):
+            literals.append(HookLiteral(engine, field, flag, value))
+    return literals
 
 
 def _quoted_text(scan: str, quoted: set[int], start: int, end: int) -> list[str]:
@@ -362,9 +373,6 @@ def _hook_literals(key: str, hook: str) -> list[HookLiteral]:
     A value that expands a variable is not a literal and is left alone.
     """
     engine = REVIEW_HOOK_ENGINES[key]
-    # Shell quote removal applies to executable words too, including paths.
-    program = re.compile(r"""(?<![^\s()<>])(?:[^\s()<>\\"']|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+(?=[\s()<>]|$)""")
-    hook = _QUOTED_FLAG.sub(lambda m: m["ansi"] or m["plain"], hook)
     segments, quoted, scan, substitutions = _command_segments(hook)
     literals: list[HookLiteral] = []
     for body_start, body_end in substitutions:
@@ -384,16 +392,24 @@ def _hook_literals(key: str, hook: str) -> list[HookLiteral]:
             )
         launch = None
         skip_value = False
-        for match in program.finditer(segment):
+        wrapper = ""
+        for match in _PROGRAM.finditer(segment):
             if match.start() < launch_from or seg_start + match.start() in quoted:
                 continue
             word = match.group()
             if skip_value:
                 skip_value = False
                 continue
-            if word in _VALUED_WRAPPER_FLAGS:
+            if wrapper and word in _WRAPPER_OPTIONS[wrapper][1]:
                 skip_value = True
                 continue
+            value = _shell_value(word)
+            # A command string can use escaped spaces instead of quotes.
+            if "\\ " in word and len(value) < len(word) and " " in value:
+                literals.extend(_hook_literals(key, value))
+            if not value.startswith("-") or value == "--":
+                name = Path(value).name
+                wrapper = name if name in _WRAPPER_OPTIONS else ""
             if _engine_word(word, engine):
                 launch = match
                 break
@@ -402,27 +418,8 @@ def _hook_literals(key: str, hook: str) -> list[HookLiteral]:
         text_end = seg_start + launch.start() if launch else seg_end
         for text in _quoted_text(scan, quoted, seg_start + launch_from, text_end):
             literals.extend(_hook_literals(key, text))
-        if launch is None:
-            continue
-        # (field, flag, start of the match, raw value)
-        found: list[tuple[str, str, int, str]] = []
-        for field, pattern in _FLAG_PATTERNS[engine]:
-            for match in pattern.finditer(segment, launch.end()):
-                flag = match["flag"].strip().rstrip("=")
-                found.append((field, flag, match.start(), match["value"]))
-        if engine == "codex":
-            for match in _CODEX_CONFIG.finditer(segment, launch.end()):
-                field = _CODEX_CONFIG_FIELDS[match["key"]]
-                found.append((field, f"-c {match['key']}", match.start(), match["value"]))
-        for field, flag, start, raw in sorted(found, key=lambda item: item[2]):
-            value = _unquote(raw)
-            # Flag-like text inside a quoted argument — a prompt, typically — is
-            # not a flag on the command line.
-            if seg_start + start in quoted:
-                continue
-            if not value or any(char in value for char in "$`\\"):
-                continue
-            literals.append(HookLiteral(engine, field, flag, value))
+        if launch is not None:
+            literals.extend(_argument_literals(engine, segment[launch.end():]))
     return literals
 
 

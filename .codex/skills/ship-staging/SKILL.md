@@ -52,6 +52,7 @@ is intentionally narrow: it ships staging-base PRs only.
      `NOTIFICATION_ID="$CURRENT_REPO#<pr>"`, then continue from step 8. Skip
      steps 3-7: the PR is already approved and queued. Step 8 still verifies
      that the settled merge targeted `staging`.
+   - `--require-head <sha>`: ship only the exact head the caller verified.
    - `--require-route <direct|queue>` and `--require-method <merge|squash|rebase>`:
      the only plan the caller accepts. Set `REQUIRED_PLAN` to the options you were
      given, unchanged, and to `()` when there were none.
@@ -59,8 +60,20 @@ is intentionally narrow: it ships staging-base PRs only.
    ```bash
    # Pass the original ship arguments to this block as "$@".
    REQUIRED_PLAN=()
+   REQUIRED_HEAD=""
    while (($#)); do
      case "$1" in
+       --require-head|--require-head=*)
+         [[ -z "$REQUIRED_HEAD" ]] || exit 1
+         if [[ $1 == --require-head ]]; then
+           (($# >= 2)) || exit 1
+           REQUIRED_HEAD=$2
+           shift 2
+         else
+           REQUIRED_HEAD=${1#*=}
+           shift
+         fi
+         [[ $REQUIRED_HEAD =~ ^[0-9a-f]{40}$ ]] || exit 1 ;;
        --require-route|--require-method)
          (($# >= 2)) || exit 1
          REQUIRED_PLAN+=("$1" "$2")
@@ -118,6 +131,10 @@ is intentionally narrow: it ships staging-base PRs only.
 
    declare -p REQUIRED_PLAN >/dev/null 2>&1 || { echo "REQUIRED_PLAN is not set; run step 1 in this shell" >&2; exit 1; }
    EXPECTED_HEAD=$(jq -er '.headRefOid' <<<"$PR_JSON") || exit 1
+   if [[ -n "${REQUIRED_HEAD?run step 1 in this shell}" && "$EXPECTED_HEAD" != "$REQUIRED_HEAD" ]]; then
+     echo "PR head changed since caller verification" >&2
+     exit 1
+   fi
    if ! PLAN=$(python3 "$MERGE_HELPER" plan --repo "$CURRENT_REPO" --pr <pr> \
        --base staging --head "$EXPECTED_HEAD" "${REQUIRED_PLAN[@]}"); then
      echo "No permitted merge plan; the PR was not changed" >&2
@@ -261,7 +278,8 @@ is intentionally narrow: it ships staging-base PRs only.
      `isInMergeQueue` yourself before deciding. Keep the intent while the action's
      outcome is uncertain, even if the PR still appears open and outside the
      queue. Report the unresolved ship for later reconciliation; never repeat
-     the merge blindly. If the PR merges later, finish the ship with
+     the merge blindly. If a direct merge was required, stop for manual
+     reconciliation even if the PR has merged. Otherwise, if it merges later, finish the ship with
      `--resume $APPROVED_HEAD`.
 
 8. Read the settled merge and confirm the intent with its merge commit. Only a

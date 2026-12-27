@@ -196,6 +196,8 @@ def permitted_plan(
     repo: str, data: dict[str, Any], require_route: str | None = None, require_method: str | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Return the approved plan and whether a direct merge must avoid CLI queue fallback."""
+    if require_route == "direct" and (data["state"] == "MERGED" or data["isInMergeQueue"]):
+        raise PlanRefused("PR was queued or merged outside this ship")
     chosen = _branch_plan(repo, data)
     route, method = chosen["route"], chosen["method"]
     if route != (require_route or route) or method != (require_method or method):
@@ -344,6 +346,9 @@ def merge(
         return result
 
     data = read(repo, pr)
+    if data["state"] == "MERGED" and require_route == "direct":
+        # Exit 1 keeps the recorded intent for manual reconciliation.
+        raise PlanRefused("PR already merged outside this ship; cannot confirm a direct merge")
     if data["state"] == "MERGED" or data["isInMergeQueue"]:
         return outcome(data)
     if data["state"] != "OPEN" or data["isDraft"] or data["baseRefName"] != base:
@@ -393,6 +398,8 @@ def merge(
         except READ_ERRORS:
             continue
         if data["state"] != "OPEN" or data["isInMergeQueue"] or data["headRefOid"] != head:
+            if data["state"] == "MERGED" and require_route == "direct" and error:
+                raise PlanRefused("PR merged after a failed direct request; reconcile the merge")
             return {**chosen, **outcome(data)}
     if error:
         raise ValueError(f"Could not confirm the merge after gh failed: {error}")
@@ -429,10 +436,8 @@ def main() -> int:
                 raise PlanRefused("PR base changed")
             if args.head and data["headRefOid"] != args.head:
                 raise PlanRefused("PR head changed")
-            # `merge` reports a PR that is already queued or merged without repeating it.
-            settled = data["state"] == "MERGED" or data["isInMergeQueue"]
-            if args.head and (data["state"] == "CLOSED" or (settled and args.require_route == "direct")):
-                raise PlanRefused("PR is closed, or was queued or merged outside this ship")
+            if args.head and data["state"] == "CLOSED":
+                raise PlanRefused("PR is closed")
             print(json.dumps(plan(args.repo, data, args.require_route, args.require_method)))
             return 0
         if args.command == "merge":

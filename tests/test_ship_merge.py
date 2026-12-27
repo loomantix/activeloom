@@ -376,7 +376,21 @@ def test_a_settled_pr_can_still_be_planned_unless_a_direct_merge_is_required(
     pinned = ("--head", HEAD, "--base", "staging")
     assert run(monkeypatch, helper, "plan", *pinned) == 0
     assert run(monkeypatch, helper, "plan", *pinned, "--require-route", "direct") == 1
+    assert run(monkeypatch, helper, "plan", "--require-route", "direct") == 1
+    with pytest.raises(helper.PlanRefused):
+        helper.plan(REPO, state, require_route="direct")
     assert not github.actions
+
+
+@pytest.mark.parametrize("external_first", [True, False])
+def test_external_merge_cannot_confirm_a_direct_request(
+    helper: ModuleType, monkeypatch: pytest.MonkeyPatch, external_first: bool,
+) -> None:
+    states = [queue(**MERGED)] if external_first else [pull(), queue(**MERGED)]
+    github = serve(monkeypatch, helper, *states)
+    github.action = subprocess.CompletedProcess(["gh"], 1, "", "already merged")
+    assert run(monkeypatch, helper, "merge", "--route", "direct", "--method", "merge", *REQUIRED) == 1
+    assert len(github.actions) == (0 if external_first else 1)
 
 
 @pytest.mark.parametrize("status", ["BLOCKED", "BEHIND", "UNSTABLE", "UNKNOWN", None])
@@ -438,6 +452,8 @@ else:
 @pytest.mark.parametrize("harness", [".codex", ".agents"])
 @pytest.mark.parametrize(("config", "required", "draft", "readied"), [
     (None, "", True, True), (None, "", False, False),
+    (None, f"--require-head {HEAD}", True, True),
+    (None, "--require-head=" + "b" * 40, True, False),
     (ship_config(["merge"]), "", True, False), (None, " ".join(REQUIRED), True, False),
 ])
 def test_the_skill_refuses_a_forbidden_plan_before_it_changes_a_draft(
@@ -513,6 +529,7 @@ def test_skill_passes_the_approved_plan_to_the_merge(harness: str) -> None:
 def test_horch_requires_a_direct_merge_commit_for_a_zero_file_ship(harness: str) -> None:
     text = (ROOT / harness / "skills/horch/SKILL.md").read_text(encoding="utf-8")
     assert f"`{' '.join(REQUIRED)}`" in text
+    assert "`--require-head <head>`" in text
     gate = text[text.index("**zero-file alternative:**"):text.index("a draft may be marked ready")]
     assert 'merge-pr.py plan' in gate and " ".join(REQUIRED) in gate
     loop = (ROOT / harness / "skills/hloop/SKILL.md").read_text(encoding="utf-8")
