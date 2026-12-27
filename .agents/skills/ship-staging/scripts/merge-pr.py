@@ -156,13 +156,14 @@ def allowed_methods(repo: str, branch: str) -> list[str] | None:
     if result.returncode:
         raise PlanRefused(f"Could not read {where}")
     try:
-        repository = json.loads(result.stdout)["data"]["repository"]
-        if not repository["ref"]["target"]["oid"]:
+        response = json.loads(result.stdout)
+        repository = response["data"]["repository"]
+        if response.get("errors") or not repository["ref"]["target"]["oid"]:
             raise ValueError("ref")
         blob = repository["object"]
         if blob is None:
             return None
-        if blob["isTruncated"] is not False:
+        if blob["__typename"] != "Blob" or blob["isTruncated"] is not False:
             raise ValueError("truncated")
         config = json.loads(blob["text"])
         ship = config.get("ship", {})
@@ -176,14 +177,16 @@ def allowed_methods(repo: str, branch: str) -> list[str] | None:
         return None
     if not isinstance(methods, list) or not methods or any(method not in METHODS for method in methods):
         raise PlanRefused(f"{where}: ship.merge_methods must list one or more of {', '.join(METHODS)}")
+    if len(set(methods)) != len(methods):
+        raise PlanRefused(f"{where}: ship.merge_methods entries must be unique")
     return methods
 
 
 def permitted_plan(
     repo: str, data: dict[str, Any], require_route: str | None = None, require_method: str | None = None,
-) -> dict[str, Any]:
-    """The plan, once the caller's requirement and the repository's setting both permit it."""
-    chosen = plan(repo, data)
+) -> tuple[dict[str, Any], bool]:
+    """Return the approved plan and whether a direct merge must avoid CLI queue fallback."""
+    chosen = _branch_plan(repo, data)
     route, method = chosen["route"], chosen["method"]
     if route != (require_route or route) or method != (require_method or method):
         raise PlanRefused(
@@ -195,10 +198,16 @@ def permitted_plan(
         raise PlanRefused(
             f"The plan is {route}/{method}, but {CONFIG_FILE} allows only {', '.join(allowed)}"
         )
-    return chosen
+    return chosen, bool(allowed or require_route or require_method)
 
 
-def plan(repo: str, data: dict[str, Any]) -> dict[str, Any]:
+def plan(
+    repo: str, data: dict[str, Any], require_route: str | None = None, require_method: str | None = None,
+) -> dict[str, Any]:
+    return permitted_plan(repo, data, require_route, require_method)[0]
+
+
+def _branch_plan(repo: str, data: dict[str, Any]) -> dict[str, Any]:
     """The route the base branch requires. Merge commits win whenever they are allowed."""
     if data["isMergeQueueEnabled"]:
         queue = data.get("mergeQueue")
@@ -334,7 +343,7 @@ def merge(
         }
 
     try:
-        chosen = permitted_plan(repo, data, require_route, require_method)
+        chosen, constrained = permitted_plan(repo, data, require_route, require_method)
     except PlanRefused as error:
         return stopped("plan-refused", str(error))
     if chosen != {"route": route, "method": method}:
@@ -344,6 +353,12 @@ def merge(
         # mutation only queues, and GitHub checks the head atomically.
         error = attempt(
             "api", "graphql", "-f", f"query={ENQUEUE}", "-f", f"id={data['id']}", "-f", f"head={head}",
+        )
+    elif constrained:
+        # gh pr merge can switch to enqueue or auto-merge after a rules change.
+        error = attempt(
+            "api", "--method", "PUT", f"repos/{repo}/pulls/{pr}/merge",
+            "-f", f"sha={head}", "-f", f"merge_method={method}",
         )
     else:
         # Without --repo, so gh also deletes the local branch.
@@ -377,6 +392,8 @@ def main() -> int:
             command.add_argument("--require-route", choices=("direct", "queue"), help="refuse any other route")
             command.add_argument("--require-method", choices=METHODS, help="refuse any other method")
         if name == "plan":
+            command.add_argument("--base")
+            command.add_argument("--head")
             continue
         command.add_argument("--head", required=True)
         command.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT, help="seconds allowed in the queue")
@@ -390,7 +407,13 @@ def main() -> int:
     try:
         if args.command == "plan":
             data = read(args.repo, args.pr)
-            print(json.dumps(permitted_plan(args.repo, data, args.require_route, args.require_method)))
+            if args.base and data["baseRefName"] != args.base:
+                raise PlanRefused("PR base changed")
+            if args.head and data["headRefOid"] != args.head:
+                raise PlanRefused("PR head changed")
+            if args.head and (data["state"] != "OPEN" or data["isInMergeQueue"]):
+                raise PlanRefused("PR must be open and outside the merge queue")
+            print(json.dumps(plan(args.repo, data, args.require_route, args.require_method)))
             return 0
         if args.command == "merge":
             result = merge(

@@ -246,7 +246,7 @@ def test_an_unset_or_matching_setting_changes_nothing(
     github = serve(monkeypatch, helper, state)
     github.config = config
     assert run(monkeypatch, helper, "plan") == 0
-    assert json.loads(capsys.readouterr().out) == helper.plan(REPO, state)
+    assert json.loads(capsys.readouterr().out) == (QUEUE if state["isMergeQueueEnabled"] else DIRECT)
     [read] = github.config_reads
     assert "file=refs/heads/staging:.activeloom-herd.json" in read
 
@@ -266,7 +266,7 @@ REF = {"target": {"oid": "d" * 40}}
     reply({"ref": REF, "object": {"__typename": "Blob", "text": ship_config(["merge"]), "isTruncated": True}}),
     subprocess.CompletedProcess(["gh"], 0, "not JSON", ""),
     "not JSON", "[]", '{"ship": []}', '{"ship": null}', '{"ship": {"merge_method": "merge"}}',
-    *(ship_config(value) for value in (None, [], "merge", ["fast-forward"], ["merge", 1], [["merge"]])),
+    *(ship_config(value) for value in (None, [], "merge", ["merge", "merge"], ["fast-forward"], ["merge", 1], [["merge"]])),
 ])
 def test_an_unreadable_or_invalid_setting_refuses(
     helper: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
@@ -324,7 +324,28 @@ def test_a_queued_pr_does_not_satisfy_a_direct_requirement(
 def test_a_met_requirement_merges(helper: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
     github = serve(monkeypatch, helper, pull(), pull(**MERGED))
     assert run(monkeypatch, helper, "merge", "--route", "direct", "--method", "merge", *REQUIRED) == 0
+    assert github.actions == [
+        ("api", "--method", "PUT", f"repos/{REPO}/pulls/42/merge", "-f", f"sha={HEAD}", "-f", "merge_method=merge"),
+    ]
+
+
+def test_policy_constrained_merge_cannot_fall_back_to_queue(helper: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    github = serve(monkeypatch, helper, pull(), queue())
+    github.config = ship_config(["merge"])
+    github.action = subprocess.CompletedProcess(["gh"], 1, "", "queue required")
+    with pytest.raises(ValueError, match="queue required"):
+        helper.merge(REPO, 42, HEAD, "staging", 3600, **DIRECT)
     assert len(github.actions) == 1
+    assert github.actions[0][:3] == ("api", "--method", "PUT")
+    with pytest.raises(helper.PlanRefused, match="allows only merge"):
+        helper.plan(REPO, queue())
+
+
+@pytest.mark.parametrize("state", [pull(baseRefName="other"), pull(headRefOid="new"), queued(), pull(state="CLOSED")])
+def test_pinned_plan_refuses_drift(helper: ModuleType, monkeypatch: pytest.MonkeyPatch, state: dict[str, Any]) -> None:
+    github = serve(monkeypatch, helper, state)
+    assert run(monkeypatch, helper, "plan", "--head", HEAD, "--base", "staging") == 1
+    assert not github.actions
 
 
 def test_the_helper_knows_the_ship_keys_herd_config_accepts(helper: ModuleType) -> None:
@@ -370,9 +391,9 @@ def test_the_skill_refuses_a_forbidden_plan_before_it_changes_a_draft(
     allowed = {key: state[key] for key in ("mergeCommitAllowed", "squashMergeAllowed")}
     blob = None if config is None else {"__typename": "Blob", "text": config, "isTruncated": False}
     log = tmp_path / "log"
-    prelude = (
-        f"CURRENT_REPO={REPO}\nMERGE_HELPER={ROOT / harness / RELATIVE}\nREQUIRED_PLAN=({required})\n"
-    )
+    parse = re.search(r"```bash\n(.*?)```", text, re.DOTALL)
+    assert parse
+    prelude = f"CURRENT_REPO={REPO}\nMERGE_HELPER={ROOT / harness / RELATIVE}\nset -- 42 --yes {required}\n{parse[1]}"
     result = subprocess.run(
         ["bash", "-c", prelude + textwrap.dedent(block[1]).replace("<pr>", "42")],
         capture_output=True, text=True, check=False, cwd=tmp_path,
@@ -389,6 +410,29 @@ def test_the_skill_refuses_a_forbidden_plan_before_it_changes_a_draft(
 
 
 @pytest.mark.parametrize("harness", [".codex", ".agents"])
+@pytest.mark.parametrize("fresh", [None, QUEUE, {"route": "direct", "method": "squash"}, DIRECT])
+def test_record_requires_a_fresh_matching_plan(harness: str, fresh: dict[str, str] | None) -> None:
+    text = (ROOT / harness / "skills/ship-staging/SKILL.md").read_text(encoding="utf-8")
+    step = text[text.index("CURRENT_PLAN=$("):text.index("   NOTIFICATION_ID=$(jq")]
+    prelude = """
+    REQUIRED_PLAN=(--require-route direct --require-method merge)
+    MERGE_ROUTE=direct MERGE_METHOD=merge
+    python3() {
+      if [[ $2 == record ]]; then echo recorded >&2; return 1; fi
+      [[ $2 == plan && $* == *'--require-route direct --require-method merge' && $FRESH ]] || return 1
+      echo "$FRESH"
+    }
+    """
+    result = subprocess.run(
+        ["bash", "-c", prelude + step.replace("<pr>", "42")],
+        env={**os.environ, "FRESH": json.dumps(fresh) if fresh else ""},
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 1
+    assert ("recorded" in result.stderr) == (fresh == DIRECT), result.stderr
+
+
+@pytest.mark.parametrize("harness", [".codex", ".agents"])
 def test_skill_passes_the_approved_plan_to_the_merge(harness: str) -> None:
     text = (ROOT / harness / "skills/ship-staging/SKILL.md").read_text(encoding="utf-8")
     planned = text.index('"$MERGE_HELPER" plan ')
@@ -396,13 +440,20 @@ def test_skill_passes_the_approved_plan_to_the_merge(harness: str) -> None:
     assert planned < text.index("MERGE_ROUTE=$(jq") < text.index("MERGE_METHOD=$(jq") < merged
     command = text[merged:text.index("|| rc=$?", merged)]
     assert '--route "$MERGE_ROUTE" --method "$MERGE_METHOD" "${REQUIRED_PLAN[@]}"' in command
-    assert planned < text.index("gh pr ready <pr>") < text.index('"$OUTBOX" record ') < merged
+    recheck = text.index('"$MERGE_HELPER" plan ', planned + 1)
+    record = text.index('"$OUTBOX" record ')
+    assert planned < text.index("gh pr ready <pr>") < recheck < record < merged
+    assert '"${REQUIRED_PLAN[@]}"' in text[recheck:record]
 
 
 @pytest.mark.parametrize("harness", [".claude", ".codex", ".agents"])
 def test_horch_requires_a_direct_merge_commit_for_a_zero_file_ship(harness: str) -> None:
     text = (ROOT / harness / "skills/horch/SKILL.md").read_text(encoding="utf-8")
     assert f"`{' '.join(REQUIRED)}`" in text
+    gate = text[text.index("**zero-file alternative:**"):text.index("a draft may be marked ready")]
+    assert 'merge-pr.py plan' in gate and " ".join(REQUIRED) in gate
+    loop = (ROOT / harness / "skills/hloop/SKILL.md").read_text(encoding="utf-8")
+    assert loop.index("merge-pr.py plan") < loop.index("gh pr ready <pr>")
 
 
 def test_rebase_only_branch_refuses(helper: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -299,6 +299,8 @@ def test_escaped_quote_literal_that_disagrees_is_still_refused(tmp_path: Path) -
         'printf %s "<(claude --effort low)" ">(claude --effort low)"; claude -p hello',
         "printf %s '>(claude --effort low -p hello)'; claude -p hello",
         "printf %s > >(printf %s claude --effort low); claude -p hello",
+        "echo '`claude --effort low`'; claude -p hello",
+        r'echo "\`claude --effort low\`"; claude -p hello',
     ],
 )
 def test_flag_text_inside_a_quoted_argument_is_not_a_literal(
@@ -341,6 +343,12 @@ def test_commented_substitution_is_not_a_launch(tmp_path: Path) -> None:
     "printf %s > >(case x in x) claude --effort low -p hello;; esac)",
     "printf %s > >(cat)#tag; claude --effort low -p hello",
     "claude --mcp-config <(cat a; cat b) --effort low -p hello",
+    'echo "`claude --effort low`"',
+    'printf %s <(echo `claude --effort low`)',
+    'cat <("claude" --effort low)',
+    "cat <('/opt/my tools/claude' --effort low)",
+    "cat <(claude</dev/null --effort low)",
+    r"cat <(\claude --effort low)",
 ])
 def test_a_real_literal_outside_quotes_is_still_caught(tmp_path: Path, hook: str) -> None:
     """The quoted-span exclusion must not swallow an actual command-line flag."""

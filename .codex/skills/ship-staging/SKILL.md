@@ -57,7 +57,17 @@ is intentionally narrow: it ships staging-base PRs only.
      given, unchanged, and to `()` when there were none.
 
    ```bash
-   REQUIRED_PLAN=()   # e.g. (--require-route direct --require-method merge)
+   # Pass the original ship arguments to this block as "$@".
+   REQUIRED_PLAN=()
+   while (($#)); do
+     case "$1" in
+       --require-route|--require-method)
+         (($# >= 2)) || exit 1
+         REQUIRED_PLAN+=("$1" "$2")
+         shift 2 ;;
+       *) shift ;;
+     esac
+   done
    ```
 
 2. Locate the notification outbox and confirm it can be written. It lives in
@@ -104,7 +114,9 @@ is intentionally narrow: it ships staging-base PRs only.
      exit 1
    fi
 
-   if ! PLAN=$(python3 "$MERGE_HELPER" plan --repo "$CURRENT_REPO" --pr <pr> "${REQUIRED_PLAN[@]}"); then
+   EXPECTED_HEAD=$(jq -er '.headRefOid' <<<"$PR_JSON") || exit 1
+   if ! PLAN=$(python3 "$MERGE_HELPER" plan --repo "$CURRENT_REPO" --pr <pr> \
+       --base staging --head "$EXPECTED_HEAD" "${REQUIRED_PLAN[@]}"); then
      echo "No permitted merge plan; the PR was not changed" >&2
      exit 1
    fi
@@ -197,12 +209,17 @@ is intentionally narrow: it ships staging-base PRs only.
    carries out, with `--yes` too: pass its values on, and read a new plan, with
    `REQUIRED_PLAN` again, only to ask for approval again.
 
-7. Record the notification intent, then merge. The intent is keyed by
+7. Recheck the approved plan after any wait, including with `--yes`. Stop on
+   any change. Then record the notification intent and merge. The intent is keyed by
    `<repo>#<pr>` and keeps one request ID for its whole life, so re-running
    this step after an edited summary updates the same unmerged intent. If
    recording fails, stop without merging.
 
    ```bash
+   CURRENT_PLAN=$(python3 "$MERGE_HELPER" plan --repo "$CURRENT_REPO" --pr <pr> \
+     --base staging --head "$APPROVED_HEAD" "${REQUIRED_PLAN[@]}") || exit 1
+   jq -e --arg route "$MERGE_ROUTE" --arg method "$MERGE_METHOD" \
+     '.route == $route and .method == $method' <<<"$CURRENT_PLAN" >/dev/null || exit 1
    if ! RECORD=$(python3 "$OUTBOX" record --repo "$CURRENT_REPO" --pr <pr> \
        --head "$APPROVED_HEAD" --message-file "$MESSAGE_FILE"); then
      echo "Could not record notification intent; refusing to merge" >&2

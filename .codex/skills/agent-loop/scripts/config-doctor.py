@@ -133,13 +133,29 @@ def _substitution_end(hook: str, start: int) -> int | None:
     return None
 
 
+def _engine_word(word: str, engine: str) -> bool:
+    try:
+        return Path(shlex.split(word)[0]).name == engine
+    except (ValueError, IndexError):
+        return engine in word
+
+
+def _backtick_end(hook: str, start: int) -> int | None:
+    index = start + 1
+    while index < len(hook):
+        if hook[index] == "`":
+            return index
+        index += 2 if hook[index] == "\\" else 1
+    return None
+
+
 def _command_segments(
     hook: str,
 ) -> tuple[list[tuple[int, int]], set[int], str, list[tuple[int, int]]]:
     """Return command spans, quoted offsets, a scan with substitutions masked, and their bodies.
 
     Commands split at unquoted ; & | and newlines outside substitutions. The
-    bodies are the outermost `$(...)` commands, quoted or not, and unquoted
+    bodies are the outermost backtick and `$(...)` commands, quoted or not, and unquoted
     `<(...)` and `>(...)` ones; single quotes hold none. When the scanner cannot
     tell where a substitution ends, everything after it is a body too.
     """
@@ -169,14 +185,15 @@ def _command_segments(
                 quoted.update((index, index + 1))
             index += 2
             continue
-        if (quote != "'" and hook.startswith("$(", index)) or (
+        if (quote != "'" and hook.startswith(("$(", "`"), index)) or (
             not quote and hook.startswith(("<(", ">("), index)
         ):
-            end = _substitution_end(hook, index)
+            body = index + (1 if char == "`" else 2)
+            end = _backtick_end(hook, index) if char == "`" else _substitution_end(hook, index)
             # The `)` after a `case` pattern looks like the end of the substitution.
             if not open_ended:
-                open_ended = end is None or bool(_CASE.search(hook, index + 2, end))
-                substitutions.append((index + 2, len(hook) if open_ended or end is None else end))
+                open_ended = end is None or (char != "`" and bool(_CASE.search(hook, body, end)))
+                substitutions.append((body, len(hook) if open_ended or end is None else end))
             if end is not None:
                 # Keep the leading character and original offsets. The expansion
                 # is dynamic, but it must not split a word or a command.
@@ -269,7 +286,8 @@ def _hook_literals(key: str, hook: str) -> list[HookLiteral]:
     A value that expands a variable is not a literal and is left alone.
     """
     engine = REVIEW_HOOK_ENGINES[key]
-    program = re.compile(rf"(?:^|(?<=[\s()]))(?:[^\s'\"]*/)?{engine}(?=\s|$)")
+    # Shell quote removal applies to executable words too, including paths.
+    program = re.compile(r"""(?<![^\s()<>])(?:[^\s()<>\\"']|\\.|"[^"]*"|'[^']*')+(?=[\s()<>]|$)""")
     segments, quoted, scan, substitutions = _command_segments(hook)
     literals: list[HookLiteral] = []
     for body_start, body_end in substitutions:
@@ -289,6 +307,7 @@ def _hook_literals(key: str, hook: str) -> list[HookLiteral]:
                 m
                 for m in program.finditer(segment)
                 if m.start() >= launch_from and seg_start + m.start() not in quoted
+                and _engine_word(m.group(), engine)
             ),
             None,
         )
