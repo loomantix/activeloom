@@ -61,7 +61,7 @@ PROFILE_HELPER = ".codex/skills/critique/scripts/review-profile.py"
 
 # One shell word: a quoted string or an unquoted run up to whitespace,
 # quotes, redirection, or grouping.
-_WORD = r"""(?:"[^"]*"|'[^']*'|[^\s'"<>()]+)"""
+_WORD = r"""(?:\$'(?:[^'\\]|\\.)*'|"[^"]*"|'[^']*'|[^\s'"<>()]+)"""
 _FLAG_PATTERNS = {
     "claude": (
         ("model", re.compile(rf"(?<![\w-])(?P<flag>--model)(?:=|\s+)(?P<value>{_WORD})")),
@@ -79,7 +79,7 @@ _FLAG_PATTERNS = {
 _CODEX_CONFIG = re.compile(
     r"""(?<![\w-])(?:-c|--config)(?:=|\s+)"""
     r"""(?P<token>(?P<q>['"]?)(?P<key>model|model_reasoning_effort)="""
-    r"""(?P<value>\\"[^"\\]*\\"|"[^"]*"|'[^']*'|[^\s'"<>()\\]+)(?P=q))"""
+    r"""(?P<value>\$'(?:[^'\\]|\\.)*'|\\"[^"\\]*\\"|"[^"]*"|'[^']*'|[^\s'"<>()\\]+)(?P=q))"""
 )
 _CODEX_CONFIG_FIELDS = {"model": "model", "model_reasoning_effort": "effort"}
 
@@ -107,8 +107,17 @@ def _substitution_end(hook: str, start: int) -> int | None:
     """
     stack = ["("]
     index = start + 2
+    word_start = True
     while index < len(hook):
         char = hook[index]
+        if stack[-1] != '"' and word_start and char == "#":
+            end = hook.find("\n", index)
+            if end < 0:
+                return None
+            index = end + 1
+            word_start = True
+            continue
+        word_start = stack[-1] != '"' and char in " \t\n;&|()<>"
         if char == "\\":
             index += 2
             continue
@@ -118,6 +127,7 @@ def _substitution_end(hook: str, start: int) -> int | None:
             elif hook.startswith("$(", index):
                 stack.append("(")
                 index += 1
+                word_start = True
         elif char == "'":
             close = _single_quote_end(hook, index)
             if close is None:
@@ -125,6 +135,7 @@ def _substitution_end(hook: str, start: int) -> int | None:
             index = close
         elif char in '"(':
             stack.append(char)
+            word_start = char == "("
         elif char == ")":
             stack.pop()
             if not stack:
@@ -244,6 +255,8 @@ def _command_segments(
 
 
 def _unquote(word: str) -> str:
+    if len(word) >= 3 and word.startswith("$'") and word.endswith("'"):
+        return re.sub(r"\\(['\"\\])", r"\1", word[2:-1])
     if len(word) >= 4 and word.startswith('\\"') and word.endswith('\\"'):
         return word[2:-2]
     if len(word) >= 2 and word[0] == word[-1] and word[0] in "'\"":
@@ -306,8 +319,12 @@ def _mentions_only(segment: str) -> bool:
     return False
 
 
+_VALUED_WRAPPER_FLAGS = {flag for _, valued in _WRAPPER_OPTIONS.values() for flag in valued}
+
 # A flag quoted as one whole word is still a flag.
-_QUOTED_FLAG = re.compile(r"""(?<!\S)(["'])(--?[\w-]+(?:=[^\s"'\\$`]*)?)\1(?=\s|$)""")
+_QUOTED_FLAG = re.compile(
+    r"""(?<!\S)(?:\$'(?P<ansi>--?[\w-]+(?:=[^\s"'\\$`]*)?)'|(?P<q>["'])(?P<plain>--?[\w-]+(?:=[^\s"'\\$`]*)?)(?P=q))(?=\s|$)"""
+)
 
 
 def _quoted_text(scan: str, quoted: set[int], start: int, end: int) -> list[str]:
@@ -318,16 +335,24 @@ def _quoted_text(scan: str, quoted: set[int], start: int, end: int) -> list[str]
         if index not in quoted:
             index += 1
             continue
-        stop = index
-        while stop in quoted:
-            stop += 1
-        text = scan[index : stop - 1]
-        if scan[index - 1] == '"':
-            text = re.sub(r'\\(["\\$`])', r"\1", text)
-        elif scan[max(index - 2, 0)] == "$":
-            text = re.sub(r"\\(['\"\\])", r"\1", text)
-        texts.append(text)
-        index = stop
+        parts: list[str] = []
+        while index < end and index in quoted:
+            stop = index
+            while stop in quoted:
+                stop += 1
+            text = scan[index : stop - 1]
+            if scan[index - 1] == '"':
+                text = re.sub(r'\\(["\\$`])', r"\1", text)
+            elif scan[max(index - 2, 0)] == "$":
+                text = re.sub(r"\\(['\"\\])", r"\1", text)
+            parts.append(text)
+            index = stop
+            # Adjacent quoted spans in the same shell word (e.g. "a"'b') concatenate.
+            if index < end and scan[index] in "\"'" and index + 1 in quoted:
+                index += 1
+            elif index + 1 < end and scan[index : index + 2] == "$'" and index + 2 in quoted:
+                index += 2
+        texts.append("".join(parts))
     return texts
 
 
@@ -339,7 +364,7 @@ def _hook_literals(key: str, hook: str) -> list[HookLiteral]:
     engine = REVIEW_HOOK_ENGINES[key]
     # Shell quote removal applies to executable words too, including paths.
     program = re.compile(r"""(?<![^\s()<>])(?:[^\s()<>\\"']|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+(?=[\s()<>]|$)""")
-    hook = _QUOTED_FLAG.sub(r"\2", hook)
+    hook = _QUOTED_FLAG.sub(lambda m: m["ansi"] or m["plain"], hook)
     segments, quoted, scan, substitutions = _command_segments(hook)
     literals: list[HookLiteral] = []
     for body_start, body_end in substitutions:
@@ -357,15 +382,21 @@ def _hook_literals(key: str, hook: str) -> list[HookLiteral]:
                 (i for i, char in enumerate(segment) if char == ")" and seg_start + i not in quoted),
                 len(segment),
             )
-        launch = next(
-            (
-                m
-                for m in program.finditer(segment)
-                if m.start() >= launch_from and seg_start + m.start() not in quoted
-                and _engine_word(m.group(), engine)
-            ),
-            None,
-        )
+        launch = None
+        skip_value = False
+        for match in program.finditer(segment):
+            if match.start() < launch_from or seg_start + match.start() in quoted:
+                continue
+            word = match.group()
+            if skip_value:
+                skip_value = False
+                continue
+            if word in _VALUED_WRAPPER_FLAGS:
+                skip_value = True
+                continue
+            if _engine_word(word, engine):
+                launch = match
+                break
         # Quoted text ahead of a launch can be a command of its own, as in
         # `bash -c '...'`, `eval '...'` or `RUN='...'`. After one it is a prompt.
         text_end = seg_start + launch.start() if launch else seg_end

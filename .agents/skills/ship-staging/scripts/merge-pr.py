@@ -332,10 +332,15 @@ def merge(
     """`route` and `method` are the approved plan; a different fresh plan stops the merge."""
     def outcome(data: dict[str, Any]) -> dict[str, Any]:
         result = classify(data, head, timeout)
-        if result["state"] == "queued" and require_route == "direct":
-            # Someone else queued it, or the queue became required during the merge.
-            detail = "the PR is in the merge queue, but the caller requires a direct merge"
-            return {**result, "state": "stopped", "reason": "plan-refused", "detail": detail, "in_queue": True}
+        if result["state"] == "queued":
+            if require_route == "direct":
+                # Someone else queued it, or the queue became required during the merge.
+                detail = "the PR is in the merge queue, but the caller requires a direct merge"
+                return {**result, "state": "stopped", "reason": "plan-refused", "detail": detail, "in_queue": True}
+            try:
+                permitted_plan(repo, data, require_route, require_method)
+            except (PlanRefused, ValueError) as error:
+                return {**result, "state": "stopped", "reason": "plan-refused", "detail": str(error), "in_queue": True}
         return result
 
     data = read(repo, pr)

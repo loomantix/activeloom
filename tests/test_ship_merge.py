@@ -324,6 +324,23 @@ def test_a_queued_pr_does_not_satisfy_a_direct_requirement(
     assert (result["reason"], result["in_queue"]) == ("plan-refused", True)
 
 
+@pytest.mark.parametrize(("config", "extra"), [
+    (ship_config(["merge"]), ()),
+    (None, ("--require-method", "merge")),
+    ("not JSON", ()),
+])
+def test_a_queued_pr_violating_policy_or_required_method_is_refused(
+    helper: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    config: str | None, extra: tuple[str, ...],
+) -> None:
+    github = serve(monkeypatch, helper, queued())
+    github.config = config
+    assert run(monkeypatch, helper, "merge", "--route", "queue", "--method", "squash", *extra) == 4
+    result = json.loads(capsys.readouterr().out)
+    assert (result["reason"], result["in_queue"]) == ("plan-refused", True)
+    assert not github.actions
+
+
 def test_a_met_requirement_merges(helper: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
     github = serve(monkeypatch, helper, pull(), pull(**MERGED))
     assert run(monkeypatch, helper, "merge", "--route", "direct", "--method", "merge", *REQUIRED) == 0

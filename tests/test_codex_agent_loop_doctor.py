@@ -368,6 +368,12 @@ def test_commented_substitution_is_not_a_launch(tmp_path: Path) -> None:
     "npx -y @anthropic-ai/claude-code@latest --effort low -p hello",
     r"echo `echo \`claude --effort low\``",
     'echo "$(case "$x y" in a) claude --effort low -p hello;; esac)"',
+    "claude $'--effort' low -p hello",
+    "claude --effort $'low' -p hello",
+    "env -C /tmp/claude bash -c 'claude --effort low'",
+    "env -u claude bash -c 'claude --effort low'",
+    "exec -a claude bash -c 'claude --effort low'",
+    'bash -c "claude --effort "\'low\'',
 ])
 def test_a_real_literal_outside_quotes_is_still_caught(tmp_path: Path, hook: str) -> None:
     """The quoted-span exclusion must not swallow an actual command-line flag."""
@@ -423,3 +429,28 @@ def test_a_quoted_process_substitution_is_not_a_launch(tmp_path: Path) -> None:
     result = _run(project, "--settings-from-env", env_settings=PINNED)
     assert result.returncode == 0, result.stderr
     assert "--effort low" not in result.stderr
+
+
+def test_codex_ansi_quoted_config_value_is_refused(tmp_path: Path) -> None:
+    project = _project(
+        tmp_path,
+        claude_hook=CLAUDE_VARIABLES,
+        codex_hook="codex exec -c model_reasoning_effort=$'low'" + TAIL,
+    )
+    result = _run(project, "--settings-from-env", env_settings=PINNED)
+    assert result.returncode == 1
+    assert "passes -c model_reasoning_effort low" in result.stderr
+    assert "AGENT_LOOP_CODEX_EFFORT" in result.stderr
+
+
+def test_substitution_comment_paren_does_not_close_early() -> None:
+    import importlib.util
+    import sys
+
+    spec = importlib.util.spec_from_file_location("codex_config_doctor", DOCTOR)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["codex_config_doctor"] = module
+    spec.loader.exec_module(module)
+    literals = module._hook_literals("claude_review_hook", 'echo "$(# )\nclaude --effort low)"')
+    assert [(lit.field, lit.flag, lit.value) for lit in literals] == [("effort", "--effort", "low")]
