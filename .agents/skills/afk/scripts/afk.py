@@ -224,8 +224,9 @@ def plain_text(value: Any, where: str, limit: int = MAX_TEXT) -> str:
 
 def lesson_text(value: Any, where: str) -> str:
     text = plain_text(value, where)
-    if SHELLISH_RE.search(text):
-        raise Invalid(f"{where} may not hold a command or a link; describe it in words")
+    found = SHELLISH_RE.search(text)
+    if found:
+        raise Invalid(f"{where} may not hold a command or a link; reword it without {found[0]!r}")
     return text
 
 

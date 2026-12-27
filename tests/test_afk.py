@@ -436,6 +436,12 @@ def test_lessons_cannot_hold_commands_approvals_or_new_kinds(world: World, chang
     assert not world.lessons.exists()
 
 
+def test_a_refused_lesson_text_names_the_character_to_reword(world: World) -> None:
+    run, number = world.blocked_run()
+    value = proposal("rule", {"text": "Check early; the sign-in can lapse"}, [number])
+    assert "';'" in world.no("propose", run, world.file(value), code=2)
+
+
 def test_tightest_limit_wins_whatever_its_place(world: World) -> None:
     run, number = world.blocked_run("machine-resources", "build")
     second = world.ok("blocker", run, "machine-resources", "build")["blocker"]
