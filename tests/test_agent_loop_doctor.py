@@ -381,6 +381,8 @@ def test_doctor_refuses_a_hook_literal_that_conflicts_with_the_pinned_settings(
     [
         ("claude", "result=$(claude --effort low -p hello) /deepcritique", "--effort", "low"),
         ("claude", 'result="$(claude --effort low -p hello)" /deepcritique', "--effort", "low"),
+        ("claude", 'echo "# $(claude --effort low)" /deepcritique', "--effort", "low"),
+        ("claude", "echo tag#$(claude --effort low) /deepcritique", "--effort", "low"),
         ("claude", 'echo "$(claude --effort low -p "a ) b")" /deepcritique', "--effort", "low"),
         ("claude", 'echo "$(printf "%s" "$(claude --effort low)")" /deepcritique', "--effort", "low"),
         ("claude", "result=$(date; claude --effort low) /deepcritique", "--effort", "low"),
@@ -430,6 +432,8 @@ def test_doctor_accepts_a_matching_literal_in_a_command_substitution(tmp_path: P
     "hook",
     [
         "echo '$(claude --effort low)'; claude -p /deepcritique",
+        'claude -p /deepcritique # "$(claude --effort low)"',
+        'echo "$(printf %s claude --effort low)"; claude -p /deepcritique',
         'claude -p "review $(date) --effort low" /deepcritique',
         'claude -p "$(echo "--effort low")" /deepcritique',
         'echo "$(export CLAUDE_CODE_EFFORT_LEVEL=low)"; claude -p /deepcritique',

@@ -281,6 +281,9 @@ def test_escaped_quote_literal_that_disagrees_is_still_refused(tmp_path: Path) -
     [
         'claude --print "run deepcritique --effort high now"',
         "claude --print 'mention --model opus in the prompt'",
+        'echo "$(printf %s claude --effort low)"; claude -p hello',
+        'echo "$(echo claude --effort low)"; claude -p hello',
+        'echo "$(which claude --effort low)"; claude -p hello',
     ],
 )
 def test_flag_text_inside_a_quoted_argument_is_not_a_literal(
@@ -295,6 +298,15 @@ def test_flag_text_inside_a_quoted_argument_is_not_a_literal(
     assert "Edit the hook so it reads" not in result.stderr
 
 
+def test_commented_substitution_is_not_a_launch(tmp_path: Path) -> None:
+    project = _project(
+        tmp_path, claude_hook=CLAUDE_VARIABLES + ' # "$(claude --effort low)"',
+        codex_hook=CODEX_VARIABLE_HOOK,
+    )
+    result = _run(project, "--settings-from-env", env_settings=PINNED)
+    assert result.returncode == 0, result.stderr
+
+
 def test_a_real_literal_outside_quotes_is_still_caught(tmp_path: Path) -> None:
     """The quoted-span exclusion must not swallow an actual command-line flag."""
     project = _project(
@@ -307,14 +319,14 @@ def test_a_real_literal_outside_quotes_is_still_caught(tmp_path: Path) -> None:
     assert "passes --effort low" in result.stderr
 
 
-@pytest.mark.parametrize("quote", ["", '"'])
+@pytest.mark.parametrize(("prefix", "suffix"), [("", ""), ('"', '"'), ('"# ', '"'), ("tag#", "")])
 @pytest.mark.parametrize(("effort", "code"), [("low", 1), ("medium", 0)])
 def test_a_literal_in_a_command_substitution_is_checked(
-    tmp_path: Path, quote: str, effort: str, code: int
+    tmp_path: Path, prefix: str, suffix: str, effort: str, code: int
 ) -> None:
     project = _project(
         tmp_path,
-        claude_hook=f"result={quote}$(claude --effort {effort} -p hello){quote}" + TAIL,
+        claude_hook=f"result={prefix}$(claude --effort {effort} -p hello){suffix}" + TAIL,
         codex_hook=CODEX_VARIABLE_HOOK,
     )
     result = _run(project, "--settings-from-env", env_settings=PINNED)

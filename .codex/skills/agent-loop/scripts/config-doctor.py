@@ -144,8 +144,19 @@ def _command_segments(
     substitutions: list[tuple[int, int]] = []
     scan = list(hook)
     index = 0
+    word_start = True
     while index < len(hook):
         char = hook[index]
+        # Mask the whole comment so quotes and substitutions in examples
+        # cannot affect the scan. Keep subsequent offsets intact.
+        if word_start and char == "#":
+            end = hook.find("\n", index)
+            if end == -1:
+                end = len(hook)
+            scan[index:end] = " " * (end - index)
+            index = end
+            continue
+        word_start = not quote and char in " \t\n;&|()<>"
         if char == "\\" and quote != "'":
             if quote:
                 quoted.update((index, index + 1))
@@ -184,6 +195,13 @@ def _unquote(word: str) -> str:
     return word
 
 
+# These commands use an engine name as data. Nested substitutions in their
+# arguments are scanned independently before this check.
+_MENTION_COMMAND = re.compile(
+    r"^\s*(?:[^\s=]*/)?(?:echo|printf|:|true|false|test|\[\[?|type|which|hash|alias|help|man|command\s+-[vV])(?=\s)"
+)
+
+
 def _hook_literals(key: str, hook: str) -> list[HookLiteral]:
     """Model and effort flags with a literal value, in commands that run the hook's engine CLI.
 
@@ -197,6 +215,8 @@ def _hook_literals(key: str, hook: str) -> list[HookLiteral]:
         literals.extend(_hook_literals(key, hook[body_start:body_end]))
     for seg_start, seg_end in segments:
         segment = scan[seg_start:seg_end]
+        if _MENTION_COMMAND.match(segment):
+            continue
         launch = next(
             (m for m in program.finditer(segment) if seg_start + m.start() not in quoted),
             None,

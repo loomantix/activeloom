@@ -155,8 +155,19 @@ def _command_segments(
     substitutions: list[tuple[int, int]] = []
     scan = list(hook)
     index = 0
+    word_start = True
     while index < len(hook):
         char = hook[index]
+        # Mask the whole comment so quotes and substitutions in examples
+        # cannot affect the scan. Keep subsequent offsets intact.
+        if word_start and char == "#":
+            end = hook.find("\n", index)
+            if end == -1:
+                end = len(hook)
+            scan[index:end] = " " * (end - index)
+            index = end
+            continue
+        word_start = not quote and char in " \t\n;&|()<>"
         if char == "\\" and quote != "'":
             if quote:
                 quoted.update((index, index + 1))

@@ -122,8 +122,12 @@ def branch_rules(repo: str, branch: str) -> list[dict[str, Any]] | None:
 def plan(repo: str, data: dict[str, Any]) -> dict[str, Any]:
     """The route the base branch requires. Merge commits win whenever they are allowed."""
     if data["isMergeQueueEnabled"]:
-        configuration = (data.get("mergeQueue") or {}).get("configuration") or {}
-        return {"route": "queue", "method": str(configuration.get("mergeMethod") or "unknown").lower()}
+        queue = data.get("mergeQueue")
+        configuration = queue.get("configuration") if isinstance(queue, dict) else None
+        method = configuration.get("mergeMethod") if isinstance(configuration, dict) else None
+        if method not in ("MERGE", "SQUASH", "REBASE"):
+            raise ValueError("Could not verify the merge queue method")
+        return {"route": "queue", "method": method.lower()}
     allowed = set()
     if data["mergeCommitAllowed"]:
         allowed.add("merge")

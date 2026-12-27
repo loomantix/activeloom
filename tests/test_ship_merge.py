@@ -144,6 +144,16 @@ def test_merge_refuses_a_plan_that_changed_after_approval(
     assert not github.actions
 
 
+def test_missing_queue_method_cannot_authorize_enqueue(helper: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    incomplete = queue(mergeQueue=None)
+    github = serve(monkeypatch, helper, incomplete, queued())
+    with pytest.raises(ValueError, match="queue method"):
+        helper.plan(REPO, incomplete)
+    with pytest.raises(ValueError, match="queue method"):
+        helper.merge(REPO, 42, HEAD, "staging", 3600, route="queue", method="unknown")
+    assert not github.actions
+
+
 @pytest.mark.parametrize("missing", ["--route", "--method"])
 def test_merge_requires_the_approved_plan(
     helper: ModuleType, monkeypatch: pytest.MonkeyPatch, missing: str,
