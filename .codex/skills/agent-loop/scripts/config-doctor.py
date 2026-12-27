@@ -153,6 +153,23 @@ def _engine_word(word: str, engine: str) -> bool:
         return engine in word
 
 
+def _names_engine(word: str, raw: str, engine: str, names: frozenset[str]) -> bool:
+    """Whether a word runs the engine: by name, through one of `names`, or by looking it up.
+
+    `word` has its substitutions masked; `raw` is the same text unmasked.
+    """
+    text = raw.strip('"')
+    if default := re.fullmatch(r"\$\{\w+:?[-=](.+)\}", text, re.DOTALL):
+        text = default[1].strip('"')
+    if lookup := re.fullmatch(r"\$\((.*)\)|`(.*)`", text, re.DOTALL):
+        body = lookup[1] or lookup[2] or ""
+        return _mentions_only(body) and any(_engine_word(part, engine) for part in body.split())
+    variable = re.fullmatch(r"\$(?:(\w+)|\{(\w+)(?::?[-=?+].*)?\})", text, re.DOTALL)
+    if variable and (variable[1] or variable[2]) in names:
+        return True
+    return _engine_word(word, engine)
+
+
 def _backtick_end(hook: str, start: int) -> int | None:
     index = start + 1
     while index < len(hook):
@@ -181,6 +198,7 @@ def _command_segments(
     index = 0
     word_start = True
     open_ended = False
+    escaped_end = -1
     while index < len(hook):
         char = hook[index]
         # Mask the whole comment so quotes and substitutions in examples
@@ -197,7 +215,13 @@ def _command_segments(
             if quote:
                 quoted.update((index, index + 1))
             index += 2
+            escaped_end = index
             continue
+        # `${ cmd; }` and `${| cmd; }` run commands too. Their end is not
+        # tracked, so everything after the start is a body.
+        if quote != "'" and not open_ended and re.match(r"\$\{[\s|(]", hook[index : index + 3]):
+            open_ended = True
+            substitutions.append((index + 2, len(hook)))
         if (quote != "'" and hook.startswith(("$(", "`"), index)) or (
             not quote and hook.startswith(("<(", ">("), index)
         ):
@@ -230,8 +254,8 @@ def _command_segments(
             continue
         elif char == '"':
             quote = char
-        elif (char == "&" and (hook[index - 1 : index] in ("<", ">") or hook[index + 1 : index + 2] == ">")) or (
-            char == "|" and hook[index - 1 : index] == ">"
+        elif (char == "&" and hook[index + 1 : index + 2] == ">") or (
+            index != escaped_end and hook[max(index - 1, 0) : index + 1] in ("<&", ">&", ">|")
         ):
             pass  # `2>&1`, `&>file` and `>|file` redirect; they do not end the command.
         elif char in ";&|\n":
@@ -242,9 +266,26 @@ def _command_segments(
     return segments, quoted, "".join(scan), substitutions
 
 
+_ANSI_ESCAPES = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}
+
+
+def _ansi_text(text: str) -> str:
+    """The text inside `$'...'` as Bash decodes it."""
+    def decode(match: re.Match[str]) -> str:
+        code = match[1]
+        if code[0] in "xuU" and len(code) > 1:
+            return chr(min(int(code[1:], 16), 0x10FFFF))
+        if code[0] in "01234567":
+            return chr(int(code, 8))
+        return _ANSI_ESCAPES.get(code, code if code in "'\"\\?" else match[0])
+
+    pattern = r"\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|.)"
+    return re.sub(pattern, decode, text, flags=re.DOTALL)
+
+
 def _unquote(word: str) -> str:
     if len(word) >= 3 and word.startswith("$'") and word.endswith("'"):
-        return re.sub(r"\\(['\"\\])", r"\1", word[2:-1])
+        return _ansi_text(word[2:-1])
     if len(word) >= 4 and word.startswith('\\"') and word.endswith('\\"'):
         return word[2:-2]
     if len(word) >= 2 and word[0] == word[-1] and word[0] in "'\"":
@@ -308,9 +349,15 @@ def _mentions_only(segment: str) -> bool:
 
 
 def _shell_value(word: str) -> str:
-    # shlex understands ordinary quote concatenation but treats the ANSI-C
-    # quoting prefix as a literal dollar sign.
-    word = re.sub(r"\$'(?:[^'\\]|\\.)*'", lambda m: shlex.quote(_unquote(m[0])), word)
+    # shlex understands ordinary quote concatenation but treats the `$` of
+    # `$'...'` and `$"..."` as a literal dollar sign.
+    def plain(match: re.Match[str]) -> str:
+        piece = match[0]
+        if piece.startswith("$'"):
+            return shlex.quote(_unquote(piece))
+        return piece.removeprefix("$")
+
+    word = re.sub(r"""\$'(?:[^'\\]|\\.)*'|\$?"(?:[^"\\]|\\.)*"|'[^']*'|\\.""", plain, word, flags=re.DOTALL)
     try:
         return shlex.split(word)[0]
     except (ValueError, IndexError):
@@ -325,14 +372,17 @@ def _argument_literals(engine: str, tail: str) -> list[HookLiteral]:
     literals = []
     for index, arg in enumerate(args):
         flag, equals, value = arg.partition("=")
-        if not equals:
+        if engine == "codex" and re.match(r"-[mc][^=]", arg):
+            flag, value = arg[:2], arg[2:]
+        elif not equals:
             value = args[index + 1] if index + 1 < len(args) else ""
         field = _FLAGS[engine].get(flag)
         if engine == "codex" and flag in ("-c", "--config"):
             key, _, value = value.partition("=")
+            key = key.strip()
             field = _CODEX_CONFIG_FIELDS.get(key)
             flag = f"-c {key}"
-            value = _unquote(value)
+            value = _unquote(value.strip())
         if field and value and not any(char in value for char in "$`\\"):
             literals.append(HookLiteral(engine, field, flag, value))
     return literals
@@ -355,7 +405,7 @@ def _quoted_text(scan: str, quoted: set[int], start: int, end: int) -> list[str]
             if scan[index - 1] == '"':
                 text = re.sub(r'\\(["\\$`])', r"\1", text)
             elif scan[max(index - 2, 0)] == "$":
-                text = re.sub(r"\\(['\"\\])", r"\1", text)
+                text = _ansi_text(text)
             parts.append(text)
             index = stop
             # Adjacent quoted spans in the same shell word (e.g. "a"'b') concatenate.
@@ -367,25 +417,73 @@ def _quoted_text(scan: str, quoted: set[int], start: int, end: int) -> list[str]
     return texts
 
 
-def _hook_literals(key: str, hook: str) -> list[HookLiteral]:
+_SHELLS = {"sh", "bash", "dash", "zsh", "ksh"}
+_ASSIGNMENT = re.compile(r"([A-Za-z_]\w*)\+?=")
+
+
+def _runs_input(segment: str) -> bool:
+    """Whether a command runs text it is given: a shell, `eval` or `source`."""
+    words = [_shell_value(match.group()) for match in _PROGRAM.finditer(segment)]
+    return words[:1] in (["."], ["source"]) or any(Path(word).name in _SHELLS | {"eval"} for word in words)
+
+
+def _command_text_start(segment: str) -> int | None:
+    """Offset after `bash -c`, `su -c`, `flock -c` or `eval`, whose next text is a command."""
+    runner = False
+    for match in _PROGRAM.finditer(segment):
+        value = _shell_value(match.group())
+        name = Path(value).name
+        if name == "eval" or (runner and re.fullmatch(r"-[A-Za-z]*c|--command", value)):
+            return match.end()
+        runner = runner or name in _SHELLS | {"su", "runuser", "flock"}
+    return None
+
+
+def _hook_literals(
+    key: str, hook: str, names: frozenset[str] = frozenset(), printed: bool = False
+) -> list[HookLiteral]:
     """Model and effort flags with a literal value, in commands that run the hook's engine CLI.
 
-    A value that expands a variable is not a literal and is left alone.
+    A value that expands a variable is not a literal and is left alone. `names`
+    are variables an enclosing command set to the engine. `printed` means a shell
+    runs this command's output, so the words it prints are checked too.
     """
     engine = REVIEW_HOOK_ENGINES[key]
     segments, quoted, scan, substitutions = _command_segments(hook)
+    for match in (match for start, end in segments for match in _PROGRAM.finditer(scan, start, end)):
+        raw = hook[match.start():match.end()]
+        assigned = _ASSIGNMENT.match(raw) or re.match(r'"?\$\{(\w+):?=', raw)
+        if assigned:
+            offset = assigned.end() if raw[0] not in '"$' else 0
+            if _names_engine(match.group()[offset:], raw[offset:], engine, names):
+                names |= {assigned[1]}
+    # Text piped into a shell runs, however many commands it passes through.
+    runs = [_runs_input(scan[start:end]) for start, end in segments]
+    fed = [False] * len(segments)
+    for index in range(len(segments) - 2, -1, -1):
+        start, end = segments[index]
+        piped = hook[end] == "|" and start < end and hook[end + 1 : end + 2] != "|"
+        # The empty segment inside `|&`.
+        piped = piped or (hook[end] == "&" and start == end and hook[end - 1 : end] == "|")
+        fed[index] = piped and (runs[index + 1] or fed[index + 1])
     literals: list[HookLiteral] = []
     for body_start, body_end in substitutions:
         body = hook[body_start:body_end]
         if hook[body_start - 1] == "`":
             body = re.sub(r"\\([`$\\])", r"\1", body)
-        literals.extend(_hook_literals(key, body))
-    for seg_start, seg_end in segments:
+        index = next(i for i, (_, end) in enumerate(segments) if body_start <= end)
+        seg_start, _ = segments[index]
+        # `$(echo ...)` in place of a command runs what it prints.
+        command = not hook[seg_start : body_start - 1].strip(' \t\n"$(')
+        if hook[body_start - 2 : body_start] == ">(" and _runs_input(body):
+            fed[index] = True
+        literals.extend(_hook_literals(key, body, names, printed or runs[index] or fed[index] or command))
+    for (seg_start, seg_end), is_fed in zip(segments, fed, strict=True):
         segment = scan[seg_start:seg_end]
         # A mention command consumes its words up to an unquoted `)`. What follows
         # one, as after a `case` pattern, may be a command of its own.
         launch_from = 0
-        if _mentions_only(segment):
+        if not (printed or is_fed) and _mentions_only(segment):
             launch_from = next(
                 (i for i, char in enumerate(segment) if char == ")" and seg_start + i not in quoted),
                 len(segment),
@@ -406,18 +504,28 @@ def _hook_literals(key: str, hook: str) -> list[HookLiteral]:
             value = _shell_value(word)
             # A command string can use escaped spaces instead of quotes.
             if "\\ " in word and len(value) < len(word) and " " in value:
-                literals.extend(_hook_literals(key, value))
+                literals.extend(_hook_literals(key, value, names))
             if not value.startswith("-") or value == "--":
                 name = Path(value).name
                 wrapper = name if name in _WRAPPER_OPTIONS else ""
-            if _engine_word(word, engine):
+            # An assignment or option can hold a path named after the engine.
+            if value.startswith("-") or _ASSIGNMENT.match(word):
+                continue
+            raw = hook[seg_start + match.start() : seg_start + match.end()]
+            if _names_engine(word, raw, engine, names):
                 launch = match
                 break
         # Quoted text ahead of a launch can be a command of its own, as in
-        # `bash -c '...'`, `eval '...'` or `RUN='...'`. After one it is a prompt.
+        # `bash -c '...'`, `eval '...'` or `RUN='...'`. After one it is a prompt,
+        # unless it is passed to a shell: the engine word was then an argument.
         text_end = seg_start + launch.start() if launch else seg_end
-        for text in _quoted_text(scan, quoted, seg_start + launch_from, text_end):
-            literals.extend(_hook_literals(key, text))
+        texts = _quoted_text(scan, quoted, seg_start + launch_from, text_end)
+        command_text = _command_text_start(segment[launch_from:]) if launch else None
+        if command_text is not None:
+            start = max(text_end, seg_start + launch_from + command_text)
+            texts += _quoted_text(scan, quoted, start, seg_end)
+        for text in texts:
+            literals.extend(_hook_literals(key, text, names))
         if launch is not None:
             literals.extend(_argument_literals(engine, segment[launch.end():]))
     return literals

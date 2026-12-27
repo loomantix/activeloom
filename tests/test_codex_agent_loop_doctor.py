@@ -304,6 +304,12 @@ def test_escaped_quote_literal_that_disagrees_is_still_refused(tmp_path: Path) -
         "printf %s 'use claude --effort low' | claude -p",
         "bash -c 'printf %s claude --effort low'; claude -p hello",
         r'claude -p "run \"claude\" --effort low"',
+        "printf %s 'claude --effort low' | grep bash.log; claude -p hello",
+        "echo 'claude --effort low' || bash -c true; claude -p hello",
+        "CLAUDE=claude; \"$CLAUDE\" -p 'use claude --effort low'",
+        "CLAUDE=claude; echo \"$CLAUDE\" --effort low; claude -p hello",
+        "HOME=/home/claude claude -c -p 'use claude --effort low'",
+        "echo ${CLAUDE_BIN}; claude -p hello",
     ],
 )
 def test_flag_text_inside_a_quoted_argument_is_not_a_literal(
@@ -382,6 +388,31 @@ def test_commented_substitution_is_not_a_launch(tmp_path: Path) -> None:
     "env -u claude bash -c 'claude --effort low'",
     "exec -a claude bash -c 'claude --effort low'",
     'bash -c "claude --effort "\'low\'',
+    "HOME=/home/claude bash -c 'claude --effort low'",
+    "sudo -u claude bash -c 'claude --effort low'",
+    "flock /tmp/claude -c 'claude --effort low'",
+    "su claude -c 'claude --effort low'",
+    "X=claude; $X --effort low",
+    'CLAUDE_BIN="${CLAUDE_BIN:-claude}"; "$CLAUDE_BIN" --effort low',
+    ': "${CLAUDE_BIN:=claude}"; "$CLAUDE_BIN" --effort low',
+    'CLAUDE=$(command -v claude); "${CLAUDE}" --effort low',
+    'CLAUDE=claude; bash -c "$CLAUDE --effort low"',
+    "$(which claude) --effort low",
+    '"`command -v claude`" --effort low',
+    "echo 'claude --effort low' | bash",
+    "echo 'claude --effort low' |& tee /tmp/log | sh -s",
+    "bash <(echo 'claude --effort low')",
+    "source <(printf %s 'claude --effort low')",
+    "eval \"$(echo 'claude --effort low')\"",
+    "echo 'claude --effort low' > >(bash)",
+    "$(echo claude --effort low)",
+    r"bash -c $'set -e\nclaude --effort low'",
+    r"claude $'--effort\x3dlow'",
+    'claude --effort $"low"',
+    'echo "${ claude --effort low; }"',
+    "echo ${| claude --effort low; }",
+    r"echo \>| claude --effort low",
+    r"echo \>& claude --effort low",
 ])
 def test_a_real_literal_outside_quotes_is_still_caught(tmp_path: Path, hook: str) -> None:
     """The quoted-span exclusion must not swallow an actual command-line flag."""
@@ -439,16 +470,29 @@ def test_a_quoted_process_substitution_is_not_a_launch(tmp_path: Path) -> None:
     assert "--effort low" not in result.stderr
 
 
-def test_codex_ansi_quoted_config_value_is_refused(tmp_path: Path) -> None:
+@pytest.mark.parametrize("option", [
+    "-c model_reasoning_effort=$'low'",
+    "-cmodel_reasoning_effort=low",
+    "-c 'model_reasoning_effort = \"low\"'",
+    "--config=model_reasoning_effort=low",
+])
+def test_codex_config_value_is_refused_however_it_is_written(tmp_path: Path, option: str) -> None:
     project = _project(
         tmp_path,
         claude_hook=CLAUDE_VARIABLES,
-        codex_hook="codex exec -c model_reasoning_effort=$'low'" + TAIL,
+        codex_hook=f"codex exec {option}" + TAIL,
     )
     result = _run(project, "--settings-from-env", env_settings=PINNED)
     assert result.returncode == 1
     assert "passes -c model_reasoning_effort low" in result.stderr
     assert "AGENT_LOOP_CODEX_EFFORT" in result.stderr
+
+
+def test_codex_model_attached_to_the_short_option_is_refused(tmp_path: Path) -> None:
+    project = _project(tmp_path, claude_hook=CLAUDE_VARIABLES, codex_hook="codex exec -mgpt-other" + TAIL)
+    result = _run(project, "--settings-from-env", env_settings=PINNED)
+    assert result.returncode == 1
+    assert "passes -m gpt-other" in result.stderr
 
 
 def test_substitution_comment_paren_does_not_close_early() -> None:

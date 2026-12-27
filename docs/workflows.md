@@ -215,7 +215,7 @@ For the review protocol behind the chain, see your harness's `REVIEW_WORKFLOW.md
 
 A branch that allows only rebase merges is refused.
 
-To forbid a method the branch rules allow, list the ones you accept in `.activeloom-herd.json` on the branch PRs merge into, for example `"ship": { "merge_methods": ["merge"] }`. `ship-staging` then refuses any other plan, direct or queued, with `--yes` too, before it marks a draft ready or records the notification. It does not switch to another method. A setting it cannot read, or an invalid one, also refuses. Without the setting nothing changes. With it, a direct merge does not delete the merged branch; turn on GitHub's automatic head branch deletion if you want that. The file is shared with the herd skills, where a `ship` section lets `horch` ship; before adding the key, read [what older helpers do with it](herd-orchestration.md#allowed-merge-methods).
+To forbid a method the branch rules allow, list the ones you accept in `.activeloom-herd.json` on the branch PRs merge into, for example `"ship": { "merge_methods": ["merge"] }`. `ship-staging` then refuses any other plan, direct or queued, with `--yes` too, before it marks a draft ready or records the notification. It does not switch to another method. A setting it cannot read, or an invalid one, also refuses. Without the setting nothing changes. With it, or when a caller requires a route or method as `horch` does for a zero-file ship, a direct merge does not delete the merged branch; turn on GitHub's automatic head branch deletion if you want that. The file is shared with the herd skills, where a `ship` section lets `horch` ship; before adding the key, read [what older helpers do with it](herd-orchestration.md#allowed-merge-methods).
 
 After merging it:
 

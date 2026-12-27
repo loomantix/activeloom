@@ -332,7 +332,7 @@ def merge(
     require_route: str | None = None, require_method: str | None = None,
 ) -> dict[str, Any]:
     """`route` and `method` are the approved plan; a different fresh plan stops the merge."""
-    def outcome(data: dict[str, Any]) -> dict[str, Any]:
+    def outcome(data: dict[str, Any], permitted: dict[str, Any] | None = None) -> dict[str, Any]:
         result = classify(data, head, timeout)
         if result["state"] == "queued":
             if require_route == "direct":
@@ -340,8 +340,11 @@ def merge(
                 detail = "the PR is in the merge queue, but the caller requires a direct merge"
                 return {**result, "state": "stopped", "reason": "plan-refused", "detail": detail, "in_queue": True}
             try:
-                permitted_plan(repo, data, require_route, require_method)
-            except (PlanRefused, ValueError) as error:
+                # Our own enqueue was permitted just before it; ask again only
+                # when the queue's plan is no longer that one.
+                if permitted is None or _branch_plan(repo, data) != permitted:
+                    permitted_plan(repo, data, require_route, require_method)
+            except READ_ERRORS as error:
                 return {**result, "state": "stopped", "reason": "plan-refused", "detail": str(error), "in_queue": True}
         return result
 
@@ -400,7 +403,7 @@ def merge(
         if data["state"] != "OPEN" or data["isInMergeQueue"] or data["headRefOid"] != head:
             if data["state"] == "MERGED" and require_route == "direct" and error:
                 raise PlanRefused("PR merged after a failed direct request; reconcile the merge")
-            return {**chosen, **outcome(data)}
+            return {**chosen, **outcome(data, chosen)}
     if error:
         raise ValueError(f"Could not confirm the merge after gh failed: {error}")
     raise ValueError("Could not confirm the merge; read the PR's state before trying again")

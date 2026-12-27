@@ -58,7 +58,8 @@ is intentionally narrow: it ships staging-base PRs only.
      given, unchanged, and to `()` when there were none.
 
    ```bash
-   # Pass the original ship arguments to this block as "$@".
+   # Pass the original ship arguments to this block as "$@", every time it runs.
+   (($#)) || { echo "Pass the original ship arguments" >&2; exit 1; }
    REQUIRED_PLAN=()
    REQUIRED_HEAD=""
    while (($#)); do
@@ -129,7 +130,7 @@ is intentionally narrow: it ships staging-base PRs only.
      exit 1
    fi
 
-   declare -p REQUIRED_PLAN >/dev/null 2>&1 || { echo "REQUIRED_PLAN is not set; run step 1 in this shell" >&2; exit 1; }
+   declare -p REQUIRED_PLAN >/dev/null 2>&1 || { echo "REQUIRED_PLAN is not set; run step 1 in this shell with the original ship arguments" >&2; exit 1; }
    EXPECTED_HEAD=$(jq -er '.headRefOid' <<<"$PR_JSON") || exit 1
    if [[ -n "${REQUIRED_HEAD?run step 1 in this shell}" && "$EXPECTED_HEAD" != "$REQUIRED_HEAD" ]]; then
      echo "PR head changed since caller verification" >&2
@@ -236,7 +237,7 @@ is intentionally narrow: it ships staging-base PRs only.
    recording fails, stop without merging.
 
    ```bash
-   declare -p REQUIRED_PLAN >/dev/null 2>&1 || { echo "REQUIRED_PLAN is not set; run step 1 in this shell" >&2; exit 1; }
+   declare -p REQUIRED_PLAN >/dev/null 2>&1 || { echo "REQUIRED_PLAN is not set; run step 1 in this shell with the original ship arguments" >&2; exit 1; }
    CURRENT_PLAN=$(python3 "$MERGE_HELPER" plan --repo "$CURRENT_REPO" --pr <pr> \
      --base staging --head "$APPROVED_HEAD" "${REQUIRED_PLAN[@]}") || exit 1
    jq -e --arg route "$MERGE_ROUTE" --arg method "$MERGE_METHOD" \

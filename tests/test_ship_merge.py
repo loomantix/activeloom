@@ -404,6 +404,69 @@ def test_a_constrained_direct_merge_stops_unless_the_merge_state_is_clean(
     assert not github.actions
 
 
+@pytest.mark.parametrize("status", ["BLOCKED", "BEHIND", "UNSTABLE", "UNKNOWN", None])
+def test_without_a_constraint_gh_decides_on_the_merge_state(
+    helper: ModuleType, monkeypatch: pytest.MonkeyPatch, status: str | None,
+) -> None:
+    github = serve(monkeypatch, helper, pull(mergeStateStatus=status), pull(**MERGED))
+    assert run(monkeypatch, helper, "merge", "--route", "direct", "--method", "merge") == 0
+    [action] = github.actions
+    assert action[:2] == ("pr", "merge")
+
+
+def test_a_required_method_alone_uses_the_direct_request(helper: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    github = serve(monkeypatch, helper, pull(), pull(**MERGED))
+    assert run(monkeypatch, helper, "merge", *("--route", "direct", "--method", "merge"), "--require-method", "merge") == 0
+    [action] = github.actions
+    assert action[:3] == ("api", "--method", "PUT")
+
+
+def test_a_required_direct_plan_refuses_a_pr_merged_without_a_queue(
+    helper: ModuleType, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    serve(monkeypatch, helper, pull(**MERGED))
+    with pytest.raises(helper.PlanRefused, match="outside this ship"):
+        helper.plan(REPO, pull(**MERGED), require_route="direct")
+
+
+def test_a_failed_setting_read_after_our_enqueue_still_reports_queued(
+    helper: ModuleType, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    github = serve(monkeypatch, helper, queue(), queued())
+
+    def gh(*args: str) -> subprocess.CompletedProcess[str]:
+        if github.actions:
+            github.config_reply = subprocess.CompletedProcess(["gh"], 1, "", "HTTP 502")
+        return github(*args)
+
+    monkeypatch.setattr(helper, "gh", gh)
+    assert run(monkeypatch, helper, "merge", "--route", "queue", "--method", "squash") == 3
+
+
+def test_a_queue_that_changed_method_after_our_enqueue_is_checked_again(
+    helper: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    changed = queued(mergeQueue={"configuration": {"mergeMethod": "MERGE"}})
+    github = serve(monkeypatch, helper, queue(), changed)
+    github.config = ship_config(["squash"])
+    assert run(monkeypatch, helper, "merge", "--route", "queue", "--method", "squash") == 4
+    assert json.loads(capsys.readouterr().out)["reason"] == "plan-refused"
+
+
+def test_a_setting_read_that_times_out_on_a_queued_pr_is_refused(
+    helper: ModuleType, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    github = serve(monkeypatch, helper, queued())
+
+    def gh(*args: str) -> subprocess.CompletedProcess[str]:
+        if any(arg.startswith("file=") for arg in args):
+            raise subprocess.TimeoutExpired("gh", 120)
+        return github(*args)
+
+    monkeypatch.setattr(helper, "gh", gh)
+    assert run(monkeypatch, helper, "merge", "--route", "queue", "--method", "squash") == 4
+
+
 @pytest.mark.parametrize("harness", [".codex", ".agents"])
 @pytest.mark.parametrize(("options", "code", "kept"), [
     ("--yes", 0, ""),
@@ -418,6 +481,7 @@ def test_the_skill_never_drops_a_required_plan(harness: str, options: str, code:
     script = f"set -- 42 {options}\n{parse[1]}\necho \"${{REQUIRED_PLAN[*]}}\""
     result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
     assert (result.returncode, result.stdout.strip()) == (code, kept)
+    assert subprocess.run(["bash", "-c", parse[1]], capture_output=True, check=False).returncode == 1
     guard = re.search(r"declare -p REQUIRED_PLAN .*", text)
     assert guard and text.count(guard[0]) == 2
     assert subprocess.run(["bash", "-c", guard[0]], capture_output=True, check=False).returncode == 1
