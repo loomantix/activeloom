@@ -535,12 +535,6 @@ def _command_inventory(root: str) -> tuple[set[str], set[str]]:
 # inventory sentence.
 INVENTORY_ROOTS = (".claude", ".agents")
 
-# Subcommands the inventory sentence is known to leave out, though it calls the
-# list complete. Remove a name once the sentence lists it; any other omission fails.
-INVENTORY_KNOWN_OMISSIONS = frozenset(
-    {"authorize-fix", "recover-pass", "transition-run", "user-handoff"}
-)
-
 
 @pytest.mark.parametrize("root", INVENTORY_ROOTS)
 def test_review_workflow_command_inventory_names_real_commands(root: str) -> None:
@@ -553,9 +547,9 @@ def test_review_workflow_command_inventory_names_real_commands(root: str) -> Non
 
 @pytest.mark.parametrize("root", INVENTORY_ROOTS)
 def test_review_workflow_command_inventory_is_complete(root: str) -> None:
-    """The inventory lists every controller subcommand but the known omissions."""
+    """The inventory lists every controller subcommand."""
     listed, _ = _command_inventory(root)
-    assert set(_controller_commands()) - listed == INVENTORY_KNOWN_OMISSIONS
+    assert set(_controller_commands()) - listed == set()
 
 
 def _github_slug(heading: str) -> str:
