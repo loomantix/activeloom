@@ -1431,19 +1431,23 @@ def _check_closure(item: dict[str, Any], live: dict[str, Any] | None, ev: Eviden
 
 def _check_hold_label(item: dict[str, Any], live: dict[str, Any] | None, ev: Evidence) -> Verdict:
     """The hold label is off and the block's callout agrees (hgrill `signoff.py state`): a half-recorded sign-off
-    still needs the user, and an unreadable one stays visible."""
+    still needs the user, and an unreadable one stays visible. While the hold is on the wait is open whatever the
+    helper says; it is asked only whether the callout needs a repair."""
     verdict = classify(item, live)
-    if verdict != "resolved":
-        return _v(OPEN, "waiting") if verdict == "open" else _v(UNVERIFIABLE, "incomplete-evidence")
+    if verdict not in ("resolved", "open"):
+        return _v(UNVERIFIABLE, "incomplete-evidence")
+    held = verdict == "open"
     found, code, report = ev.helper(ev.signoff, "state", str(item["target"]), "--repo", ev.repo,
                                     "--hold-label", item["hold_label"])
     if found == "missing":
-        return _v(UNVERIFIABLE, "helper-missing")
+        return _v(OPEN, "waiting") if held else _v(UNVERIFIABLE, "helper-missing")
     try:
         [entry] = report["issues"] if found == "ok" and code == 0 else []
         state = entry["state"]
     except (KeyError, TypeError, ValueError):
-        return _v(UNVERIFIABLE, "helper-failed")
+        return _v(OPEN, "waiting") if held else _v(UNVERIFIABLE, "helper-failed")
+    if held and state not in ("half-recorded", "unrecognised"):
+        return _v(OPEN, "waiting")
     # A missing block reports "none" even if the hold returned since the target fetch.
     if state == "none":
         if entry.get("hold") is True:

@@ -11,6 +11,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -95,41 +96,96 @@ class HookLiteral:
         return f"AGENT_LOOP_{self.engine.upper()}_{self.field.upper()}"
 
 
-def _command_segments(hook: str) -> tuple[list[tuple[int, int]], set[int]]:
-    """Spans of the simple commands in a hook, and the offsets inside quotes.
+def _substitution_end(hook: str, start: int) -> int | None:
+    """Offset of the `)` closing the `$(` at `start`, or None when it never closes.
 
-    Commands split at unquoted ; & | and newlines outside `$(...)`.
+    Quotes inside a substitution open a context of their own, even when the
+    substitution itself sits inside double quotes.
+    """
+    stack = ["("]
+    index = start + 2
+    while index < len(hook):
+        char = hook[index]
+        if char == "\\":
+            index += 2
+            continue
+        if stack[-1] == '"':
+            if char == '"':
+                stack.pop()
+            elif hook.startswith("$(", index):
+                stack.append("(")
+                index += 1
+        elif char == "'":
+            close = hook.find("'", index + 1)
+            if close < 0:
+                return None
+            index = close
+        elif char in '"(':
+            stack.append(char)
+        elif char == ")":
+            stack.pop()
+            if not stack:
+                return index
+        index += 1
+    return None
+
+
+def _command_segments(
+    hook: str,
+) -> tuple[list[tuple[int, int]], set[int], str, list[tuple[int, int]]]:
+    """Return command spans, quoted offsets, a scan with substitutions masked, and their bodies.
+
+    Commands split at unquoted ; & | and newlines outside `$(...)`. The bodies
+    are the outermost `$(...)` commands, quoted or not; single quotes hold none.
     """
     segments: list[tuple[int, int]] = []
     quoted: set[int] = set()
     start = 0
     quote = ""
-    depth = 0
+    substitutions: list[tuple[int, int]] = []
+    scan = list(hook)
     index = 0
+    word_start = True
     while index < len(hook):
         char = hook[index]
+        # Mask the whole comment so quotes and substitutions in examples
+        # cannot affect the scan. Keep subsequent offsets intact.
+        if word_start and char == "#":
+            end = hook.find("\n", index)
+            if end == -1:
+                end = len(hook)
+            scan[index:end] = " " * (end - index)
+            index = end
+            continue
+        word_start = not quote and char in " \t\n;&|()<>"
         if char == "\\" and quote != "'":
             if quote:
                 quoted.update((index, index + 1))
             index += 2
             continue
+        if quote != "'" and hook.startswith("$(", index):
+            end = _substitution_end(hook, index)
+            if end is not None:
+                # Keep the leading $ and original offsets. The expansion is
+                # dynamic, but it must not split a word or a command.
+                substitutions.append((index + 2, end))
+                scan[index + 1 : end + 1] = "x" * (end - index)
+                if quote:
+                    quoted.update(range(index, end + 1))
+                index = end + 1
+                continue
         if quote:
             quoted.add(index)
             if char == quote:
                 quote = ""
         elif char in "'\"":
             quote = char
-        elif hook.startswith("$(", index):
-            depth += 1
-            index += 1
-        elif char == ")" and depth:
-            depth -= 1
-        elif char in ";&|\n" and not depth:
+        elif char in ";&|\n":
             segments.append((start, index))
             start = index + 1
         index += 1
     segments.append((start, len(hook)))
-    return segments, quoted
+    return segments, quoted, "".join(scan), substitutions
 
 
 def _unquote(word: str) -> str:
@@ -140,6 +196,35 @@ def _unquote(word: str) -> str:
     return word
 
 
+# These commands use an engine name as data. Nested substitutions in their
+# arguments are scanned independently before this check.
+_MENTION_COMMANDS = {
+    "echo", "printf", ":", "true", "false", "test", "[", "[[", "type", "which", "hash", "alias", "help", "man",
+}
+
+
+def _mentions_only(segment: str) -> bool:
+    """Look past assignments and simple wrappers to the command consuming the arguments."""
+    try:
+        words = iter(shlex.split(segment))
+    except ValueError:
+        return False
+    for word in words:
+        if re.match(r"[A-Za-z_][A-Za-z0-9_]*=", word):
+            continue
+        if word == "command":
+            word = next(words, "")
+            if word in ("-v", "-V"):
+                return True
+            if word in ("-p", "--"):
+                continue
+        name = Path(word).name
+        if name in {"env", "exec", "builtin"}:
+            continue
+        return name in _MENTION_COMMANDS
+    return False
+
+
 def _hook_literals(key: str, hook: str) -> list[HookLiteral]:
     """Model and effort flags with a literal value, in commands that run the hook's engine CLI.
 
@@ -147,10 +232,14 @@ def _hook_literals(key: str, hook: str) -> list[HookLiteral]:
     """
     engine = REVIEW_HOOK_ENGINES[key]
     program = re.compile(rf"(?:^|(?<=[\s(]))(?:[^\s'\"]*/)?{engine}(?=\s|$)")
-    segments, quoted = _command_segments(hook)
+    segments, quoted, scan, substitutions = _command_segments(hook)
     literals: list[HookLiteral] = []
+    for body_start, body_end in substitutions:
+        literals.extend(_hook_literals(key, hook[body_start:body_end]))
     for seg_start, seg_end in segments:
-        segment = hook[seg_start:seg_end]
+        segment = scan[seg_start:seg_end]
+        if _mentions_only(segment):
+            continue
         launch = next(
             (m for m in program.finditer(segment) if seg_start + m.start() not in quoted),
             None,

@@ -924,14 +924,39 @@ def test_signoff_settles_only_when_the_callout_agrees(env: Env, tmp_path: Path, 
     env.gh_reply.write_text(json.dumps({"i4": {"state": "OPEN", "title": "T", "labels": {
         "nodes": [{"name": "agent: hold"}], "pageInfo": {"hasNextPage": False}}}}))
     fake.set(0, "accepted")
+    # The hold read here is still on, so nothing the helper says settles the wait.
     assert outcome(reconcile(env), identifier) == ("open", "waiting")
-    assert not fake.log.exists()
     env.gh_reply.write_text(json.dumps({"i4": {"state": "OPEN", "title": "T", "labels": {
         "nodes": [], "pageInfo": {"hasNextPage": False}}}}))
     fake.set(code, state)
     assert outcome(reconcile(env), identifier) == expected
     assert json.loads(fake.log.read_text().splitlines()[-1]) == [
         "state", "4", "--repo", REPO, "--hold-label", "agent: hold"]
+
+
+@pytest.mark.parametrize(("code", "state", "expected"), [
+    (0, "held", ("open", "waiting")),
+    (0, "none", ("open", "waiting")),
+    (0, "half-recorded", ("open", "signoff-half-recorded")),
+    (0, "unrecognised", ("unverifiable", "signoff-unrecognised")),
+    (0, "waiting", ("open", "waiting")),
+    (1, None, ("open", "waiting")),
+])
+def test_signoff_with_the_hold_on_reports_a_needed_repair_and_stays(
+    env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int, state: str | None, expected: tuple[str, str],
+) -> None:
+    fake = Signoff(tmp_path)
+    monkeypatch.setattr(wt, "SIGNOFF", fake.script)
+    identifier = out(env.raise_item("--kind", "signoff", "--reason", "grill-signoff", "--target-type", "issue",
+                                    "--target", "4", "--hold-label", "agent: hold"))["id"]
+    env.gh_reply.write_text(json.dumps({"i4": {"state": "OPEN", "title": "T", "labels": {
+        "nodes": [{"name": "agent: hold"}], "pageInfo": {"hasNextPage": False}}}}))
+    fake.set(code, state, hold=True)
+    assert outcome(reconcile(env), identifier) == expected
+    assert json.loads(fake.log.read_text().splitlines()[-1]) == [
+        "state", "4", "--repo", REPO, "--hold-label", "agent: hold"]
+    monkeypatch.setattr(wt, "SIGNOFF", tmp_path / "absent.py")
+    assert outcome(reconcile(env), identifier) == ("open", "waiting")
 
 
 def test_signoff_without_block_uses_the_latest_hold(env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

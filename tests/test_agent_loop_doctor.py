@@ -376,6 +376,78 @@ def test_doctor_refuses_a_hook_literal_that_conflicts_with_the_pinned_settings(
     assert f"$AGENT_LOOP_{engine.upper()}_{field.upper()}" in result.stderr
 
 
+@pytest.mark.parametrize(
+    ("engine", "command", "flag", "value"),
+    [
+        ("claude", "result=$(claude --effort low -p hello) /deepcritique", "--effort", "low"),
+        ("claude", 'result="$(claude --effort low -p hello)" /deepcritique', "--effort", "low"),
+        ("claude", 'echo "# $(claude --effort low)" /deepcritique', "--effort", "low"),
+        ("claude", "echo tag#$(claude --effort low) /deepcritique", "--effort", "low"),
+        ("claude", 'echo "$(claude --effort low -p "a ) b")" /deepcritique', "--effort", "low"),
+        ("claude", 'echo "$(printf "%s" "$(claude --effort low)")" /deepcritique', "--effort", "low"),
+        ("claude", "result=$(date; claude --effort low) /deepcritique", "--effort", "low"),
+        ("claude", 'claude -p "$(claude --effort low -p hello)" /deepcritique', "--effort", "low"),
+        (
+            "claude",
+            'export CLAUDE_CODE_EFFORT_LEVEL=low; echo "$(claude -p hello)" /deepcritique',
+            "CLAUDE_CODE_EFFORT_LEVEL",
+            "low",
+        ),
+        # The outer assignment and command still read as they do without the substitution.
+        (
+            "claude",
+            'ROOT="$(git -C "/a b" rev-parse HEAD)" ANTHROPIC_MODEL=other claude -p /deepcritique',
+            "ANTHROPIC_MODEL",
+            "other",
+        ),
+        ("claude", 'claude -p "$(date)" --effort low /deepcritique', "--effort", "low"),
+        ("codex", 'echo "$(codex exec -c model_reasoning_effort=low)" /deepcritique', "-c model_reasoning_effort", "low"),
+    ],
+)
+def test_doctor_refuses_a_conflicting_literal_in_a_command_substitution(
+    tmp_path: Path, engine: str, command: str, flag: str, value: str
+) -> None:
+    project = _project(tmp_path)
+    _set_hooks(project, **{engine: command})
+    result = _run(
+        project,
+        path_stubs=("deepcritique", "claude", "codex", "echo"),
+        args=("--settings-from-env",),
+        extra_env=PINNED,
+    )
+    assert result.returncode == 1
+    assert f"{engine}_review_hook passes {flag} {value}" in result.stderr
+
+
+@pytest.mark.parametrize("quote", ["", '"'])
+def test_doctor_accepts_a_matching_literal_in_a_command_substitution(tmp_path: Path, quote: str) -> None:
+    project = _project(tmp_path)
+    _set_hooks(project, claude=f"result={quote}$(claude --effort high -p hello){quote} /deepcritique")
+    result = _run(project, path_stubs=("deepcritique", "claude"), args=("--settings-from-env",), extra_env=PINNED)
+    assert result.returncode == 0, result.stderr
+    assert "claude_review_hook passes --effort high literally" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "hook",
+    [
+        "echo '$(claude --effort low)'; claude -p /deepcritique",
+        'claude -p /deepcritique # "$(claude --effort low)"',
+        'echo "$(printf %s claude --effort low)"; claude -p /deepcritique',
+        'claude -p "review $(date) --effort low" /deepcritique',
+        'claude -p "$(echo "--effort low")" /deepcritique',
+        'echo "$(export CLAUDE_CODE_EFFORT_LEVEL=low)"; claude -p /deepcritique',
+        'CLAUDE_CODE_EFFORT_LEVEL="$(cat level)" claude -p /deepcritique',
+    ],
+)
+def test_doctor_keeps_text_around_a_command_substitution_inert(tmp_path: Path, hook: str) -> None:
+    project = _project(tmp_path)
+    _set_hooks(project, claude=hook)
+    # No profile exists, so any literal the doctor found would fail resolution.
+    result = _run(project, path_stubs=("deepcritique", "claude", "echo"))
+    assert result.returncode == 0, result.stderr
+
+
 def test_doctor_resolves_the_profile_when_run_standalone(tmp_path: Path) -> None:
     project = _project(tmp_path)
     _set_hooks(project, claude="claude -p --effort low /deepcritique")

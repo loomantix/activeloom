@@ -281,6 +281,13 @@ def test_escaped_quote_literal_that_disagrees_is_still_refused(tmp_path: Path) -
     [
         'claude --print "run deepcritique --effort high now"',
         "claude --print 'mention --model opus in the prompt'",
+        'echo "$(printf %s claude --effort low)"; claude -p hello',
+        'echo "$(echo claude --effort low)"; claude -p hello',
+        'echo "$(which claude --effort low)"; claude -p hello',
+        'echo "$(LC_ALL=C printf %s claude --effort low)"; claude -p hello',
+        'echo "$(env LANG="en US" printf %s claude --effort low)"; claude -p hello',
+        'echo "$(command printf %s claude --effort low)"; claude -p hello',
+        'echo "$(LC_ALL=C command -v claude --effort low)"; claude -p hello',
     ],
 )
 def test_flag_text_inside_a_quoted_argument_is_not_a_literal(
@@ -295,13 +302,42 @@ def test_flag_text_inside_a_quoted_argument_is_not_a_literal(
     assert "Edit the hook so it reads" not in result.stderr
 
 
-def test_a_real_literal_outside_quotes_is_still_caught(tmp_path: Path) -> None:
+def test_commented_substitution_is_not_a_launch(tmp_path: Path) -> None:
+    project = _project(
+        tmp_path, claude_hook=CLAUDE_VARIABLES + ' # "$(claude --effort low)"',
+        codex_hook=CODEX_VARIABLE_HOOK,
+    )
+    result = _run(project, "--settings-from-env", env_settings=PINNED)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("hook", [
+    'claude --effort low --print "a quoted --effort high prompt"',
+    'echo "$(LC_ALL=C command claude --effort low)"',
+    'echo "$(env printf %s "$(claude --effort low)")"',
+])
+def test_a_real_literal_outside_quotes_is_still_caught(tmp_path: Path, hook: str) -> None:
     """The quoted-span exclusion must not swallow an actual command-line flag."""
     project = _project(
         tmp_path,
-        claude_hook='claude --effort low --print "a quoted --effort high prompt"' + TAIL,
+        claude_hook=hook + TAIL,
         codex_hook=CODEX_VARIABLE_HOOK,
     )
     result = _run(project, "--settings-from-env", env_settings=PINNED)
     assert result.returncode == 1
     assert "passes --effort low" in result.stderr
+
+
+@pytest.mark.parametrize(("prefix", "suffix"), [("", ""), ('"', '"'), ('"# ', '"'), ("tag#", "")])
+@pytest.mark.parametrize(("effort", "code"), [("low", 1), ("medium", 0)])
+def test_a_literal_in_a_command_substitution_is_checked(
+    tmp_path: Path, prefix: str, suffix: str, effort: str, code: int
+) -> None:
+    project = _project(
+        tmp_path,
+        claude_hook=f"result={prefix}$(claude --effort {effort} -p hello){suffix}" + TAIL,
+        codex_hook=CODEX_VARIABLE_HOOK,
+    )
+    result = _run(project, "--settings-from-env", env_settings=PINNED)
+    assert result.returncode == code, result.stderr
+    assert f"passes --effort {effort}" in result.stderr
