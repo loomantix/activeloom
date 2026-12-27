@@ -65,6 +65,8 @@ is intentionally narrow: it ships staging-base PRs only.
          (($# >= 2)) || exit 1
          REQUIRED_PLAN+=("$1" "$2")
          shift 2 ;;
+       --require-route=*|--require-method=*) REQUIRED_PLAN+=("$1"); shift ;;
+       --require-*) echo "Unknown option: $1" >&2; exit 1 ;;
        *) shift ;;
      esac
    done
@@ -114,6 +116,7 @@ is intentionally narrow: it ships staging-base PRs only.
      exit 1
    fi
 
+   declare -p REQUIRED_PLAN >/dev/null 2>&1 || { echo "REQUIRED_PLAN is not set; run step 1 in this shell" >&2; exit 1; }
    EXPECTED_HEAD=$(jq -er '.headRefOid' <<<"$PR_JSON") || exit 1
    if ! PLAN=$(python3 "$MERGE_HELPER" plan --repo "$CURRENT_REPO" --pr <pr> \
        --base staging --head "$EXPECTED_HEAD" "${REQUIRED_PLAN[@]}"); then
@@ -216,6 +219,7 @@ is intentionally narrow: it ships staging-base PRs only.
    recording fails, stop without merging.
 
    ```bash
+   declare -p REQUIRED_PLAN >/dev/null 2>&1 || { echo "REQUIRED_PLAN is not set; run step 1 in this shell" >&2; exit 1; }
    CURRENT_PLAN=$(python3 "$MERGE_HELPER" plan --repo "$CURRENT_REPO" --pr <pr> \
      --base staging --head "$APPROVED_HEAD" "${REQUIRED_PLAN[@]}") || exit 1
    jq -e --arg route "$MERGE_ROUTE" --arg method "$MERGE_METHOD" \
@@ -247,7 +251,8 @@ is intentionally narrow: it ships staging-base PRs only.
      base branch now requires another route or method and nothing was merged; the
      go-ahead must be for the new plan. `plan-refused` means the repository's
      settings or `REQUIRED_PLAN` do not permit the plan; no go-ahead overrides
-     it. When `in_queue` is false, drop the intent with
+     it. `not-mergeable` means the merge state is no longer clean, so nothing was
+     merged. When `in_queue` is false, drop the intent with
      `python3 "$OUTBOX" discard --id "$NOTIFICATION_ID"`. When it is true, the
      PR can still merge: keep the intent and say so. Without an orchestrator
      watching the queue, tell the user to finish the ship with

@@ -46,7 +46,7 @@ query($owner: String!, $name: String!, $pr: Int!) {
     mergeCommitAllowed
     squashMergeAllowed
     pullRequest(number: $pr) {
-      id state isDraft headRefOid baseRefName mergeable
+      id state isDraft headRefOid baseRefName mergeable mergeStateStatus
       isMergeQueueEnabled isInMergeQueue
       mergeCommit { oid }
       mergeQueue { configuration { mergeMethod } }
@@ -165,7 +165,15 @@ def allowed_methods(repo: str, branch: str) -> list[str] | None:
             return None
         if blob["__typename"] != "Blob" or blob["isTruncated"] is not False:
             raise ValueError("truncated")
-        config = json.loads(blob["text"])
+        # Count every `merge_methods`: one that is misplaced, or hidden by a
+        # repeated key, must refuse rather than read as "no restriction".
+        seen: list[str] = []
+
+        def pairs(items: list[tuple[str, Any]]) -> dict[str, Any]:
+            seen.extend(key for key, _ in items if key == "merge_methods")
+            return dict(items)
+
+        config = json.loads(blob["text"], object_pairs_hook=pairs)
         ship = config.get("ship", {})
         unknown = sorted(set(ship) - SHIP_KEYS)
         methods = ship.get("merge_methods")
@@ -173,6 +181,8 @@ def allowed_methods(repo: str, branch: str) -> list[str] | None:
         raise PlanRefused(f"Could not read {where}") from error
     if unknown:
         raise PlanRefused(f"{where}: ship: unknown key {unknown[0]!r}")
+    if len(seen) != ("merge_methods" in ship):
+        raise PlanRefused(f"{where}: merge_methods must appear once, inside ship")
     if "merge_methods" not in ship:
         return None
     if not isinstance(methods, list) or not methods or any(method not in METHODS for method in methods):
@@ -354,6 +364,9 @@ def merge(
         error = attempt(
             "api", "graphql", "-f", f"query={ENQUEUE}", "-f", f"id={data['id']}", "-f", f"head={head}",
         )
+    elif constrained and data.get("mergeStateStatus") not in ("CLEAN", "HAS_HOOKS"):
+        # The endpoint below applies the token's bypass rights; gh would refuse.
+        return stopped("not-mergeable", f"merge state is {data.get('mergeStateStatus')}")
     elif constrained:
         # gh pr merge can switch to enqueue or auto-merge after a rules change.
         error = attempt(
@@ -411,8 +424,10 @@ def main() -> int:
                 raise PlanRefused("PR base changed")
             if args.head and data["headRefOid"] != args.head:
                 raise PlanRefused("PR head changed")
-            if args.head and (data["state"] != "OPEN" or data["isInMergeQueue"]):
-                raise PlanRefused("PR must be open and outside the merge queue")
+            # `merge` reports a PR that is already queued or merged without repeating it.
+            settled = data["state"] == "MERGED" or data["isInMergeQueue"]
+            if args.head and (data["state"] == "CLOSED" or (settled and args.require_route == "direct")):
+                raise PlanRefused("PR is closed, or was queued or merged outside this ship")
             print(json.dumps(plan(args.repo, data, args.require_route, args.require_method)))
             return 0
         if args.command == "merge":

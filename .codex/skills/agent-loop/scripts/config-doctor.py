@@ -96,7 +96,7 @@ class HookLiteral:
         return f"AGENT_LOOP_{self.engine.upper()}_{self.field.upper()}"
 
 
-_CASE = re.compile(r"(?<![\w-])case\s+\S+\s+in\b")
+_CASE = re.compile(r"(?<![\w-])case\s.+?\sin\b", re.DOTALL)
 
 
 def _substitution_end(hook: str, start: int) -> int | None:
@@ -119,8 +119,8 @@ def _substitution_end(hook: str, start: int) -> int | None:
                 stack.append("(")
                 index += 1
         elif char == "'":
-            close = hook.find("'", index + 1)
-            if close < 0:
+            close = _single_quote_end(hook, index)
+            if close is None:
                 return None
             index = close
         elif char in '"(':
@@ -133,9 +133,25 @@ def _substitution_end(hook: str, start: int) -> int | None:
     return None
 
 
+def _single_quote_end(text: str, start: int) -> int | None:
+    """Offset closing the single quote at `start`; `$'...'` can hold an escaped quote."""
+    ansi = start > 0 and text[start - 1] == "$"
+    index = start + 1
+    while index < len(text):
+        if text[index] == "'":
+            return index
+        index += 2 if ansi and text[index] == "\\" else 1
+    return None
+
+
 def _engine_word(word: str, engine: str) -> bool:
     try:
-        return Path(shlex.split(word)[0]).name == engine
+        name = shlex.split(word)[0]
+        # `${CLAUDE_BIN:-claude}` runs its default.
+        default = re.fullmatch(r"\$\{\w+:?[-=](.+)\}", name)
+        # A package runner names a package, perhaps with a version.
+        program = Path(default[1] if default else name).name.split("@")[0]
+        return program in (engine, f"{engine}-code")
     except (ValueError, IndexError):
         return engine in word
 
@@ -207,8 +223,18 @@ def _command_segments(
             quoted.add(index)
             if char == quote:
                 quote = ""
-        elif char in "'\"":
+        elif char == "'":
+            end = _single_quote_end(hook, index)
+            end = len(hook) - 1 if end is None else end
+            quoted.update(range(index + 1, end + 1))
+            index = end + 1
+            continue
+        elif char == '"':
             quote = char
+        elif (char == "&" and (hook[index - 1 : index] in ("<", ">") or hook[index + 1 : index + 2] == ">")) or (
+            char == "|" and hook[index - 1 : index] == ">"
+        ):
+            pass  # `2>&1`, `&>file` and `>|file` redirect; they do not end the command.
         elif char in ";&|\n":
             segments.append((start, index))
             start = index + 1
@@ -280,6 +306,31 @@ def _mentions_only(segment: str) -> bool:
     return False
 
 
+# A flag quoted as one whole word is still a flag.
+_QUOTED_FLAG = re.compile(r"""(?<!\S)(["'])(--?[\w-]+(?:=[^\s"'\\$`]*)?)\1(?=\s|$)""")
+
+
+def _quoted_text(scan: str, quoted: set[int], start: int, end: int) -> list[str]:
+    """The quoted strings between two offsets, as the command they are passed to receives them."""
+    texts: list[str] = []
+    index = start
+    while index < end:
+        if index not in quoted:
+            index += 1
+            continue
+        stop = index
+        while stop in quoted:
+            stop += 1
+        text = scan[index : stop - 1]
+        if scan[index - 1] == '"':
+            text = re.sub(r'\\(["\\$`])', r"\1", text)
+        elif scan[max(index - 2, 0)] == "$":
+            text = re.sub(r"\\(['\"\\])", r"\1", text)
+        texts.append(text)
+        index = stop
+    return texts
+
+
 def _hook_literals(key: str, hook: str) -> list[HookLiteral]:
     """Model and effort flags with a literal value, in commands that run the hook's engine CLI.
 
@@ -287,11 +338,15 @@ def _hook_literals(key: str, hook: str) -> list[HookLiteral]:
     """
     engine = REVIEW_HOOK_ENGINES[key]
     # Shell quote removal applies to executable words too, including paths.
-    program = re.compile(r"""(?<![^\s()<>])(?:[^\s()<>\\"']|\\.|"[^"]*"|'[^']*')+(?=[\s()<>]|$)""")
+    program = re.compile(r"""(?<![^\s()<>])(?:[^\s()<>\\"']|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+(?=[\s()<>]|$)""")
+    hook = _QUOTED_FLAG.sub(r"\2", hook)
     segments, quoted, scan, substitutions = _command_segments(hook)
     literals: list[HookLiteral] = []
     for body_start, body_end in substitutions:
-        literals.extend(_hook_literals(key, hook[body_start:body_end]))
+        body = hook[body_start:body_end]
+        if hook[body_start - 1] == "`":
+            body = re.sub(r"\\([`$\\])", r"\1", body)
+        literals.extend(_hook_literals(key, body))
     for seg_start, seg_end in segments:
         segment = scan[seg_start:seg_end]
         # A mention command consumes its words up to an unquoted `)`. What follows
@@ -311,6 +366,11 @@ def _hook_literals(key: str, hook: str) -> list[HookLiteral]:
             ),
             None,
         )
+        # Quoted text ahead of a launch can be a command of its own, as in
+        # `bash -c '...'`, `eval '...'` or `RUN='...'`. After one it is a prompt.
+        text_end = seg_start + launch.start() if launch else seg_end
+        for text in _quoted_text(scan, quoted, seg_start + launch_from, text_end):
+            literals.extend(_hook_literals(key, text))
         if launch is None:
             continue
         # (field, flag, start of the match, raw value)

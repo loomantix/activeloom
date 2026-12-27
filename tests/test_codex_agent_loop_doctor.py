@@ -301,6 +301,9 @@ def test_escaped_quote_literal_that_disagrees_is_still_refused(tmp_path: Path) -
         "printf %s > >(printf %s claude --effort low); claude -p hello",
         "echo '`claude --effort low`'; claude -p hello",
         r'echo "\`claude --effort low\`"; claude -p hello',
+        "printf %s 'use claude --effort low' | claude -p",
+        "bash -c 'printf %s claude --effort low'; claude -p hello",
+        r'claude -p "run \"claude\" --effort low"',
     ],
 )
 def test_flag_text_inside_a_quoted_argument_is_not_a_literal(
@@ -349,6 +352,22 @@ def test_commented_substitution_is_not_a_launch(tmp_path: Path) -> None:
     "cat <('/opt/my tools/claude' --effort low)",
     "cat <(claude</dev/null --effort low)",
     r"cat <(\claude --effort low)",
+    "bash -lc 'cd /tmp && claude --effort low -p hello'",
+    r'timeout 5 bash -c "claude --effort \"low\" -p hello"',
+    'eval "claude --effort low -p hello"',
+    "env -S 'claude --effort low -p hello'",
+    "RUN='claude --effort low -p hello'; $RUN",
+    r"claude -p $'it\'s' --effort low",
+    r"r=$(echo $'don\'t'; claude --effort low -p hello)",
+    "claude -p hello 2>&1 --effort low",
+    "claude -p hello &>/tmp/log --effort low",
+    "claude -p hello >|/tmp/log --effort low",
+    'claude "--effort=low" -p hello',
+    'claude "--effort" "low" -p hello',
+    '"${CLAUDE_BIN:-claude}" --effort low -p hello',
+    "npx -y @anthropic-ai/claude-code@latest --effort low -p hello",
+    r"echo `echo \`claude --effort low\``",
+    'echo "$(case "$x y" in a) claude --effort low -p hello;; esac)"',
 ])
 def test_a_real_literal_outside_quotes_is_still_caught(tmp_path: Path, hook: str) -> None:
     """The quoted-span exclusion must not swallow an actual command-line flag."""

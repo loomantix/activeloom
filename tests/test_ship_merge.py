@@ -33,7 +33,7 @@ def ago(seconds: int) -> str:
 def pull(**changes: Any) -> dict[str, Any]:
     return {
         "id": "PR_1", "state": "OPEN", "isDraft": False, "headRefOid": HEAD, "baseRefName": "staging",
-        "mergeable": "MERGEABLE", "isMergeQueueEnabled": False, "isInMergeQueue": False,
+        "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "isMergeQueueEnabled": False, "isInMergeQueue": False,
         "mergeCommit": None, "mergeQueue": None, "mergeQueueEntry": None,
         "baseRef": {"refUpdateRule": None}, "timelineItems": {"nodes": []},
         "mergeCommitAllowed": True, "squashMergeAllowed": True, **changes,
@@ -265,6 +265,9 @@ REF = {"target": {"oid": "d" * 40}}
     reply({"ref": REF, "object": {"__typename": "Tree"}}),
     reply({"ref": REF, "object": {"__typename": "Blob", "text": ship_config(["merge"]), "isTruncated": True}}),
     subprocess.CompletedProcess(["gh"], 0, "not JSON", ""),
+    '{"merge_methods": ["merge"]}', '{"shipping": {"merge_methods": ["merge"]}}',
+    '{"ship": {"merge_methods": ["merge"]}, "ship": {}}',
+    '{"ship": {"merge_methods": ["merge"], "merge_methods": ["merge", "squash"]}}',
     "not JSON", "[]", '{"ship": []}', '{"ship": null}', '{"ship": {"merge_method": "merge"}}',
     *(ship_config(value) for value in (None, [], "merge", ["merge", "merge"], ["fast-forward"], ["merge", 1], [["merge"]])),
 ])
@@ -341,11 +344,53 @@ def test_policy_constrained_merge_cannot_fall_back_to_queue(helper: ModuleType, 
         helper.plan(REPO, queue())
 
 
-@pytest.mark.parametrize("state", [pull(baseRefName="other"), pull(headRefOid="new"), queued(), pull(state="CLOSED")])
+@pytest.mark.parametrize("state", [pull(baseRefName="other"), pull(headRefOid="new"), pull(state="CLOSED")])
 def test_pinned_plan_refuses_drift(helper: ModuleType, monkeypatch: pytest.MonkeyPatch, state: dict[str, Any]) -> None:
     github = serve(monkeypatch, helper, state)
     assert run(monkeypatch, helper, "plan", "--head", HEAD, "--base", "staging") == 1
     assert not github.actions
+
+
+@pytest.mark.parametrize("state", [queued(), queue(**MERGED)])
+def test_a_settled_pr_can_still_be_planned_unless_a_direct_merge_is_required(
+    helper: ModuleType, monkeypatch: pytest.MonkeyPatch, state: dict[str, Any],
+) -> None:
+    github = serve(monkeypatch, helper, state)
+    pinned = ("--head", HEAD, "--base", "staging")
+    assert run(monkeypatch, helper, "plan", *pinned) == 0
+    assert run(monkeypatch, helper, "plan", *pinned, "--require-route", "direct") == 1
+    assert not github.actions
+
+
+@pytest.mark.parametrize("status", ["BLOCKED", "BEHIND", "UNSTABLE", "UNKNOWN", None])
+def test_a_constrained_direct_merge_stops_unless_the_merge_state_is_clean(
+    helper: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], status: str | None,
+) -> None:
+    github = serve(monkeypatch, helper, pull(mergeStateStatus=status))
+    github.config = ship_config(["merge"])
+    assert run(monkeypatch, helper, "merge", "--route", "direct", "--method", "merge") == 4
+    assert json.loads(capsys.readouterr().out)["reason"] == "not-mergeable"
+    assert not github.actions
+
+
+@pytest.mark.parametrize("harness", [".codex", ".agents"])
+@pytest.mark.parametrize(("options", "code", "kept"), [
+    ("--yes", 0, ""),
+    ("--yes --require-route direct --no-wait", 0, "--require-route direct"),
+    ("--require-route=direct --require-method=merge", 0, "--require-route=direct --require-method=merge"),
+    ("--require-rout direct", 1, ""), ("--require-route", 1, ""),
+])
+def test_the_skill_never_drops_a_required_plan(harness: str, options: str, code: int, kept: str) -> None:
+    text = (ROOT / harness / "skills/ship-staging/SKILL.md").read_text(encoding="utf-8")
+    parse = re.search(r"```bash\n(.*?)```", text, re.DOTALL)
+    assert parse
+    script = f"set -- 42 {options}\n{parse[1]}\necho \"${{REQUIRED_PLAN[*]}}\""
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
+    assert (result.returncode, result.stdout.strip()) == (code, kept)
+    guard = re.search(r"declare -p REQUIRED_PLAN .*", text)
+    assert guard and text.count(guard[0]) == 2
+    assert subprocess.run(["bash", "-c", guard[0]], capture_output=True, check=False).returncode == 1
+    assert subprocess.run(["bash", "-c", f"REQUIRED_PLAN=(); {guard[0]}"], check=False).returncode == 0
 
 
 def test_the_helper_knows_the_ship_keys_herd_config_accepts(helper: ModuleType) -> None:
@@ -374,11 +419,12 @@ else:
 
 
 @pytest.mark.parametrize("harness", [".codex", ".agents"])
-@pytest.mark.parametrize(("config", "required", "readied"), [
-    (None, "", True), (ship_config(["merge"]), "", False), (None, " ".join(REQUIRED), False),
+@pytest.mark.parametrize(("config", "required", "draft", "readied"), [
+    (None, "", True, True), (None, "", False, False),
+    (ship_config(["merge"]), "", True, False), (None, " ".join(REQUIRED), True, False),
 ])
 def test_the_skill_refuses_a_forbidden_plan_before_it_changes_a_draft(
-    tmp_path: Path, harness: str, config: str | None, required: str, readied: bool,
+    tmp_path: Path, harness: str, config: str | None, required: str, draft: bool, readied: bool,
 ) -> None:
     text = (ROOT / harness / "skills/ship-staging/SKILL.md").read_text(encoding="utf-8")
     step = text[text.index("\n3. Fetch PR state"):text.index("\n4. Refuse")]
@@ -387,7 +433,7 @@ def test_the_skill_refuses_a_forbidden_plan_before_it_changes_a_draft(
     gh = tmp_path / "gh"
     gh.write_text(FAKE_GH, encoding="utf-8")
     gh.chmod(0o755)
-    state = queue(isDraft=True)
+    state = queue(isDraft=draft)
     allowed = {key: state[key] for key in ("mergeCommitAllowed", "squashMergeAllowed")}
     blob = None if config is None else {"__typename": "Blob", "text": config, "isTruncated": False}
     log = tmp_path / "log"
