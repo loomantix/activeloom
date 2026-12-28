@@ -890,7 +890,7 @@ var GH_REQUEST_LOG_ENV = "ACTIVELOOM_GH_REQUEST_LOG";
 var CACHED_PAGE_SIZE = 100;
 var MAX_PAGES = 1e3;
 var COMMENT_LIST_RE = /^repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/(?:issues|pulls)\/[1-9][0-9]*\/comments\?per_page=100$/;
-var ETAG_RE = /^(?:W\/)?"[^"\r\n]*"$/;
+var ETAG_RE = /^(?:W\/)?"[\x21\x23-\x7e]{0,256}"$/;
 function cacheableRead(args) {
   if (args.length === 2 && args[0] === "api" && args[1] === "user") {
     return { endpoint: "user", paginate: false };
@@ -997,8 +997,10 @@ function parseIncluded(stdout) {
   const head = split ? stdout.slice(0, split.index) : stdout;
   const body = split ? stdout.slice(split.index + split[0].length) : "";
   const lines = head.split(/\r?\n/);
-  const status = /^HTTP\/[0-9.]+ ([0-9]{3})(?: |$)/.exec(lines[0] ?? "");
-  if (!status) return null;
+  const statusMatch = /^HTTP\/[0-9.]+ ([0-9]{3})(?: |$)/.exec(lines[0] ?? "");
+  if (!statusMatch) return null;
+  const status = Number(statusMatch[1]);
+  if (!split && status !== 304) return null;
   const headers = /* @__PURE__ */ new Map();
   for (const line of lines.slice(1)) {
     const colon = line.indexOf(":");
@@ -1008,7 +1010,7 @@ function parseIncluded(stdout) {
         line.slice(colon + 1).trim()
       );
   }
-  return { status: Number(status[1]), headers, body };
+  return { status, headers, body };
 }
 function integerHeader(value) {
   return value !== void 0 && /^[0-9]{1,15}$/.test(value) ? Number(value) : null;
@@ -1027,7 +1029,20 @@ function failureDetail(result) {
   return result.stderr.trim() || "no diagnostic returned";
 }
 var FALLBACK = /* @__PURE__ */ Symbol("fallback");
-function fetchOne(exec, directory, host, credential, url) {
+function isValidJsonBody(body, paginate) {
+  let parsed;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return false;
+  }
+  if (paginate) return Array.isArray(parsed);
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
+    return false;
+  const login = parsed["login"];
+  return typeof login === "string" && login.trim().length > 0;
+}
+function fetchOne(exec, directory, host, credential, url, paginate) {
   const key = entryKey(host, credential, url);
   const entry = readEntry(directory, key);
   const args = ["api", url, "--include"];
@@ -1041,10 +1056,12 @@ function fetchOne(exec, directory, host, credential, url) {
   }
   if (response.status === 304) {
     if (!entry) fail("GitHub answered an unconditional read with 304");
+    if (!isValidJsonBody(entry.body, paginate)) return FALLBACK;
     counts.conditional.notModified += 1;
     return entry.body;
   }
   if (result.status === 0 && response.status >= 200 && response.status < 300) {
+    if (!isValidJsonBody(response.body, paginate)) return FALLBACK;
     counts.conditional.modified += 1;
     const etag = response.headers.get("etag");
     if (etag !== void 0 && ETAG_RE.test(etag))
@@ -1061,7 +1078,14 @@ function conditionalRead(exec, read, credential) {
   if (credential === null) return null;
   const host = process.env["GH_HOST"] || "github.com";
   if (!read.paginate) {
-    const body = fetchOne(exec, directory, host, credential, read.endpoint);
+    const body = fetchOne(
+      exec,
+      directory,
+      host,
+      credential,
+      read.endpoint,
+      false
+    );
     if (body === FALLBACK) {
       counts.conditional.fallback += 1;
       return null;
@@ -1072,7 +1096,7 @@ function conditionalRead(exec, read, credential) {
   for (let page = 1; ; page += 1) {
     if (page > MAX_PAGES) fail("GitHub list pagination did not end");
     const url = page === 1 ? read.endpoint : `${read.endpoint}&page=${String(page)}`;
-    const body = fetchOne(exec, directory, host, credential, url);
+    const body = fetchOne(exec, directory, host, credential, url, true);
     let rows;
     try {
       rows = body === FALLBACK ? FALLBACK : JSON.parse(body);

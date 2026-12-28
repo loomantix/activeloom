@@ -239,6 +239,7 @@ describe('conditional GitHub reads', () => {
     for (const damage of [
       '{not json',
       '{"v":1,"etag":"bad\\r\\nX: y","body":""}',
+      '{"v":1,"etag":"bad\\u0000etag","body":"{\\"login\\":\\"alice\\"}"}',
       '[]',
     ]) {
       writeFileSync(file, damage);
@@ -314,11 +315,45 @@ describe('conditional GitHub reads', () => {
     expect(requestCounts().conditional.fallback).toBe(1);
   });
 
+  it('falls back without caching on malformed or unseparated 200 bodies', () => {
+    for (const stdout of [
+      'HTTP/2.0 200 OK\r\nEtag: "no-sep"',
+      'HTTP/2.0 200 OK\r\nEtag: "bad-json"\r\n\r\n{truncated',
+      'HTTP/2.0 200 OK\r\nEtag: "wrong-shape"\r\n\r\n{}',
+    ]) {
+      expect(
+        conditionalRead(
+          () => ({ status: 0, stdout, stderr: '' }),
+          USER,
+          credentialKey('t'),
+        ),
+      ).toBeNull();
+    }
+    expect(
+      conditionalRead(
+        () => ({
+          status: 0,
+          stdout: 'HTTP/2.0 200 OK\r\nEtag: "not-list"\r\n\r\n{}',
+          stderr: '',
+        }),
+        LIST,
+        credentialKey('t'),
+      ),
+    ).toBeNull();
+    expect(requestCounts().conditional).toEqual({
+      modified: 0,
+      notModified: 0,
+      fallback: 4,
+    });
+    expect(readdirSync(directory)).toEqual([]);
+  });
+
   it('parses gh --include output', () => {
     expect(
       parseIncluded('HTTP/2.0 304 Not Modified\r\nEtag: "a"\r\n\r\n'),
     ).toEqual({ status: 304, headers: new Map([['etag', '"a"']]), body: '' });
     expect(parseIncluded('HTTP/1.1 200 OK\nA: b\n\n[1]')?.body).toBe('[1]');
+    expect(parseIncluded('HTTP/2.0 200 OK\r\nEtag: "a"')).toBeNull();
     expect(parseIncluded('[1]')).toBeNull();
   });
 });

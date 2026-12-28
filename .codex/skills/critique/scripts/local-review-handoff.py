@@ -339,7 +339,7 @@ _GH_MAX_PAGES = 1000
 _GH_COMMENT_LIST = re.compile(
     r"repos/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(?:issues|pulls)/[1-9][0-9]*/comments\?per_page=100"
 )
-_GH_ETAG = re.compile(r'(?:W/)?"[^"\r\n]*"')
+_GH_ETAG = re.compile(r'(?:W/)?"[\x21\x23-\x7e]{0,256}"')
 _GH_USER_LOGIN = ["api", "user", "--jq", ".login"]
 _GH_CREDENTIAL: str | None = None
 _GH_CREDENTIAL_READ = False
@@ -471,15 +471,18 @@ def _gh_parse_included(stdout: str) -> tuple[int, dict[str, str], str] | None:
     head = stdout[: split.start()] if split else stdout
     body = stdout[split.end():] if split else ""
     lines = re.split(r"\r?\n", head)
-    status = re.match(r"HTTP/[0-9.]+ ([0-9]{3})(?: |$)", lines[0] if lines else "")
-    if not status:
+    status_match = re.match(r"HTTP/[0-9.]+ ([0-9]{3})(?: |$)", lines[0] if lines else "")
+    if not status_match:
+        return None
+    status = int(status_match.group(1))
+    if split is None and status != 304:
         return None
     headers: dict[str, str] = {}
     for line in lines[1:]:
         name, colon, value = line.partition(":")
         if colon and name.strip():
             headers[name.strip().lower()] = value.strip()
-    return int(status.group(1)), headers, body
+    return status, headers, body
 
 
 def _gh_record_rejection(status: int, headers: dict[str, str]) -> None:
@@ -499,7 +502,23 @@ def _gh_record_rejection(status: int, headers: dict[str, str]) -> None:
     }
 
 
-def _gh_fetch_one(directory: Path, host: str, credential: str, url: str) -> str:
+def _gh_valid_body(body: str, paginate: bool) -> bool:
+    try:
+        parsed = json.loads(body)
+    except ValueError:
+        return False
+    if paginate:
+        return isinstance(parsed, list)
+    return (
+        isinstance(parsed, dict)
+        and isinstance(parsed.get("login"), str)
+        and bool(parsed["login"].strip())
+    )
+
+
+def _gh_fetch_one(
+    directory: Path, host: str, credential: str, url: str, *, paginate: bool
+) -> str:
     path = directory / f"{_gh_entry_key(host, credential, url)}.json"
     entry = _gh_read_entry(path)
     args = ["api", url, "--include"]
@@ -516,10 +535,14 @@ def _gh_fetch_one(directory: Path, host: str, credential: str, url: str) -> str:
     if status == 304:
         if entry is None:
             _fail("GitHub answered an unconditional read with 304")
+        if not _gh_valid_body(entry[1], paginate):
+            raise _GhFallback
         REQUEST_COUNTS["conditional"]["notModified"] += 1
         return entry[1]
     # gh may print the headers before a body transfer fails.
     if result.returncode == 0 and 200 <= status < 300:
+        if not _gh_valid_body(body, paginate):
+            raise _GhFallback
         REQUEST_COUNTS["conditional"]["modified"] += 1
         etag = headers.get("etag", "")
         if _GH_ETAG.fullmatch(etag):
@@ -555,21 +578,26 @@ def _conditional_gh(args: list[str]) -> str | None:
     host = os.environ.get("GH_HOST") or "github.com"
     try:
         if not paginate:
-            body = _gh_fetch_one(directory, host, credential, endpoint)
+            body = _gh_fetch_one(directory, host, credential, endpoint, paginate=False)
             if not login_only:
                 return body
             try:
-                login = json.loads(body).get("login")
-            except (ValueError, AttributeError):
-                login = None
-            return f"{login}\n" if isinstance(login, str) else ""
+                parsed = json.loads(body)
+            except ValueError:
+                raise _GhFallback from None
+            login = parsed.get("login") if isinstance(parsed, dict) else None
+            if not isinstance(login, str) or not login.strip():
+                raise _GhFallback
+            return f"{login}\n"
         pages: list[Any] = []
         for page in range(1, _GH_MAX_PAGES + 2):
             if page > _GH_MAX_PAGES:
                 _fail("GitHub list pagination did not end")
             url = endpoint if page == 1 else f"{endpoint}&page={page}"
             try:
-                rows = json.loads(_gh_fetch_one(directory, host, credential, url))
+                rows = json.loads(
+                    _gh_fetch_one(directory, host, credential, url, paginate=True)
+                )
             except ValueError:
                 raise _GhFallback from None
             if not isinstance(rows, list):

@@ -43,6 +43,9 @@ if len(args) >= 3 and args[0] == "api" and args[2] == "--include":
         sys.stdout.write('HTTP/2.0 200 OK\r\nEtag: "partial"\r\n\r\n{"log')
         sys.stderr.write("unexpected EOF\n")
         sys.exit(1)
+    if state.get("malformed_body"):
+        sys.stdout.write(state["malformed_body"])
+        sys.exit(0)
     if state.get("fail"):
         sys.stdout.write("HTTP/2.0 403 Forbidden\r\nX-RateLimit-Resource: core\r\n"
                          "X-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: 1798437486\r\n\r\n{}")
@@ -174,7 +177,12 @@ def test_damaged_cache_falls_back_to_a_plain_read(github: FakeGitHub) -> None:
     controller = load_controller()
     controller._run_gh(["api", "user"])
     entry = next(github.cache.iterdir())
-    for damage in ("{not json", '{"v":1,"etag":"x\\r\\ny","body":""}', "[]"):
+    for damage in (
+        "{not json",
+        '{"v":1,"etag":"x\\r\\ny","body":""}',
+        '{"v":1,"etag":"bad\\u0000etag","body":"{\\"login\\":\\"alice\\"}"}',
+        "[]",
+    ):
         entry.write_text(damage)
         github.calls()
         assert json.loads(controller._run_gh(["api", "user"])) == {"login": "alice"}
@@ -263,16 +271,43 @@ def test_unresolvable_home_directory_falls_back_to_plain_read(
     assert controller.REQUEST_COUNTS["ghRuns"]["rest"] == 1
 
 
+def test_malformed_200_body_is_not_cached_and_falls_back(github: FakeGitHub) -> None:
+    controller = load_controller()
+    for stdout in (
+        'HTTP/2.0 200 OK\r\nEtag: "no-sep"',
+        'HTTP/2.0 200 OK\r\nEtag: "bad-json"\r\n\r\n{truncated',
+        'HTTP/2.0 200 OK\r\nEtag: "wrong-shape"\r\n\r\n{}',
+    ):
+        github.state["malformed_body"] = stdout
+        github.save()
+        assert controller._run_gh(["api", "user", "--jq", ".login"]) == "alice\n"
+    assert controller.REQUEST_COUNTS["conditional"] == {
+        "modified": 0,
+        "notModified": 0,
+        "fallback": 3,
+    }
+    assert controller.REQUEST_COUNTS["ghRuns"]["rest"] == 3
+    assert not list(github.cache.iterdir())
+
+
 def test_silent_scope_does_not_count_local_gh_as_github_request(
     github: FakeGitHub, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     controller = load_controller()
     monkeypatch.setattr(controller, "SILENT_SCOPE", ("o/r", 7))
-    monkeypatch.setattr(
-        subprocess,
-        "run",
-        lambda *a, **kw: subprocess.CompletedProcess(a[0], 0, stdout="alice\n", stderr=""),
-    )
+    recorded: list[list[str]] = []
+
+    def fake_run(*a: Any, **kw: Any) -> subprocess.CompletedProcess[str]:
+        recorded.append(list(a[0]))
+        return subprocess.CompletedProcess(a[0], 0, stdout="alice\n", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
     assert controller._run_gh(["api", "user", "--jq", ".login"]) == "alice\n"
+    assert len(recorded) == 1 and "local-gh" in recorded[0]
     assert controller.REQUEST_COUNTS["ghRuns"] == {"rest": 0, "graphql": 0}
+    assert controller.REQUEST_COUNTS["conditional"] == {
+        "modified": 0,
+        "notModified": 0,
+        "fallback": 0,
+    }
     assert github.calls() == []
