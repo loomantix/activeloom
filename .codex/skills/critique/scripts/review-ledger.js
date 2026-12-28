@@ -22,7 +22,7 @@ THE SOFTWARE.
 */
 
 // src/cli.ts
-import { readFileSync as readFileSync9, writeFileSync as writeFileSync5 } from "fs";
+import { readFileSync as readFileSync10, writeFileSync as writeFileSync5 } from "fs";
 
 // src/errors.ts
 var LedgerError = class extends Error {
@@ -44,7 +44,7 @@ import { createHash } from "crypto";
 
 // src/constants.ts
 var PROTOCOL_VERSION = 3;
-var PACKAGE_VERSION = true ? "1.27.0" : "0.0.0-dev";
+var PACKAGE_VERSION = true ? "1.28.0" : "0.0.0-dev";
 var SUBPROCESS_MAX_BUFFER = 256 * 1024 * 1024;
 var EXPECTED_ACTOR_ENV = "AGENT_LOOP_REVIEW_ACTOR";
 var EXPECTED_THREADS_SHA256_ENV = "AGENT_LOOP_REVIEW_THREADS_SHA256";
@@ -174,7 +174,7 @@ function requireSha(value, name) {
 
 // src/github.ts
 import { execFileSync as execFileSync3 } from "child_process";
-import { readFileSync as readFileSync3 } from "fs";
+import { readFileSync as readFileSync4 } from "fs";
 
 // src/io.ts
 import { lstatSync } from "fs";
@@ -867,6 +867,229 @@ function requireLifecycleOwner(state) {
     );
 }
 
+// src/gh-cache.ts
+import { createHash as createHash2, randomBytes } from "crypto";
+import {
+  appendFileSync,
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
+  lstatSync as lstatSync2,
+  mkdirSync,
+  openSync,
+  readFileSync as readFileSync3,
+  renameSync,
+  unlinkSync,
+  writeSync
+} from "fs";
+import { homedir } from "os";
+import { join } from "path";
+var GH_CACHE_DIR_ENV = "ACTIVELOOM_GH_CACHE_DIR";
+var GH_CACHE_ENV = "ACTIVELOOM_GH_CACHE";
+var GH_REQUEST_LOG_ENV = "ACTIVELOOM_GH_REQUEST_LOG";
+var CACHED_PAGE_SIZE = 100;
+var MAX_PAGES = 1e3;
+var COMMENT_LIST_RE = /^repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/(?:issues|pulls)\/[1-9][0-9]*\/comments\?per_page=100$/;
+var ETAG_RE = /^(?:W\/)?"[^"\r\n]*"$/;
+function cacheableRead(args) {
+  if (args.length === 2 && args[0] === "api" && args[1] === "user") {
+    return { endpoint: "user", paginate: false };
+  }
+  if (args.length === 4 && args[0] === "api" && args[1] === "--paginate" && args[2] === "--slurp" && COMMENT_LIST_RE.test(args[3])) {
+    return { endpoint: args[3], paginate: true };
+  }
+  return null;
+}
+function emptyCounts() {
+  return {
+    ghRuns: { rest: 0, graphql: 0 },
+    conditional: { modified: 0, notModified: 0, fallback: 0 },
+    rateLimit: null
+  };
+}
+var counts = emptyCounts();
+function countGhRun(args) {
+  if (args[0] === "auth") return;
+  if (args.includes("graphql") || args[0] === "pr") counts.ghRuns.graphql += 1;
+  else counts.ghRuns.rest += 1;
+}
+function writeRequestLog(command) {
+  const target = process.env[GH_REQUEST_LOG_ENV];
+  if (!target) return;
+  const record = {
+    tool: "review-ledger",
+    command: /^[a-z][a-z0-9-]{0,63}$/.test(command) ? command : "unknown",
+    ...counts
+  };
+  try {
+    appendFileSync(target, JSON.stringify(record) + "\n", { mode: 384 });
+  } catch {
+  }
+}
+function cacheDirectory() {
+  if (process.env[GH_CACHE_ENV] === "off") return null;
+  const base = process.env[GH_CACHE_DIR_ENV] || join(
+    process.env["XDG_CACHE_HOME"] || join(homedir(), ".cache"),
+    "activeloom",
+    "gh-conditional"
+  );
+  try {
+    mkdirSync(base, { recursive: true, mode: 448 });
+    const stat = lstatSync2(base);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return null;
+    if (typeof process.getuid === "function" && stat.uid !== process.getuid())
+      return null;
+    if ((stat.mode & 63) !== 0) return null;
+    return base;
+  } catch {
+    return null;
+  }
+}
+function credentialKey(token) {
+  return createHash2("sha256").update(token, "utf8").digest("hex");
+}
+function entryKey(host, credential, url) {
+  return createHash2("sha256").update(JSON.stringify(["v1", host, credential, url]), "utf8").digest("hex");
+}
+function readEntry(directory, key) {
+  let fd;
+  try {
+    fd = openSync(
+      join(directory, `${key}.json`),
+      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW
+    );
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || (stat.mode & 63) !== 0) return null;
+    if (typeof process.getuid === "function" && stat.uid !== process.getuid())
+      return null;
+    const value = JSON.parse(readFileSync3(fd, "utf8"));
+    if (value?.["v"] !== 1 || typeof value["etag"] !== "string" || !ETAG_RE.test(value["etag"]) || typeof value["body"] !== "string")
+      return null;
+    return { etag: value["etag"], body: value["body"] };
+  } catch {
+    return null;
+  } finally {
+    if (fd !== void 0) closeSync(fd);
+  }
+}
+function writeEntry(directory, key, entry) {
+  const temporary = join(
+    directory,
+    `${key}.${randomBytes(8).toString("hex")}.tmp`
+  );
+  try {
+    const fd = openSync(temporary, "wx", 384);
+    try {
+      writeSync(fd, JSON.stringify({ v: 1, ...entry }));
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(temporary, join(directory, `${key}.json`));
+  } catch {
+    try {
+      unlinkSync(temporary);
+    } catch {
+    }
+  }
+}
+function parseIncluded(stdout) {
+  const split = /\r?\n\r?\n/.exec(stdout);
+  const head = split ? stdout.slice(0, split.index) : stdout;
+  const body = split ? stdout.slice(split.index + split[0].length) : "";
+  const lines = head.split(/\r?\n/);
+  const status = /^HTTP\/[0-9.]+ ([0-9]{3})(?: |$)/.exec(lines[0] ?? "");
+  if (!status) return null;
+  const headers = /* @__PURE__ */ new Map();
+  for (const line of lines.slice(1)) {
+    const colon = line.indexOf(":");
+    if (colon > 0)
+      headers.set(
+        line.slice(0, colon).trim().toLowerCase(),
+        line.slice(colon + 1).trim()
+      );
+  }
+  return { status: Number(status[1]), headers, body };
+}
+function integerHeader(value) {
+  return value !== void 0 && /^[0-9]{1,15}$/.test(value) ? Number(value) : null;
+}
+function recordRejection(response) {
+  if (response.status !== 403 && response.status !== 429) return;
+  const resource = response.headers.get("x-ratelimit-resource");
+  counts.rateLimit = {
+    status: response.status,
+    resource: resource !== void 0 && /^[a-z_]{1,32}$/.test(resource) ? resource : null,
+    remaining: integerHeader(response.headers.get("x-ratelimit-remaining")),
+    reset: integerHeader(response.headers.get("x-ratelimit-reset"))
+  };
+}
+function failureDetail(result) {
+  return result.stderr.trim() || "no diagnostic returned";
+}
+var FALLBACK = /* @__PURE__ */ Symbol("fallback");
+function fetchOne(exec, directory, host, credential, url) {
+  const key = entryKey(host, credential, url);
+  const entry = readEntry(directory, key);
+  const args = ["api", url, "--include"];
+  if (entry) args.push("-H", `If-None-Match: ${entry.etag}`);
+  const result = exec(args);
+  const response = parseIncluded(result.stdout);
+  if (response === null) {
+    if (result.status !== 0)
+      fail(`GitHub operation failed: ${failureDetail(result)}`);
+    return FALLBACK;
+  }
+  if (response.status === 304) {
+    if (!entry) fail("GitHub answered an unconditional read with 304");
+    counts.conditional.notModified += 1;
+    return entry.body;
+  }
+  if (response.status >= 200 && response.status < 300) {
+    counts.conditional.modified += 1;
+    const etag = response.headers.get("etag");
+    if (etag !== void 0 && ETAG_RE.test(etag))
+      writeEntry(directory, key, { etag, body: response.body });
+    return response.body;
+  }
+  recordRejection(response);
+  fail(`GitHub operation failed: ${failureDetail(result)}`);
+}
+function conditionalRead(exec, read, credential) {
+  const directory = cacheDirectory();
+  if (directory === null) return null;
+  if (typeof credential === "function") credential = credential();
+  if (credential === null) return null;
+  const host = process.env["GH_HOST"] || "github.com";
+  if (!read.paginate) {
+    const body = fetchOne(exec, directory, host, credential, read.endpoint);
+    if (body === FALLBACK) {
+      counts.conditional.fallback += 1;
+      return null;
+    }
+    return body;
+  }
+  const pages = [];
+  for (let page = 1; ; page += 1) {
+    if (page > MAX_PAGES) fail("GitHub list pagination did not end");
+    const url = page === 1 ? read.endpoint : `${read.endpoint}&page=${String(page)}`;
+    const body = fetchOne(exec, directory, host, credential, url);
+    let rows;
+    try {
+      rows = body === FALLBACK ? FALLBACK : JSON.parse(body);
+    } catch {
+      rows = FALLBACK;
+    }
+    if (!Array.isArray(rows)) {
+      counts.conditional.fallback += 1;
+      return null;
+    }
+    if (rows.length === 0 && page > 1) break;
+    pages.push(rows);
+    if (rows.length < CACHED_PAGE_SIZE) break;
+  }
+  return JSON.stringify(pages);
+}
+
 // src/forges/gitlab.ts
 import { execFileSync as execFileSync2 } from "child_process";
 var DefaultGlabRunner = class {
@@ -887,7 +1110,7 @@ var DefaultGlabRunner = class {
 };
 var runner = new DefaultGlabRunner();
 var PAGE_SIZE = 100;
-var MAX_PAGES = 1e3;
+var MAX_PAGES2 = 1e3;
 var NOTE_GID = /^gid:\/\/gitlab\/[A-Za-z]*Note\/([1-9][0-9]*)$/;
 var DISCUSSION_GID = /^gid:\/\/gitlab\/Discussion\/([0-9a-f]{40})$/;
 var LEDGER_MARKER = /<!-- [a-z][a-z0-9-]*:v[0-9]+[\s-]/;
@@ -941,11 +1164,11 @@ function api(method, endpoint, payload) {
 }
 function list(endpoint) {
   const rows = [];
-  const join6 = endpoint.includes("?") ? "&" : "?";
-  for (let page = 1; page <= MAX_PAGES; page++) {
+  const join7 = endpoint.includes("?") ? "&" : "?";
+  for (let page = 1; page <= MAX_PAGES2; page++) {
     const value = api(
       "GET",
-      `${endpoint}${join6}per_page=${PAGE_SIZE}&page=${page}`
+      `${endpoint}${join7}per_page=${PAGE_SIZE}&page=${page}`
     );
     if (!Array.isArray(value)) fail("GitLab returned a malformed list page");
     for (const item of value) rows.push(object(item, "list item"));
@@ -1057,7 +1280,7 @@ function readDiscussions(repo, iid) {
   const discussions = [];
   const seen = /* @__PURE__ */ new Set();
   let after = null;
-  for (let page = 0; page < MAX_PAGES; page++) {
+  for (let page = 0; page < MAX_PAGES2; page++) {
     const data = graphql(DISCUSSIONS_QUERY, {
       fullPath: projectPath(repo),
       iid: String(iid),
@@ -1839,6 +2062,7 @@ function execFailureDetail(error) {
 var DefaultGitHubRunner = class {
   actorOverride = null;
   cachedActor = null;
+  credentialHash;
   constructor(customActor) {
     this.setActor(customActor ?? null);
   }
@@ -1847,6 +2071,16 @@ var DefaultGitHubRunner = class {
     this.cachedActor = null;
   }
   runGh(args, payload) {
+    const read = payload === void 0 ? cacheableRead(args) : null;
+    if (read !== null) {
+      const body = conditionalRead(
+        (ghArgs) => this.execGh(ghArgs),
+        read,
+        () => this.credential()
+      );
+      if (body !== null) return body;
+    }
+    countGhRun(args);
     const command = "gh";
     const finalArgs = [...args];
     let input;
@@ -1865,6 +2099,46 @@ var DefaultGitHubRunner = class {
     } catch (error) {
       fail(`GitHub operation failed: ${execFailureDetail(error)}`);
     }
+  }
+  /** Run `gh` and report its exit status and output instead of throwing. */
+  execGh(args) {
+    const command = "gh";
+    try {
+      const stdout = execFileSync3(command, args, {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+        maxBuffer: SUBPROCESS_MAX_BUFFER
+      });
+      return { status: 0, stdout, stderr: "" };
+    } catch (error) {
+      const execError = error;
+      if (execError.code === "ENOBUFS" || typeof execError.status !== "number")
+        fail(`GitHub operation failed: ${execFailureDetail(error)}`);
+      return {
+        status: execError.status,
+        stdout: execError.stdout ?? "",
+        stderr: execError.stderr ?? ""
+      };
+    }
+  }
+  /**
+   * Hash of the account credential `gh` will send, resolved once per process,
+   * or null when it cannot be read (reads are then sent unconditionally).
+   * GitHub still validates every conditional read against the credential it
+   * receives, so a credential changed mid-process cannot be served another
+   * account's response.
+   */
+  credential() {
+    if (this.credentialHash === void 0) {
+      this.credentialHash = null;
+      if (!onGitLab()) {
+        const result = this.execGh(["auth", "token"]);
+        const token = result.status === 0 ? result.stdout.trim() : "";
+        if (/^[\x21-\x7e]{1,1024}$/.test(token))
+          this.credentialHash = credentialKey(token);
+      }
+    }
+    return this.credentialHash;
   }
   currentActor() {
     this.cachedActor ??= this.liveActor();
@@ -2763,7 +3037,7 @@ function loadReviewThreads(pathValue, expectedDigest) {
   if (digest === void 0 || !SHA_64_RE.test(digest)) {
     fail("review-thread snapshot requires a sealed SHA-256 digest");
   }
-  const raw = readFileSync3(pathValue);
+  const raw = readFileSync4(pathValue);
   if (sha256Bytes(raw) !== digest) {
     fail("review-thread snapshot changed after it was sealed");
   }
@@ -2909,7 +3183,7 @@ function loadHistoricalCommentIds(pathValue) {
     "historical comment IDs must be a regular non-symlink file"
   );
   const values = parseJsonOrFail(
-    readFileSync3(finalPath, "utf8"),
+    readFileSync4(finalPath, "utf8"),
     "historical comment IDs must contain valid UTF-8 JSON"
   );
   if (!Array.isArray(values) || values.some(
@@ -2972,7 +3246,7 @@ function loadAllowedHeads(path2, before, afterSha, repo) {
     "allowed transition heads must be a regular non-symlink file"
   );
   const values = parseJsonOrFail(
-    readFileSync3(path2, "utf8"),
+    readFileSync4(path2, "utf8"),
     "allowed transition heads must contain valid UTF-8 JSON"
   );
   if (!Array.isArray(values) || values.length === 0 || values.some((v) => typeof v !== "string" || !SHA_RE.test(v)) || new Set(values).size !== values.length || values[0] !== before || values[values.length - 1] !== afterSha) {
@@ -18953,25 +19227,25 @@ function validateAnchor(files, path2, line, side) {
 
 // src/result.ts
 import {
-  closeSync,
+  closeSync as closeSync2,
   fchmodSync,
   fsyncSync,
-  lstatSync as lstatSync2,
-  mkdirSync,
-  openSync,
-  readFileSync as readFileSync4,
-  renameSync,
-  unlinkSync,
-  writeSync
+  lstatSync as lstatSync3,
+  mkdirSync as mkdirSync2,
+  openSync as openSync2,
+  readFileSync as readFileSync5,
+  renameSync as renameSync2,
+  unlinkSync as unlinkSync2,
+  writeSync as writeSync2
 } from "fs";
-import { dirname, join } from "path";
-import { randomBytes } from "crypto";
+import { dirname, join as join2 } from "path";
+import { randomBytes as randomBytes2 } from "crypto";
 function readResultBytes(pathValue) {
   assertRegularFile(
     pathValue,
     "review result must be a regular non-symlink file"
   );
-  return readFileSync4(pathValue);
+  return readFileSync5(pathValue);
 }
 function resultHead(args) {
   return args.resultHead || args.head;
@@ -19065,7 +19339,7 @@ function writeResultFile(pathValue, value) {
   }
   const raw = Buffer.from(JSON.stringify(sortedObj) + "\n", "utf8");
   try {
-    const stat = lstatSync2(pathValue);
+    const stat = lstatSync3(pathValue);
     if (stat.isSymbolicLink() || !stat.isFile()) {
       fail("review result destination must be a regular non-symlink file");
     }
@@ -19073,27 +19347,27 @@ function writeResultFile(pathValue, value) {
     if (err instanceof LedgerError) throw err;
   }
   const targetDir = dirname(pathValue);
-  mkdirSync(targetDir, { recursive: true });
-  const tempName = `.tmp-${randomBytes(8).toString("hex")}-${Date.now()}`;
-  const tempPath = join(targetDir, tempName);
+  mkdirSync2(targetDir, { recursive: true });
+  const tempName = `.tmp-${randomBytes2(8).toString("hex")}-${Date.now()}`;
+  const tempPath = join2(targetDir, tempName);
   let fd = null;
   try {
-    fd = openSync(tempPath, "wx", 384);
+    fd = openSync2(tempPath, "wx", 384);
     fchmodSync(fd, 384);
-    writeSync(fd, raw);
+    writeSync2(fd, raw);
     fsyncSync(fd);
-    closeSync(fd);
+    closeSync2(fd);
     fd = null;
-    renameSync(tempPath, pathValue);
+    renameSync2(tempPath, pathValue);
   } finally {
     if (fd !== null) {
       try {
-        closeSync(fd);
+        closeSync2(fd);
       } catch {
       }
     }
     try {
-      unlinkSync(tempPath);
+      unlinkSync2(tempPath);
     } catch {
     }
   }
@@ -19156,18 +19430,18 @@ function writeBlockedResult(params) {
 }
 
 // src/recovery.ts
-import { lstatSync as lstatSync3, renameSync as renameSync2 } from "fs";
+import { lstatSync as lstatSync4, renameSync as renameSync3 } from "fs";
 function archiveResultRecovery(resultFile) {
   const path2 = `${resultFile}.recovery.json`;
   try {
-    lstatSync3(path2);
+    lstatSync4(path2);
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT")
       return;
     throw error;
   }
   const raw = readResultBytes(path2);
-  renameSync2(path2, `${resultFile}.recovery.${sha256Bytes(raw)}.json`);
+  renameSync3(path2, `${resultFile}.recovery.${sha256Bytes(raw)}.json`);
 }
 function historicalSnapshotDigest(params) {
   const path2 = params.historicalCommentIdsFile || process.env[HISTORICAL_COMMENT_IDS_ENV];
@@ -22298,10 +22572,10 @@ function classifyRange(params) {
 }
 
 // src/telemetry.ts
-import { createHash as createHash2 } from "crypto";
+import { createHash as createHash3 } from "crypto";
 
 // src/telemetry-store.ts
-import { readFileSync as readFileSync5 } from "fs";
+import { readFileSync as readFileSync6 } from "fs";
 var METRICS_STORE_LABEL = "activeloom:review-metrics";
 var METRICS_STORE_WARNING = 2e3;
 var METRICS_STORE_LIMIT = 2500;
@@ -22309,7 +22583,7 @@ function telemetryStore() {
   let config = {};
   try {
     config = JSON.parse(
-      readFileSync5(new URL("./review-telemetry.json", import.meta.url), "utf8")
+      readFileSync6(new URL("./review-telemetry.json", import.meta.url), "utf8")
     );
     if (!config || typeof config !== "object" || Array.isArray(config))
       fail("invalid review metrics configuration");
@@ -22428,21 +22702,21 @@ function setupMetricsStore(repo, rotate = false) {
 
 // src/local-store.ts
 import {
-  appendFileSync,
-  closeSync as closeSync2,
+  appendFileSync as appendFileSync2,
+  closeSync as closeSync3,
   existsSync,
   fsyncSync as fsyncSync2,
-  lstatSync as lstatSync4,
-  mkdirSync as mkdirSync2,
-  openSync as openSync2,
-  readFileSync as readFileSync6,
-  renameSync as renameSync3,
+  lstatSync as lstatSync5,
+  mkdirSync as mkdirSync3,
+  openSync as openSync3,
+  readFileSync as readFileSync7,
+  renameSync as renameSync4,
   statSync,
-  unlinkSync as unlinkSync2,
+  unlinkSync as unlinkSync3,
   writeFileSync
 } from "fs";
-import { homedir } from "os";
-import { isAbsolute, join as join2, resolve as resolve2 } from "path";
+import { homedir as homedir2 } from "os";
+import { isAbsolute, join as join3, resolve as resolve2 } from "path";
 var LOCAL_ID_BASE = 2 ** 52;
 var LOCAL_THREAD_PREFIX = "PRRT_local_";
 var SILENT_ROOT_ENV = "ACTIVELOOM_SILENT_ROOT";
@@ -22465,7 +22739,7 @@ function splitRepo(repo) {
 function storeDir(root, repo, pr) {
   const [owner, name] = splitRepo(repo);
   if (!Number.isSafeInteger(pr) || pr < 1) fail("--pr must be positive");
-  return join2(root, `${owner}-${name}-${pr}`.toLowerCase(), "silent");
+  return join3(root, `${owner}-${name}-${pr}`.toLowerCase(), "silent");
 }
 function reviewRoot(gitCommonDir) {
   const override2 = process.env[SILENT_ROOT_ENV];
@@ -22473,7 +22747,7 @@ function reviewRoot(gitCommonDir) {
     if (!isAbsolute(override2)) fail(`${SILENT_ROOT_ENV} must be absolute`);
     return override2;
   }
-  return join2(resolve2(gitCommonDir().trim()), "activeloom-review");
+  return join3(resolve2(gitCommonDir().trim()), "activeloom-review");
 }
 function profilePath() {
   const explicit = process.env["ACTIVELOOM_REVIEW_PROFILE"];
@@ -22482,8 +22756,8 @@ function profilePath() {
       fail("ACTIVELOOM_REVIEW_PROFILE must be an absolute path");
     return explicit;
   }
-  const base = process.env["XDG_CONFIG_HOME"] || join2(homedir(), ".config");
-  return join2(base, "activeloom", "review-profile.json");
+  const base = process.env["XDG_CONFIG_HOME"] || join3(homedir2(), ".config");
+  return join3(base, "activeloom", "review-profile.json");
 }
 function silentPatternMatches(pattern, repo) {
   const target = repo.toLowerCase();
@@ -22497,7 +22771,7 @@ function profileSaysSilent(repo) {
   const path2 = profilePath();
   if (!existsSync(path2)) return null;
   const document = parseJsonOrFail(
-    readFileSync6(path2, "utf8"),
+    readFileSync7(path2, "utf8"),
     `review profile is unreadable: ${path2}; cannot decide silent mode`
   );
   const silent = document?.["silent"];
@@ -22520,14 +22794,14 @@ function emptyState() {
 }
 function writeAtomic(path2, text) {
   const tmp = `${path2}.${process.pid}.tmp`;
-  const fd = openSync2(tmp, "w", 384);
+  const fd = openSync3(tmp, "w", 384);
   try {
     writeFileSync(fd, text);
     fsyncSync2(fd);
   } finally {
-    closeSync2(fd);
+    closeSync3(fd);
   }
-  renameSync3(tmp, path2);
+  renameSync4(tmp, path2);
 }
 function sleep(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -22535,7 +22809,7 @@ function sleep(ms) {
 function lockHolder(lock) {
   let text;
   try {
-    text = readFileSync6(lock, "utf8");
+    text = readFileSync7(lock, "utf8");
   } catch (error) {
     if (error.code === "ENOENT") return "gone";
     throw error;
@@ -22568,18 +22842,18 @@ var LocalStore = class {
   pr;
   dir;
   get statePath() {
-    return join2(this.dir, "state.json");
+    return join3(this.dir, "state.json");
   }
   get modePath() {
-    return join2(this.dir, "mode.json");
+    return join3(this.dir, "mode.json");
   }
   get scratchpadPath() {
-    return join2(this.dir, "scratchpad.md");
+    return join3(this.dir, "scratchpad.md");
   }
   pin() {
     if (!existsSync(this.modePath)) return null;
     const pin = parseJsonOrFail(
-      readFileSync6(this.modePath, "utf8"),
+      readFileSync7(this.modePath, "utf8"),
       `silent mode pin is unreadable: ${this.modePath}`
     );
     if (pin?.mode !== "silent" || pin.repo.toLowerCase() !== this.repo.toLowerCase() || pin.pr !== this.pr)
@@ -22612,14 +22886,14 @@ Pinned ${pin.pinned_at} (${source}). Nothing in this file is posted to GitHub.
     return pin;
   }
   ensureDir() {
-    mkdirSync2(this.dir, { recursive: true, mode: 448 });
-    if (lstatSync4(this.dir).isSymbolicLink())
+    mkdirSync3(this.dir, { recursive: true, mode: 448 });
+    if (lstatSync5(this.dir).isSymbolicLink())
       fail(`silent store cannot be a symlink: ${this.dir}`);
   }
   read() {
     if (!existsSync(this.statePath)) return emptyState();
     const state = parseJsonOrFail(
-      readFileSync6(this.statePath, "utf8"),
+      readFileSync7(this.statePath, "utf8"),
       `silent ledger is unreadable: ${this.statePath}`
     );
     if (state?.version !== STORE_VERSION)
@@ -22629,13 +22903,13 @@ Pinned ${pin.pinned_at} (${source}). Nothing in this file is posted to GitHub.
   /** Read, mutate and atomically replace the state under the store lock. */
   update(mutate) {
     this.ensureDir();
-    const lock = join2(this.dir, ".lock");
+    const lock = join3(this.dir, ".lock");
     const deadline = Date.now() + LOCK_WAIT_MS;
     for (; ; ) {
       try {
-        const fd = openSync2(lock, "wx", 384);
+        const fd = openSync3(lock, "wx", 384);
         writeFileSync(fd, String(process.pid));
-        closeSync2(fd);
+        closeSync3(fd);
         break;
       } catch (error) {
         if (error.code !== "EEXIST") throw error;
@@ -22644,7 +22918,7 @@ Pinned ${pin.pinned_at} (${source}). Nothing in this file is posted to GitHub.
         const stale = held === null ? lockAge(lock) > LOCK_WAIT_MS : !pidAlive(held);
         if (stale) {
           try {
-            unlinkSync2(lock);
+            unlinkSync3(lock);
           } catch {
           }
           continue;
@@ -22663,14 +22937,14 @@ Pinned ${pin.pinned_at} (${source}). Nothing in this file is posted to GitHub.
 `);
       return result;
     } finally {
-      if (lockHolder(lock) === process.pid) unlinkSync2(lock);
+      if (lockHolder(lock) === process.pid) unlinkSync3(lock);
     }
   }
   /** Append a human-readable line to the scratchpad. Never fatal. */
   note(text) {
     try {
       this.ensureDir();
-      appendFileSync(this.scratchpadPath, `
+      appendFileSync2(this.scratchpadPath, `
 ${text}
 `, { mode: 384 });
     } catch (error) {
@@ -23481,7 +23755,7 @@ function telemetryIdempotencyKey(fields) {
   if (fields.runId !== void 0) {
     if (!SHA_64_RE.test(fields.runId))
       fail("telemetry runId must be a lowercase SHA-256 digest");
-    return "run:" + createHash2("sha256").update(JSON.stringify([fields.runId, ...fieldsForKey])).digest("hex");
+    return "run:" + createHash3("sha256").update(JSON.stringify([fields.runId, ...fieldsForKey])).digest("hex");
   }
   return fieldsForKey.join(":");
 }
@@ -24761,16 +25035,16 @@ function exportTelemetry(params) {
 // src/invariants.ts
 import {
   existsSync as existsSync3,
-  lstatSync as lstatSync7,
-  mkdirSync as mkdirSync5,
+  lstatSync as lstatSync8,
+  mkdirSync as mkdirSync6,
   mkdtempSync as mkdtempSync3,
-  readFileSync as readFileSync8,
-  renameSync as renameSync5,
+  readFileSync as readFileSync9,
+  renameSync as renameSync6,
   rmSync as rmSync3,
   writeFileSync as writeFileSync4
 } from "fs";
-import { availableParallelism, homedir as homedir2, tmpdir as tmpdir2 } from "os";
-import { isAbsolute as isAbsolute2, join as join5 } from "path";
+import { availableParallelism, homedir as homedir3, tmpdir as tmpdir2 } from "os";
+import { isAbsolute as isAbsolute2, join as join6 } from "path";
 import { createInterface } from "readline";
 
 // src/invariants-contract.ts
@@ -25068,22 +25342,22 @@ function overrideRequests(entries) {
 // src/invariants-classifier.ts
 import {
   existsSync as existsSync2,
-  lstatSync as lstatSync6,
-  mkdirSync as mkdirSync4,
+  lstatSync as lstatSync7,
+  mkdirSync as mkdirSync5,
   mkdtempSync as mkdtempSync2,
-  readFileSync as readFileSync7,
-  renameSync as renameSync4,
+  readFileSync as readFileSync8,
+  renameSync as renameSync5,
   rmSync as rmSync2,
   writeFileSync as writeFileSync3
 } from "fs";
-import { join as join4 } from "path";
+import { join as join5 } from "path";
 
 // src/invariants-exec.ts
 import { execFileSync as execFileSync5, spawn } from "child_process";
 import {
   chmodSync,
-  lstatSync as lstatSync5,
-  mkdirSync as mkdirSync3,
+  lstatSync as lstatSync6,
+  mkdirSync as mkdirSync4,
   mkdtempSync,
   readdirSync,
   realpathSync,
@@ -25093,7 +25367,7 @@ import {
   writeFileSync as writeFileSync2
 } from "fs";
 import { tmpdir } from "os";
-import { join as join3, resolve as resolve3, sep } from "path";
+import { join as join4, resolve as resolve3, sep } from "path";
 var OUTPUT_TAIL_LINES = 40;
 var TAIL_BYTES = 64 * 1024;
 var PIPE_GRACE_MS = 1e3;
@@ -25215,10 +25489,10 @@ function setTreeMode(root, writable) {
   const walk = (dir) => {
     if (writable) chmodSync(dir, 448);
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const full = join3(dir, entry.name);
+      const full = join4(dir, entry.name);
       if (entry.isDirectory()) walk(full);
       else if (entry.isFile() && !writable) {
-        const exec = (lstatSync5(full).mode & 64) !== 0;
+        const exec = (lstatSync6(full).mode & 64) !== 0;
         chmodSync(full, exec ? 365 : 292);
       }
     }
@@ -25227,7 +25501,7 @@ function setTreeMode(root, writable) {
   walk(root);
 }
 async function materializeSnapshot(commit, root, gitDir2) {
-  mkdirSync3(root, { recursive: false, mode: 448 });
+  mkdirSync4(root, { recursive: false, mode: 448 });
   const entries = treeEntries(commit, gitDir2);
   const files = /* @__PURE__ */ new Map();
   const links = [];
@@ -25254,7 +25528,7 @@ async function materializeSnapshot(commit, root, gitDir2) {
     }
     const target = safeTarget(root, entry.path);
     if (entry.type === "commit") {
-      mkdirSync3(target, { recursive: true, mode: 448 });
+      mkdirSync4(target, { recursive: true, mode: 448 });
       continue;
     }
     if (entry.type !== "blob") fail(`unexpected tree entry type ${entry.type}`);
@@ -25271,7 +25545,7 @@ async function materializeSnapshot(commit, root, gitDir2) {
   await streamBlobs(wanted, gitDir2, (oid, bytes) => {
     for (const entry of files.get(oid) ?? []) {
       const target = safeTarget(root, entry.path);
-      mkdirSync3(join3(target, ".."), { recursive: true, mode: 448 });
+      mkdirSync4(join4(target, ".."), { recursive: true, mode: 448 });
       writeFileSync2(target, bytes, {
         flag: "wx",
         mode: entry.mode === "100755" ? 448 : 384
@@ -25285,12 +25559,12 @@ async function materializeSnapshot(commit, root, gitDir2) {
     const segments = entry.path.split("/");
     let cur = absRoot;
     for (let i = 0; i < segments.length - 1; i += 1) {
-      cur = join3(cur, segments[i]);
+      cur = join4(cur, segments[i]);
       let existing;
       try {
-        existing = lstatSync5(cur);
+        existing = lstatSync6(cur);
       } catch {
-        mkdirSync3(cur, { mode: 448 });
+        mkdirSync4(cur, { mode: 448 });
         continue;
       }
       if (existing.isSymbolicLink())
@@ -25309,10 +25583,10 @@ function baseResolvedArgv(argv, baseDir) {
     if (index === 0 && !arg.includes("/")) return arg;
     const segments = arg.split("/").filter((s) => s !== "" && s !== ".");
     if (segments.length === 0 || segments.some((s) => s === "..")) return arg;
-    const candidate = join3(baseDir, ...segments);
+    const candidate = join4(baseDir, ...segments);
     let stat;
     try {
-      stat = lstatSync5(candidate);
+      stat = lstatSync6(candidate);
     } catch {
       return arg;
     }
@@ -25335,7 +25609,7 @@ function baseResolvedArgv(argv, baseDir) {
   });
 }
 async function createWorkspace(base, head, gitDir2) {
-  const root = mkdtempSync(join3(tmpdir(), "review-invariants-"));
+  const root = mkdtempSync(join4(tmpdir(), "review-invariants-"));
   const dispose2 = () => {
     try {
       setTreeMode(root, true);
@@ -25344,10 +25618,10 @@ async function createWorkspace(base, head, gitDir2) {
     rmSync(root, { recursive: true, force: true });
   };
   try {
-    const baseDir = join3(root, "base");
-    const headDir = join3(root, "head");
-    const scratch = join3(root, "scratch");
-    mkdirSync3(scratch, { mode: 448 });
+    const baseDir = join4(root, "base");
+    const headDir = join4(root, "head");
+    const scratch = join4(root, "scratch");
+    mkdirSync4(scratch, { mode: 448 });
     await materializeSnapshot(base, baseDir, gitDir2);
     await materializeSnapshot(head, headDir, gitDir2);
     return { root, baseDir, headDir, scratch, dispose: dispose2 };
@@ -25362,20 +25636,20 @@ function ruleEnvironment(source, scratch, extra) {
     const value = source[name];
     if (value !== void 0) env[name] = value;
   }
-  const home = join3(scratch, "home");
-  const tmp = join3(scratch, "tmp");
-  mkdirSync3(home, { recursive: true, mode: 448 });
-  mkdirSync3(tmp, { recursive: true, mode: 448 });
+  const home = join4(scratch, "home");
+  const tmp = join4(scratch, "tmp");
+  mkdirSync4(home, { recursive: true, mode: 448 });
+  mkdirSync4(tmp, { recursive: true, mode: 448 });
   return {
     ...env,
     HOME: home,
     TMPDIR: tmp,
     TMP: tmp,
     TEMP: tmp,
-    XDG_CONFIG_HOME: join3(home, ".config"),
-    XDG_CACHE_HOME: join3(home, ".cache"),
-    XDG_DATA_HOME: join3(home, ".local", "share"),
-    XDG_STATE_HOME: join3(home, ".local", "state"),
+    XDG_CONFIG_HOME: join4(home, ".config"),
+    XDG_CACHE_HOME: join4(home, ".cache"),
+    XDG_DATA_HOME: join4(home, ".local", "share"),
+    XDG_STATE_HOME: join4(home, ".local", "state"),
     NO_COLOR: "1",
     ...extra
   };
@@ -25602,8 +25876,8 @@ var CHECKER_INSTRUCTIONS = [
 function readCheckerSettings(path2 = profilePath()) {
   let document;
   try {
-    if (!lstatSync6(path2).isFile()) throw new Error("not a regular file");
-    document = JSON.parse(readFileSync7(path2, "utf8"));
+    if (!lstatSync7(path2).isFile()) throw new Error("not a regular file");
+    document = JSON.parse(readFileSync8(path2, "utf8"));
   } catch (error) {
     if (typeof error === "object" && error !== null && error.code === "ENOENT")
       return { ok: false, reason: `no review profile exists; ${SETUP}` };
@@ -25816,10 +26090,10 @@ function verdictKey(parts) {
   );
 }
 function readVerdict(dir, key) {
-  const path2 = join4(dir, `${key}.json`);
+  const path2 = join5(dir, `${key}.json`);
   try {
-    if (!lstatSync6(path2).isFile()) return null;
-    const stored = JSON.parse(readFileSync7(path2, "utf8"));
+    if (!lstatSync7(path2).isFile()) return null;
+    const stored = JSON.parse(readFileSync8(path2, "utf8"));
     if (stored["version"] !== VERDICT_VERSION || stored["key"] !== key)
       return null;
     const verdict = stored["verdict"];
@@ -25829,8 +26103,8 @@ function readVerdict(dir, key) {
   }
 }
 function writeVerdict(dir, key, verdict) {
-  mkdirSync4(dir, { recursive: true, mode: 448 });
-  const target = join4(dir, `${key}.json`);
+  mkdirSync5(dir, { recursive: true, mode: 448 });
+  const target = join5(dir, `${key}.json`);
   const temp = `${target}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
   try {
     writeFileSync3(
@@ -25839,7 +26113,7 @@ function writeVerdict(dir, key, verdict) {
 `,
       { mode: 384, flag: "wx" }
     );
-    renameSync4(temp, target);
+    renameSync5(temp, target);
   } catch (error) {
     rmSync2(temp, { force: true });
     throw error;
@@ -25879,10 +26153,10 @@ function readSide(blob, path2, gitDir2) {
   return text === null ? `${path2} is binary or not UTF-8` : { path: path2, text };
 }
 function unifiedDiff(change, oldText, newText, workRoot) {
-  const dir = mkdtempSync2(join4(workRoot, "diff-"));
+  const dir = mkdtempSync2(join5(workRoot, "diff-"));
   try {
-    const a = join4(dir, "a");
-    const b = join4(dir, "b");
+    const a = join5(dir, "a");
+    const b = join5(dir, "b");
     writeFileSync3(a, oldText, { mode: 384 });
     writeFileSync3(b, newText, { mode: 384 });
     const hunks = gitDiffFiles(a, b, dir);
@@ -25903,13 +26177,13 @@ async function callChecker(settings, task, ctx) {
   const cli = settings.engine;
   let last = "";
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const dir = mkdtempSync2(join4(ctx.workRoot, "call-"));
+    const dir = mkdtempSync2(join5(ctx.workRoot, "call-"));
     try {
-      const cwd = join4(dir, "empty");
-      const out = join4(dir, "out");
-      mkdirSync4(cwd, { mode: 448 });
-      mkdirSync4(out, { mode: 448 });
-      const answerFile = join4(out, "answer.txt");
+      const cwd = join5(dir, "empty");
+      const out = join5(dir, "out");
+      mkdirSync5(cwd, { mode: 448 });
+      mkdirSync5(out, { mode: 448 });
+      const answerFile = join5(out, "answer.txt");
       const outcome = await runCheckerCommand(
         checkerArgv(settings, cwd, answerFile),
         {
@@ -25941,7 +26215,7 @@ ${task}`
             last = `checker exited ${outcome.code}`;
             continue;
           }
-          const text = cli === "codex" && existsSync2(answerFile) ? readFileSync7(answerFile, "utf8") : outcome.stdout;
+          const text = cli === "codex" && existsSync2(answerFile) ? readFileSync8(answerFile, "utf8") : outcome.stdout;
           const verdict = parseAnswer(text);
           return verdict === null ? {
             failure: "checker did not answer exactly YES or NO on its first line"
@@ -26276,36 +26550,36 @@ function repoKey(repo) {
 }
 function receiptDir(repo) {
   const root = reviewRoot(() => runGit(["rev-parse", "--git-common-dir"]));
-  return join5(root, "invariants", repoKey(repo));
+  return join6(root, "invariants", repoKey(repo));
 }
 function verdictDir(repo, pr) {
   const runner2 = getGitHubRunner();
   const store = !onGitLab() && pr !== void 0 && runner2 instanceof SilentRunner ? runner2.storeFor(repo, pr) : null;
-  return store !== null ? join5(store.dir, "invariant-verdicts") : join5(receiptDir(repo), "verdicts");
+  return store !== null ? join6(store.dir, "invariant-verdicts") : join6(receiptDir(repo), "verdicts");
 }
 function approvalsDir(repo) {
   const configured = process.env[APPROVALS_ENV_ROOT];
-  const base = configured && isAbsolute2(configured) ? configured : join5(homedir2(), ".config");
-  return join5(base, "activeloom", "invariant-approvals", repoKey(repo));
+  const base = configured && isAbsolute2(configured) ? configured : join6(homedir3(), ".config");
+  return join6(base, "activeloom", "invariant-approvals", repoKey(repo));
 }
 function writePrivate(dir, name, value) {
-  mkdirSync5(dir, { recursive: true, mode: 448 });
-  const target = join5(dir, name);
+  mkdirSync6(dir, { recursive: true, mode: 448 });
+  const target = join6(dir, name);
   const temp = `${target}.${process.pid}.tmp`;
   writeFileSync4(temp, `${JSON.stringify(value, null, 2)}
 `, {
     mode: 384,
     flag: "w"
   });
-  renameSync5(temp, target);
+  renameSync6(temp, target);
   return target;
 }
 function readPrivateJson(path2) {
   if (!existsSync3(path2)) return null;
-  const stat = lstatSync7(path2);
+  const stat = lstatSync8(path2);
   if (!stat.isFile()) fail(`${path2} must be a regular file`);
   try {
-    return JSON.parse(readFileSync8(path2, "utf8"));
+    return JSON.parse(readFileSync9(path2, "utf8"));
   } catch {
     return null;
   }
@@ -26315,7 +26589,7 @@ function approvalName(binding) {
 }
 function isApproved(repo, binding) {
   const stored = readPrivateJson(
-    join5(approvalsDir(repo), approvalName(binding))
+    join6(approvalsDir(repo), approvalName(binding))
   );
   if (stored === null || typeof stored !== "object") return false;
   const record = stored;
@@ -26416,7 +26690,7 @@ function validRuleRun(run, rule, checker) {
 }
 function loadReceipt(cmp, options = {}) {
   if (cmp.key === null) return null;
-  const stored = readPrivateJson(join5(receiptDir(cmp.repo), `${cmp.key}.json`));
+  const stored = readPrivateJson(join6(receiptDir(cmp.repo), `${cmp.key}.json`));
   if (stored === null || typeof stored !== "object") return null;
   const receipt = stored;
   const rules = cmp.base.contract?.rules ?? [];
@@ -26473,7 +26747,7 @@ async function pool(items, limit, work) {
 }
 async function runClassifierRules(cmp, applicable, runs, options) {
   if (applicable.length === 0) return;
-  const workRoot = mkdtempSync3(join5(tmpdir2(), "review-invariants-classifier-"));
+  const workRoot = mkdtempSync3(join6(tmpdir2(), "review-invariants-classifier-"));
   const limit = createLimiter(CHECKER_CONCURRENCY);
   try {
     const settled = await Promise.allSettled(
@@ -26547,14 +26821,14 @@ async function runRules(cmp, classifierOptions) {
         applicable,
         Math.max(1, availableParallelism()),
         async ({ rule, matched }) => {
-          const dir = join5(workspace.scratch, rule.id);
-          mkdirSync5(dir, { mode: 448 });
+          const dir = join6(workspace.scratch, rule.id);
+          mkdirSync6(dir, { mode: 448 });
           const files = matched.map((c) => c.new_path).filter((p) => p !== null);
-          const filesPath = join5(dir, "files");
+          const filesPath = join6(dir, "files");
           writeFileSync4(filesPath, files.map((f) => `${f}\0`).join(""), {
             mode: 384
           });
-          const manifestPath = join5(dir, "changes.json");
+          const manifestPath = join6(dir, "changes.json");
           writeFileSync4(
             manifestPath,
             `${JSON.stringify(
@@ -26964,7 +27238,7 @@ async function approveOverride(options) {
   return { approved: true, path: path2 };
 }
 function validateContractFile(path2) {
-  const parsed = parseContract(readFileSync8(path2));
+  const parsed = parseContract(readFileSync9(path2));
   return parsed.ok ? { valid: true, errors: [], rules: parsed.contract.rules.map((r) => r.id) } : { valid: false, errors: parsed.errors, rules: [] };
 }
 
@@ -26992,10 +27266,10 @@ function metricsReport(lines, trailer) {
     };
     engine.passes++;
     engine.findings += record.findings.posted;
-    for (const counts of Object.values(record.findings.bySeverityAndOutcome)) {
-      engine.fixed += counts.validFixed;
-      engine.deferred += counts.validDeferred;
-      engine.dismissed += counts.invalidDismissed;
+    for (const counts2 of Object.values(record.findings.bySeverityAndOutcome)) {
+      engine.fixed += counts2.validFixed;
+      engine.deferred += counts2.validDeferred;
+      engine.dismissed += counts2.invalidDismissed;
     }
     for (const key of CANONICAL_TOKEN_BUCKETS2) {
       const summary = engine.tokens[key];
@@ -27148,12 +27422,12 @@ function renderSummary(store, state) {
   const parts = ["**Review summary**", ""];
   if (lines.length > 0) parts.push("Fixed:", ...lines, "");
   else parts.push("No changes were needed.", "");
-  const counts = [];
-  if (deferred > 0) counts.push(`${deferred} deferred to follow-up`);
-  if (dismissed > 0) counts.push(`${dismissed} dismissed after review`);
-  if (open > 0) counts.push(`${open} still open`);
-  if (counts.length > 0)
-    parts.push(`Other findings: ${counts.join(", ")}.`, "");
+  const counts2 = [];
+  if (deferred > 0) counts2.push(`${deferred} deferred to follow-up`);
+  if (dismissed > 0) counts2.push(`${dismissed} dismissed after review`);
+  if (open > 0) counts2.push(`${open} still open`);
+  if (counts2.length > 0)
+    parts.push(`Other findings: ${counts2.join(", ")}.`, "");
   if (invariants !== null)
     parts.push(
       `Invariant check: ${invariants.outcome === "pass" ? "passed" : "blocked"} at ${invariants.head.slice(0, 7)}.`,
@@ -27229,7 +27503,7 @@ function writeSortedJson(value) {
 function readJsonFile(pathValue, label) {
   assertRegularFile(pathValue, `${label} must be a regular non-symlink file`);
   return parseJsonOrFail(
-    readFileSync9(pathValue, "utf8"),
+    readFileSync10(pathValue, "utf8"),
     `${label} must contain valid UTF-8 JSON`
   );
 }
@@ -27265,7 +27539,7 @@ function resolveChangesetReport(args) {
       "diff file must be a regular non-symlink file"
     );
     return classifyFiles(
-      parseDiffPatch(readFileSync9(args.diffFile, "utf8")),
+      parseDiffPatch(readFileSync10(args.diffFile, "utf8")),
       options
     );
   }
@@ -27734,7 +28008,7 @@ function runCliCommand(argv) {
         failUsage("mr-post-note requires --repo, --pr, and --body-file");
       requireGitLab(args.command);
       assertRegularFile(args.bodyFile, "--body-file must be a regular file");
-      const body = readFileSync9(args.bodyFile, "utf8");
+      const body = readFileSync10(args.bodyFile, "utf8");
       if (!body.trim()) fail("--body-file is empty");
       process.stdout.write(
         JSON.stringify(gitlabOperations.postNote(args.repo, args.pr, body)) + "\n"
@@ -28468,7 +28742,7 @@ function runCliCommand(argv) {
         "findings file must be a regular non-symlink file"
       );
       const parsed = parseJsonOrFail(
-        readFileSync9(jsonPath, "utf8"),
+        readFileSync10(jsonPath, "utf8"),
         "findings file must contain valid UTF-8 JSON"
       );
       if (!Array.isArray(parsed) || parsed.some(
@@ -28611,7 +28885,7 @@ function localGh(argv) {
   const input = ghArgs.indexOf("--input");
   if (input >= 0 && ghArgs[input + 1] === "-") {
     payload = parseJsonOrFail(
-      readFileSync9(0, "utf8"),
+      readFileSync10(0, "utf8"),
       "local-gh stdin must be JSON"
     );
     ghArgs = [...ghArgs.slice(0, input), ...ghArgs.slice(input + 2)];
@@ -28714,6 +28988,7 @@ function dispatchCli(argv) {
 }
 
 // src/bin.ts
+process.on("exit", () => writeRequestLog(process.argv[2] ?? ""));
 function report(error) {
   const err = error;
   const kind = err.name === "LedgerError" ? "" : "unexpected error: ";

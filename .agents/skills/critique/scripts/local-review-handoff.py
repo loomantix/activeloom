@@ -326,7 +326,270 @@ def _enter_silent_scope(args: argparse.Namespace) -> None:
         SILENT_SCOPE = (repo, pr)
 
 
+# Conditional GitHub reads, sharing review-ledger.js's cache (gh-cache.ts):
+# same directory, entry key and entry format. GitHub does not count an
+# authorized 304 against the primary rate limit; every read still reaches
+# GitHub, which validates the cached copy, so account switches and fresh writes
+# are always seen. Anything wrong with the cache falls back to a plain request.
+GH_CACHE_DIR_ENV = "ACTIVELOOM_GH_CACHE_DIR"
+GH_CACHE_ENV = "ACTIVELOOM_GH_CACHE"
+GH_REQUEST_LOG_ENV = "ACTIVELOOM_GH_REQUEST_LOG"
+GH_CACHED_PAGE_SIZE = 100
+_GH_MAX_PAGES = 1000
+_GH_COMMENT_LIST = re.compile(
+    r"repos/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(?:issues|pulls)/[1-9][0-9]*/comments\?per_page=100"
+)
+_GH_ETAG = re.compile(r'(?:W/)?"[^"\r\n]*"')
+_GH_USER_LOGIN = ["api", "user", "--jq", ".login"]
+_GH_CREDENTIAL: str | None = None
+_GH_CREDENTIAL_READ = False
+REQUEST_COUNTS: dict[str, Any] = {
+    "ghRuns": {"rest": 0, "graphql": 0},
+    "conditional": {"modified": 0, "notModified": 0, "fallback": 0},
+    "rateLimit": None,
+}
+
+
+class _GhFallback(Exception):
+    """The conditional route cannot answer; send the plain request."""
+
+
+def _count_gh_run(args: list[str]) -> None:
+    kind = "graphql" if "graphql" in args or args[:1] == ["pr"] else "rest"
+    REQUEST_COUNTS["ghRuns"][kind] += 1
+
+
+def _write_request_log(command: str) -> None:
+    """Append this command's counts when the request-log variable names a file."""
+    target = os.environ.get(GH_REQUEST_LOG_ENV)
+    if not target:
+        return
+    name = command if re.fullmatch(r"[a-z][a-z0-9-]{0,63}", command) else "unknown"
+    record = {"tool": "local-review-handoff", "command": name, **REQUEST_COUNTS}
+    try:
+        fd = os.open(target, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, separators=(",", ":")) + "\n")
+    except OSError:
+        pass
+
+
+def _exec_gh(args: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["gh", *args], capture_output=True, text=True, encoding="utf-8", check=False
+    )
+
+
+def _gh_credential() -> str | None:
+    """Hash of the credential gh will send, read once; None disables the cache."""
+    global _GH_CREDENTIAL, _GH_CREDENTIAL_READ
+    if not _GH_CREDENTIAL_READ:
+        _GH_CREDENTIAL_READ = True
+        try:
+            result = _exec_gh(["auth", "token"])
+        except OSError:
+            return None
+        token = result.stdout.strip() if result.returncode == 0 else ""
+        if re.fullmatch(r"[\x21-\x7e]{1,1024}", token):
+            _GH_CREDENTIAL = hashlib.sha256(token.encode()).hexdigest()
+    return _GH_CREDENTIAL
+
+
+def _gh_cache_dir() -> Path | None:
+    if os.environ.get(GH_CACHE_ENV) == "off":
+        return None
+    base = os.environ.get(GH_CACHE_DIR_ENV) or os.path.join(
+        os.environ.get("XDG_CACHE_HOME") or os.path.join(Path.home(), ".cache"),
+        "activeloom",
+        "gh-conditional",
+    )
+    try:
+        os.makedirs(base, mode=0o700, exist_ok=True)
+        stat = os.lstat(base)
+    except OSError:
+        return None
+    if (
+        not (stat.st_mode & 0o170000 == 0o040000)
+        or stat.st_uid != os.getuid()
+        or stat.st_mode & 0o077
+    ):
+        return None
+    return Path(base)
+
+
+def _gh_entry_key(host: str, credential: str, url: str) -> str:
+    material = json.dumps(["v1", host, credential, url], separators=(",", ":"))
+    return hashlib.sha256(material.encode()).hexdigest()
+
+
+def _gh_read_entry(path: Path) -> tuple[str, str] | None:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        stat = os.fstat(fd)
+        if (
+            stat.st_mode & 0o170000 != 0o100000
+            or stat.st_mode & 0o077
+            or stat.st_uid != os.getuid()
+        ):
+            return None
+        with os.fdopen(fd, encoding="utf-8") as handle:
+            fd = -1
+            value = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    finally:
+        if fd != -1:
+            os.close(fd)
+    if (
+        not isinstance(value, dict)
+        or value.get("v") != 1
+        or not isinstance(value.get("etag"), str)
+        or not _GH_ETAG.fullmatch(value["etag"])
+        or not isinstance(value.get("body"), str)
+    ):
+        return None
+    return value["etag"], value["body"]
+
+
+def _gh_write_entry(path: Path, etag: str, body: str) -> None:
+    temporary = path.with_name(f"{path.stem}.{secrets.token_hex(8)}.tmp")
+    try:
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps({"v": 1, "etag": etag, "body": body}, separators=(",", ":")))
+        os.replace(temporary, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
+
+
+def _gh_parse_included(stdout: str) -> tuple[int, dict[str, str], str] | None:
+    split = re.search(r"\r?\n\r?\n", stdout)
+    head = stdout[: split.start()] if split else stdout
+    body = stdout[split.end():] if split else ""
+    lines = re.split(r"\r?\n", head)
+    status = re.match(r"HTTP/[0-9.]+ ([0-9]{3})(?: |$)", lines[0] if lines else "")
+    if not status:
+        return None
+    headers: dict[str, str] = {}
+    for line in lines[1:]:
+        name, colon, value = line.partition(":")
+        if colon and name.strip():
+            headers[name.strip().lower()] = value.strip()
+    return int(status.group(1)), headers, body
+
+
+def _gh_record_rejection(status: int, headers: dict[str, str]) -> None:
+    if status not in (403, 429):
+        return
+
+    def number(name: str) -> int | None:
+        value = headers.get(name, "")
+        return int(value) if re.fullmatch(r"[0-9]{1,15}", value) else None
+
+    resource = headers.get("x-ratelimit-resource", "")
+    REQUEST_COUNTS["rateLimit"] = {
+        "status": status,
+        "resource": resource if re.fullmatch(r"[a-z_]{1,32}", resource) else None,
+        "remaining": number("x-ratelimit-remaining"),
+        "reset": number("x-ratelimit-reset"),
+    }
+
+
+def _gh_fetch_one(directory: Path, host: str, credential: str, url: str) -> str:
+    path = directory / f"{_gh_entry_key(host, credential, url)}.json"
+    entry = _gh_read_entry(path)
+    args = ["api", url, "--include"]
+    if entry is not None:
+        args.extend(["-H", f"If-None-Match: {entry[0]}"])
+    result = _exec_gh(args)
+    detail = result.stderr.strip() or "no diagnostic returned"
+    parsed = _gh_parse_included(result.stdout)
+    if parsed is None:
+        if result.returncode != 0:
+            _fail(f"GitHub operation failed: {detail}")
+        raise _GhFallback
+    status, headers, body = parsed
+    if status == 304:
+        if entry is None:
+            _fail("GitHub answered an unconditional read with 304")
+        REQUEST_COUNTS["conditional"]["notModified"] += 1
+        return entry[1]
+    if 200 <= status < 300:
+        REQUEST_COUNTS["conditional"]["modified"] += 1
+        etag = headers.get("etag", "")
+        if _GH_ETAG.fullmatch(etag):
+            _gh_write_entry(path, etag, body)
+        return body
+    _gh_record_rejection(status, headers)
+    _fail(f"GitHub operation failed: {detail}")
+
+
+def _conditional_gh(args: list[str]) -> str | None:
+    """Answer `api user` (with or without `--jq .login`) and PR comment lists
+    conditionally, in the plain call's output shape; None sends the plain call.
+
+    Pages are requested one by one with their own ETags. A 304 carries no Link
+    header, so the next page is read whenever a page is full: a list that grew
+    by a page is noticed, and the first short page ends it.
+    """
+    login_only = args == _GH_USER_LOGIN
+    if args == ["api", "user"] or login_only:
+        endpoint, paginate = "user", False
+    elif (
+        len(args) == 4
+        and args[:3] == ["api", "--paginate", "--slurp"]
+        and _GH_COMMENT_LIST.fullmatch(args[3])
+    ):
+        endpoint, paginate = args[3], True
+    else:
+        return None
+    directory = _gh_cache_dir()
+    credential = None if directory is None else _gh_credential()
+    if credential is None or directory is None:
+        return None
+    host = os.environ.get("GH_HOST") or "github.com"
+    try:
+        if not paginate:
+            body = _gh_fetch_one(directory, host, credential, endpoint)
+            if not login_only:
+                return body
+            try:
+                login = json.loads(body).get("login")
+            except (ValueError, AttributeError):
+                login = None
+            return f"{login}\n" if isinstance(login, str) else ""
+        pages: list[Any] = []
+        for page in range(1, _GH_MAX_PAGES + 2):
+            if page > _GH_MAX_PAGES:
+                _fail("GitHub list pagination did not end")
+            url = endpoint if page == 1 else f"{endpoint}&page={page}"
+            try:
+                rows = json.loads(_gh_fetch_one(directory, host, credential, url))
+            except ValueError:
+                raise _GhFallback from None
+            if not isinstance(rows, list):
+                raise _GhFallback
+            if not rows and page > 1:
+                break
+            pages.append(rows)
+            if len(rows) < GH_CACHED_PAGE_SIZE:
+                break
+        return json.dumps(pages)
+    except _GhFallback:
+        REQUEST_COUNTS["conditional"]["fallback"] += 1
+        return None
+
+
 def _run_gh(args: list[str], payload: dict[str, Any] | None = None) -> str:
+    if SILENT_SCOPE is None and payload is None:
+        cached = _conditional_gh(args)
+        if cached is not None:
+            return cached
+    _count_gh_run(args)
     command = ["gh", *args]
     if SILENT_SCOPE is not None:
         repo, pr = SILENT_SCOPE
@@ -3227,6 +3490,9 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    import atexit
+
+    atexit.register(_write_request_log, sys.argv[1] if len(sys.argv) > 1 else "")
     try:
         raise SystemExit(main())
     except HandoffError as error:
