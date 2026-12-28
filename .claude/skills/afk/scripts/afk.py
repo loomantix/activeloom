@@ -701,19 +701,27 @@ class Run:
             self.plan = json.loads((self.dir / "handoff.json").read_text(encoding="utf-8"))
         except (OSError, ValueError, RecursionError) as error:
             raise Unusable(self.dir / "handoff.json", type(error).__name__) from None
-        # Closing swaps the plan for a copy without the owner's words, so only an open plan is compared.
-        if not self.closed:
+        # A kill after the closed event can leave the original plan awaiting redaction.
+        if not self.closed or (isinstance(self.plan, dict) and "approvals" in self.plan):
             if digest(self.plan) != first["plan"]:
                 raise Unusable(self.dir / "handoff.json", "changed after the owner confirmed it")
             try:
                 check_plan(self.plan)
             except Invalid as error:
                 raise Unusable(self.dir / "handoff.json", str(error)) from None
+            if self.closed:
+                self.redact_plan()
         else:
             try:
                 check_closed_plan(self.plan)
             except Invalid as error:
                 raise Unusable(self.dir / "handoff.json", str(error)) from None
+
+    def redact_plan(self) -> None:
+        self.plan = {"schema_version": SCHEMA, "closed": True, "items": [
+            {key: item[key] for key in ("id", "summary", "ref") if key in item} for item in self.plan["items"]
+        ]}
+        write_private(self.dir / "handoff.json", self.plan)
 
     def _read_journal(self) -> None:
         try:
@@ -1243,11 +1251,7 @@ def cmd_close(args: argparse.Namespace) -> dict[str, Any]:
         if args.reason == "end_time" and not run.expired:
             raise Refused("end-time-not-reached", "the end time has not passed")
         run.append("closed", reason=args.reason)
-        # The approvals end here, so the owner's words are no longer needed.
-        kept = {"schema_version": SCHEMA, "closed": True, "items": [
-            {key: item[key] for key in ("id", "summary", "ref") if key in item} for item in run.plan["items"]
-        ]}
-        write_private(run.dir / "handoff.json", kept)
+        run.redact_plan()
         return {"run": run.id, "closed": args.reason, "not_reached": left}
 
 
