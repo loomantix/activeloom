@@ -322,9 +322,14 @@ role references needed for the selected lenses.
     finding. Reconcile failures through the workflow's bounded recovery. On an
     uncertain helper response, retry only the identical command; correct a
     preflight rejection only when it is known to have performed no mutation.
-    11a. Before the attestation, run the repository's gating suite unfiltered, per
-    the ledger's "Validate before attesting". The targeted run in step 10
-    dispositions findings and is not evidence for the pass. Name the command,
+    11a. Before the attestation, settle the full gate, per the ledger's "Validate
+    before attesting". If this pass changed code, or no recorded pass of the
+    suite exists for the exact tree at the final head, run the repository's
+    gating suite unfiltered. Otherwise cite the recorded run and run focused
+    tests for what this pass checked. A recorded pass is an attestation on this
+    PR, or a CI run that ran the whole suite, naming a commit with the same
+    tree. The targeted run in step 10 dispositions findings and is never that
+    evidence. Name the command,
     config, and SHA in the attestation. A red gating run is itself a blocking
     finding, even when it predates this round, and applies to a `clean` pass
     just as much as a changed one. Under agent-loop

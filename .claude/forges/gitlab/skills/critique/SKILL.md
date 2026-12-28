@@ -527,7 +527,7 @@ follow-ups grow the backlog.
 For confirmed fixes, including cleanup inherited from refactorpass:
 
 1. make the smallest safe edit;
-2. run focused validation;
+2. run focused tests for what the fix changes;
 3. commit all corrections locally, then publish once for the enclosing pass.
    When `$AGENT_LOOP_REVIEW_PUSH_HELPER` is set, write the publish-fixes
    manifest the ledger's "Fix, reply, and resolve" describes, then invoke the
@@ -539,10 +539,14 @@ For confirmed fixes, including cleanup inherited from refactorpass:
    SHA, validation result, fingerprint, and occurrence for every pending
    finding, including cleanup. Then post any pending cleanup latch using the
    current published head;
-6. before the attestation, run the repository's gating suite unfiltered, per the
-   ledger's "Validate before attesting". The focused run in step 2 dispositions
-   the finding and is not evidence for the pass. Name the command, config, and
-   SHA in the attestation. A red gating run is itself a blocking finding, even
+6. before the attestation, settle the full gate, per the ledger's "Validate
+   before attesting". If this pass changed code, or no recorded pass of the
+   suite exists for the exact tree at the final head, run the repository's
+   gating suite unfiltered. Otherwise cite the recorded run and run focused
+   tests for what this pass checked. A recorded pass is an attestation on this
+   PR, or a CI run that ran the whole suite, naming a commit with the same tree.
+   The focused run in step 2 dispositions the finding and is never that
+   evidence. Name the command, config, and SHA in the attestation. A red gating run is itself a blocking finding, even
    when it predates this round, and applies to a `clean` pass just as much as a
    changed one. Under agent-loop (`$AGENT_LOOP_REVIEW_CONTRACT_VERSION` is set)
    skip this run: the wrapper's validation hook is the gating run on the exact

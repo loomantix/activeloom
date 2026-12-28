@@ -1144,8 +1144,29 @@ A scoped run is the right validation for a _fix_. It is never sufficient
 evidence for a _pass_. Before writing any pass or completion attestation,
 verify a successful unfiltered run of the repository's required gating suite
 at the exact final head, and state its command, configuration, gates, and SHA
-in the attestation. Actual full-suite CI at that head satisfies this requirement
-and should be reused; do not rerun a broad local suite solely to duplicate it.
+in the attestation.
+
+A pass runs focused tests for what it checks. It runs the full gating suite
+itself only when it changed code, or when no recorded pass of that suite exists
+for the exact tree. Otherwise it cites the recorded one: its command,
+configuration, SHA and source. The final head always needs such a run, whichever
+pass made it.
+
+A recorded pass of the suite is one of:
+
+- an attestation on this pull request, by the authenticated review actor, that
+  names a completed, passing, unfiltered run with its command, configuration and
+  SHA. If it cites an earlier run, that run is the evidence;
+- a CI run whose jobs actually ran the full gating suite and passed.
+
+Either counts only when `git rev-parse <sha>^{tree}` for the tested commit equals
+the tree at the head under review, with the same command and configuration. A
+suite that reads commit history or compares with the base needs the same commit
+and base, not only the same tree. These are not evidence: a focused or filtered
+run, a run on another tree, an interrupted or partly failed run, a green check
+list whose jobs did not run the suite, and a statement in chat or in a pull
+request description. When it is unclear whether a record qualifies, run the
+suite.
 
 Under agent-loop (`AGENT_LOOP_REVIEW_CONTRACT_VERSION` is set) the wrapper's
 validation hook is the gating run, and the wrapper, which writes the canonical
