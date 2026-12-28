@@ -425,7 +425,11 @@ def test_keep_a_branch_used_by_another_pr(
 
 
 @pytest.mark.parametrize(("ref", "config"), [
-    ("main", None), ("Release/2.0", None),
+    *((name, None) for name in (
+        "main", "master", "trunk", "develop", "dev", "production", "prod", "release", "Release/2.0", "releases/2",
+    )),
+    # The default branch, whatever its name.
+    ("next", None),
     ("live", '{"promotion": {"production_branch": "live"}}'), ("trains", '{"integration_branch": "trains"}'),
 ])
 def test_an_unprotected_long_lived_head_is_kept(
@@ -434,10 +438,11 @@ def test_an_unprotected_long_lived_head_is_kept(
     github = serve(monkeypatch, helper, pull(), pull(**MERGED))
     github.config = config
     github.pull["head"]["ref"] = ref
-    github.pull["base"]["repo"]["default_branch"] = "staging"
+    github.pull["base"]["repo"]["default_branch"] = "next" if ref == "next" else "staging"
     result = helper.merge(REPO, 42, HEAD, "staging", 3600, **DIRECT, require_route="direct")
     assert result["branch_cleanup"] == "kept: it is a long-lived branch"
     assert len(github.actions) == 1 and not github.local
+    assert all("ref=refs/heads/staging" in read for read in github.config_reads)
 
 
 @pytest.mark.parametrize("payload", [
@@ -521,6 +526,32 @@ def test_local_cleanup_checks_worktrees_and_tip(
         assert "kept" in result and len(calls) == 1
     else:
         assert not result and calls[1:] == [["git", "update-ref", "--no-deref", "-d", ref, HEAD]]
+
+
+def test_local_cleanup_in_a_real_repository(
+    helper: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    def git(*args: str) -> str:
+        identity = ("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false")
+        return subprocess.run(
+            ["git", *identity, *args], cwd=tmp_path, check=True, capture_output=True, text=True,
+        ).stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    git("commit", "-q", "--allow-empty", "-m", "one")
+    head = git("rev-parse", "HEAD")
+    git("branch", "fix/one")
+    git("worktree", "add", "-q", str(tmp_path / "linked"), "fix/one")
+    monkeypatch.chdir(tmp_path)
+    ref = "refs/heads/fix/one"
+    assert "checked out" in helper.local_cleanup(ref, head)
+    git("worktree", "remove", str(tmp_path / "linked"))
+    lock = tmp_path / ".git" / f"{ref}.lock"
+    lock.touch()
+    assert "lock" in helper.local_cleanup(ref, head) and git("rev-parse", ref) == head
+    lock.unlink()
+    assert helper.local_cleanup(ref, head) == ""
+    assert not git("for-each-ref", ref)
 
 
 def test_a_failed_branch_cleanup_keeps_the_merge(helper: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:

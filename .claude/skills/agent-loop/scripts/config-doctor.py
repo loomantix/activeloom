@@ -83,8 +83,8 @@ _CODEX_CONFIG_FIELDS = {"model": "model", "model_reasoning_effort": "effort"}
 # gives its effort variable precedence over `--effort`.
 _ENV_FIELDS = {"claude": {"ANTHROPIC_MODEL": "model", "CLAUDE_CODE_EFFORT_LEVEL": "effort"}}
 # Adjacent quoted and unquoted pieces belong to the same assignment word.
-_PREFIX_WORD = re.compile(r"""\(|\)|(?:[^\s()'\"\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+""")
-_REDIR_OP = re.compile(r"^\d*(?:<<<|<<-|<<|<>|>>|>&|<&|>\|?|<)(.*)$")
+_PREFIX_WORD = re.compile(r"""\(|\)|(?:\$'(?:[^'\\]|\\.)*'|[^\s()'\"\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+""")
+_REDIR_OP = re.compile(r"^(?:\d*|\{\w+\})(?:<<<|<<-|<<|<>|>>|>&|<&|>\|?|<)(.*)$")
 
 
 @dataclass(frozen=True)
@@ -235,14 +235,20 @@ def _command_segments(
             quoted.add(index)
             if char == quote:
                 quote = ""
-        elif char in "'\"":
+        elif char == "'":
+            end = _single_quote_end(hook, index)
+            end = len(hook) - 1 if end is None else end
+            quoted.update(range(index + 1, end + 1))
+            index = end + 1
+            continue
+        elif char == '"':
             quote = char
-        elif char == ")" and re.match(r"[ \t]*[^ \t\n;|&<>)]", hook[index + 1 :]):
-            # End a subshell or case pattern before scanning the arm's command.
+        elif (char == ")" or (index > start and hook.startswith("]]", index - 1))) and re.match(r"[ \t]*[^ \t\n;|&<>)]", hook[index + 1 :]):
+            # End a subshell, case pattern or `[[ ]]` before scanning the command after it.
             segments.append((start, index + 1))
             start = index + 1
-        elif char == "|" and hook[index - 1 : index] == ">" and index != escaped_end:
-            pass  # `>|file` redirects; it does not end the command.
+        elif hook[max(index - 1, 0) : index + 1] in (">|", ">&", "<&") and index != escaped_end:
+            pass  # `>|file` and `>&file` redirect; they do not end the command.
         elif char in ";&|\n":
             segments.append((start, index))
             start = index + 1
@@ -540,12 +546,51 @@ def _in_command_position(prefix: str) -> bool:
 _BREAK = r"[\s'\"`;&|()<>{}]"
 
 
+# Commands that only read or print the text they are given.
+_READERS = frozenset({"cat", "grep", "head", "tail", "wc", "cut", "tr", "jq"})
+
+
+def _leaves_output_loose(hook: str, fed: bool = False) -> bool:
+    """Whether output can reach a file, or a command not known to only read it.
+
+    `fed` means the hook's own commands receive another command's output.
+    """
+    segments, quoted, scan, substitutions = _command_segments(hook)
+    readers = _READERS | _MENTION_COMMANDS | set(REVIEW_HOOK_ENGINES.values())
+    previous = 0
+    for start, end in segments:
+        segment = scan[start:end]
+        if not segment.strip():
+            continue
+        name = re.match(r"\s*([\w-]+|:|\[)(?=\s|$)", segment)
+        reads = name is not None and name[1] in readers
+        piped = "".join(scan[previous:start].split()) in ("|", "|&")
+        previous = end
+        if (piped or fed) and not reads:
+            return True
+        for match in re.finditer(r">[>|]?\s*", segment):
+            target = hook[start + match.end() :]
+            if start + match.start() not in quoted and not re.match(
+                r"&(?:\d+|-)(?![^\s;&|)])|>\(|/dev/(?:null|stdout|stderr|tty|fd/\d+)(?![^\s;&|)])", target
+            ):
+                return True
+        for body_start, body_end in substitutions:
+            kind = hook[body_start - 2 : body_start]
+            if start <= body_start <= end and (
+                (kind == "<(" and not reads)
+                or _leaves_output_loose(hook[body_start:body_end], kind == ">(")
+            ):
+                return True
+    return False
+
+
 def _runs_printed_text(hook: str) -> bool:
     """Whether anything in the hook can run text that another of its commands prints.
 
     Printed text can reach a shell through a pipe, file, variable or function.
-    This looks for the receiving end rather than following each route, and reads
-    the raw text, so doubt means the printed words are checked.
+    This looks for the receiving end rather than following each route, so doubt
+    means the printed words are checked: only output that stays on a standard
+    stream, or that a known reader takes, is left alone.
     """
     word = r"""(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s;&|'"])+"""
     runner = rf"(?:^|(?<=/)|(?<={_BREAK}))(sh|bash|dash|zsh|ksh|eval)(?=$|{_BREAK})"
@@ -561,30 +606,13 @@ def _runs_printed_text(hook: str) -> bool:
     # `. file`, `printf -v name`, and a function whose output can be a command.
     if re.search(r"(?:^|[;&|({`\n]|\b(?:then|do|else|builtin|command))\s*\.\s|\bprintf\s+-v|\w\s*\(\s*\)|\bfunction\s", hook):
         return True
-    for match in re.finditer(r"([A-Za-z_]\w*)\+?=\(?[\"']?(?:\$\(|`)", hook):
-        if re.search(rf"\$\{{?{match[1]}\b", hook):
-            return True
-    # tee can write several paths, with options before them. A later command
-    # may run any of those files, including one selected by a glob.
-    if re.search(r"\btee\s+\S[^;&|\n]*[;&|\n]", hook):
+    # `$_`, `${!name}` and `coproc` reach output without naming a variable it is assigned to.
+    if re.search(r"\$_\b|\$\{[_!]|\bcoproc\s", hook):
         return True
-    target = r"""(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s;&|()<>{}])+"""
-    sinks = {"/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"}
-    for match in re.finditer(rf"(?:>\|?|\btee(?:\s+-\w+)*)\s*({target})", hook):
-        raw = match[1]
-        if re.search(r"[$`]", raw):
+    for match in re.finditer(r"([A-Za-z_]\w*)(?:\[[^\]]*\])?(?:\+|:)?=", hook):
+        if re.search(r"\$\(|`", hook[match.end():]) and len(re.findall(rf"\b{match[1]}\b", hook)) > 1:
             return True
-        path = raw.replace('"', "").replace("'", "")
-        if path in sinks or path.startswith("/dev/fd/"):
-            continue
-        # Expansion or a file operation can make a script reachable without
-        # repeating its literal basename.
-        if re.search(r"[*?\[$`]|(?:^|[\s;&|/])(?:chmod|ln|mv|cp)\s", hook[match.end():]):
-            return True
-        name = Path(path).name
-        if name and len(re.findall(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", hook)) > 1:
-            return True
-    return False
+    return _leaves_output_loose(hook)
 
 
 def _printed_and_run(
@@ -808,6 +836,22 @@ def _scan_commands(
                 for match in _CODEX_CONFIG.finditer(segment, launch.end()):
                     name = match["key"]
                     add(_CODEX_CONFIG_FIELDS[name], f"-c {name}", f"-c {name}=", match, "token", f"{name}=")
+            for body_start, body_end in substitutions:
+                # An unquoted substitution can print the launch's own flags.
+                if hook[body_start - 1] in "(`" and hook[body_start - 2] not in "<>" and (
+                    seg_start + launch.end() < body_start <= seg_end and body_start not in quoted
+                ):
+                    body_quoted = _command_segments(" " * body_start + hook[body_start:body_end])[1]
+                    for field, pattern in (*_FLAG_PATTERNS[engine], ("", _CODEX_CONFIG)):
+                        for match in pattern.finditer(hook, body_start, body_end) if field or engine == "codex" else ():
+                            value = _unquote(match["value"])
+                            if match.start() in body_quoted or not value or any(c in value for c in "$`\\%"):
+                                continue
+                            name = field or _CODEX_CONFIG_FIELDS[match["key"]]
+                            flag = match["flag"].strip().rstrip("=") if field else f"-c {match['key']}"
+                            found.append(HookLiteral(
+                                engine, name, flag, value, *match.span(), f'"${_setting_variable(engine, name)}"',
+                            ))
             found.extend(env_lits)
             literals.extend(found)
         for idx, ch in enumerate(segment):

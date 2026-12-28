@@ -254,6 +254,7 @@ is intentionally narrow: it ships staging-base PRs only.
    RESULT=$(python3 "$MERGE_HELPER" merge --repo "$CURRENT_REPO" --pr <pr> \
      --base staging --head "$APPROVED_HEAD" \
      --route "$MERGE_ROUTE" --method "$MERGE_METHOD" "${REQUIRED_PLAN[@]}") || rc=$?
+   jq -r '.branch_cleanup // empty' <<<"$RESULT"
    ```
 
    The helper reads the PR back from GitHub, so its result is the outcome:

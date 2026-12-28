@@ -304,12 +304,22 @@ def read(path: Path) -> Any:
     return json.loads(path.read_text())
 
 
+# The controller's own refusals that name the option to pass. Its GitHub and
+# ledger failures quote external text, so they stay redacted.
+_CONTROLLER_REASON = re.compile(
+    r"local-review-handoff: (?!GitHub operation|ledger helper)"
+    r"[^\n]*--(?:scope-decision|scope-decided-by|order-source|restart)\b[^\n]*"
+)
+
+
 def command(argv: list[str]) -> str:
     result = subprocess.run(argv, capture_output=True, text=True, timeout=120)
     if result.returncode:
         # Raw external errors can contain repository content or credentials.
+        reason = _CONTROLLER_REASON.fullmatch(result.stderr.strip())
         raise Blocked(
             f"{Path(argv[0]).name} operation failed (exit {result.returncode})"
+            + (f": {reason[0]}" if reason else "")
         )
     return result.stdout.strip()
 
@@ -1690,7 +1700,13 @@ class Runner:
             config["restart"] = True
         if getattr(self.args, "restart_aborted", None):
             config["restart_aborted"] = self.args.restart_aborted
-        if self.state:
+        # `restart_aborted` sets `resume` itself when its checkpoint already exists.
+        replaced = (
+            never_started(self.state)
+            and self.state.get("config") != config
+            and (not self.args.resume or bool(getattr(self.args, "restart_aborted", None)))
+        )
+        if self.state and not replaced:
             if self.state.get("version") not in (1, 2):
                 raise Blocked("unsupported checkpoint version")
             adopt_scope = {
@@ -1726,7 +1742,7 @@ class Runner:
                 self.state["config"].update(adopt_scope)
                 self.persist()
             return
-        if self.args.resume:
+        if self.args.resume and not replaced:
             raise Blocked("no checkpoint to resume")
         if config.get("order_source") == "profile":
             # Reject an invalid cycle before an immutable checkpoint makes
@@ -4330,6 +4346,20 @@ class Runner:
             self.launch(pending)
 
 
+def never_started(state: dict[str, Any]) -> bool:
+    """Whether `start-run` never returned a run, so no pass ran and new arguments may replace the plan.
+
+    A run published just before a crash is safe: `start-run` refuses to compete with it.
+    """
+    return (
+        state.get("version") == 2
+        and state.get("run_id") is None
+        and not state.get("pending")
+        and not state.get("finishing")
+        and state.get("status") not in TERMINAL_STATUSES
+    )
+
+
 def archive_terminal_checkpoint(directory: Path, *, aborted: bool = False) -> bool:
     checkpoint = directory / "state.json"
     if checkpoint.is_symlink():
@@ -4337,6 +4367,8 @@ def archive_terminal_checkpoint(directory: Path, *, aborted: bool = False) -> bo
     if not checkpoint.exists():
         return False
     state = read(checkpoint)
+    if not aborted and never_started(state):
+        return False
     if not aborted and (
         state.get("status") not in ("converged", "plan-complete", "exhausted")
         or state.get("pending") is not None

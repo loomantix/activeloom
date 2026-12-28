@@ -352,7 +352,8 @@ def local_cleanup(ref: str, head: str) -> str:
             capture_output=True, text=True, timeout=30, check=True,
         )
     except (*READ_ERRORS, subprocess.CalledProcessError) as error:
-        return f"; local branch kept: {error!r}"
+        cause = getattr(error, "stderr", None)
+        return f"; local branch kept: {cause.strip() if isinstance(cause, str) and cause.strip() else repr(error)}"
     return ""
 
 

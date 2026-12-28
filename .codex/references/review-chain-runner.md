@@ -143,6 +143,9 @@ These are alternative plans, not consecutive commands for the same active run.
   than a plan the user named; add `--exclude <engine>:<reason>` for each engine
   of that order the run leaves out (see Reviewer settings). Both become part of
   the saved plan too.
+- When `start-run` refuses the plan, no run exists and no pass has run. Run the
+  command again with corrected arguments and without `--resume`: they replace
+  the saved plan. `start-run` still refuses to compete with a published run.
 - `--restart` explicitly authorizes a fresh run after the prior authenticated
   run has ended. The runner archives the terminal checkpoint beside its old
   location under a name containing the full run ID, then creates a fresh

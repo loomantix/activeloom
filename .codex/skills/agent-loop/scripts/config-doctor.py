@@ -455,7 +455,8 @@ def _in_command_position(prefix: str) -> bool:
     """Whether a substitution after `prefix` sits where the shell runs its output as a command."""
     if prefix.rstrip('"').endswith("="):
         return False
-    cleaned = prefix.strip(' \t\n"$(')
+    # `[[ ... ]] then` starts another command.
+    cleaned = re.sub(r"^.*\]\]\s", "", prefix, flags=re.DOTALL).strip(' \t\n"$(')
     if not cleaned:
         return True
     words = [_shell_value(match.group()) for match in _PROGRAM.finditer(cleaned)]
@@ -479,12 +480,51 @@ def _runs_input(segment: str) -> bool:
 _BREAK = r"[\s'\"`;&|()<>{}]"
 
 
+# Commands that only read or print the text they are given.
+_READERS = frozenset({"cat", "grep", "head", "tail", "wc", "cut", "tr", "jq"})
+
+
+def _leaves_output_loose(hook: str, fed: bool = False) -> bool:
+    """Whether output can reach a file, or a command not known to only read it.
+
+    `fed` means the hook's own commands receive another command's output.
+    """
+    segments, quoted, scan, substitutions = _command_segments(hook)
+    readers = _READERS | _MENTION_COMMANDS | set(REVIEW_HOOK_ENGINES.values())
+    previous = 0
+    for start, end in segments:
+        segment = scan[start:end]
+        if not segment.strip():
+            continue
+        name = re.match(r"\s*([\w-]+|:|\[)(?=\s|$)", segment)
+        reads = name is not None and name[1] in readers
+        piped = "".join(scan[previous:start].split()) in ("|", "|&")
+        previous = end
+        if (piped or fed) and not reads:
+            return True
+        for match in re.finditer(r">[>|]?\s*", segment):
+            target = hook[start + match.end() :]
+            if start + match.start() not in quoted and not re.match(
+                r"&(?:\d+|-)(?![^\s;&|)])|>\(|/dev/(?:null|stdout|stderr|tty|fd/\d+)(?![^\s;&|)])", target
+            ):
+                return True
+        for body_start, body_end in substitutions:
+            kind = hook[body_start - 2 : body_start]
+            if start <= body_start <= end and (
+                (kind == "<(" and not reads)
+                or _leaves_output_loose(hook[body_start:body_end], kind == ">(")
+            ):
+                return True
+    return False
+
+
 def _runs_printed_text(hook: str) -> bool:
     """Whether anything in the hook can run text that another of its commands prints.
 
     Printed text can reach a shell through a pipe, file, variable or function.
-    This looks for the receiving end rather than following each route, and reads
-    the raw text, so doubt means the printed words are checked.
+    This looks for the receiving end rather than following each route, so doubt
+    means the printed words are checked: only output that stays on a standard
+    stream, or that a known reader takes, is left alone.
     """
     word = r"""(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s;&|'"])+"""
     runner = rf"(?:^|(?<=/)|(?<={_BREAK}))(sh|bash|dash|zsh|ksh|eval)(?=$|{_BREAK})"
@@ -500,30 +540,13 @@ def _runs_printed_text(hook: str) -> bool:
     # `. file`, `printf -v name`, and a function whose output can be a command.
     if re.search(r"(?:^|[;&|({`\n]|\b(?:then|do|else|builtin|command))\s*\.\s|\bprintf\s+-v|\w\s*\(\s*\)|\bfunction\s", hook):
         return True
-    for match in re.finditer(r"([A-Za-z_]\w*)\+?=\(?[\"']?(?:\$\(|`)", hook):
-        if re.search(rf"\$\{{?{match[1]}\b", hook):
-            return True
-    # tee can write several paths, with options before them. A later command
-    # may run any of those files, including one selected by a glob.
-    if re.search(r"\btee\s+\S[^;&|\n]*[;&|\n]", hook):
+    # `$_`, `${!name}` and `coproc` reach output without naming a variable it is assigned to.
+    if re.search(r"\$_\b|\$\{[_!]|\bcoproc\s", hook):
         return True
-    target = r"""(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s;&|()<>{}])+"""
-    sinks = {"/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"}
-    for match in re.finditer(rf"(?:>\|?|\btee(?:\s+-\w+)*)\s*({target})", hook):
-        raw = match[1]
-        if re.search(r"[$`]", raw):
+    for match in re.finditer(r"([A-Za-z_]\w*)(?:\[[^\]]*\])?(?:\+|:)?=", hook):
+        if re.search(r"\$\(|`", hook[match.end():]) and len(re.findall(rf"\b{match[1]}\b", hook)) > 1:
             return True
-        path = raw.replace('"', "").replace("'", "")
-        if path in sinks or path.startswith("/dev/fd/"):
-            continue
-        # Expansion or a file operation can make a script reachable without
-        # repeating its literal basename.
-        if re.search(r"[*?\[$`]|(?:^|[\s;&|/])(?:chmod|ln|mv|cp)\s", hook[match.end():]):
-            return True
-        name = Path(path).name
-        if name and len(re.findall(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", hook)) > 1:
-            return True
-    return False
+    return _leaves_output_loose(hook)
 
 
 def _command_text_start(segment: str) -> int | None:
@@ -581,7 +604,7 @@ def _hook_literals(
         # `$(echo ...)` in place of a command runs what it prints.
         is_procsub = hook[body_start - 2 : body_start] in ("<(", ">(")
         prefix_end = body_start - (1 if hook[body_start - 1] == "`" else 2)
-        command = not is_procsub and _in_command_position(hook[seg_start:prefix_end])
+        command = not is_procsub and _in_command_position(scan[seg_start:prefix_end])
         literals.extend(_hook_literals(key, body, names, printed or runs[index] or fed[index] or command))
     for (seg_start, seg_end), is_fed in zip(segments, fed, strict=True):
         segment = scan[seg_start:seg_end]
@@ -633,6 +656,13 @@ def _hook_literals(
             literals.extend(_hook_literals(key, text, names))
         if launch is not None:
             literals.extend(_argument_literals(engine, segment[launch.end():]))
+            # An unquoted substitution can print the launch's own flags.
+            for body_start, body, index in sub_segments:
+                if (
+                    segments[index] == (seg_start, seg_end) and body_start > seg_start + launch.end()
+                    and body_start not in quoted and hook[body_start - 2 : body_start] not in ("<(", ">(")
+                ):
+                    literals.extend(item for item in _argument_literals(engine, body) if "%" not in item.value)
     return literals
 
 
