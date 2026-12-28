@@ -326,6 +326,20 @@ def test_an_interrupted_outside_action_must_be_settled_first(world: World) -> No
     assert "item-not-started" in world.no("act", run, "1", "open-draft-pr")
 
 
+def test_unclear_outcome_alone_parks_the_item_on_resume(world: World) -> None:
+    run = world.started()
+    world.ok("item", run, "1", "started")
+    action = world.ok("act", run, "1", "open-draft-pr")["action"]
+    afk.Run(run).append("action-done", action=action, outcome="unclear")
+    world.kill()
+    resumed = world.ok("start", run, "--engine", "claude")
+    assert resumed["unfinished_actions"] == []
+    assert resumed["items"][0]["state"] == "parked"
+    assert "item-not-started" in world.no("act", run, "1", "open-draft-pr")
+    world.ok("item", run, "1", "started")
+    assert "needs" not in world.ok("status", run)["items"][0]
+
+
 def test_work_done_needs_every_item_finished_or_parked(world: World) -> None:
     run = world.started()
     assert "work-left" in world.no("close", run, "work_done")
@@ -407,6 +421,21 @@ def test_report_without_run_id_uses_latest_run_in_this_checkout(world: World) ->
     world.started()
     world.here["checkout"] = "/work/app/.git"
     assert world.ok("report")["run"] == second
+
+
+def test_learn_without_run_id_uses_latest_run_in_this_checkout(world: World) -> None:
+    assert "no runs" in world.no("learn", code=2)
+    world.finish(world.started())
+    world.forward(minutes=5)
+    run, number = world.blocked_run()
+    world.ok("close", run, "owner_stop")
+    world.here["checkout"] = "/work/other/.git"
+    world.forward(minutes=5)
+    world.started()
+    world.here["checkout"] = "/work/app/.git"
+    result = world.ok("learn")
+    assert result["run"] == run
+    assert [event["n"] for event in result["blockers"]] == [number]
 
 
 def test_unparking_an_item_clears_its_stale_needs(world: World) -> None:

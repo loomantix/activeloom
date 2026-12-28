@@ -727,7 +727,13 @@ class Run:
             item["id"]: {"id": item["id"], "summary": item["summary"], "ref": item.get("ref"), "state": "not-started"}
             for item in self.plan["items"]
         }
-        for event in self.all("item"):
+        # The outcome itself parks the item, even if the session dies immediately after writing it.
+        actions = {event["n"]: event["item"] for event in self.all("action")}
+        for event in self.events:
+            if event["event"] == "action-done" and event["outcome"] == "unclear":
+                out[actions[event["action"]]].update(state="parked", needs="check whether the last outside action happened")
+            if event["event"] != "item":
+                continue
             item = out[event["item"]]
             item.update(state=event["state"], **{k: event[k] for k in ("ref", "needs") if event.get(k)})
             if event["state"] != "parked":
@@ -1122,8 +1128,6 @@ def cmd_done(args: argparse.Namespace) -> dict[str, Any]:
         item = waiting[args.action]["item"]
         facts = {"ref": args.ref} if args.ref else {}
         run.append("action-done", action=args.action, outcome=args.outcome, **facts)
-        if args.outcome == "unclear":
-            run.append("item", item=item, state="parked", needs="check whether the last outside action happened")
         return {"action": args.action, "outcome": args.outcome, "item": item, "state": run.items()[item]["state"]}
 
 
@@ -1170,16 +1174,17 @@ def cmd_close(args: argparse.Namespace) -> dict[str, Any]:
         return {"run": run.id, "closed": args.reason, "not_reached": left}
 
 
+def latest_run() -> Run:
+    here = checkout()["checkout"]
+    here_runs = [item for item in every_run()[0] if item.events[0]["checkout"] == here]
+    if not here_runs:
+        raise Invalid("no runs for this checkout")
+    return max(here_runs, key=lambda item: (parse_time(item.events[0]["at"], "event time"), item.id))
+
+
 def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
     with locked(state_dir()):
-        if args.run is None:
-            here = checkout()["checkout"]
-            here_runs = [item for item in every_run()[0] if item.events[0]["checkout"] == here]
-            if not here_runs:
-                raise Invalid("no runs for this checkout")
-            run = max(here_runs, key=lambda item: (parse_time(item.events[0]["at"], "event time"), item.id))
-        else:
-            run = Run(args.run)
+        run = latest_run() if args.run is None else Run(args.run)
         items = run.items().values()
         blockers = run.blockers()
         first = run.last("session") and run.all("session")[0]
@@ -1214,8 +1219,8 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
 # --- commands: learning -------------------------------------------------------
 
 
-def learnable(run_id: str) -> Run:
-    run = Run(run_id)
+def learnable(run_id: str | None) -> Run:
+    run = latest_run() if run_id is None else Run(run_id)
     if not run.started:
         raise Refused("not-started", "this plan never ran")
     if run.last("learned"):
@@ -1610,7 +1615,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("reason", choices=CLOSE_REASONS)
     sub = add("report", cmd_report, "the facts for the report", run=False)
     sub.add_argument("run", nargs="?")
-    add("learn", cmd_learn, "blockers to turn into lessons, and lessons to judge")
+    sub = add("learn", cmd_learn, "blockers to turn into lessons, and lessons to judge", run=False)
+    sub.add_argument("run", nargs="?")
     sub = add("match", cmd_match, "count a blocker against an existing lesson")
     sub.add_argument("blocker", type=int)
     sub.add_argument("lesson")
