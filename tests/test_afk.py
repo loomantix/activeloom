@@ -395,6 +395,31 @@ def test_status_after_close_omits_owner_details(world: World) -> None:
     assert status["contact"] is None
 
 
+def test_report_without_run_id_uses_latest_run_in_this_checkout(world: World) -> None:
+    assert "no runs" in world.no("report", code=2)
+    first = world.started()
+    world.finish(first)
+    world.forward(minutes=5)
+    second = world.started()
+    world.finish(second)
+    world.here["checkout"] = "/work/other/.git"
+    world.forward(minutes=5)
+    world.started()
+    world.here["checkout"] = "/work/app/.git"
+    assert world.ok("report")["run"] == second
+
+
+def test_unparking_an_item_clears_its_stale_needs(world: World) -> None:
+    run = world.started()
+    world.ok("item", run, "1", "parked", "--needs", "waiting on review")
+    assert world.ok("status", run)["items"][0]["needs"] == "waiting on review"
+    world.ok("item", run, "1", "started")
+    assert "needs" not in world.ok("status", run)["items"][0]
+    world.ok("item", run, "1", "finished", "--ref", "pr:12")
+    finished = world.ok("report", run)["finished"]
+    assert len(finished) == 1 and "needs" not in finished[0]
+
+
 def test_a_plan_runs_only_where_it_was_made(world: World) -> None:
     run = world.plan()
     world.here["checkout"] = "/work/other/.git"
@@ -583,6 +608,23 @@ def test_a_crash_between_the_two_writes_counts_a_blocker_once(world: World, monk
     assert world.ok("match", run, number, lesson)["repeats"] == 1
 
 
+def test_a_crash_during_propose_with_replaces_replays_cleanly(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    old = accepted_recovery(world)
+    run, number = world.blocked_run()
+    world.ok("match", run, number, old)
+    second = world.ok("blocker", run, "tool-missing", "test")["blocker"]
+    prop_file = world.file(proposal("probe", PROBE, [number, second], replaces=old))
+    with monkeypatch.context() as broken:
+        def crash(*_: Any, **__: Any) -> None:
+            raise KeyboardInterrupt
+        broken.setattr(afk.Run, "append", crash)
+        with pytest.raises(KeyboardInterrupt):
+            afk.main(["propose", run, str(prop_file)])
+    replayed = world.ok("propose", run, prop_file)
+    assert replayed["status"] == "active"
+    assert world.ok("learn", run)["blockers"] == []
+
+
 def test_learning_is_complete_only_when_everything_is_judged(world: World) -> None:
     lesson = accepted_recovery(world)
     run, number = world.blocked_run("quota", "ci")
@@ -688,6 +730,27 @@ def test_an_imported_limit_replaces_the_one_for_the_same_place(world: World) -> 
         limit = lesson("setting", {"setting": "max_parallel_jobs", "value": value})
         world.ok("lessons", "import", world.file(bundle(limit)), "--owner-accepted")
         assert world.ok("preflight", "--engine", "claude")["settings"]["max_parallel_jobs"]["value"] == value
+
+
+def test_accepting_a_limit_replaces_an_exhausted_owner_action_limit(world: World) -> None:
+    run, number = world.blocked_run("machine-resources", "build")
+    tight = world.ok("propose", run, world.file(proposal("setting", {"setting": "max_parallel_jobs", "value": 1}, [number])))["lesson"]
+    world.finish(run)
+    run, number = world.blocked_run("machine-resources", "build")
+    world.ok("match", run, number, tight)
+    world.ok("lessons", "exhausted", tight)
+    looser = lesson("setting", {"setting": "max_parallel_jobs", "value": 4})
+    world.ok("lessons", "import", world.file(bundle(looser)), "--owner-accepted")
+    assert world.ok("preflight", "--engine", "claude")["settings"]["max_parallel_jobs"]["value"] == 4
+
+
+def test_accepting_two_same_place_limits_in_one_call_succeeds(world: World) -> None:
+    run, n1 = world.blocked_run("machine-resources", "build")
+    n2 = world.ok("blocker", run, "machine-resources", "build")["blocker"]
+    first = world.ok("propose", run, world.file(proposal("setting", {"setting": "max_parallel_jobs", "value": 4}, [n1])))["lesson"]
+    second = world.ok("propose", run, world.file(proposal("setting", {"setting": "max_parallel_jobs", "value": 6}, [n2])))["lesson"]
+    world.ok("lessons", "accept", first, second, "--owner-accepted")
+    assert world.ok("preflight", "--engine", "claude")["settings"]["max_parallel_jobs"]["value"] == 6
 
 
 @pytest.mark.parametrize(

@@ -728,7 +728,10 @@ class Run:
             for item in self.plan["items"]
         }
         for event in self.all("item"):
-            out[event["item"]].update(state=event["state"], **{k: event[k] for k in ("ref", "needs") if event.get(k)})
+            item = out[event["item"]]
+            item.update(state=event["state"], **{k: event[k] for k in ("ref", "needs") if event.get(k)})
+            if event["state"] != "parked":
+                item.pop("needs", None)
         return out
 
     def open_actions(self) -> list[dict[str, Any]]:
@@ -1169,7 +1172,14 @@ def cmd_close(args: argparse.Namespace) -> dict[str, Any]:
 
 def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
     with locked(state_dir()):
-        run = Run(args.run)
+        if args.run is None:
+            here = checkout()["checkout"]
+            here_runs = [item for item in every_run()[0] if item.events[0]["checkout"] == here]
+            if not here_runs:
+                raise Invalid("no runs for this checkout")
+            run = max(here_runs, key=lambda item: (parse_time(item.events[0]["at"], "event time"), item.id))
+        else:
+            run = Run(args.run)
         items = run.items().values()
         blockers = run.blockers()
         first = run.last("session") and run.all("session")[0]
@@ -1322,22 +1332,27 @@ def cmd_propose(args: argparse.Namespace) -> dict[str, Any]:
             raise Invalid("blockers must list blocker numbers from this run")
         if len({(event["cause"], event["operation"]) for event in found}) != 1:
             raise Invalid("one lesson covers one cause and one operation")
-        old = find_lesson(store, value["replaces"]) if value.get("replaces") else None
-        if old:
-            if TYPES.index(kind) >= TYPES.index(old["type"]):
-                raise Refused("not-stronger", f"{kind} is not stronger than {old['type']}")
-            if (old["cause"], old["operation"]) != (found[0]["cause"], found[0]["operation"]):
-                raise Refused("no-match", "the replaced lesson covers a different cause or operation")
-            if not old["failed"]:
-                raise Refused("not-failed", f"{old['id']} has not failed while it was active")
-        for event in found:
-            if event["n"] in handled and not (old and handled[event["n"]] == old["id"]):
-                raise Refused("no-such-blocker", f"blocker {event['n']} is already handled")
         keys = [f"{run.id}/{event['n']}" for event in found]
+        replaces = value.get("replaces")
         made = next(
-            (item for item in store["lessons"] if (item["type"], item["body"], item["events"]) == (kind, body, keys)), None
+            (
+                item for item in store["lessons"]
+                if (item["type"], item["body"], item["events"], item["replaces"]) == (kind, body, keys, replaces)
+            ),
+            None,
         )
         if made is None:
+            old = find_lesson(store, replaces) if replaces else None
+            if old:
+                if TYPES.index(kind) >= TYPES.index(old["type"]):
+                    raise Refused("not-stronger", f"{kind} is not stronger than {old['type']}")
+                if (old["cause"], old["operation"]) != (found[0]["cause"], found[0]["operation"]):
+                    raise Refused("no-match", "the replaced lesson covers a different cause or operation")
+                if not old["failed"]:
+                    raise Refused("not-failed", f"{old['id']} has not failed while it was active")
+            for event in found:
+                if event["n"] in handled and not (old and handled[event["n"]] == old["id"]):
+                    raise Refused("no-such-blocker", f"blocker {event['n']} is already handled")
             why = needs_owner(store, kind, body, selectors, old)
             made = {
                 "id": f"L{store['next_id']:04d}", "revision": 1, "type": kind, "status": "pending" if why else "active",
@@ -1441,7 +1456,8 @@ def cmd_lessons(args: argparse.Namespace) -> dict[str, Any]:
 
 def refuse_excess(store: dict[str, Any], lesson_ids: list[str]) -> None:
     """Refuse a change that would leave any known place where these lessons apply over a cap."""
-    changed = [find_lesson(store, lesson_id) for lesson_id in lesson_ids]
+    wanted = set(lesson_ids)
+    changed = [lesson for lesson in store["lessons"] if lesson["id"] in wanted]
     known = {"machine": {machine()}, "repo": {checkout()["repo"]}, "engine": set(ENGINES)}
     for lesson in store["lessons"]:
         for key, value in lesson["selectors"].items():
@@ -1517,7 +1533,7 @@ def accept(store: dict[str, Any], lesson: dict[str, Any]) -> None:
         # The owner chose this value for this place, so it replaces the ones it overrides there.
         for other in [
             item for item in store["lessons"]
-            if item["type"] == "setting" and item["status"] == "active"
+            if item is not lesson and item["type"] == "setting" and item["status"] in IN_FORCE
             and item["body"]["setting"] == lesson["body"]["setting"] and item["selectors"] == lesson["selectors"]
         ]:
             store["lessons"].remove(other)
@@ -1592,7 +1608,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("when", help="a duration, a clock time, or none")
     sub = add("close", cmd_close, "end the run and every approval in it")
     sub.add_argument("reason", choices=CLOSE_REASONS)
-    add("report", cmd_report, "the facts for the report")
+    sub = add("report", cmd_report, "the facts for the report", run=False)
+    sub.add_argument("run", nargs="?")
     add("learn", cmd_learn, "blockers to turn into lessons, and lessons to judge")
     sub = add("match", cmd_match, "count a blocker against an existing lesson")
     sub.add_argument("blocker", type=int)
