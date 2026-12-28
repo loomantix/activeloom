@@ -1044,7 +1044,7 @@ function fetchOne(exec, directory, host, credential, url) {
     counts.conditional.notModified += 1;
     return entry.body;
   }
-  if (response.status >= 200 && response.status < 300) {
+  if (result.status === 0 && response.status >= 200 && response.status < 300) {
     counts.conditional.modified += 1;
     const etag = response.headers.get("etag");
     if (etag !== void 0 && ETAG_RE.test(etag))

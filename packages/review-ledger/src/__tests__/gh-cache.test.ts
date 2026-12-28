@@ -258,6 +258,19 @@ describe('conditional GitHub reads', () => {
     expect(conditionalRead(server.exec, USER, null)).toBeNull();
   });
 
+  it('rejects a transfer that failed after printing 200 headers', () => {
+    const interrupted: GhExec = () => ({
+      status: 1,
+      stdout: 'HTTP/2.0 200 OK\r\nEtag: "partial"\r\n\r\n{"log',
+      stderr: 'unexpected EOF',
+    });
+    expect(() =>
+      conditionalRead(interrupted, USER, credentialKey(server.token)),
+    ).toThrow(/unexpected EOF/);
+    expect(requestCounts().conditional.modified).toBe(0);
+    expect(readdirSync(directory)).toEqual([]);
+  });
+
   it('fails closed on real errors and records rate-limit numbers', () => {
     server.failWith = {
       status: 403,

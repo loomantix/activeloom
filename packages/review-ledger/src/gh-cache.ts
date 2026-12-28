@@ -311,7 +311,8 @@ function fetchOne(
     counts.conditional.notModified += 1;
     return entry.body;
   }
-  if (response.status >= 200 && response.status < 300) {
+  // gh may print the headers before a body transfer fails.
+  if (result.status === 0 && response.status >= 200 && response.status < 300) {
     counts.conditional.modified += 1;
     const etag = response.headers.get('etag');
     if (etag !== undefined && ETAG_RE.test(etag))

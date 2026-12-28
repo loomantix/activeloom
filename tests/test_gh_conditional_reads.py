@@ -39,6 +39,10 @@ if args[:2] == ["api", "user"] and args[2:] == ["--jq", ".login"]:
     print(state["resources"]["user"]["login"])
     sys.exit(0)
 if len(args) >= 3 and args[0] == "api" and args[2] == "--include":
+    if state.get("interrupted"):
+        sys.stdout.write('HTTP/2.0 200 OK\r\nEtag: "partial"\r\n\r\n{"log')
+        sys.stderr.write("unexpected EOF\n")
+        sys.exit(1)
     if state.get("fail"):
         sys.stdout.write("HTTP/2.0 403 Forbidden\r\nX-RateLimit-Resource: core\r\n"
                          "X-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: 1798437486\r\n\r\n{}")
@@ -186,6 +190,16 @@ def test_read_straight_after_a_write_sees_it(github: FakeGitHub) -> None:
     github.state["resources"][COMMENTS] = [*rows(1), {"id": 9, "body": "posted"}]
     github.save()
     assert json.loads(controller._run_gh(LIST_ARGS)) == [[*rows(1), {"id": 9, "body": "posted"}]]
+
+
+def test_failed_transfer_after_200_is_not_cached(github: FakeGitHub) -> None:
+    controller = load_controller()
+    github.state["interrupted"] = True
+    github.save()
+    with pytest.raises(controller.HandoffError, match="unexpected EOF"):
+        controller._run_gh(["api", "user", "--jq", ".login"])
+    assert controller.REQUEST_COUNTS["conditional"]["modified"] == 0
+    assert not list(github.cache.iterdir())
 
 
 def test_real_errors_fail_closed_and_record_rate_limits(github: FakeGitHub) -> None:

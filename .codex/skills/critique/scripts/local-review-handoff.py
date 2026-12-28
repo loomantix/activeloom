@@ -518,7 +518,8 @@ def _gh_fetch_one(directory: Path, host: str, credential: str, url: str) -> str:
             _fail("GitHub answered an unconditional read with 304")
         REQUEST_COUNTS["conditional"]["notModified"] += 1
         return entry[1]
-    if 200 <= status < 300:
+    # gh may print the headers before a body transfer fails.
+    if result.returncode == 0 and 200 <= status < 300:
         REQUEST_COUNTS["conditional"]["modified"] += 1
         etag = headers.get("etag", "")
         if _GH_ETAG.fullmatch(etag):
