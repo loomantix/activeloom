@@ -6,6 +6,7 @@ import importlib.util
 import itertools
 import json
 import random
+import shutil
 import subprocess
 import sys
 import threading
@@ -415,6 +416,31 @@ def test_every_refusal_of_an_unpublished_reservation_names_a_start_that_works(
     assert started["sequence"] == ["gemini", "claude", "codex"]
     # The published run still says the order was drawn, not named.
     assert started["order"]["mode"] == "random" and started["order"]["reason"] == "drawn"
+
+
+def test_profile_order_in_the_runners_flat_directory(
+    controller: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    profile(tmp_path, "order_mode.deep=random")
+    control = tmp_path / "control"
+    control.mkdir()
+    source = ROOT / ".codex/skills/critique/scripts"
+    for name in ("local-review-handoff.py", "review-profile.py", "review-profile.defaults.json"):
+        shutil.copyfile(source / name, control / name)
+    monkeypatch.setattr(controller, "__file__", str(control / "local-review-handoff.py"))
+    assert controller._profile_plan(REPO, "deep") == (["codex", "claude", "gemini"], "random")
+
+
+@pytest.mark.parametrize("marker", ["damaged", "<!-- local-review-order:v1 mode=explicit policy=none reason=named excluded=none -->"])
+def test_explicit_recovery_refuses_damaged_profile_evidence(
+    remote: Remote, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, marker: str,
+) -> None:
+    reserve_unpublished(remote, capsys, tmp_path, monkeypatch)
+    path = remote.controller._order_store(REPO, 7) / "pr-7.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "marker": marker}))
+    with pytest.raises(remote.controller.HandoffError, match="malformed"):
+        remote.start(capsys, "--order-source", "explicit", "--cycle", "gemini,claude,codex")
+    assert remote.remote.rows == []
 
 
 def test_a_changed_roster_replaces_an_unpublished_reservation_only_with_restart(

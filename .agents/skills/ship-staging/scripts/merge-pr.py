@@ -327,36 +327,68 @@ def wait(repo: str, pr: int, head: str, timeout: float, interval: float) -> dict
         time.sleep(max(0.0, min(interval, deadline - time.monotonic())) or 1)
 
 
-def delete_branch(repo: str, pr: int, head: str, method: str) -> str:
-    """Delete a merged PR's head branch as `gh pr merge --delete-branch` does; return what happened.
+DELETE_HEAD = """
+mutation($repo: ID!, $ref: GitRefname!, $head: GitObjectID!) {
+  updateRefs(input: {repositoryId: $repo, refUpdates: [{
+    name: $ref, beforeOid: $head, afterOid: "0000000000000000000000000000000000000000"
+  }]}) { clientMutationId }
+}
+"""
 
-    The PR has already merged, so no failure here may change that outcome.
-    """
+
+def local_cleanup(ref: str, head: str) -> str:
+    """Never switch worktrees or run a second merge to remove a local ref."""
     try:
-        pull = json.loads(gh("api", f"repos/{repo}/pulls/{pr}").stdout)
-        ref, default = pull["head"]["ref"], pull["base"]["repo"]["default_branch"]
-        source = (pull["head"]["repo"] or {}).get("full_name")
-        if source != pull["base"]["repo"]["full_name"]:
-            remote = "kept: the branch is in another repository"
-        elif ref in (default, pull["base"]["ref"]):
-            remote = "kept: it is a long-lived branch"
-        else:
-            branch = json.loads(gh("api", f"repos/{repo}/branches/{quote(ref, safe='')}").stdout)
-            if "commit" not in branch:
-                remote = "already deleted" if str(branch.get("status")) == "404" else "kept: unreadable"
-            elif branch["protected"] or branch["commit"]["sha"] != head:
-                remote = "kept: it is protected or moved after the merge"
-            else:
-                error = attempt("api", "--method", "DELETE", f"repos/{repo}/git/refs/heads/{quote(ref)}")
-                remote = f"kept: {error}" if error else "deleted"
-    except (*READ_ERRORS, KeyError, TypeError) as error:
+        listing = subprocess.run(
+            ["git", "for-each-ref", "--format=%(refname) %(objectname) %(worktreepath)", ref],
+            capture_output=True, text=True, timeout=30, check=True,
+        )
+        if not listing.stdout:
+            return ""
+        if listing.stdout.rstrip("\n") != f"{ref} {head} ":
+            return "; local branch kept: checked out or moved"
+        subprocess.run(
+            ["git", "update-ref", "--no-deref", "-d", ref, head],
+            capture_output=True, text=True, timeout=30, check=True,
+        )
+    except (*READ_ERRORS, subprocess.CalledProcessError) as error:
+        return f"; local branch kept: {error!r}"
+    return ""
+
+
+def delete_branch(repo: str, pr: int, head: str, base: str) -> str:
+    """Clean up an unshared, merged head. Cleanup failure preserves the merge outcome."""
+    try:
+        result = gh("api", f"repos/{repo}/pulls/{pr}")
+        if result.returncode:
+            return "kept: unreadable PR"
+        pull = json.loads(result.stdout)
+        ref, target = pull["head"]["ref"], pull["base"]["repo"]
+        if (pull["head"]["repo"] or {}).get("full_name") != target["full_name"]:
+            return "kept: the branch is in another repository"
+        if (target["full_name"].lower() != repo.lower() or pull["base"]["ref"] != base
+                or pull["merged"] is not True or pull["head"]["sha"] != head):
+            return "kept: merge identity changed"
+        if not ref or not target["default_branch"] or ref in (target["default_branch"], base):
+            return "kept: it is a long-lived branch"
+        for field, value in (("base", ref), ("head", f"{repo.split('/')[0]}:{ref}")):
+            uses = gh("api", f"repos/{repo}/pulls?state=open&per_page=1&{field}={quote(value, safe='')}")
+            if uses.returncode or json.loads(uses.stdout) != []:
+                return "kept: shared branch or unreadable open PRs"
+        result = gh("api", f"repos/{repo}/branches/{quote(ref, safe='')}")
+        branch = json.loads(result.stdout)
+        if result.returncode:
+            return "already deleted" if str(branch.get("status")) == "404" else "kept: unreadable"
+        if branch["name"] != ref or branch["protected"] is not False or branch["commit"]["sha"] != head:
+            return "kept: it is protected or moved after the merge"
+        full_ref = f"refs/heads/{ref}"
+        error = attempt(
+            "api", "graphql", "-f", f"query={DELETE_HEAD}", "-f", f"repo={target['node_id']}",
+            "-f", f"ref={full_ref}", "-f", f"head={head}",
+        )
+        return f"kept: {error}" if error else "deleted" + local_cleanup(full_ref, head)
+    except (*READ_ERRORS, AttributeError, KeyError, TypeError) as error:
         return f"kept: {error!r}"
-    if remote in ("deleted", "already deleted"):
-        # On a merged PR this only removes the local branch.
-        error = attempt("pr", "merge", str(pr), f"--{method}", "--delete-branch", "--match-head-commit", head)
-        if error:
-            remote += f"; local branch kept: {error}"
-    return remote
 
 
 def merge(
@@ -437,8 +469,7 @@ def merge(
                 raise PlanRefused("PR merged after a failed direct request; reconcile the merge")
             result = {**chosen, **outcome(data, chosen)}
             if constrained and chosen["route"] == "direct" and not error and result.get("approved_head"):
-                # Only `gh pr merge` deletes the branch by itself.
-                result["branch_cleanup"] = delete_branch(repo, pr, head, method)
+                result["branch_cleanup"] = delete_branch(repo, pr, head, base)
             return result
     if error:
         raise ValueError(f"Could not confirm the merge after gh failed: {error}")

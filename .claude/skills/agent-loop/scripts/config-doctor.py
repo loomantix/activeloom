@@ -225,6 +225,10 @@ def _command_segments(
                 quote = ""
         elif char in "'\"":
             quote = char
+        elif char == ")" and re.match(r"[ \t]*[^ \t\n;|&<>)]", hook[index + 1 :]):
+            # End a subshell or case pattern before scanning the arm's command.
+            segments.append((start, index + 1))
+            start = index + 1
         elif char in ";&|\n":
             segments.append((start, index))
             start = index + 1
@@ -375,9 +379,19 @@ def _scan_launch_and_env(
     wrapper = ""
     after_command = False
     skipped = False
-    # Whether `env` may have consumed the next word as an operand.
+    # A dynamic operand can disappear, making the next word an operand too.
     uncertain = printed
     words = _launch_words(segment)
+
+    def take_operand() -> str:
+        nonlocal uncertain
+        operand = next(words, None)
+        if operand is None:
+            return ""
+        raw = operand.group()
+        uncertain = uncertain or bool(re.search(r"[$`*?\[]", raw))
+        return _plain_word(raw)
+
     for match in words:
         word = match.group()
         plain = _plain_word(word)
@@ -387,15 +401,16 @@ def _scan_launch_and_env(
             # A user, lock path or duration can itself look like a command.
             if plain.startswith("-") and plain not in {"-", "--"}:
                 if _takes_next_word(wrapper, plain):
-                    next(words, None)
+                    take_operand()
                 continue
             positional = wrapper in {"flock", "timeout"}
             wrapper = ""
             if plain == "--":
                 if positional:
-                    next(words, None)
+                    take_operand()
                 continue
             if positional:
+                uncertain = uncertain or "$" in word or "`" in word
                 continue
         if after_command and plain.startswith("-"):
             # `command -v` and `command -V` look a name up without running it.
@@ -425,17 +440,13 @@ def _scan_launch_and_env(
             elif word in {"-i", "--ignore-environment", "-"}:
                 found.clear()
             elif word in {"-u", "--unset"}:
-                operand = next(words, None)
-                if operand:
-                    found.pop(_plain_word(operand.group()), None)
-                    # Unquoted, it can expand to nothing and take the word after it.
-                    uncertain = uncertain or operand.group().startswith("$")
+                found.pop(take_operand(), None)
             elif word.startswith("--unset="):
                 found.pop(word.removeprefix("--unset="), None)
             elif word in {"-C", "--chdir", "-a", "--argv0"}:
-                next(words, None)
+                take_operand()
             elif word.startswith("--"):
-                uncertain = uncertain or "=" not in word
+                uncertain = uncertain or "=" not in word or word.startswith("--split-string=")
             else:
                 # Parse bundled short options such as `-iu FOO` or `-iC /tmp`.
                 chars = word[1:]
@@ -447,13 +458,15 @@ def _scan_launch_and_env(
                         if rest:
                             found.pop(rest, None)
                         else:
-                            operand = next(words, None)
-                            if operand:
-                                found.pop(_plain_word(operand.group()), None)
+                            found.pop(take_operand(), None)
                         break
                     elif ch in "Ca":
                         if not chars[idx + 1 :]:
-                            next(words, None)
+                            take_operand()
+                        break
+                    elif ch != "v":
+                        # Includes -S, whose split string can itself supply options.
+                        uncertain = True
                         break
             continue
         # Bare prefix assignments reject quotes around NAME; env and sudo operands accept them.
@@ -498,20 +511,14 @@ def _runs_input(segment: str) -> bool:
 
 def _in_command_position(prefix: str) -> bool:
     """Whether the word after `prefix` is a command to run, directly or behind a wrapper."""
-    wrapper = operand = ""
+    if prefix.rstrip('"').endswith("="):
+        return False
     for match in _launch_words(prefix):
         word = _plain_word(match.group())
         if word in _KEYWORDS or re.match(r"[A-Za-z_]\w*\+?=", word):
             continue
-        if wrapper and word.startswith("-"):
-            operand = "option"
-        elif Path(word).name in {*_OPTIONS_WITH_VALUE, "env", "nice", "nohup", "setsid", "stdbuf", "xargs"}:
-            wrapper = Path(word).name
-            operand = "positional" if wrapper in {"flock", "timeout"} else ""
-        elif operand:
-            operand = "positional" if operand == "option" and wrapper in {"flock", "timeout"} else ""
-        else:
-            return False
+        # Unknown prefixes can be wrappers, including options of shell keywords.
+        return Path(word).name not in _MENTION_COMMANDS | _NON_LAUNCHERS | set(REVIEW_HOOK_ENGINES.values())
     return True
 
 

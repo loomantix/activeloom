@@ -2383,7 +2383,10 @@ def _content_order(
 
 def _profile_plan(repo: str, tier: str) -> tuple[list[str], str]:
     """The tier's configured order and order mode, read from the review profile."""
-    helper = Path(__file__).resolve().parents[2] / "review-setup/scripts/review-profile.py"
+    # The chain runner verifies and pins the sibling copy in its flat control directory.
+    helper = Path(__file__).resolve().with_name("review-profile.py")
+    if not helper.is_file():
+        helper = Path(__file__).resolve().parents[2] / "review-setup/scripts/review-profile.py"
     if not helper.is_file():
         _fail(f"--order-source profile needs the review profile helper at {helper}")
     result = subprocess.run(
@@ -2627,6 +2630,10 @@ def _plan_order(
         if reserved is not None:
             # Publishing the reserved order keeps the commitment, however it is named.
             if engines == reserved[0] and mode == "cycle":
+                content = f"<!-- local-review-sequence:v1 engines={','.join(engines)} -->\n\n{reserved[1]}\n\n"
+                evidence = _content_order(content, engines, mode)
+                if not evidence or evidence["marker"] != reserved[1] or evidence["mode"] == "explicit":
+                    _fail("malformed profile order reservation; refusing to publish it")
                 return ",".join(engines), mode, reserved[1], engines, None
             if set(engines) == set(reserved[0]) or not args.restart:
                 _fail("this PR has a pending profile order reservation "

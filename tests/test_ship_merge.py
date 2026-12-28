@@ -60,10 +60,9 @@ def ship_config(methods: Any) -> str:
 
 
 MERGED = {"state": "MERGED", "mergeCommit": {"oid": MERGE}}
-CLEANUP = [
-    ("api", "--method", "DELETE", f"repos/{REPO}/git/refs/heads/fix/one"),
-    ("pr", "merge", "42", "--merge", "--delete-branch", "--match-head-commit", HEAD),
-]
+def cleanup(helper: ModuleType) -> list[tuple[str, ...]]:
+    return [("api", "graphql", "-f", f"query={helper.DELETE_HEAD}", "-f", "repo=R_1",
+             "-f", "ref=refs/heads/fix/one", "-f", f"head={HEAD}")]
 
 
 class GitHub:
@@ -78,10 +77,12 @@ class GitHub:
         self.action = subprocess.CompletedProcess(["gh"], 0, "{}", "")
         self.actions: list[tuple[str, ...]] = []
         self.pull = {
-            "head": {"ref": "fix/one", "repo": {"full_name": REPO}},
-            "base": {"ref": "staging", "repo": {"full_name": REPO, "default_branch": "main"}},
+            "merged": True,
+            "head": {"ref": "fix/one", "sha": HEAD, "repo": {"full_name": REPO}},
+            "base": {"ref": "staging", "repo": {"full_name": REPO, "default_branch": "main", "node_id": "R_1"}},
         }
-        self.branch: dict[str, Any] = {"protected": False, "commit": {"sha": HEAD}}
+        self.branch: dict[str, Any] = {"name": "fix/one", "protected": False, "commit": {"sha": HEAD}}
+        self.shared = ""
 
     def __call__(self, *args: str) -> subprocess.CompletedProcess[str]:
         if any("/rules/branches/" in arg for arg in args):
@@ -102,6 +103,8 @@ class GitHub:
             return subprocess.CompletedProcess(["gh"], 0, json.dumps(body), "")
         if args == ("api", f"repos/{REPO}/pulls/42"):
             return subprocess.CompletedProcess(["gh"], 0, json.dumps(self.pull), "")
+        if args[1].startswith(f"repos/{REPO}/pulls?state=open&per_page=1&"):
+            return subprocess.CompletedProcess(["gh"], 0, "[{}]" if self.shared and self.shared in args[1] else "[]", "")
         if args == ("api", f"repos/{REPO}/branches/fix%2Fone"):
             return subprocess.CompletedProcess(["gh"], "commit" not in self.branch, json.dumps(self.branch), "")
         self.actions.append(args)
@@ -121,6 +124,7 @@ def helper(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
 def serve(monkeypatch: pytest.MonkeyPatch, helper: ModuleType, *states: dict[str, Any] | None) -> GitHub:
     github = GitHub(*states)
     monkeypatch.setattr(helper, "gh", github)
+    monkeypatch.setattr(helper, "local_cleanup", lambda ref, head: "")
     return github
 
 
@@ -359,17 +363,20 @@ def test_a_met_requirement_merges(helper: ModuleType, monkeypatch: pytest.Monkey
     assert run(monkeypatch, helper, "merge", "--route", "direct", "--method", "merge", *REQUIRED) == 0
     assert github.actions == [
         ("api", "--method", "PUT", f"repos/{REPO}/pulls/42/merge", "-f", f"sha={HEAD}", "-f", "merge_method=merge"),
-        *CLEANUP,
+        *cleanup(helper),
     ]
 
 
 @pytest.mark.parametrize(("pull_change", "branch", "expected", "actions"), [
-    ({}, {}, "deleted", 2),
+    ({}, {}, "deleted", 1),
+    ({"merged": False}, {}, "kept:", 0),
+    ({}, {"name": "renamed"}, "kept:", 0),
+    ({}, {"protected": None}, "kept:", 0),
     ({}, {"commit": {"sha": "b" * 40}}, "kept: it is protected or moved after the merge", 0),
     ({}, {"protected": True}, "kept: it is protected or moved after the merge", 0),
     ({"head": {"ref": "fix/one", "repo": {"full_name": "someone/fork"}}}, {}, "kept: the branch is in another repository", 0),
     ({"head": {"ref": "fix/one", "repo": None}}, {}, "kept: the branch is in another repository", 0),
-    ({"head": {"ref": "main", "repo": {"full_name": REPO}}}, {}, "kept: it is a long-lived branch", 0),
+    ({"head": {"ref": "main", "repo": {"full_name": REPO}, "sha": HEAD}}, {}, "kept: it is a long-lived branch", 0),
     ({"head": None}, {}, "kept: ", 0),
 ])
 def test_a_constrained_direct_merge_deletes_only_its_own_unchanged_branch(
@@ -383,7 +390,38 @@ def test_a_constrained_direct_merge_deletes_only_its_own_unchanged_branch(
     result = helper.merge(REPO, 42, HEAD, "staging", 3600, **DIRECT)
     assert (result["state"], result["merge_commit"]) == ("merged", MERGE)
     assert result["branch_cleanup"].startswith(expected)
-    assert github.actions[1:] == (CLEANUP if actions else [])
+    assert github.actions[1:] == (cleanup(helper) if actions else [])
+    assert "beforeOid: $head" in helper.DELETE_HEAD
+    assert 'afterOid: "' + "0" * 40 + '"' in helper.DELETE_HEAD
+
+
+@pytest.mark.parametrize("shared", ["&base=fix%2Fone", "&head=example%3Afix%2Fone"])
+def test_keep_a_branch_used_by_another_pr(helper: ModuleType, monkeypatch: pytest.MonkeyPatch, shared: str) -> None:
+    github = serve(monkeypatch, helper, pull(), pull(**MERGED))
+    github.config = ship_config(["merge"])
+    github.shared = shared
+    result = helper.merge(REPO, 42, HEAD, "staging", 3600, **DIRECT)
+    assert result["branch_cleanup"].startswith("kept: shared")
+    assert len(github.actions) == 1
+
+
+@pytest.mark.parametrize(("tip", "checkout"), [(HEAD, ""), (HEAD, "/project"), ("b" * 40, "")])
+def test_local_cleanup_checks_worktrees_and_tip(
+    helper: ModuleType, monkeypatch: pytest.MonkeyPatch, tip: str, checkout: str,
+) -> None:
+    calls = []
+    ref = "refs/heads/fix/one"
+
+    def git(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, f"{ref} {tip} {checkout}\n", "")
+
+    monkeypatch.setattr(helper.subprocess, "run", git)
+    result = helper.local_cleanup(ref, HEAD)
+    if checkout or tip != HEAD:
+        assert "kept" in result and len(calls) == 1
+    else:
+        assert not result and calls[1:] == [["git", "update-ref", "--no-deref", "-d", ref, HEAD]]
 
 
 def test_a_failed_branch_cleanup_keeps_the_merge(helper: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -391,7 +429,7 @@ def test_a_failed_branch_cleanup_keeps_the_merge(helper: ModuleType, monkeypatch
     github.config = ship_config(["merge"])
 
     def gh(*args: str) -> subprocess.CompletedProcess[str]:
-        if "DELETE" in args:
+        if "query=" + helper.DELETE_HEAD in args:
             return subprocess.CompletedProcess(["gh"], 1, "", "HTTP 403")
         return github(*args)
 
@@ -472,8 +510,8 @@ def test_without_a_constraint_gh_decides_on_the_merge_state(
 def test_a_required_method_alone_uses_the_direct_request(helper: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
     github = serve(monkeypatch, helper, pull(), pull(**MERGED))
     assert run(monkeypatch, helper, "merge", *("--route", "direct", "--method", "merge"), "--require-method", "merge") == 0
-    action, *cleanup = github.actions
-    assert cleanup == CLEANUP
+    action, *actions = github.actions
+    assert actions == cleanup(helper)
     assert action[:3] == ("api", "--method", "PUT")
 
 

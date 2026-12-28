@@ -459,7 +459,12 @@ def _in_command_position(prefix: str) -> bool:
     if not cleaned:
         return True
     words = [_shell_value(match.group()) for match in _PROGRAM.finditer(cleaned)]
-    return _leading_command(words) is None
+    command = _leading_command(words)
+    # Unknown commands may wrap a launch. A redirect target is not the command either.
+    return (
+        command is None or "<" in cleaned or ">" in cleaned
+        or Path(command).name not in _MENTION_COMMANDS | set(REVIEW_HOOK_ENGINES.values())
+    )
 
 
 def _runs_input(segment: str) -> bool:
