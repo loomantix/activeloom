@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import re
 import subprocess
+import textwrap
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import ModuleType
@@ -30,7 +33,7 @@ def ago(seconds: int) -> str:
 def pull(**changes: Any) -> dict[str, Any]:
     return {
         "id": "PR_1", "state": "OPEN", "isDraft": False, "headRefOid": HEAD, "baseRefName": "staging",
-        "mergeable": "MERGEABLE", "isMergeQueueEnabled": False, "isInMergeQueue": False,
+        "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "isMergeQueueEnabled": False, "isInMergeQueue": False,
         "mergeCommit": None, "mergeQueue": None, "mergeQueueEntry": None,
         "baseRef": {"refUpdateRule": None}, "timelineItems": {"nodes": []},
         "mergeCommitAllowed": True, "squashMergeAllowed": True, **changes,
@@ -52,6 +55,10 @@ def removed(**changes: Any) -> dict[str, Any]:
     return queue(timelineItems={"nodes": [event]}, **changes)
 
 
+def ship_config(methods: Any) -> str:
+    return json.dumps({"schema_version": 1, "ship": {"merge_methods": methods}})
+
+
 MERGED = {"state": "MERGED", "mergeCommit": {"oid": MERGE}}
 
 
@@ -61,6 +68,9 @@ class GitHub:
     def __init__(self, *states: dict[str, Any] | None) -> None:
         self.states = list(states)
         self.rules: list[dict[str, Any]] | None = []
+        self.config: str | None = None
+        self.config_reply: subprocess.CompletedProcess[str] | None = None
+        self.config_reads: list[tuple[str, ...]] = []
         self.action = subprocess.CompletedProcess(["gh"], 0, "{}", "")
         self.actions: list[tuple[str, ...]] = []
 
@@ -69,6 +79,11 @@ class GitHub:
             if self.rules is None:
                 return subprocess.CompletedProcess(["gh"], 1, "", "HTTP 403")
             return subprocess.CompletedProcess(["gh"], 0, json.dumps([self.rules]), "")
+        if any(arg.startswith("file=") for arg in args):
+            self.config_reads.append(args)
+            blob = None if self.config is None else {"__typename": "Blob", "text": self.config, "isTruncated": False}
+            body = {"data": {"repository": {"ref": {"target": {"oid": "d" * 40}}, "object": blob}}}
+            return self.config_reply or subprocess.CompletedProcess(["gh"], 0, json.dumps(body), "")
         if any(arg.startswith("query=\nquery") for arg in args):
             state = self.states.pop(0) if len(self.states) > 1 else self.states[0]
             if state is None:
@@ -170,6 +185,396 @@ def test_merge_requires_the_approved_plan(
     assert not github.actions
 
 
+def run(monkeypatch: pytest.MonkeyPatch, helper: ModuleType, command: str, *args: str) -> int:
+    argv = ["merge-pr.py", command, "--repo", REPO, "--pr", "42", *args]
+    if command == "merge":
+        argv += ["--head", HEAD, "--base", "staging"]
+    monkeypatch.setattr("sys.argv", argv)
+    code = helper.main()
+    assert isinstance(code, int)
+    return code
+
+
+@pytest.mark.parametrize(("state", "rules", "approved"), [
+    (pull(), [LINEAR], ("direct", "squash")),
+    (queue(), [], ("queue", "squash")),
+    (queue(mergeQueue={"configuration": {"mergeMethod": "REBASE"}}), [], ("queue", "rebase")),
+])
+def test_an_unchanged_plan_outside_the_allowed_methods_is_refused(
+    helper: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    state: dict[str, Any], rules: list[dict[str, Any]], approved: tuple[str, str],
+) -> None:
+    github = serve(monkeypatch, helper, state)
+    github.rules = rules
+    github.config = ship_config(["merge"])
+    assert run(monkeypatch, helper, "plan") == 1
+    captured = capsys.readouterr()
+    assert not captured.out and "allows only merge" in captured.err
+    assert run(monkeypatch, helper, "merge", "--route", approved[0], "--method", approved[1]) == 4
+    result = json.loads(capsys.readouterr().out)
+    assert (result["reason"], result["in_queue"]) == ("plan-refused", False)
+    assert not github.actions
+
+
+@pytest.mark.parametrize(("after", "rules"), [(pull(), [LINEAR]), (queue(), [])])
+def test_a_plan_that_changes_to_a_forbidden_method_is_refused(
+    helper: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    after: dict[str, Any], rules: list[dict[str, Any]],
+) -> None:
+    github = serve(monkeypatch, helper, pull(), after)
+    github.config = ship_config(["merge"])
+    assert run(monkeypatch, helper, "plan") == 0
+    assert json.loads(capsys.readouterr().out) == DIRECT
+    github.rules = rules
+    assert run(monkeypatch, helper, "merge", "--route", "direct", "--method", "merge") == 4
+    assert json.loads(capsys.readouterr().out)["reason"] == "plan-refused"
+    assert not github.actions
+
+
+@pytest.mark.parametrize(("state", "config"), [
+    (pull(), None),
+    (queue(), None),
+    (queue(), json.dumps({"schema_version": 1})),
+    (queue(), json.dumps({"schema_version": 1, "ship": {"on_ship": "none"}})),
+    (pull(), ship_config(["merge"])),
+    (queue(), ship_config(["merge", "squash"])),
+])
+def test_an_unset_or_matching_setting_changes_nothing(
+    helper: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    state: dict[str, Any], config: str | None,
+) -> None:
+    github = serve(monkeypatch, helper, state)
+    github.config = config
+    assert run(monkeypatch, helper, "plan") == 0
+    assert json.loads(capsys.readouterr().out) == (QUEUE if state["isMergeQueueEnabled"] else DIRECT)
+    [read] = github.config_reads
+    assert "file=refs/heads/staging:.activeloom-herd.json" in read
+
+
+def reply(repository: Any, code: int = 0) -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess(["gh"], code, json.dumps({"data": {"repository": repository}}), "HTTP 502")
+
+
+REF = {"target": {"oid": "d" * 40}}
+
+
+@pytest.mark.parametrize("broken", [
+    reply({"ref": REF, "object": None}, 1),
+    reply(None),
+    reply({"ref": None, "object": None}),
+    reply({"ref": REF, "object": {"__typename": "Tree"}}),
+    reply({"ref": REF, "object": {"__typename": "Blob", "text": ship_config(["merge"]), "isTruncated": True}}),
+    subprocess.CompletedProcess(["gh"], 0, "not JSON", ""),
+    '{"merge_methods": ["merge"]}', '{"shipping": {"merge_methods": ["merge"]}}',
+    '{"ship": {"merge_methods": ["merge"]}, "ship": {}}',
+    '{"ship": {"merge_methods": ["merge"], "merge_methods": ["merge", "squash"]}}',
+    "not JSON", "[]", '{"ship": []}', '{"ship": null}', '{"ship": {"merge_method": "merge"}}',
+    *(ship_config(value) for value in (None, [], "merge", ["merge", "merge"], ["fast-forward"], ["merge", 1], [["merge"]])),
+])
+def test_an_unreadable_or_invalid_setting_refuses(
+    helper: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    broken: str | subprocess.CompletedProcess[str],
+) -> None:
+    github = serve(monkeypatch, helper, pull())
+    if isinstance(broken, str):
+        github.config = broken
+    else:
+        github.config_reply = broken
+    assert run(monkeypatch, helper, "plan") == 1
+    assert not capsys.readouterr().out
+    assert run(monkeypatch, helper, "merge", "--route", "direct", "--method", "merge") == 4
+    assert json.loads(capsys.readouterr().out)["reason"] == "plan-refused"
+    assert not github.actions
+
+
+REQUIRED = ("--require-route", "direct", "--require-method", "merge")
+
+
+@pytest.mark.parametrize(("state", "rules"), [
+    (queue(), []),
+    (queue(mergeQueue={"configuration": {"mergeMethod": "MERGE"}}), []),
+    (pull(), [LINEAR]),
+])
+def test_a_route_that_changed_before_the_first_plan_fails_the_callers_requirement(
+    helper: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    state: dict[str, Any], rules: list[dict[str, Any]],
+) -> None:
+    """The orchestrator saw direct/merge; both of the ship's own plans then agree on something else."""
+    github = serve(monkeypatch, helper, pull(), state)
+    assert run(monkeypatch, helper, "plan") == 0
+    assert json.loads(capsys.readouterr().out) == DIRECT
+    github.rules = rules
+    assert run(monkeypatch, helper, "plan", *REQUIRED) == 1
+    captured = capsys.readouterr()
+    assert not captured.out and "requires direct/merge" in captured.err
+    now = helper.plan(REPO, state)
+    assert run(monkeypatch, helper, "merge", "--route", now["route"], "--method", now["method"], *REQUIRED) == 4
+    assert json.loads(capsys.readouterr().out)["reason"] == "plan-refused"
+    assert not github.actions
+
+
+@pytest.mark.parametrize("states", [(queued(),), (pull(), queued())])
+def test_a_queued_pr_does_not_satisfy_a_direct_requirement(
+    helper: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    states: tuple[dict[str, Any], ...],
+) -> None:
+    serve(monkeypatch, helper, *states)
+    assert run(monkeypatch, helper, "merge", "--route", "direct", "--method", "merge", *REQUIRED) == 4
+    result = json.loads(capsys.readouterr().out)
+    assert (result["reason"], result["in_queue"]) == ("plan-refused", True)
+
+
+@pytest.mark.parametrize(("config", "extra"), [
+    (ship_config(["merge"]), ()),
+    (None, ("--require-method", "merge")),
+    ("not JSON", ()),
+])
+def test_a_queued_pr_violating_policy_or_required_method_is_refused(
+    helper: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    config: str | None, extra: tuple[str, ...],
+) -> None:
+    github = serve(monkeypatch, helper, queued())
+    github.config = config
+    assert run(monkeypatch, helper, "merge", "--route", "queue", "--method", "squash", *extra) == 4
+    result = json.loads(capsys.readouterr().out)
+    assert (result["reason"], result["in_queue"]) == ("plan-refused", True)
+    assert not github.actions
+
+
+def test_a_met_requirement_merges(helper: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    github = serve(monkeypatch, helper, pull(), pull(**MERGED))
+    assert run(monkeypatch, helper, "merge", "--route", "direct", "--method", "merge", *REQUIRED) == 0
+    assert github.actions == [
+        ("api", "--method", "PUT", f"repos/{REPO}/pulls/42/merge", "-f", f"sha={HEAD}", "-f", "merge_method=merge"),
+    ]
+
+
+def test_policy_constrained_merge_cannot_fall_back_to_queue(helper: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    github = serve(monkeypatch, helper, pull(), queue())
+    github.config = ship_config(["merge"])
+    github.action = subprocess.CompletedProcess(["gh"], 1, "", "queue required")
+    with pytest.raises(ValueError, match="queue required"):
+        helper.merge(REPO, 42, HEAD, "staging", 3600, **DIRECT)
+    assert len(github.actions) == 1
+    assert github.actions[0][:3] == ("api", "--method", "PUT")
+    with pytest.raises(helper.PlanRefused, match="allows only merge"):
+        helper.plan(REPO, queue())
+
+
+@pytest.mark.parametrize("state", [pull(baseRefName="other"), pull(headRefOid="new"), pull(state="CLOSED")])
+def test_pinned_plan_refuses_drift(helper: ModuleType, monkeypatch: pytest.MonkeyPatch, state: dict[str, Any]) -> None:
+    github = serve(monkeypatch, helper, state)
+    assert run(monkeypatch, helper, "plan", "--head", HEAD, "--base", "staging") == 1
+    assert not github.actions
+
+
+@pytest.mark.parametrize("state", [queued(), queue(**MERGED)])
+def test_a_settled_pr_can_still_be_planned_unless_a_direct_merge_is_required(
+    helper: ModuleType, monkeypatch: pytest.MonkeyPatch, state: dict[str, Any],
+) -> None:
+    github = serve(monkeypatch, helper, state)
+    pinned = ("--head", HEAD, "--base", "staging")
+    assert run(monkeypatch, helper, "plan", *pinned) == 0
+    assert run(monkeypatch, helper, "plan", *pinned, "--require-route", "direct") == 1
+    assert run(monkeypatch, helper, "plan", "--require-route", "direct") == 1
+    with pytest.raises(helper.PlanRefused):
+        helper.plan(REPO, state, require_route="direct")
+    assert not github.actions
+
+
+@pytest.mark.parametrize("external_first", [True, False])
+def test_external_merge_cannot_confirm_a_direct_request(
+    helper: ModuleType, monkeypatch: pytest.MonkeyPatch, external_first: bool,
+) -> None:
+    states = [queue(**MERGED)] if external_first else [pull(), queue(**MERGED)]
+    github = serve(monkeypatch, helper, *states)
+    github.action = subprocess.CompletedProcess(["gh"], 1, "", "already merged")
+    assert run(monkeypatch, helper, "merge", "--route", "direct", "--method", "merge", *REQUIRED) == 1
+    assert len(github.actions) == (0 if external_first else 1)
+
+
+@pytest.mark.parametrize("status", ["BLOCKED", "BEHIND", "UNSTABLE", "UNKNOWN", None])
+def test_a_constrained_direct_merge_stops_unless_the_merge_state_is_clean(
+    helper: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], status: str | None,
+) -> None:
+    github = serve(monkeypatch, helper, pull(mergeStateStatus=status))
+    github.config = ship_config(["merge"])
+    assert run(monkeypatch, helper, "merge", "--route", "direct", "--method", "merge") == 4
+    assert json.loads(capsys.readouterr().out)["reason"] == "not-mergeable"
+    assert not github.actions
+
+
+@pytest.mark.parametrize("status", ["BLOCKED", "BEHIND", "UNSTABLE", "UNKNOWN", None])
+def test_without_a_constraint_gh_decides_on_the_merge_state(
+    helper: ModuleType, monkeypatch: pytest.MonkeyPatch, status: str | None,
+) -> None:
+    github = serve(monkeypatch, helper, pull(mergeStateStatus=status), pull(**MERGED))
+    assert run(monkeypatch, helper, "merge", "--route", "direct", "--method", "merge") == 0
+    [action] = github.actions
+    assert action[:2] == ("pr", "merge")
+
+
+def test_a_required_method_alone_uses_the_direct_request(helper: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    github = serve(monkeypatch, helper, pull(), pull(**MERGED))
+    assert run(monkeypatch, helper, "merge", *("--route", "direct", "--method", "merge"), "--require-method", "merge") == 0
+    [action] = github.actions
+    assert action[:3] == ("api", "--method", "PUT")
+
+
+def test_a_required_direct_plan_refuses_a_pr_merged_without_a_queue(
+    helper: ModuleType, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    serve(monkeypatch, helper, pull(**MERGED))
+    with pytest.raises(helper.PlanRefused, match="outside this ship"):
+        helper.plan(REPO, pull(**MERGED), require_route="direct")
+
+
+def test_a_failed_setting_read_after_our_enqueue_still_reports_queued(
+    helper: ModuleType, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    github = serve(monkeypatch, helper, queue(), queued())
+
+    def gh(*args: str) -> subprocess.CompletedProcess[str]:
+        if github.actions:
+            github.config_reply = subprocess.CompletedProcess(["gh"], 1, "", "HTTP 502")
+        return github(*args)
+
+    monkeypatch.setattr(helper, "gh", gh)
+    assert run(monkeypatch, helper, "merge", "--route", "queue", "--method", "squash") == 3
+
+
+def test_a_queue_that_changed_method_after_our_enqueue_is_checked_again(
+    helper: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    changed = queued(mergeQueue={"configuration": {"mergeMethod": "MERGE"}})
+    github = serve(monkeypatch, helper, queue(), changed)
+    github.config = ship_config(["squash"])
+    assert run(monkeypatch, helper, "merge", "--route", "queue", "--method", "squash") == 4
+    assert json.loads(capsys.readouterr().out)["reason"] == "plan-refused"
+
+
+def test_a_setting_read_that_times_out_on_a_queued_pr_is_refused(
+    helper: ModuleType, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    github = serve(monkeypatch, helper, queued())
+
+    def gh(*args: str) -> subprocess.CompletedProcess[str]:
+        if any(arg.startswith("file=") for arg in args):
+            raise subprocess.TimeoutExpired("gh", 120)
+        return github(*args)
+
+    monkeypatch.setattr(helper, "gh", gh)
+    assert run(monkeypatch, helper, "merge", "--route", "queue", "--method", "squash") == 4
+
+
+@pytest.mark.parametrize("harness", [".codex", ".agents"])
+@pytest.mark.parametrize(("options", "code", "kept"), [
+    ("--yes", 0, ""),
+    ("--yes --require-route direct --no-wait", 0, "--require-route direct"),
+    ("--require-route=direct --require-method=merge", 0, "--require-route=direct --require-method=merge"),
+    ("--require-rout direct", 1, ""), ("--require-route", 1, ""),
+])
+def test_the_skill_never_drops_a_required_plan(harness: str, options: str, code: int, kept: str) -> None:
+    text = (ROOT / harness / "skills/ship-staging/SKILL.md").read_text(encoding="utf-8")
+    parse = re.search(r"```bash\n(.*?)```", text, re.DOTALL)
+    assert parse
+    script = f"set -- 42 {options}\n{parse[1]}\necho \"${{REQUIRED_PLAN[*]}}\""
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
+    assert (result.returncode, result.stdout.strip()) == (code, kept)
+    assert subprocess.run(["bash", "-c", parse[1]], capture_output=True, check=False).returncode == 1
+    guard = re.search(r"declare -p REQUIRED_PLAN .*", text)
+    assert guard and text.count(guard[0]) == 2
+    assert subprocess.run(["bash", "-c", guard[0]], capture_output=True, check=False).returncode == 1
+    assert subprocess.run(["bash", "-c", f"REQUIRED_PLAN=(); {guard[0]}"], check=False).returncode == 0
+
+
+def test_the_helper_knows_the_ship_keys_herd_config_accepts(helper: ModuleType) -> None:
+    schema = json.loads((ROOT / "prompts/skills/hreview/scripts/herd-config.schema.json").read_text())
+    ship = schema["properties"]["ship"]["properties"]
+    assert helper.SHIP_KEYS == set(ship)
+    assert list(helper.METHODS) == ship["merge_methods"]["items"]["enum"]
+
+
+FAKE_GH = """#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["GH_LOG"], "a") as log:
+    log.write(" ".join(args[:2]) + "\\n")
+if args[:2] == ["pr", "view"]:
+    print(os.environ["GH_VIEW"])
+elif any(arg.startswith("file=") for arg in args):
+    print(os.environ["GH_CONFIG"])
+elif args[:2] == ["api", "graphql"]:
+    print(os.environ["GH_STATE"])
+elif args[0] == "api":
+    print("[[]]")
+else:
+    sys.exit(1)
+"""
+
+
+@pytest.mark.parametrize("harness", [".codex", ".agents"])
+@pytest.mark.parametrize(("config", "required", "draft", "readied"), [
+    (None, "", True, True), (None, "", False, False),
+    (None, f"--require-head {HEAD}", True, True),
+    (None, "--require-head=" + "b" * 40, True, False),
+    (ship_config(["merge"]), "", True, False), (None, " ".join(REQUIRED), True, False),
+])
+def test_the_skill_refuses_a_forbidden_plan_before_it_changes_a_draft(
+    tmp_path: Path, harness: str, config: str | None, required: str, draft: bool, readied: bool,
+) -> None:
+    text = (ROOT / harness / "skills/ship-staging/SKILL.md").read_text(encoding="utf-8")
+    step = text[text.index("\n3. Fetch PR state"):text.index("\n4. Refuse")]
+    block = re.search(r"```bash\n(.*?)```", step, re.DOTALL)
+    assert block
+    gh = tmp_path / "gh"
+    gh.write_text(FAKE_GH, encoding="utf-8")
+    gh.chmod(0o755)
+    state = queue(isDraft=draft)
+    allowed = {key: state[key] for key in ("mergeCommitAllowed", "squashMergeAllowed")}
+    blob = None if config is None else {"__typename": "Blob", "text": config, "isTruncated": False}
+    log = tmp_path / "log"
+    parse = re.search(r"```bash\n(.*?)```", text, re.DOTALL)
+    assert parse
+    prelude = f"CURRENT_REPO={REPO}\nMERGE_HELPER={ROOT / harness / RELATIVE}\nset -- 42 --yes {required}\n{parse[1]}"
+    result = subprocess.run(
+        ["bash", "-c", prelude + textwrap.dedent(block[1]).replace("<pr>", "42")],
+        capture_output=True, text=True, check=False, cwd=tmp_path,
+        env={
+            **os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}", "GH_LOG": str(log),
+            "GH_VIEW": json.dumps(state),
+            "GH_STATE": json.dumps({"data": {"repository": {**allowed, "pullRequest": state}}}),
+            "GH_CONFIG": json.dumps({"data": {"repository": {"ref": REF, "object": blob}}}),
+        },
+    )
+    # The fake refuses `pr ready`, so every case stops there at the latest.
+    assert result.returncode == 1
+    assert ("pr ready" in log.read_text().splitlines()) is readied, result.stderr
+
+
+@pytest.mark.parametrize("harness", [".codex", ".agents"])
+@pytest.mark.parametrize("fresh", [None, QUEUE, {"route": "direct", "method": "squash"}, DIRECT])
+def test_record_requires_a_fresh_matching_plan(harness: str, fresh: dict[str, str] | None) -> None:
+    text = (ROOT / harness / "skills/ship-staging/SKILL.md").read_text(encoding="utf-8")
+    step = text[text.index("CURRENT_PLAN=$("):text.index("   NOTIFICATION_ID=$(jq")]
+    prelude = """
+    REQUIRED_PLAN=(--require-route direct --require-method merge)
+    MERGE_ROUTE=direct MERGE_METHOD=merge
+    python3() {
+      if [[ $2 == record ]]; then echo recorded >&2; return 1; fi
+      [[ $2 == plan && $* == *'--require-route direct --require-method merge' && $FRESH ]] || return 1
+      echo "$FRESH"
+    }
+    """
+    result = subprocess.run(
+        ["bash", "-c", prelude + step.replace("<pr>", "42")],
+        env={**os.environ, "FRESH": json.dumps(fresh) if fresh else ""},
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 1
+    assert ("recorded" in result.stderr) == (fresh == DIRECT), result.stderr
+
+
 @pytest.mark.parametrize("harness", [".codex", ".agents"])
 def test_skill_passes_the_approved_plan_to_the_merge(harness: str) -> None:
     text = (ROOT / harness / "skills/ship-staging/SKILL.md").read_text(encoding="utf-8")
@@ -177,7 +582,22 @@ def test_skill_passes_the_approved_plan_to_the_merge(harness: str) -> None:
     merged = text.index('"$MERGE_HELPER" merge ')
     assert planned < text.index("MERGE_ROUTE=$(jq") < text.index("MERGE_METHOD=$(jq") < merged
     command = text[merged:text.index("|| rc=$?", merged)]
-    assert '--route "$MERGE_ROUTE" --method "$MERGE_METHOD"' in command
+    assert '--route "$MERGE_ROUTE" --method "$MERGE_METHOD" "${REQUIRED_PLAN[@]}"' in command
+    recheck = text.index('"$MERGE_HELPER" plan ', planned + 1)
+    record = text.index('"$OUTBOX" record ')
+    assert planned < text.index("gh pr ready <pr>") < recheck < record < merged
+    assert '"${REQUIRED_PLAN[@]}"' in text[recheck:record]
+
+
+@pytest.mark.parametrize("harness", [".claude", ".codex", ".agents"])
+def test_horch_requires_a_direct_merge_commit_for_a_zero_file_ship(harness: str) -> None:
+    text = (ROOT / harness / "skills/horch/SKILL.md").read_text(encoding="utf-8")
+    assert f"`{' '.join(REQUIRED)}`" in text
+    assert "`--require-head <head>`" in text
+    gate = text[text.index("**zero-file alternative:**"):text.index("a draft may be marked ready")]
+    assert 'merge-pr.py plan' in gate and " ".join(REQUIRED) in gate
+    loop = (ROOT / harness / "skills/hloop/SKILL.md").read_text(encoding="utf-8")
+    assert loop.index("merge-pr.py plan") < loop.index("gh pr ready <pr>")
 
 
 def test_rebase_only_branch_refuses(helper: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:

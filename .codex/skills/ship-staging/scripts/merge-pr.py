@@ -2,9 +2,13 @@
 """Merge a PR at its approved head, directly or through the base branch's merge queue.
 
 - `plan` reads how the base branch merges: `queue`, or `direct` with a method.
+  It changes nothing, and works on a draft.
 - `merge` performs that merge once, by the approved route and method only: it
   stops with `plan-changed` when the base branch now requires another. A queued
   PR is not merged.
+- Both refuse a plan outside `ship.merge_methods` in the base branch's
+  `.activeloom-herd.json`, or other than the caller's `--require-route` and
+  `--require-method`. `merge` reports that as `plan-refused`.
 - `status` reads a queued PR once; `wait` repeats it until the PR settles.
 
 Every command prints one JSON object. `state` is `merged`, `queued` or `stopped`,
@@ -30,6 +34,11 @@ SETTLE_SECONDS = 10
 CONFIRM_READS = 5
 MAX_READ_FAILURES = 5
 READ_ERRORS = (ValueError, OSError, subprocess.TimeoutExpired)
+CONFIG_FILE = ".activeloom-herd.json"
+METHODS = ("merge", "squash", "rebase")
+# The keys herd-config.py accepts in `ship`. A misspelled `merge_methods` must
+# refuse, not read as "no restriction".
+SHIP_KEYS = {"on_ship", "label", "checks", "post_ship_checks", "merge_methods"}
 
 QUERY = """
 query($owner: String!, $name: String!, $pr: Int!) {
@@ -37,7 +46,7 @@ query($owner: String!, $name: String!, $pr: Int!) {
     mergeCommitAllowed
     squashMergeAllowed
     pullRequest(number: $pr) {
-      id state isDraft headRefOid baseRefName mergeable
+      id state isDraft headRefOid baseRefName mergeable mergeStateStatus
       isMergeQueueEnabled isInMergeQueue
       mergeCommit { oid }
       mergeQueue { configuration { mergeMethod } }
@@ -54,6 +63,14 @@ query($owner: String!, $name: String!, $pr: Int!) {
   }
 }
 """
+CONFIG_QUERY = """
+query($owner: String!, $name: String!, $ref: String!, $file: String!) {
+  repository(owner: $owner, name: $name) {
+    ref(qualifiedName: $ref) { target { oid } }
+    object(expression: $file) { __typename ... on Blob { text isTruncated } }
+  }
+}
+"""
 ENQUEUE = """
 mutation($id: ID!, $head: GitObjectID!) {
   enqueuePullRequest(input: {pullRequestId: $id, expectedHeadOid: $head}) {
@@ -61,6 +78,10 @@ mutation($id: ID!, $head: GitObjectID!) {
   }
 }
 """
+
+
+class PlanRefused(ValueError):
+    """The plan is not one the repository or the caller permits; nothing was changed."""
 
 
 def gh(*args: str) -> subprocess.CompletedProcess[str]:
@@ -119,7 +140,86 @@ def branch_rules(repo: str, branch: str) -> list[dict[str, Any]] | None:
         return None
 
 
-def plan(repo: str, data: dict[str, Any]) -> dict[str, Any]:
+def allowed_methods(repo: str, branch: str) -> list[str] | None:
+    """`ship.merge_methods` as committed on the base branch, or None when the repository sets none.
+
+    Read from GitHub, not a checkout or the PR head, so a PR cannot loosen it.
+    Only a file or key confirmed absent means no restriction.
+    """
+    owner, _, name = repo.partition("/")
+    ref = f"refs/heads/{branch}"
+    result = gh(
+        "api", "graphql", "-f", f"query={CONFIG_QUERY}", "-f", f"owner={owner}", "-f", f"name={name}",
+        "-f", f"ref={ref}", "-f", f"file={ref}:{CONFIG_FILE}",
+    )
+    where = f"{CONFIG_FILE} on {branch}"
+    if result.returncode:
+        raise PlanRefused(f"Could not read {where}")
+    try:
+        response = json.loads(result.stdout)
+        repository = response["data"]["repository"]
+        if response.get("errors") or not repository["ref"]["target"]["oid"]:
+            raise ValueError("ref")
+        blob = repository["object"]
+        if blob is None:
+            return None
+        if blob["__typename"] != "Blob" or blob["isTruncated"] is not False:
+            raise ValueError("truncated")
+        # Count every `merge_methods`: one that is misplaced, or hidden by a
+        # repeated key, must refuse rather than read as "no restriction".
+        seen: list[str] = []
+
+        def pairs(items: list[tuple[str, Any]]) -> dict[str, Any]:
+            seen.extend(key for key, _ in items if key == "merge_methods")
+            return dict(items)
+
+        config = json.loads(blob["text"], object_pairs_hook=pairs)
+        ship = config.get("ship", {})
+        unknown = sorted(set(ship) - SHIP_KEYS)
+        methods = ship.get("merge_methods")
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        raise PlanRefused(f"Could not read {where}") from error
+    if unknown:
+        raise PlanRefused(f"{where}: ship: unknown key {unknown[0]!r}")
+    if len(seen) != ("merge_methods" in ship):
+        raise PlanRefused(f"{where}: merge_methods must appear once, inside ship")
+    if "merge_methods" not in ship:
+        return None
+    if not isinstance(methods, list) or not methods or any(method not in METHODS for method in methods):
+        raise PlanRefused(f"{where}: ship.merge_methods must list one or more of {', '.join(METHODS)}")
+    if len(set(methods)) != len(methods):
+        raise PlanRefused(f"{where}: ship.merge_methods entries must be unique")
+    return methods
+
+
+def permitted_plan(
+    repo: str, data: dict[str, Any], require_route: str | None = None, require_method: str | None = None,
+) -> tuple[dict[str, Any], bool]:
+    """Return the approved plan and whether a direct merge must avoid CLI queue fallback."""
+    if require_route == "direct" and (data["state"] == "MERGED" or data["isInMergeQueue"]):
+        raise PlanRefused("PR was queued or merged outside this ship")
+    chosen = _branch_plan(repo, data)
+    route, method = chosen["route"], chosen["method"]
+    if route != (require_route or route) or method != (require_method or method):
+        raise PlanRefused(
+            f"The plan is {route}/{method}, but the caller requires "
+            f"{require_route or 'any route'}/{require_method or 'any method'}"
+        )
+    allowed = allowed_methods(repo, data["baseRefName"])
+    if allowed is not None and method not in allowed:
+        raise PlanRefused(
+            f"The plan is {route}/{method}, but {CONFIG_FILE} allows only {', '.join(allowed)}"
+        )
+    return chosen, bool(allowed or require_route or require_method)
+
+
+def plan(
+    repo: str, data: dict[str, Any], require_route: str | None = None, require_method: str | None = None,
+) -> dict[str, Any]:
+    return permitted_plan(repo, data, require_route, require_method)[0]
+
+
+def _branch_plan(repo: str, data: dict[str, Any]) -> dict[str, Any]:
     """The route the base branch requires. Merge commits win whenever they are allowed."""
     if data["isMergeQueueEnabled"]:
         queue = data.get("mergeQueue")
@@ -229,27 +329,62 @@ def wait(repo: str, pr: int, head: str, timeout: float, interval: float) -> dict
 
 def merge(
     repo: str, pr: int, head: str, base: str, timeout: float, *, route: str, method: str,
+    require_route: str | None = None, require_method: str | None = None,
 ) -> dict[str, Any]:
     """`route` and `method` are the approved plan; a different fresh plan stops the merge."""
+    def outcome(data: dict[str, Any], permitted: dict[str, Any] | None = None) -> dict[str, Any]:
+        result = classify(data, head, timeout)
+        if result["state"] == "queued":
+            if require_route == "direct":
+                # Someone else queued it, or the queue became required during the merge.
+                detail = "the PR is in the merge queue, but the caller requires a direct merge"
+                return {**result, "state": "stopped", "reason": "plan-refused", "detail": detail, "in_queue": True}
+            try:
+                # Our own enqueue was permitted just before it; ask again only
+                # when the queue's plan is no longer that one.
+                if permitted is None or _branch_plan(repo, data) != permitted:
+                    permitted_plan(repo, data, require_route, require_method)
+            except READ_ERRORS as error:
+                return {**result, "state": "stopped", "reason": "plan-refused", "detail": str(error), "in_queue": True}
+        return result
+
     data = read(repo, pr)
+    if data["state"] == "MERGED" and require_route == "direct":
+        # Exit 1 keeps the recorded intent for manual reconciliation.
+        raise PlanRefused("PR already merged outside this ship; cannot confirm a direct merge")
     if data["state"] == "MERGED" or data["isInMergeQueue"]:
-        return classify(data, head, timeout)
+        return outcome(data)
     if data["state"] != "OPEN" or data["isDraft"] or data["baseRefName"] != base:
         raise ValueError(f"PR must be open, ready and based on {base}")
     if data["headRefOid"] != head:
         raise ValueError("PR head changed; refresh the ship preflight")
-    chosen = plan(repo, data)
-    if chosen != {"route": route, "method": method}:
+
+    def stopped(reason: str, detail: str) -> dict[str, Any]:
         return {
-            "state": "stopped", "reason": "plan-changed",
-            "detail": f"approved {route}/{method}, now {chosen['route']}/{chosen['method']}",
+            "state": "stopped", "reason": reason, "detail": detail,
             "head": data["headRefOid"], "base_ref": data["baseRefName"], "in_queue": False,
         }
+
+    try:
+        chosen, constrained = permitted_plan(repo, data, require_route, require_method)
+    except PlanRefused as error:
+        return stopped("plan-refused", str(error))
+    if chosen != {"route": route, "method": method}:
+        return stopped("plan-changed", f"approved {route}/{method}, now {chosen['route']}/{chosen['method']}")
     if chosen["route"] == "queue":
         # `gh pr merge` can enable auto-merge here instead of queueing; the
         # mutation only queues, and GitHub checks the head atomically.
         error = attempt(
             "api", "graphql", "-f", f"query={ENQUEUE}", "-f", f"id={data['id']}", "-f", f"head={head}",
+        )
+    elif constrained and data.get("mergeStateStatus") not in ("CLEAN", "HAS_HOOKS"):
+        # The endpoint below applies the token's bypass rights; gh would refuse.
+        return stopped("not-mergeable", f"merge state is {data.get('mergeStateStatus')}")
+    elif constrained:
+        # gh pr merge can switch to enqueue or auto-merge after a rules change.
+        error = attempt(
+            "api", "--method", "PUT", f"repos/{repo}/pulls/{pr}/merge",
+            "-f", f"sha={head}", "-f", f"merge_method={method}",
         )
     else:
         # Without --repo, so gh also deletes the local branch.
@@ -266,7 +401,9 @@ def merge(
         except READ_ERRORS:
             continue
         if data["state"] != "OPEN" or data["isInMergeQueue"] or data["headRefOid"] != head:
-            return {**chosen, **classify(data, head, timeout)}
+            if data["state"] == "MERGED" and require_route == "direct" and error:
+                raise PlanRefused("PR merged after a failed direct request; reconcile the merge")
+            return {**chosen, **outcome(data, chosen)}
     if error:
         raise ValueError(f"Could not confirm the merge after gh failed: {error}")
     raise ValueError("Could not confirm the merge; read the PR's state before trying again")
@@ -279,7 +416,12 @@ def main() -> int:
         command = commands.add_parser(name)
         command.add_argument("--repo", required=True)
         command.add_argument("--pr", required=True, type=int)
+        if name in ("plan", "merge"):
+            command.add_argument("--require-route", choices=("direct", "queue"), help="refuse any other route")
+            command.add_argument("--require-method", choices=METHODS, help="refuse any other method")
         if name == "plan":
+            command.add_argument("--base")
+            command.add_argument("--head")
             continue
         command.add_argument("--head", required=True)
         command.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT, help="seconds allowed in the queue")
@@ -292,11 +434,19 @@ def main() -> int:
     args = parser.parse_args()
     try:
         if args.command == "plan":
-            print(json.dumps(plan(args.repo, read(args.repo, args.pr))))
+            data = read(args.repo, args.pr)
+            if args.base and data["baseRefName"] != args.base:
+                raise PlanRefused("PR base changed")
+            if args.head and data["headRefOid"] != args.head:
+                raise PlanRefused("PR head changed")
+            if args.head and data["state"] == "CLOSED":
+                raise PlanRefused("PR is closed")
+            print(json.dumps(plan(args.repo, data, args.require_route, args.require_method)))
             return 0
         if args.command == "merge":
             result = merge(
                 args.repo, args.pr, args.head, args.base, args.timeout, route=args.route, method=args.method,
+                require_route=args.require_route, require_method=args.require_method,
             )
         elif args.command == "status":
             result = status(args.repo, args.pr, args.head, args.timeout)

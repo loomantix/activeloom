@@ -30,6 +30,7 @@ INVALID = {
     "unknown-section.json": "unknown key 'shipping'",
     "shell-string.json": "looks like a shell string",
     "flat-argv.json": "worktree.bootstrap[0]: must be an array",
+    "merge-methods.json": "ship.merge_methods: must list one or more of merge, squash, rebase",
     "label-missing.json": "ship.label: required",
     "unknown-engine.json": "unknown engine 'gpt'",
     "escaping-glob.json": "without '..'",
@@ -184,6 +185,8 @@ def test_schema_sections_match_the_helper() -> None:
     assert repo_schema["$defs"]["engine"]["enum"] == list(herd.ENGINES)
     assert repo_schema["properties"]["ship"]["properties"]["on_ship"]["enum"] == list(herd.ON_SHIP)
     assert repo_schema["properties"]["ship"]["properties"]["checks"]["enum"] == list(herd.CHECKS)
+    methods = repo_schema["properties"]["ship"]["properties"]["merge_methods"]
+    assert methods["items"]["enum"] == list(herd.MERGE_METHODS)
 
 
 # --- repository config validation -------------------------------------------------
@@ -245,7 +248,14 @@ def test_present_ship_section_defaults_to_the_stricter_check() -> None:
         "label": None,
         "checks": "all-runs",
         "post_ship_checks": [],
+        "merge_methods": None,
     }
+
+
+@pytest.mark.parametrize("methods", [None, [], "merge", ["merge", "merge"], ["merge", 1], [["merge"]]])
+def test_invalid_merge_methods_are_refused(methods: Any) -> None:
+    with pytest.raises(herd.ConfigError, match="ship.merge_methods"):
+        herd.validate_repo({"schema_version": 1, "ship": {"merge_methods": methods}})
 
 
 def test_production_branch_must_differ_from_integration_branch() -> None:
