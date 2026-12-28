@@ -303,6 +303,19 @@ def test_signals_count_behaviour_commits_and_patchless_files(
         controller._scope_signals("example/repo", 1)
 
 
+def test_a_controller_copied_without_its_skills_refuses_cleanly(tmp_path: Path) -> None:
+    source = Path(__file__).resolve().parents[1] / ".codex/skills/critique/scripts/local-review-handoff.py"
+    copied = tmp_path / "state/control/local-review-handoff.py"
+    copied.parent.mkdir(parents=True)
+    copied.write_bytes(source.read_bytes())
+    spec = importlib.util.spec_from_file_location("copied_controller", copied)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    with pytest.raises(module.HandoffError, match="--scope-decided-by user"):
+        module._restart_helper()
+
+
 def test_runner_resumes_unstarted_run_with_scope_decision(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -366,6 +379,7 @@ def test_runner_resumes_unstarted_run_with_scope_decision(
         authorization_file=str(auth),
         resume=True,
         scope_decision="keep",
+        scope_decided_by="user",
         migrate_controller=None,
     )
 
@@ -407,6 +421,15 @@ def test_runner_resumes_unstarted_run_with_scope_decision(
     assert resumed.state["config"].get("scope_decision") == "keep"
     persisted = json.loads((review_dir / "state.json").read_text())
     assert persisted["config"]["scope_decision"] == "keep"
+    assert persisted["config"]["scope_decided_by"] == "user"
+    assert "--scope-decision keep --scope-decided-by user" in resumed.recovery_command()
+
+    # A decider is adopted on its own when an earlier runner saved only the decision.
+    del persisted["config"]["scope_decided_by"]
+    (review_dir / "state.json").write_text(json.dumps(persisted))
+    again = module.Runner(args_resume, review_dir)
+    again.initialize()
+    assert again.state["config"]["scope_decided_by"] == "user"
 
 
 def test_the_marker_records_who_decided_with_the_decision_last(

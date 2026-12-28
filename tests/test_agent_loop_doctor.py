@@ -10,6 +10,7 @@ import subprocess
 import sys
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -63,6 +64,15 @@ def _project(tmp_path: Path) -> Path:
         encoding="utf-8",
     )
     return project
+
+
+def _load_doctor() -> ModuleType:
+    spec = spec_from_file_location("agent_loop_config_doctor", DOCTOR)
+    assert spec and spec.loader
+    module = module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 def _run(
@@ -419,6 +429,52 @@ def test_doctor_refuses_a_conflicting_literal_in_a_command_substitution(
     assert f"{engine}_review_hook passes {flag} {value}" in result.stderr
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Process substitutions, redirect targets included.
+        "printf test > >(claude --effort low -p hello)",
+        "cat <(claude --effort low -p hello)",
+        "printf %s > >(printf %s <(claude --effort low -p hello))",
+        "cat <(case x in x) claude --effort low -p hello;; esac)",
+        "printf %s > >(case x in x) claude --effort low -p hello;; esac)",
+        "printf %s > >(cat)#tag; claude --effort low -p hello",
+        "claude --mcp-config <(cat a; cat b) --effort low -p hello",
+        "cat <(# it's a note\nclaude --effort low -p hello)",
+        # Text printed for a shell to run.
+        "$(echo claude --effort low)",
+        "FOO=1 $(echo claude --effort low)",
+        "env FOO=1 $(echo claude --effort low)",
+        "nice -n 10 $(echo claude --effort low)",
+        "exec $(echo claude --effort low)",
+        "if true; then $(echo claude --effort low); fi",
+        "{ $(echo claude --effort low); }",
+        "source <(echo claude --effort low)",
+        "FOO=1 source <(echo claude --effort low)",
+        "builtin . <(echo claude --effort low)",
+        "bash <(echo claude --effort low)",
+        "echo claude --effort low > >(builtin source /dev/stdin)",
+        "echo claude --effort low | FOO=1 source /dev/stdin",
+        "echo claude --effort low |& tee log | bash",
+        # An option's operand named like a printing command.
+        "exec -a printf claude --effort low -p hello",
+        "env -a printf claude --effort low -p hello",
+        "env --argv0 printf claude --effort low -p hello",
+        "env --unknown printf claude --effort low -p hello",
+        "env -u $NAMES printf claude --effort low -p hello",
+    ],
+)
+def test_doctor_refuses_a_literal_the_shell_runs_indirectly(tmp_path: Path, command: str) -> None:
+    project = _project(tmp_path)
+    module = _load_doctor()
+    assert [(item.flag, item.value) for item in module._hook_literals("claude_review_hook", command)] == [("--effort", "low")]
+    if "\n" not in command:  # A config value is one line.
+        _set_hooks(project, claude=f"true; {command} /deepcritique")
+        result = _run(project, path_stubs=("deepcritique", "true"), args=("--settings-from-env",), extra_env=PINNED)
+        assert result.returncode == 1
+        assert "claude_review_hook passes --effort low" in result.stderr
+
+
 @pytest.mark.parametrize("quote", ["", '"'])
 def test_doctor_accepts_a_matching_literal_in_a_command_substitution(tmp_path: Path, quote: str) -> None:
     project = _project(tmp_path)
@@ -437,6 +493,11 @@ def test_doctor_accepts_a_matching_literal_in_a_command_substitution(tmp_path: P
         'claude -p "review $(date) --effort low" /deepcritique',
         'claude -p "$(echo "--effort low")" /deepcritique',
         'echo "$(export CLAUDE_CODE_EFFORT_LEVEL=low)"; claude -p /deepcritique',
+        'echo "<(claude --effort low)" ">(claude --effort low)"; claude -p /deepcritique',
+        "echo '>(claude --effort low)'; claude -p /deepcritique",
+        "echo hi > >(printf %s claude --effort low); claude -p /deepcritique",
+        "echo $(echo claude --effort low); claude -p /deepcritique",
+        "echo claude --effort low | cat; claude -p /deepcritique",
         'CLAUDE_CODE_EFFORT_LEVEL="$(cat level)" claude -p /deepcritique',
     ],
 )

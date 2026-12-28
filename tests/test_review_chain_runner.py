@@ -1850,6 +1850,69 @@ def test_setup_combines_tier_and_reuses_unchanged_cross_engine_roster(
         )
 
 
+@pytest.fixture
+def start_run_harness(harness: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Record what the runner passes to `start-run`; `realized` is the controller's order."""
+    harness.starts, harness.rosters, harness.realized = [], [], None
+    original = harness.runner.helper
+
+    def helper(self: Any, name: str, *parts: str) -> dict[str, Any]:
+        if parts[0] == "start-run":
+            harness.starts.append(list(parts))
+            return {"run_id": "d" * 64, "verified": True, "sequence": harness.realized}
+        if parts[0] == "post-roster":
+            harness.rosters.append(parts[parts.index("--reviewers") + 1])
+        return dict(original(self, name, *parts))
+
+    monkeypatch.setattr(harness.runner, "helper", helper)
+    return harness
+
+
+def test_the_users_scope_decision_reaches_start_run(start_run_harness: Any) -> None:
+    h = start_run_harness
+    h.args.scope_decision, h.args.scope_decided_by = "keep", "user"
+    assert h.runner(h.args, h.directory).run() == "converged"
+    [start] = h.starts
+    assert start[start.index("--scope-decision"):] == ["--scope-decision", "keep", "--scope-decided-by", "user"]
+    assert start[start.index("--order-source") + 1] == "explicit" and "--exclude" not in start
+
+
+def test_a_profile_plan_is_recorded_as_profile_and_follows_the_realized_order(start_run_harness: Any) -> None:
+    h = start_run_harness
+    h.args.chain, h.args.cycle = None, "claude,gemini"
+    h.args.order_source, h.args.exclude = "profile", ["codex:authorship-ineligible"]
+    h.realized = ["gemini", "claude"]
+    runner = h.runner(h.args, h.directory)
+    runner.initialize()
+    # The fake ledger replays `args.cycle`, so it must serve the drawn order.
+    h.args.cycle = "gemini,claude"
+    runner.initialize = lambda: None
+    runner.run()
+    [start] = h.starts
+    at = start.index("--order-source")
+    assert start[at : at + 6] == [
+        "--order-source", "profile", "--exclude", "codex:authorship-ineligible", "--cycle", "claude,gemini",
+    ]
+    assert h.rosters == ["gemini,claude"]
+    assert h.launches[:2] == ["gemini", "claude"]
+    assert runner.engines() == ["gemini", "claude"]
+    command = runner.recovery_command()
+    assert "--cycle claude,gemini" in command
+    assert "--order-source profile --exclude codex:authorship-ineligible" in command
+    h.args.cycle, h.args.resume = "claude,gemini", True
+    h.runner(h.args, h.directory).initialize()
+
+
+@pytest.mark.parametrize("flags", [
+    ["--chain", "claude,gemini", "--order-source", "profile"],
+    ["--chain", "claude,gemini", "--exclude", "codex:unavailable"],
+])
+def test_profile_flags_need_a_profile_cycle(harness: Any, flags: list[str]) -> None:
+    with pytest.raises(SystemExit):
+        harness.module.main(["--repo", "example/repo", "--pr", "1", "--base", BASE, "--tier", "lean", "--author",
+                             "codex", "--authorization-file", harness.args.authorization_file, *flags])
+
+
 def test_restart_authorization_reaches_start_run(harness: Any) -> None:
     harness.args.restart = True
     runner = harness.runner(harness.args, harness.directory)

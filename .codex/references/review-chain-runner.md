@@ -134,8 +134,15 @@ These are alternative plans, not consecutive commands for the same active run.
 - `--author` is the actual author engine, not necessarily the first reviewer.
   Existing roster membership must match; reconcile changes explicitly first.
 - `--scope-decision keep|split` records the decision `start-run` requires when
-  its scope checkpoint fires (see REVIEW_WORKFLOW.md). It becomes part of the
-  saved plan, so pass the same value with `--resume`.
+  its scope checkpoint fires (see REVIEW_WORKFLOW.md). Pass
+  `--scope-decided-by user` with it once the user has made that decision: the
+  pinned controller has no autonomy policy helper beside it, so it refuses a
+  decision made by anyone else. Both become part of the saved plan, so pass the
+  same values with `--resume`.
+- `--order-source profile` says `--cycle` is the review profile's order rather
+  than a plan the user named; add `--exclude <engine>:<reason>` for each engine
+  of that order the run leaves out (see Reviewer settings). Both become part of
+  the saved plan too.
 - `--restart` explicitly authorizes a fresh run after the prior authenticated
   run has ended. The runner archives the terminal checkpoint beside its old
   location under a name containing the full run ID, then creates a fresh
@@ -157,11 +164,13 @@ so the engine CLI's own configured model applies.
 
 `review-profile.py order --tier <lean|deep> --repo <owner/repo>` prints the user's
 preferred engine order for `--cycle` when the user has not named a plan.
-The runner forwards its plan to `start-run` with `--order-source explicit`, so
-the controller records `local-review-order:v1 mode=explicit` and never draws:
-a tier whose `order_mode` is `random` is drawn only by a profile-sourced start,
-such as `hreview`'s. On a PR whose order was drawn, a restart that names the same
-engines in another order is refused.
+Pass that order with `--order-source profile`: the controller then records where
+it came from, checks it against the profile, and draws the order when the tier's
+`order_mode` is `random`. The runner follows the realized order, which can differ
+from `--cycle`. Without the flag the plan is one the user named: the controller
+records `local-review-order:v1 mode=explicit` and never draws. On a PR whose
+order was drawn, a restart that names the same engines in another order is
+refused.
 
 Codex can pin an optional capacity fallback alongside its primary model:
 

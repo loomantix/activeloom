@@ -921,7 +921,7 @@ class Runner:
             or run["tier"] != config["tier"]
             or run["sequence"] != [
                 "gemini" if e.strip() == "antigravity" else e.strip()
-                for e in config["plan"].split(",")
+                for e in self.plan().split(",")
             ]
             or run["plan_mode"] != config["mode"]
         ):
@@ -1680,6 +1680,12 @@ class Runner:
         scope_decision = getattr(self.args, "scope_decision", None)
         if scope_decision:
             config["scope_decision"] = scope_decision
+        decided_by = getattr(self.args, "scope_decided_by", None)
+        if decided_by:
+            config["scope_decided_by"] = decided_by
+        if getattr(self.args, "order_source", None) == "profile":
+            config["order_source"] = "profile"
+            config["exclude"] = list(getattr(self.args, "exclude", None) or [])
         if getattr(self.args, "restart", False):
             config["restart"] = True
         if getattr(self.args, "restart_aborted", None):
@@ -1687,17 +1693,17 @@ class Runner:
         if self.state:
             if self.state.get("version") not in (1, 2):
                 raise Blocked("unsupported checkpoint version")
-            adopt_scope = bool(
-                self.args.resume
+            adopt_scope = {
+                key: config[key]
+                for key in ("scope_decision", "scope_decided_by")
+                if self.args.resume
                 and self.state.get("run_id") is None
-                and scope_decision
-                and "scope_decision" not in self.state["config"]
-            )
+                and key in config
+                and key not in self.state["config"]
+            }
             # Compare in memory: a resume this method goes on to reject must
             # not leave an adopted decision behind in the checkpoint.
-            recorded = dict(self.state["config"])
-            if adopt_scope:
-                recorded["scope_decision"] = scope_decision
+            recorded = {**self.state["config"], **adopt_scope}
             if not self.args.resume or recorded != config:
                 raise Blocked(
                     "checkpoint exists; use --resume with the same plan, tier, and gates"
@@ -1717,7 +1723,7 @@ class Runner:
                     "<that checkout's HEAD sha>"
                 )
             if adopt_scope:
-                self.state["config"]["scope_decision"] = scope_decision
+                self.state["config"].update(adopt_scope)
                 self.persist()
             return
         if self.args.resume:
@@ -1940,7 +1946,11 @@ class Runner:
         self.persist()
 
     def engines(self) -> list[str]:
-        return plan_engines(self.state["config"]["plan"])
+        return plan_engines(self.plan())
+
+    def plan(self) -> str:
+        """The run's order: a profile start can realize another than the one requested."""
+        return str(self.state.get("sequence") or self.state["config"]["plan"])
 
     def environment(self, engine: str) -> dict[str, str]:
         env = launcher_environment()
@@ -3199,6 +3209,12 @@ class Runner:
             argv.extend(["--check", check])
         if config.get("scope_decision"):
             argv.extend(["--scope-decision", config["scope_decision"]])
+        if config.get("scope_decided_by"):
+            argv.extend(["--scope-decided-by", config["scope_decided_by"]])
+        if config.get("order_source"):
+            argv.extend(["--order-source", config["order_source"]])
+        for excluded in config.get("exclude", []):
+            argv.extend(["--exclude", excluded])
         if config.get("restart"):
             argv.append("--restart")
         if config.get("restart_aborted"):
@@ -4106,10 +4122,10 @@ class Runner:
                 config["tier"],
                 "--trigger",
                 str(self.args.trigger) if config["tier"] == "deep" else "none",
-                # The user named this plan; the controller records it as explicit
-                # and never draws a profile order for it.
+                # A plan the user named is recorded as explicit and never drawn.
                 "--order-source",
-                "explicit",
+                config.get("order_source", "explicit"),
+                *(part for item in config.get("exclude", []) for part in ("--exclude", item)),
                 "--" + config["mode"],
                 config["plan"],
                 "--authorization-file",
@@ -4121,14 +4137,21 @@ class Runner:
                     if config.get("scope_decision")
                     else []
                 ),
+                *(
+                    ["--scope-decided-by", config["scope_decided_by"]]
+                    if config.get("scope_decided_by")
+                    else []
+                ),
             )
             self.state["run_id"] = started["run_id"]
+            if config.get("order_source") == "profile":
+                self.state["sequence"] = ",".join(started["sequence"])
             self.state["tier_in_run"] = True
             self.persist()
         if not self.state.get("metadata_posted"):
             engines = [
                 "gemini" if e.strip() == "antigravity" else e.strip()
-                for e in self.state["config"]["plan"].split(",")
+                for e in self.plan().split(",")
             ]
             reviewers = list(dict.fromkeys(e for e in engines if e != self.args.author))
             roster_state = self.helper(
@@ -4454,6 +4477,21 @@ def main(argv: list[str] | None = None) -> int:
         choices=("keep", "split"),
         help="scope decision forwarded to start-run when its scope checkpoint fires",
     )
+    parser.add_argument(
+        "--scope-decided-by",
+        choices=("user",),
+        help="required with --scope-decision: the runner carries only a decision the user made",
+    )
+    parser.add_argument(
+        "--order-source",
+        choices=("explicit", "profile"),
+        default="explicit",
+        help="profile when --cycle is the review profile's order; the controller may draw it",
+    )
+    parser.add_argument(
+        "--exclude", action="append", metavar="ENGINE:REASON",
+        help="with --order-source profile, one engine of that order this run leaves out",
+    )
     parser.add_argument("--resume", action="store_true")
     parser.add_argument(
         "--restart",
@@ -4515,6 +4553,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("invalid repository or PR")
     if bool(args.cycle) != args.until_converged:
         parser.error("--cycle requires --until-converged; --chain does not use it")
+    if args.order_source == "profile" and not args.cycle:
+        parser.error("--order-source profile requires --cycle")
+    if args.exclude and args.order_source != "profile":
+        parser.error("--exclude requires --order-source profile")
     if (args.tier == "deep") != (args.trigger is not None) or any(
         not shlex.split(c) for c in (args.check or [])
     ):

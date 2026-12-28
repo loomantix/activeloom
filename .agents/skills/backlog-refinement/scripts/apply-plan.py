@@ -607,9 +607,12 @@ def check_handback(entry: dict[str, Any], issue: dict[str, Any], hold_label: str
         if decision is None:
             fail(f"#{entry['number']}: post a current confirmed decision before applying")
         # A re-run may find this entry's own comment already posted; it is newer
-        # than the decision but does not supersede it.
+        # than the decision but does not supersede it. The two can be one text.
         own = (entry.get('comment') or '').strip()
-        comments = [c for c in issue.get('comments', []) if c.get('body', '').strip() != own]
+        comments = [
+            c for c in issue.get('comments', [])
+            if c.get('body', '').strip() != own or own == text.strip()
+        ]
         record = latest_decision(comments, decision['kind'])
         if (
             not record

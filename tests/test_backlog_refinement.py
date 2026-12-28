@@ -1337,6 +1337,22 @@ def test_handback_refuses_a_superseded_decision(
     assert fake.verbs() == ['issue view']
 
 
+def test_handback_accepts_a_comment_equal_to_the_decision(
+    apply_mod: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = _handback_entry('ready')
+    entry['comment'] = entry['decision_comment'] + '\n'
+    fake = FakeGh(comments=(entry['decision_comment'],))
+    monkeypatch.setattr(apply_mod, 'gh', fake)
+    apply_mod.check_handback(entry, fake.issue)
+    fake.issue['comments'].append({
+        'body': 'Backlog refinement: a new question.\nQuestion for /grill: Which source?',
+        'createdAt': '2030-01-02T00:00:00Z',
+    })
+    with pytest.raises(SystemExit):
+        apply_mod.check_handback(entry, fake.issue)
+
+
 def test_handback_freshness_uses_the_exact_interview_decision(
     apply_mod: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:

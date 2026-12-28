@@ -385,6 +385,50 @@ def test_pending_draw_rejects_conflicting_retries(
     assert remote.start(capsys, *flags)["sequence"] == ["claude", "codex"]
 
 
+def reserve_unpublished(remote: Remote, capsys: pytest.CaptureFixture[str], tmp_path: Path,
+                        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Draw `gemini,claude,codex`, then lose the publication."""
+    profile(tmp_path, "order_mode.deep=random")
+    monkeypatch.setattr(remote.controller, "_ORDER_RNG", SimpleNamespace(randrange=lambda n: n - 1))
+    remote.fail_posts = 1
+    with pytest.raises(remote.controller.HandoffError, match="connection reset"):
+        remote.start(capsys, "--order-source", "profile")
+    monkeypatch.setattr(remote.controller, "_ORDER_RNG", NoDraw())
+
+
+@pytest.mark.parametrize("change", [
+    ("--order-source", "profile", "--exclude", "gemini:unavailable"),
+    ("--order-source", "explicit", "--cycle", "claude,codex"),
+    ("--order-source", "explicit", "--cycle", "codex,claude,gemini"),
+])
+def test_every_refusal_of_an_unpublished_reservation_names_a_start_that_works(
+    remote: Remote, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    change: tuple[str, ...],
+) -> None:
+    reserve_unpublished(remote, capsys, tmp_path, monkeypatch)
+    with pytest.raises(remote.controller.HandoffError) as refused:
+        remote.start(capsys, *change)
+    command = "--order-source explicit --cycle gemini,claude,codex"
+    assert command in str(refused.value)
+    assert remote.remote.rows == []
+    started = remote.start(capsys, *command.split())
+    assert started["sequence"] == ["gemini", "claude", "codex"]
+    # The published run still says the order was drawn, not named.
+    assert started["order"]["mode"] == "random" and started["order"]["reason"] == "drawn"
+
+
+def test_a_changed_roster_replaces_an_unpublished_reservation_only_with_restart(
+    remote: Remote, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reserve_unpublished(remote, capsys, tmp_path, monkeypatch)
+    explicit = ("--order-source", "explicit", "--cycle")
+    with pytest.raises(remote.controller.HandoffError, match="reordering its roster is refused"):
+        remote.start(capsys, *explicit, "codex,claude,gemini", "--restart")
+    started = remote.start(capsys, *explicit, "claude,codex", "--restart")
+    assert started["sequence"] == ["claude", "codex"]
+    assert started["order"]["mode"] == "explicit"
+
+
 def test_public_reservations_preserve_repository_boundaries(controller: ModuleType) -> None:
     participants = ["codex", "claude"]
     for repo in ("a-b/c", "a/b-c"):

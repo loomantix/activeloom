@@ -226,7 +226,10 @@ afresh.
 
 **Coordination.** The starting host reserves the order before drawing (under
 `$XDG_STATE_HOME/activeloom/review-order/`), so a crash, a retry or a concurrent
-start on that host replays the first commitment. The run is then published, and
+start on that host replays the first commitment. If that run was never
+published and the profile has changed since, start the reserved order with
+`--order-source explicit --cycle <reserved order>`, which keeps its marker;
+another roster needs `--restart`. The run is then published, and
 the PR-wide lifecycle is checked again: a simultaneous start from another
 machine is refused as a competing run and blocks the PR; no order is redrawn. A
 silent PR reserves inside its local store, so two silent stores for one PR

@@ -1341,6 +1341,11 @@ def _transition_run(args: argparse.Namespace) -> None:
 
 def _restart_helper() -> Any:
     path = Path(__file__).resolve().parents[2] / "hreview/scripts/herd-config.py"
+    if not path.is_file():
+        # A controller copied to a control directory has no installed skills beside it.
+        _fail(f"the restart approval and autonomy policy helper {path} is unavailable; "
+              "a scope decision the user made needs --scope-decided-by user, and anything "
+              "else needs the controller of an installed hreview skill")
     spec = importlib.util.spec_from_file_location("restart_approval", path)
     if spec is None or spec.loader is None:
         _fail("restart approval helper is unavailable")
@@ -2451,6 +2456,34 @@ def _order_store(repo: str, pr: int) -> Path:
     return Path(base) / "activeloom" / "review-order" / quote(repo.lower(), safe="")
 
 
+def _read_reservation(repo: str, pr: int) -> tuple[list[str], str] | None:
+    """The order this host reserved for the PR as (sequence, marker), or None."""
+    path = _order_store(repo, pr) / f"pr-{pr}.json"
+    if not path.exists():
+        return None
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        _fail(f"the order reservation {path} is unreadable; it is never redrawn")
+    if (
+        not isinstance(record, dict) or record.get("version") != 1
+        or not isinstance(record.get("repo"), str)
+        or record["repo"].lower() != repo.lower()
+        or record.get("pr") != pr
+        or not isinstance(record.get("sequence"), list) or not isinstance(record.get("marker"), str)
+        or any(engine not in ENGINES for engine in record["sequence"])
+    ):
+        _fail(f"the order reservation {path} is malformed; it is never redrawn")
+    return list(record["sequence"]), record["marker"]
+
+
+def _reserved_start(sequence: list[str]) -> str:
+    return (
+        f"start it with --order-source explicit --cycle {','.join(sequence)}, or, with restart "
+        "authority, add --restart to --order-source explicit and another roster"
+    )
+
+
 def _reserve_order(
     repo: str, pr: int, participants: list[str], draw: Any
 ) -> tuple[list[str], str]:
@@ -2468,27 +2501,14 @@ def _reserve_order(
     descriptor = os.open(store / f"pr-{pr}.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     with os.fdopen(descriptor, "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if path.exists():
-            try:
-                record = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                _fail(f"the order reservation {path} is unreadable; it is never redrawn")
-            if (
-                not isinstance(record, dict) or record.get("version") != 1
-                or not isinstance(record.get("repo"), str)
-                or record["repo"].lower() != repo.lower()
-                or record.get("pr") != pr
-                or not isinstance(record.get("sequence"), list) or not isinstance(record.get("marker"), str)
-                or any(engine not in ENGINES for engine in record["sequence"])
-            ):
-                _fail(f"the order reservation {path} is malformed; it is never redrawn")
-            if sorted(record["sequence"]) != sorted(participants):
+        reserved = _read_reservation(repo, pr)
+        if reserved is not None:
+            if sorted(reserved[0]) != sorted(participants):
                 _fail(
                     "this PR's reserved reviewer order names other participants "
-                    f"({','.join(record['sequence'])}); a changed roster needs restart authority "
-                    "with --order-source explicit and an explicit --cycle or --chain"
+                    f"({','.join(reserved[0])}); {_reserved_start(reserved[0])}"
                 )
-            return list(record["sequence"]), record["marker"]
+            return reserved
         sequence, marker = draw()
         record = {"version": 1, "repo": repo, "pr": pr, "sequence": sequence, "marker": marker}
         temporary = store / f".pr-{pr}.{os.getpid()}.tmp"
@@ -2553,7 +2573,8 @@ def _commit_profile_order(
             else _order_marker("random", ORDER_POLICY, "drawn", excluded_list)
         )
     if realized not in legal or marker != expected:
-        _fail("reserved reviewer order conflicts with the profile or exclusions; retry the original inputs")
+        _fail("reserved reviewer order conflicts with the profile or exclusions; retry the original "
+              f"inputs, or {_reserved_start(realized)}")
     return ",".join(realized), marker
 
 
@@ -2581,11 +2602,14 @@ def _plan_order(
     if (pinned or {}).get("unrecoverable") and source != "explicit":
         _fail("the transitioned run's reviewer order cannot be recovered; a new plan needs "
               "restart authority with --order-source explicit and an explicit --cycle or --chain")
+    reserved = None
     if not pinned_sequence and not (pinned or {}).get("unrecoverable") and source != "profile":
         # A failed publication leaves a commitment even without a sequenced run comment.
-        if (_order_store(args.repo, args.pr) / f"pr-{args.pr}.json").exists():
-            _fail("this PR has a pending profile order reservation; retry the original profile start")
+        reserved = _read_reservation(args.repo, args.pr)
     if source is None:
+        if reserved is not None:
+            _fail("this PR has a pending profile order reservation; retry the original profile "
+                  f"start, or {_reserved_start(reserved[0])}")
         if sequence is None:
             return None, mode, None, None, None
         engines = _parse_plan(sequence, mode)
@@ -2600,6 +2624,14 @@ def _plan_order(
         engines = _parse_plan(sequence, mode)
         if pinned_sequence and engines == pinned_sequence and mode == pinned_mode:
             return ",".join(engines), mode, pinned_order.get("marker"), engines, None
+        if reserved is not None:
+            # Publishing the reserved order keeps the commitment, however it is named.
+            if engines == reserved[0] and mode == "cycle":
+                return ",".join(engines), mode, reserved[1], engines, None
+            if set(engines) == set(reserved[0]) or not args.restart:
+                _fail("this PR has a pending profile order reservation "
+                      f"({','.join(reserved[0])}); reordering its roster is refused, and another "
+                      f"roster needs restart authority: {_reserved_start(reserved[0])}")
         if (
             pinned_sequence and pinned_order.get("mode") == "random"
             and set(engines) == set(pinned_sequence)

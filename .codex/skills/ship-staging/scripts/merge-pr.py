@@ -327,6 +327,38 @@ def wait(repo: str, pr: int, head: str, timeout: float, interval: float) -> dict
         time.sleep(max(0.0, min(interval, deadline - time.monotonic())) or 1)
 
 
+def delete_branch(repo: str, pr: int, head: str, method: str) -> str:
+    """Delete a merged PR's head branch as `gh pr merge --delete-branch` does; return what happened.
+
+    The PR has already merged, so no failure here may change that outcome.
+    """
+    try:
+        pull = json.loads(gh("api", f"repos/{repo}/pulls/{pr}").stdout)
+        ref, default = pull["head"]["ref"], pull["base"]["repo"]["default_branch"]
+        source = (pull["head"]["repo"] or {}).get("full_name")
+        if source != pull["base"]["repo"]["full_name"]:
+            remote = "kept: the branch is in another repository"
+        elif ref in (default, pull["base"]["ref"]):
+            remote = "kept: it is a long-lived branch"
+        else:
+            branch = json.loads(gh("api", f"repos/{repo}/branches/{quote(ref, safe='')}").stdout)
+            if "commit" not in branch:
+                remote = "already deleted" if str(branch.get("status")) == "404" else "kept: unreadable"
+            elif branch["protected"] or branch["commit"]["sha"] != head:
+                remote = "kept: it is protected or moved after the merge"
+            else:
+                error = attempt("api", "--method", "DELETE", f"repos/{repo}/git/refs/heads/{quote(ref)}")
+                remote = f"kept: {error}" if error else "deleted"
+    except (*READ_ERRORS, KeyError, TypeError) as error:
+        return f"kept: {error!r}"
+    if remote in ("deleted", "already deleted"):
+        # On a merged PR this only removes the local branch.
+        error = attempt("pr", "merge", str(pr), f"--{method}", "--delete-branch", "--match-head-commit", head)
+        if error:
+            remote += f"; local branch kept: {error}"
+    return remote
+
+
 def merge(
     repo: str, pr: int, head: str, base: str, timeout: float, *, route: str, method: str,
     require_route: str | None = None, require_method: str | None = None,
@@ -403,7 +435,11 @@ def merge(
         if data["state"] != "OPEN" or data["isInMergeQueue"] or data["headRefOid"] != head:
             if data["state"] == "MERGED" and require_route == "direct" and error:
                 raise PlanRefused("PR merged after a failed direct request; reconcile the merge")
-            return {**chosen, **outcome(data, chosen)}
+            result = {**chosen, **outcome(data, chosen)}
+            if constrained and chosen["route"] == "direct" and not error and result.get("approved_head"):
+                # Only `gh pr merge` deletes the branch by itself.
+                result["branch_cleanup"] = delete_branch(repo, pr, head, method)
+            return result
     if error:
         raise ValueError(f"Could not confirm the merge after gh failed: {error}")
     raise ValueError("Could not confirm the merge; read the PR's state before trying again")

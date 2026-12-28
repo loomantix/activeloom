@@ -51,6 +51,9 @@ machines.
   lock and reserves the order before drawing, under the user's state directory,
   so crashes, retries and concurrent starts on that host replay one commitment.
   The controller publishes the run and then rechecks the PR-wide lifecycle.
+  A reservation whose run was never published binds like a published order:
+  naming exactly that order starts it with its original marker, reordering its
+  roster is refused, and another roster needs `--restart` with an explicit plan.
   Silent PRs reserve inside their local store and publish nothing.
 
 ## Limits
@@ -74,5 +77,7 @@ machines.
 ## Consequences
 
 Callers name their source: `hreview` passes `profile` with any exclusions, and
-the review-chain runner and manual chains pass `explicit`. Metrics that read
+manual chains pass `explicit`. The review-chain runner passes `explicit` for a
+plan the user named, and `profile` when its caller says the cycle is the
+profile's. Metrics that read
 assignment come from the marker (#761), and are never control evidence.
