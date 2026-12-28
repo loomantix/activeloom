@@ -8,6 +8,10 @@
  * name, so any such check fires on plain imports too.
  */
 import { runCli } from './cli.js';
+import { writeRequestLog } from './gh-cache.js';
+
+// Opt-in measurement: one line of request counts per command.
+process.on('exit', () => writeRequestLog(process.argv[2] ?? ''));
 
 function report(error: unknown): void {
   // console.error + exitCode rather than stderr.write + process.exit: when
