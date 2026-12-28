@@ -45,6 +45,13 @@ values:
   HERD_PUSH: ''
 
 skills:
+  afk:
+    # Model-invoked here, so the description carries its own trigger. The
+    # leading space is load-bearing. The skill itself starts a run only when the
+    # owner typed the command.
+    FM_EXTRAS: ''
+    DESC_TRIGGER: ' Use when the user says they are stepping away and wants work to continue, or asks to run afk.'
+
   issues:
     FM_EXTRAS: ''
 
