@@ -545,3 +545,23 @@ def test_substitution_comment_paren_does_not_close_early() -> None:
     spec.loader.exec_module(module)
     literals = module._hook_literals("claude_review_hook", 'echo "$(# )\nclaude --effort low)"')
     assert [(lit.field, lit.flag, lit.value) for lit in literals] == [("effort", "--effort", "low")]
+
+
+@pytest.mark.parametrize("hook", [
+    'echo claude --effort low > "s"; chmod +x "s"; ./"s"',
+    "echo claude --effort low > 's'; chmod +x 's'; ./'s'",
+    'f=s; echo claude --effort low > "$f"; chmod +x "$f"; ./"$f"',
+    'echo claude --effort low | tee "s" >/dev/null; chmod +x "s"; ./"s"',
+    "echo claude --effort low > /dev/shm/run_s; chmod +x /dev/shm/run_s; /dev/shm/run_s",
+])
+def test_printed_text_written_to_quoted_dynamic_or_shm_target_is_checked(hook: str) -> None:
+    import importlib.util
+    import sys
+
+    spec = importlib.util.spec_from_file_location("codex_config_doctor_redirect", DOCTOR)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["codex_config_doctor_redirect"] = module
+    spec.loader.exec_module(module)
+    literals = module._hook_literals("claude_review_hook", hook)
+    assert [(lit.field, lit.flag, lit.value) for lit in literals] == [("effort", "--effort", "low")]

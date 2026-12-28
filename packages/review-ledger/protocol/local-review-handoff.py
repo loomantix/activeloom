@@ -2642,16 +2642,19 @@ def _plan_order(
         if pinned_sequence and engines == pinned_sequence and mode == pinned_mode:
             return ",".join(engines), mode, pinned_order.get("marker"), engines, None
         if reserved is not None:
-            # Publishing the reserved order keeps the commitment, however it is named.
-            drawn = " mode=random " in reserved[1]
-            if engines == reserved[0] and mode == "cycle":
-                content = f"<!-- local-review-sequence:v1 engines={','.join(engines)} -->\n\n{reserved[1]}\n\n"
-                evidence = _content_order(content, engines, mode)
-                if evidence and evidence["marker"] == reserved[1] and evidence["mode"] != "explicit":
-                    return ",".join(engines), mode, reserved[1], engines, None
+            # Validate the stored marker before treating the reservation as binding.
+            content = f"<!-- local-review-sequence:v1 engines={','.join(reserved[0])} -->\n\n{reserved[1]}\n\n"
+            try:
+                evidence = _content_order(content, reserved[0], "cycle")
+            except HandoffError:
+                evidence = None
+            if evidence is None or evidence["marker"] != reserved[1] or evidence["mode"] == "explicit":
                 if not args.restart:
                     _fail(f"malformed profile order reservation; refusing to publish it; {_REPLACE_ORDER}")
-            if not args.restart or (drawn and set(engines) == set(reserved[0])):
+            elif engines == reserved[0] and mode == "cycle":
+                # Publishing the reserved order keeps the commitment, however it is named.
+                return ",".join(engines), mode, reserved[1], engines, None
+            elif not args.restart or (evidence["mode"] == "random" and set(engines) == set(reserved[0])):
                 _fail("this PR has a pending profile order reservation "
                       f"({','.join(reserved[0])}); reordering a drawn roster is refused, and another "
                       f"plan needs restart authority: {_reserved_start(reserved[0])}")

@@ -980,3 +980,15 @@ def test_an_unclosed_substitution_body_is_scanned_from_its_first_separator() -> 
 ])
 def test_printed_text_that_nothing_runs_stays_inert(hook: str) -> None:
     assert not _load_doctor()._hook_literals("claude_review_hook", hook)
+
+
+@pytest.mark.parametrize("hook", [
+    'echo claude --effort low > "s"; chmod +x "s"; ./"s"',
+    "echo claude --effort low > 's'; chmod +x 's'; ./'s'",
+    'f=s; echo claude --effort low > "$f"; chmod +x "$f"; ./"$f"',
+    'echo claude --effort low | tee "s" >/dev/null; chmod +x "s"; ./"s"',
+    "echo claude --effort low > /dev/shm/run_s; chmod +x /dev/shm/run_s; /dev/shm/run_s",
+])
+def test_printed_text_written_to_quoted_dynamic_or_shm_target_is_checked(hook: str) -> None:
+    literals = _load_doctor()._hook_literals("claude_review_hook", hook)
+    assert [literal.value for literal in literals] == ["low"]

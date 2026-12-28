@@ -434,6 +434,28 @@ def test_an_unprotected_long_lived_head_is_kept(
     assert len(github.actions) == 1 and not github.local
 
 
+@pytest.mark.parametrize("payload", [
+    {"data": {"repository": {"ref": REF, "object": None}}, "errors": [{"message": "transient"}]},
+    {"data": {"repository": {"ref": None, "object": None}}},
+    {"data": {"repository": {"ref": REF, "object": {"__typename": "Blob", "text": "{}", "isTruncated": True}}}},
+])
+def test_long_lived_keeps_branch_on_partial_or_truncated_config_reply(
+    helper: ModuleType, monkeypatch: pytest.MonkeyPatch, payload: dict[str, Any],
+) -> None:
+    github = serve(monkeypatch, helper, pull(), pull(**MERGED))
+    reply = subprocess.CompletedProcess(["gh"], 0, json.dumps(payload), "")
+
+    def gh(*args: str) -> subprocess.CompletedProcess[str]:
+        if github.actions and any(arg.startswith("file=") for arg in args):
+            return reply
+        return github(*args)
+
+    monkeypatch.setattr(helper, "gh", gh)
+    result = helper.merge(REPO, 42, HEAD, "staging", 3600, **DIRECT, require_route="direct")
+    assert result["branch_cleanup"].startswith("kept: ")
+    assert len(github.actions) == 1 and not github.local
+
+
 def test_cleanup_needs_the_approved_head_and_a_confirmed_request(
     helper: ModuleType, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -564,10 +564,18 @@ def _runs_printed_text(hook: str) -> bool:
     for match in re.finditer(r"([A-Za-z_]\w*)\+?=\(?[\"']?(?:\$\(|`)", hook):
         if re.search(rf"\$\{{?{match[1]}\b", hook):
             return True
-    # A file the hook writes and names again.
-    for match in re.finditer(r"(?:>\|?|\btee(?:\s+-\w+)*)\s*([^\s'\"`;&|()<>{}$]+)", hook):
-        name = Path(match[1]).name
-        if not match[1].startswith("/dev/") and len(re.findall(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", hook)) > 1:
+    # A file the hook writes (to a dynamic path, or one named again).
+    target = r"""(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s;&|()<>{}])+"""
+    sinks = {"/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"}
+    for match in re.finditer(rf"(?:>\|?|\btee(?:\s+-\w+)*)\s*({target})", hook):
+        raw = match[1]
+        if re.search(r"[$`]", raw):
+            return True
+        path = raw.replace('"', "").replace("'", "")
+        if path in sinks or path.startswith("/dev/fd/"):
+            continue
+        name = Path(path).name
+        if name and len(re.findall(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", hook)) > 1:
             return True
     return False
 

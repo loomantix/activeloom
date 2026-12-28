@@ -372,9 +372,15 @@ def long_lived(repo: str, base: str, ref: str) -> bool:
     )
     if result.returncode:
         raise ValueError(f"could not read {CONFIG_FILE}")
-    blob = json.loads(result.stdout)["data"]["repository"]["object"]
+    response = json.loads(result.stdout)
+    repository = response["data"]["repository"]
+    if response.get("errors") or not repository["ref"]["target"]["oid"]:
+        raise ValueError(f"could not read {CONFIG_FILE}")
+    blob = repository["object"]
     if blob is None:
         return False
+    if blob["__typename"] != "Blob" or blob["isTruncated"] is not False:
+        raise ValueError(f"could not read {CONFIG_FILE}")
     config = json.loads(blob["text"])
     return ref in (config.get("integration_branch"), config.get("promotion", {}).get("production_branch"))
 

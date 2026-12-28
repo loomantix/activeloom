@@ -613,3 +613,27 @@ def test_prepublication_validation_failure_does_not_reserve_or_deadlock(
     monkeypatch.setattr(remote.controller, "_ORDER_RNG", SimpleNamespace(randrange=lambda n: n - 1))
     started = remote.start(capsys, "--order-source", "profile", "--trigger", "3", tier="deep")
     assert started["sequence"] == ["gemini", "claude", "codex"]
+
+
+@pytest.mark.parametrize(("marker", "plan"), [
+    ("<!-- local-review-order:v1 mode=random policy=bad reason=drawn excluded=none -->", "claude,codex"),
+    ("<!-- local-review-order:v1 mode=random policy=bad reason=drawn excluded=none -->", "codex,claude"),
+    ("garbage mode=random text", "claude,codex"),
+    ("<!-- local-review-order:v1 mode=fixed policy=none reason=profile excluded=claude:unavailable -->", "claude,codex"),
+])
+def test_damaged_reservation_marker_is_replaceable_with_restart(
+    remote: Remote, marker: str, plan: str,
+) -> None:
+    store = remote.controller._order_store(REPO, 7)
+    store.mkdir(parents=True, exist_ok=True)
+    (store / "pr-7.json").write_text(
+        json.dumps({"version": 1, "repo": REPO, "pr": 7, "sequence": ["claude", "codex"], "marker": marker}),
+        encoding="utf-8",
+    )
+    args = SimpleNamespace(repo=REPO, pr=7, tier="deep", order_source="explicit", exclude=[], restart=False)
+    with pytest.raises(remote.controller.HandoffError, match="malformed profile order reservation"):
+        remote.controller._plan_order(args, plan, "cycle", None, False)
+    args.restart = True
+    realized, mode, new_marker, _, _ = remote.controller._plan_order(args, plan, "cycle", None, False)
+    assert (realized, mode) == (plan, "cycle")
+    assert new_marker is not None and "mode=explicit" in new_marker
