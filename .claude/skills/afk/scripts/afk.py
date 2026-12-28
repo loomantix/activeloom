@@ -42,6 +42,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator, NoReturn
+from urllib.parse import urlsplit
 
 SCHEMA = 1
 ENGINES = ("claude", "codex", "gemini")
@@ -337,8 +338,28 @@ def run_command(*argv: str, timeout: float = 20, cwd: str | None = None) -> tupl
 
 def canonical_remote(url: str) -> str | None:
     """`host/owner/name` for a remote URL, never carrying embedded credentials."""
-    found = re.fullmatch(r"(?:[a-z+]+://)?(?:[^@/]*@)?([^:/]+)(?::\d+)?[:/]+(.+?)(?:\.git)?/?", url)
-    return f"{found[1]}/{found[2]}".lower() if found and not url.startswith(("/", ".")) else None
+    text = url.strip()
+    if not text or text.startswith(("/", ".")):
+        return None
+    if "://" in text:
+        try:
+            parsed = urlsplit(text)
+            host = parsed.hostname
+        except ValueError:
+            return None
+        path = parsed.path.strip("/")
+    else:
+        head, sep, tail = text.partition(":")
+        if not sep or "/" in head:
+            return None
+        host = head.rpartition("@")[2]
+        path = tail.split("?", 1)[0].split("#", 1)[0].strip("/")
+    if not host or not path:
+        return None
+    if path.endswith(".git"):
+        path = path[:-4]
+    path = path.strip("/")
+    return f"{host}/{path}".lower() if path else None
 
 
 def checkout() -> dict[str, str]:
@@ -347,8 +368,10 @@ def checkout() -> dict[str, str]:
     if code:
         raise Invalid("run this from inside a git repository")
     path = os.path.realpath(common)
-    _, url = run_command("git", "config", "--get", "remote.origin.url")
-    repo = canonical_remote(url) if url else None
+    code, url = run_command("git", "config", "--get", "remote.origin.url")
+    if code not in (0, 1):
+        raise Unusable(Path(path), "could not read remote.origin.url from git config")
+    repo = canonical_remote(url) if code == 0 and url else None
     return {"checkout": path, "repo": repo or "local:" + hashlib.sha256(path.encode()).hexdigest()[:12]}
 
 
@@ -565,6 +588,8 @@ def needs_owner(
     """Why this lesson waits for the owner, or None when it can apply at once."""
     if old and (old["safety"] or old["type"] == "setting"):
         return "it would remove a limit"
+    if old and not set(selectors.items()).issubset(old["selectors"].items()):
+        return "narrower than the lesson it replaces"
     if kind in PROSE:
         return "free text"
     if kind == "setting":
@@ -621,6 +646,24 @@ def check_plan(value: Any) -> dict[str, Any]:
     return dict(value)
 
 
+def check_closed_plan(value: Any) -> dict[str, Any]:
+    exact_keys(value, {"schema_version", "closed", "items"}, set(), "closed handoff")
+    if type(value["schema_version"]) is not int or value["schema_version"] != SCHEMA:
+        raise Invalid("handoff.schema_version is not supported by this helper")
+    if value["closed"] is not True:
+        raise Invalid("closed handoff must have closed=true")
+    ids: list[str] = []
+    for item in text_list(value["items"], "handoff.items"):
+        exact_keys(item, {"id", "summary"}, {"ref"}, "handoff item")
+        ids.append(matches(item["id"], ID_RE, "item id"))
+        plain_text(item["summary"], "item summary")
+        if "ref" in item:
+            matches(item["ref"], REF_RE, "item ref")
+    if not ids or len(set(ids)) != len(ids):
+        raise Invalid("handoff.items needs at least one item, each with its own id")
+    return dict(value)
+
+
 def digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
@@ -636,14 +679,27 @@ class Run:
             raise Invalid(f"no run {run_id}")
         self.events: list[dict[str, Any]] = []
         self.torn: bytes = b""
+        self.repaired: bool = False
         self._read_journal()
         first = self.events[0] if self.events else {}
         if first.get("event") != "planned":
             raise Unusable(self.path, "the journal does not start with its plan")
+        if not (
+            {"plan", "end_time", "checkout", "repo"} <= first.keys()
+            and isinstance(first["plan"], str)
+            and isinstance(first["checkout"], str)
+            and isinstance(first["repo"], str)
+        ):
+            raise Unusable(self.path, "the planned event is damaged")
+        if first["end_time"] is not None:
+            try:
+                parse_time(first["end_time"], "end time")
+            except Invalid as error:
+                raise Unusable(self.path, str(error)) from None
         self.plan: dict[str, Any] = {}
         try:
             self.plan = json.loads((self.dir / "handoff.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, RecursionError) as error:
             raise Unusable(self.dir / "handoff.json", type(error).__name__) from None
         # Closing swaps the plan for a copy without the owner's words, so only an open plan is compared.
         if not self.closed:
@@ -651,6 +707,11 @@ class Run:
                 raise Unusable(self.dir / "handoff.json", "changed after the owner confirmed it")
             try:
                 check_plan(self.plan)
+            except Invalid as error:
+                raise Unusable(self.dir / "handoff.json", str(error)) from None
+        else:
+            try:
+                check_closed_plan(self.plan)
             except Invalid as error:
                 raise Unusable(self.dir / "handoff.json", str(error)) from None
 
@@ -664,27 +725,31 @@ class Run:
         for number, line in enumerate((whole_part + newline).splitlines(), 1):
             try:
                 event = json.loads(line)
-                if not isinstance(event, dict) or event["n"] != number:
+                if not isinstance(event, dict) or type(event["n"]) is not int or event["n"] != number:
+                    raise ValueError
+                if not isinstance(event.get("event"), str):
                     raise ValueError
                 parse_time(event["at"], "event time")
-            except (ValueError, KeyError, Invalid):
+            except (ValueError, KeyError, Invalid, RecursionError):
                 raise Unusable(self.path, f"line {number} is damaged") from None
             self.events.append(event)
 
     def append(self, event: str, **facts: Any) -> dict[str, Any]:
         if self.torn:
-            with open(self.dir / "journal.quarantine", "ab") as handle:
+            qfd = os.open(self.dir / "journal.quarantine", os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o600)
+            with os.fdopen(qfd, "ab") as handle:
                 handle.write(self.torn + b"\n")
+                handle.flush()
                 os.fsync(handle.fileno())
             os.truncate(self.path, self.path.stat().st_size - len(self.torn))
             self.torn = b""
+            self.repaired = True
         entry = {"n": len(self.events) + 1, "at": stamp(now()), "event": event, **facts}
         fd = os.open(self.path, os.O_WRONLY | os.O_APPEND)
-        try:
-            os.write(fd, (json.dumps(entry, ensure_ascii=False) + "\n").encode())
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        with os.fdopen(fd, "ab") as handle:
+            handle.write((json.dumps(entry, ensure_ascii=False) + "\n").encode())
+            handle.flush()
+            os.fsync(handle.fileno())
         self.events.append(entry)
         return entry
 
@@ -881,15 +946,22 @@ def probe_docker() -> tuple[str, str]:
 
 def probe_signing() -> tuple[str, str]:
     """Signs a commit in a throwaway repository with this repository's signing settings."""
-    keys = ("commit.gpgsign", "gpg.format", "user.signingkey", "gpg.program", "gpg.ssh.program")
-    found = {key: run_command("git", "config", "--get", key)[1] for key in keys}
+    keys = ("commit.gpgsign", "gpg.format", "user.signingkey", "gpg.program", "gpg.ssh.program", "user.name", "user.email")
+    found: dict[str, str] = {}
+    for key in keys:
+        code, value = run_command("git", "config", "--get", key)
+        if code not in (0, 1):
+            return "fail", f"could not read git config {key}"
+        found[key] = value if code == 0 else ""
     if found["commit.gpgsign"].lower() not in ("true", "yes", "on", "1"):
         return "pass", "commits are not signed here"
     with tempfile.TemporaryDirectory() as scratch:
         run_command("git", "init", "-q", scratch)
+        name = found.pop("user.name") or "afk"
+        email = found.pop("user.email") or "afk@invalid"
         settings = [part for key, value in found.items() if value for part in ("-c", f"{key}={value}")]
         code, _ = run_command(
-            "git", *settings, "-c", "user.name=afk", "-c", "user.email=afk@invalid", "-c", "core.hooksPath=/dev/null",
+            "git", *settings, "-c", f"user.name={name}", "-c", f"user.email={email}", "-c", "core.hooksPath=/dev/null",
             "commit", "-S", "-q", "--allow-empty", "-m", "probe", cwd=scratch,
         )
     return ("pass", "signs without a prompt") if code == 0 else ("fail", "signing failed or waited for a prompt")
@@ -927,11 +999,19 @@ def sibling_runs(runs: list[Run], but: str = "") -> list[dict[str, Any]]:
 def cmd_preflight(args: argparse.Namespace) -> dict[str, Any]:
     where = context(args.engine)
     here = checkout()
-    store = load_store()
-    settings = effective_settings(store, where)
-    with locked(state_dir()):
+    with locked(state_dir()), locked(config_dir()):
+        store = load_store()
+        settings = effective_settings(store, where)
         runs, broken = every_run()
         siblings = sibling_runs(runs)
+        loaded = loaded_lessons(store, where)
+        budget = over_budget(store, where)
+        waiting = [item for item in store["lessons"] if item["status"] == "pending" and applies(item, where)]
+        actions = [item for item in store["lessons"] if item["status"] == "owner-action" and applies(item, where)]
+        retire = [
+            item["id"] for item in store["lessons"]
+            if item["status"] == "active" and item["idle"] >= RETIRE_AFTER and not item["safety"]
+        ]
     checks = {
         "worktree": probe_worktree,
         "github": probe_github,
@@ -940,7 +1020,7 @@ def cmd_preflight(args: argparse.Namespace) -> dict[str, Any]:
         "load": lambda: probe_load(settings["max_load_percent"]["value"]),
         "disk": lambda: probe_disk(settings["min_free_disk_gb"]["value"]),
     }
-    learned = [lesson for lesson in loaded_lessons(store, where) if lesson["type"] == "probe"]
+    learned = [lesson for lesson in loaded if lesson["type"] == "probe"]
     with ThreadPoolExecutor(8) as pool:
         shipped = {name: pool.submit(check) for name, check in checks.items()}
         added = [(lesson, pool.submit(LEARNED_PROBES[lesson["probe"]], lesson["args"])) for lesson in learned]
@@ -954,14 +1034,11 @@ def cmd_preflight(args: argparse.Namespace) -> dict[str, Any]:
         "context": where,
         "checks": results,
         "settings": settings,
-        "lessons": loaded_lessons(store, where),
-        "over_budget": over_budget(store, where),
-        "waiting_for_owner": [item for item in store["lessons"] if item["status"] == "pending" and applies(item, where)],
-        "owner_actions": [item for item in store["lessons"] if item["status"] == "owner-action" and applies(item, where)],
-        "offer_to_retire": [
-            item["id"] for item in store["lessons"]
-            if item["status"] == "active" and item["idle"] >= RETIRE_AFTER and not item["safety"]
-        ],
+        "lessons": loaded,
+        "over_budget": budget,
+        "waiting_for_owner": waiting,
+        "owner_actions": actions,
+        "offer_to_retire": retire,
         "active_runs": active,
         "active_run_limit": settings["max_active_runs"]["value"],
         "open_run_here": next((item["run"] for item in siblings if item["checkout"] == here["checkout"]), None),
@@ -1002,11 +1079,11 @@ def cmd_plan(args: argparse.Namespace) -> dict[str, Any]:
 
 def cmd_start(args: argparse.Namespace) -> dict[str, Any]:
     where, here = context(args.engine), checkout()
-    store = load_store()
-    excess = over_budget(store, where)
-    if excess:
-        raise Refused("lessons-over-budget", "; ".join(excess) + ". Merge or retire some first")
-    with locked(state_dir()):
+    with locked(state_dir()), locked(config_dir()):
+        store = load_store()
+        excess = over_budget(store, where)
+        if excess:
+            raise Refused("lessons-over-budget", "; ".join(excess) + ". Merge or retire some first")
         run = Run(args.run)
         if run.closed:
             raise Refused("closed", "a closed run is never reopened; make a new plan")
@@ -1052,7 +1129,7 @@ def overview(run: Run) -> dict[str, Any]:
         "approvals": [] if closed else run.plan["approvals"],
         "exclusions": [] if closed else run.plan["exclusions"],
         "unfinished_actions": run.open_actions(),
-        "journal_repaired": bool(run.torn),
+        "journal_repaired": run.repaired,
     }
 
 
@@ -1073,11 +1150,11 @@ def cmd_item(args: argparse.Namespace) -> dict[str, Any]:
         if args.item not in items:
             raise Refused("not-in-plan", f"{args.item} is not in this plan; changed scope needs a new plan")
         before = items[args.item]["state"]
+        if before == "finished":
+            raise Refused("item-finished", f"{args.item} is already finished")
         if args.state == "started":
             if run.expired:
                 raise Refused("end-time-passed", "the end time has passed; nothing new starts")
-            if before == "finished":
-                raise Refused("item-finished", f"{args.item} is already finished")
         elif args.state == "finished" and before != "started":
             raise Refused("item-not-started", f"{args.item} is {before}")
         if args.state == "parked" and not args.needs:
@@ -1239,7 +1316,7 @@ def loaded_during(run: Run) -> set[str]:
 
 
 def cmd_learn(args: argparse.Namespace) -> dict[str, Any]:
-    with locked(state_dir()):
+    with locked(state_dir()), locked(config_dir()):
         run = learnable(args.run)
         where, store = run_context(run), load_store()
         todo = []
@@ -1351,8 +1428,8 @@ def cmd_propose(args: argparse.Namespace) -> dict[str, Any]:
             if old:
                 if TYPES.index(kind) >= TYPES.index(old["type"]):
                     raise Refused("not-stronger", f"{kind} is not stronger than {old['type']}")
-                if (old["cause"], old["operation"]) != (found[0]["cause"], found[0]["operation"]):
-                    raise Refused("no-match", "the replaced lesson covers a different cause or operation")
+                if (old["cause"], old["operation"]) != (found[0]["cause"], found[0]["operation"]) or not applies(old, where):
+                    raise Refused("no-match", "the replaced lesson covers a different cause, operation or place")
                 if not old["failed"]:
                     raise Refused("not-failed", f"{old['id']} has not failed while it was active")
             for event in found:
@@ -1425,7 +1502,10 @@ def cmd_learned(args: argparse.Namespace) -> dict[str, Any]:
 
 def cmd_lessons(args: argparse.Namespace) -> dict[str, Any]:
     if args.verb == "list":
-        store = load_store()
+        if args.ids:
+            raise Invalid("`lessons list` does not take lesson ids")
+        with locked(config_dir()):
+            store = load_store()
         return {"file": str(lessons_path()), "lessons": store["lessons"], "retired": len(store["retired"])}
     if args.verb == "import":
         if len(args.ids) != 1:
@@ -1435,6 +1515,8 @@ def cmd_lessons(args: argparse.Namespace) -> dict[str, Any]:
         raise Refused("owner-only", f"`lessons {args.verb}` needs the owner's own yes, then --owner-accepted")
     with locked(config_dir()):
         if args.verb in ("reset", "restore"):
+            if args.ids:
+                raise Invalid(f"`lessons {args.verb}` does not take lesson ids")
             return replace_store(args.verb)
         store = load_store()
         if not args.ids:

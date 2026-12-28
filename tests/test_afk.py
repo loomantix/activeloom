@@ -301,10 +301,29 @@ def test_a_killed_run_keeps_its_blockers_and_drops_only_a_torn_line(world: World
     with open(world.journal(run), "ab") as handle:
         handle.write(b'{"n": 4, "at": "20')
     world.kill()
-    world.ok("start", run, "--engine", "claude")
+    resumed = world.ok("start", run, "--engine", "claude")
+    assert resumed["journal_repaired"] is True
     assert [event["n"] for event in world.ok("report", run)["blockers"]] == [number]
-    assert b'"at": "20' in (world.journal(run).parent / "journal.quarantine").read_bytes()
+    quarantine = world.journal(run).parent / "journal.quarantine"
+    assert b'"at": "20' in quarantine.read_bytes()
+    assert quarantine.stat().st_mode & 0o077 == 0
     assert world.ok("blocker", run, "quota", "ci")["blocker"] == number + 2
+
+
+def test_corrupted_closed_handoff_is_isolated_as_damaged_not_crash(world: World) -> None:
+    run = world.started()
+    world.ok("close", run, "owner_stop")
+    (world.journal(run).parent / "handoff.json").write_text("{}")
+    assert "closed handoff" in world.no("status", run, code=4)
+    assert world.ok("preflight", "--engine", "claude")["damaged_runs"] == [run]
+
+
+def test_finished_item_cannot_be_reopened_by_parking(world: World) -> None:
+    run = world.started()
+    world.ok("item", run, "1", "started")
+    world.ok("item", run, "1", "finished", "--ref", "pr:12")
+    assert "item-finished" in world.no("item", run, "1", "parked", "--needs", "reopen")
+    assert "item-finished" in world.no("item", run, "1", "started")
 
 
 def test_a_damaged_middle_line_stops_the_run(world: World) -> None:
@@ -903,13 +922,97 @@ def test_a_session_is_gone_only_when_that_is_certain(monkeypatch: pytest.MonkeyP
     assert afk.session_state({**session, "pid": 101}) == "unknown"
 
 
+def test_replacing_a_lesson_cannot_cross_places_or_narrow_without_owner(world: World) -> None:
+    general = accepted_recovery(world)
+    run, number = world.blocked_run()
+    world.ok("match", run, number, general)
+    narrow = proposal("probe", PROBE, [number], replaces=general, selectors={"repo": world.here["repo"]})
+    made = world.ok("propose", run, world.file(narrow))
+    assert made["status"] == "pending"
+    assert general in [item["id"] for item in world.ok("lessons", "list")["lessons"]]
+    world.ok("close", run, "owner_stop")
+
+    world.here["repo"] = "github.com/example/other"
+    other_run, other_num = world.blocked_run()
+    scoped = world.ok(
+        "propose", other_run,
+        world.file(proposal("recovery", {"text": "Other repo fix"}, [other_num], selectors={"repo": "github.com/example/other"})),
+    )["lesson"]
+    world.ok("lessons", "accept", scoped, "--owner-accepted")
+    world.finish(other_run)
+    other_run, other_num = world.blocked_run()
+    world.ok("match", other_run, other_num, scoped)
+    world.ok("close", other_run, "owner_stop")
+
+    world.here["repo"] = "github.com/example/app"
+    here_run, here_num = world.blocked_run()
+    assert "no-match" in world.no("propose", here_run, world.file(proposal("probe", PROBE, [here_num], replaces=scoped)))
+
+
+def test_lessons_list_reset_and_restore_reject_positional_ids(world: World) -> None:
+    world.no("lessons", "list", "L0001", code=2)
+    world.no("lessons", "reset", "L0001", "--owner-accepted", code=2)
+    world.no("lessons", "restore", "L0001", "--owner-accepted", code=2)
+
+
+def test_read_commands_acquire_config_lock(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    run = world.started()
+    world.ok("close", run, "owner_stop")
+    seen: list[Path] = []
+    real_locked = afk.locked
+
+    def spy_locked(directory: Path) -> Any:
+        seen.append(directory)
+        return real_locked(directory)
+
+    monkeypatch.setattr(afk, "locked", spy_locked)
+    world.ok("lessons", "list")
+    world.ok("preflight", "--engine", "claude")
+    world.ok("learn", run)
+    new_run = world.plan()
+    world.ok("start", new_run, "--engine", "claude")
+    assert seen.count(afk.config_dir()) == 4
+
+
+def test_checkout_and_probe_signing_fail_closed_on_git_config_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken_checkout(*argv: str, **_: Any) -> tuple[int, str]:
+        if argv[:2] == ("git", "rev-parse"):
+            return 0, "/tmp/repo/.git"
+        return 99, ""
+
+    monkeypatch.setattr(afk, "run_command", broken_checkout)
+    with pytest.raises(afk.Unusable):
+        afk.checkout()
+
+    monkeypatch.setattr(afk, "run_command", lambda *_, **__: (99, ""))
+    assert afk.probe_signing()[0] == "fail"
+
+    seen_cmd: list[tuple[str, ...]] = []
+
+    def signing_cmd(*argv: str, **_: Any) -> tuple[int, str]:
+        if argv[:3] == ("git", "config", "--get"):
+            values = {"commit.gpgsign": (0, "true"), "user.name": (0, "Alice"), "user.email": (0, "alice@example.com")}
+            return values.get(argv[3], (1, ""))
+        seen_cmd.append(argv)
+        return 0, ""
+
+    monkeypatch.setattr(afk, "run_command", signing_cmd)
+    assert afk.probe_signing()[0] == "pass"
+    commit_call = next(cmd for cmd in seen_cmd if "commit" in cmd)
+    assert "user.name=Alice" in commit_call and "user.email=alice@example.com" in commit_call
+
+
 @pytest.mark.parametrize(
     ("url", "name"),
     [
         ("git@github.com:Example/App.git", "github.com/example/app"),
         ("https://user:secret@github.com/example/app", "github.com/example/app"),
+        ("https://alice@corp.com:TOKEN@github.com/org/repo.git", "github.com/org/repo"),
+        ("https://user:p@ss@github.com/org/repo.git?token=SECRET#frag", "github.com/org/repo"),
+        ("alice@corp.com@github.com:org/repo.git?token=SECRET", "github.com/org/repo"),
         ("ssh://git@host.example:2222/group/sub/app.git", "host.example/group/sub/app"),
         ("/srv/git/app.git", None),
+        ("file:///srv/git/app.git", None),
     ],
 )
 def test_repository_names_agree_across_url_forms(url: str, name: str | None) -> None:
