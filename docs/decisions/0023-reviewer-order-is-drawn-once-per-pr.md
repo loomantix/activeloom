@@ -52,8 +52,9 @@ machines.
   so crashes, retries and concurrent starts on that host replay one commitment.
   The controller publishes the run and then rechecks the PR-wide lifecycle.
   A reservation whose run was never published binds like a published order:
-  naming exactly that order starts it with its original marker, reordering its
-  roster is refused, and another roster needs `--restart` with an explicit plan.
+  naming exactly that order starts it with its original marker, reordering a
+  drawn roster is refused, and any other plan needs `--restart` with an explicit
+  plan. That authority also replaces a reservation too damaged to read.
   Silent PRs reserve inside their local store and publish nothing.
 
 ## Limits

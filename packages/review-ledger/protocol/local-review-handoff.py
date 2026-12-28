@@ -2459,15 +2459,27 @@ def _order_store(repo: str, pr: int) -> Path:
     return Path(base) / "activeloom" / "review-order" / quote(repo.lower(), safe="")
 
 
-def _read_reservation(repo: str, pr: int) -> tuple[list[str], str] | None:
-    """The order this host reserved for the PR as (sequence, marker), or None."""
+_REPLACE_ORDER = (
+    "with restart authority, name a plan with --restart --order-source explicit "
+    "and an explicit --cycle or --chain"
+)
+
+
+def _read_reservation(repo: str, pr: int, *, replace: bool = False) -> tuple[list[str], str] | None:
+    """The order this host reserved for the PR as (sequence, marker), or None.
+
+    `replace` means an authorized explicit start replaces the order, so a record
+    that cannot be read binds nothing.
+    """
     path = _order_store(repo, pr) / f"pr-{pr}.json"
     if not path.exists():
         return None
     try:
         record = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        _fail(f"the order reservation {path} is unreadable; it is never redrawn")
+        if replace:
+            return None
+        _fail(f"the order reservation {path} is unreadable; it is never redrawn; {_REPLACE_ORDER}")
     if (
         not isinstance(record, dict) or record.get("version") != 1
         or not isinstance(record.get("repo"), str)
@@ -2476,7 +2488,9 @@ def _read_reservation(repo: str, pr: int) -> tuple[list[str], str] | None:
         or not isinstance(record.get("sequence"), list) or not isinstance(record.get("marker"), str)
         or any(engine not in ENGINES for engine in record["sequence"])
     ):
-        _fail(f"the order reservation {path} is malformed; it is never redrawn")
+        if replace:
+            return None
+        _fail(f"the order reservation {path} is malformed; it is never redrawn; {_REPLACE_ORDER}")
     return list(record["sequence"]), record["marker"]
 
 
@@ -2608,7 +2622,7 @@ def _plan_order(
     reserved = None
     if not pinned_sequence and not (pinned or {}).get("unrecoverable") and source != "profile":
         # A failed publication leaves a commitment even without a sequenced run comment.
-        reserved = _read_reservation(args.repo, args.pr)
+        reserved = _read_reservation(args.repo, args.pr, replace=source == "explicit" and args.restart)
     if source is None:
         if reserved is not None:
             _fail("this PR has a pending profile order reservation; retry the original profile "
@@ -2629,16 +2643,18 @@ def _plan_order(
             return ",".join(engines), mode, pinned_order.get("marker"), engines, None
         if reserved is not None:
             # Publishing the reserved order keeps the commitment, however it is named.
+            drawn = " mode=random " in reserved[1]
             if engines == reserved[0] and mode == "cycle":
                 content = f"<!-- local-review-sequence:v1 engines={','.join(engines)} -->\n\n{reserved[1]}\n\n"
                 evidence = _content_order(content, engines, mode)
-                if not evidence or evidence["marker"] != reserved[1] or evidence["mode"] == "explicit":
-                    _fail("malformed profile order reservation; refusing to publish it")
-                return ",".join(engines), mode, reserved[1], engines, None
-            if set(engines) == set(reserved[0]) or not args.restart:
+                if evidence and evidence["marker"] == reserved[1] and evidence["mode"] != "explicit":
+                    return ",".join(engines), mode, reserved[1], engines, None
+                if not args.restart:
+                    _fail(f"malformed profile order reservation; refusing to publish it; {_REPLACE_ORDER}")
+            if not args.restart or (drawn and set(engines) == set(reserved[0])):
                 _fail("this PR has a pending profile order reservation "
-                      f"({','.join(reserved[0])}); reordering its roster is refused, and another "
-                      f"roster needs restart authority: {_reserved_start(reserved[0])}")
+                      f"({','.join(reserved[0])}); reordering a drawn roster is refused, and another "
+                      f"plan needs restart authority: {_reserved_start(reserved[0])}")
         if (
             pinned_sequence and pinned_order.get("mode") == "random"
             and set(engines) == set(pinned_sequence)

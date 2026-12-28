@@ -84,7 +84,7 @@ _CODEX_CONFIG_FIELDS = {"model": "model", "model_reasoning_effort": "effort"}
 _ENV_FIELDS = {"claude": {"ANTHROPIC_MODEL": "model", "CLAUDE_CODE_EFFORT_LEVEL": "effort"}}
 # Adjacent quoted and unquoted pieces belong to the same assignment word.
 _PREFIX_WORD = re.compile(r"""\(|\)|(?:[^\s()'\"\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+""")
-_REDIR_OP = re.compile(r"^\d*(?:<<-|<<|<>|>>|>&|<&|>\|?|<)(.*)$")
+_REDIR_OP = re.compile(r"^\d*(?:<<<|<<-|<<|<>|>>|>&|<&|>\|?|<)(.*)$")
 
 
 @dataclass(frozen=True)
@@ -166,13 +166,22 @@ def _single_quote_end(text: str, start: int) -> int | None:
     return None
 
 
+def _backtick_end(hook: str, start: int) -> int | None:
+    index = start + 1
+    while index < len(hook):
+        if hook[index] == "`":
+            return index
+        index += 2 if hook[index] == "\\" else 1
+    return None
+
+
 def _command_segments(
     hook: str,
 ) -> tuple[list[tuple[int, int]], set[int], str, list[tuple[int, int]]]:
     """Return command spans, quoted offsets, a scan with substitutions masked, and their bodies.
 
     Commands split at unquoted ; & | and newlines outside substitutions. The
-    bodies are the outermost `$(...)` commands, quoted or not, and unquoted
+    bodies are the outermost backtick and `$(...)` commands, quoted or not, and unquoted
     `<(...)` and `>(...)` ones; single quotes hold none. When the scanner cannot
     tell where a substitution ends, everything after it is a body too.
     """
@@ -185,6 +194,7 @@ def _command_segments(
     index = 0
     word_start = True
     open_ended = False
+    escaped_end = -1
     while index < len(hook):
         char = hook[index]
         # Mask the whole comment so quotes and substitutions in examples
@@ -201,14 +211,16 @@ def _command_segments(
             if quote:
                 quoted.update((index, index + 1))
             index += 2
+            escaped_end = index
             continue
-        if (quote != "'" and hook.startswith("$(", index)) or (
+        if (quote != "'" and hook.startswith(("$(", "`"), index)) or (
             not quote and hook.startswith(("<(", ">("), index)
         ):
-            end = _substitution_end(hook, index)
+            body = index + (1 if char == "`" else 2)
+            end = _backtick_end(hook, index) if char == "`" else _substitution_end(hook, index)
             if not open_ended:
-                open_ended = end is None or bool(_CASE.search(hook, index + 2, end))
-                substitutions.append((index + 2, len(hook) if open_ended or end is None else end))
+                open_ended = end is None or (char != "`" and bool(_CASE.search(hook, body, end)))
+                substitutions.append((body, len(hook) if open_ended or end is None else end))
             if end is not None:
                 # Keep the original offsets, and one dynamic word: the expansion
                 # must not split a word or a command, and a process substitution
@@ -229,6 +241,8 @@ def _command_segments(
             # End a subshell or case pattern before scanning the arm's command.
             segments.append((start, index + 1))
             start = index + 1
+        elif char == "|" and hook[index - 1 : index] == ">" and index != escaped_end:
+            pass  # `>|file` redirects; it does not end the command.
         elif char in ";&|\n":
             segments.append((start, index))
             start = index + 1
@@ -522,6 +536,42 @@ def _in_command_position(prefix: str) -> bool:
     return True
 
 
+# Characters that separate words in raw hook text, whatever the quoting.
+_BREAK = r"[\s'\"`;&|()<>{}]"
+
+
+def _runs_printed_text(hook: str) -> bool:
+    """Whether anything in the hook can run text that another of its commands prints.
+
+    Printed text can reach a shell through a pipe, file, variable or function.
+    This looks for the receiving end rather than following each route, and reads
+    the raw text, so doubt means the printed words are checked.
+    """
+    word = r"""(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s;&|'"])+"""
+    runner = rf"(?:^|(?<=/)|(?<={_BREAK}))(sh|bash|dash|zsh|ksh|eval)(?=$|{_BREAK})"
+    for match in re.finditer(runner, hook):
+        rest = hook[match.end():]
+        # A command string without an expansion is scanned where it stands.
+        pattern = rf"(?:\s+{word})+" if match[1] == "eval" else rf"(?:\s+-\w+)*\s+-\w*c\s+{word}"
+        given = re.match(pattern, rest)
+        if given is None or re.search(r"[$`]", given[0]):
+            return True
+    if re.search(rf"(?:^|(?<={_BREAK})|(?<=/))(?:source|read|mapfile|readarray|xargs(?!\s+(?:echo|printf)\s))(?=$|{_BREAK})", hook):
+        return True
+    # `. file`, `printf -v name`, and a function whose output can be a command.
+    if re.search(r"(?:^|[;&|({`\n]|\b(?:then|do|else|builtin|command))\s*\.\s|\bprintf\s+-v|\w\s*\(\s*\)|\bfunction\s", hook):
+        return True
+    for match in re.finditer(r"([A-Za-z_]\w*)\+?=\(?[\"']?(?:\$\(|`)", hook):
+        if re.search(rf"\$\{{?{match[1]}\b", hook):
+            return True
+    # A file the hook writes and names again.
+    for match in re.finditer(r"(?:>\|?|\btee(?:\s+-\w+)*)\s*([^\s'\"`;&|()<>{}$]+)", hook):
+        name = Path(match[1]).name
+        if not match[1].startswith("/dev/") and len(re.findall(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", hook)) > 1:
+            return True
+    return False
+
+
 def _printed_and_run(
     hook: str, scan: str, segments: list[tuple[int, int]], substitutions: list[tuple[int, int]]
 ) -> tuple[list[bool], set[int]]:
@@ -532,17 +582,18 @@ def _printed_and_run(
     for index in range(len(segments) - 1, -1, -1):
         start, end = segments[index]
         for body_start, body_end in substitutions:
-            if start <= body_start < end and hook[body_start - 2] == ">":
+            if start <= body_start <= end and hook[body_start - 2 : body_start] == ">(":
                 fed[index] = fed[index] or _runs_input(hook[body_start:body_end])
         if hook[end : end + 1] == "|" and hook[end + 1 : end + 2] != "|":
             # The segment inside `|&` is empty.
             after = index + 2 if hook[end + 1 : end + 2] == "&" else index + 1
             fed[index] = fed[index] or runs[after] or fed[after]
         for body_start, _ in substitutions:
-            if start <= body_start < end and (
+            if start <= body_start <= end and (
                 runs[index]
                 or fed[index]
-                or (hook[body_start - 2] == "$" and _in_command_position(scan[start : body_start - 2]))
+                or (hook[body_start - 1] == "`" and _in_command_position(scan[start : body_start - 1]))
+                or (hook[body_start - 2 : body_start] == "$(" and _in_command_position(scan[start : body_start - 2]))
             ):
                 bodies.add(body_start)
     return fed, bodies
@@ -663,7 +714,7 @@ def _hook_literals(key: str, hook: str) -> list[HookLiteral]:
     is replaced whole by a form that drops it for a pinned model of `inherit`.
     """
     # A persistent export can reach several launches.
-    literals = set(_scan_commands(REVIEW_HOOK_ENGINES[key], hook, {}, {}, set()))
+    literals = set(_scan_commands(REVIEW_HOOK_ENGINES[key], hook, {}, {}, set(), _runs_printed_text(hook)))
     return sorted(literals, key=lambda literal: literal.start)
 
 
@@ -689,7 +740,8 @@ def _scan_commands(
             if ch == "(" and seg_start + idx not in quoted:
                 scopes.append((exports.copy(), shell_vars.copy(), exported_names.copy()))
         for body_start, body_end in substitutions:
-            if seg_start <= body_start < seg_end:
+            # An open-ended body can start at the separator that ends its segment.
+            if seg_start <= body_start <= seg_end:
                 # A substitution runs in a subshell that inherits the state so
                 # far. Blanking what precedes it keeps every offset absolute.
                 body = " " * body_start + hook[body_start:body_end]

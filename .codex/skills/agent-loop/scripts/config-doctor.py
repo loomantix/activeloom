@@ -475,6 +475,42 @@ def _runs_input(segment: str) -> bool:
     )
 
 
+# Characters that separate words in raw hook text, whatever the quoting.
+_BREAK = r"[\s'\"`;&|()<>{}]"
+
+
+def _runs_printed_text(hook: str) -> bool:
+    """Whether anything in the hook can run text that another of its commands prints.
+
+    Printed text can reach a shell through a pipe, file, variable or function.
+    This looks for the receiving end rather than following each route, and reads
+    the raw text, so doubt means the printed words are checked.
+    """
+    word = r"""(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s;&|'"])+"""
+    runner = rf"(?:^|(?<=/)|(?<={_BREAK}))(sh|bash|dash|zsh|ksh|eval)(?=$|{_BREAK})"
+    for match in re.finditer(runner, hook):
+        rest = hook[match.end():]
+        # A command string without an expansion is scanned where it stands.
+        pattern = rf"(?:\s+{word})+" if match[1] == "eval" else rf"(?:\s+-\w+)*\s+-\w*c\s+{word}"
+        given = re.match(pattern, rest)
+        if given is None or re.search(r"[$`]", given[0]):
+            return True
+    if re.search(rf"(?:^|(?<={_BREAK})|(?<=/))(?:source|read|mapfile|readarray|xargs(?!\s+(?:echo|printf)\s))(?=$|{_BREAK})", hook):
+        return True
+    # `. file`, `printf -v name`, and a function whose output can be a command.
+    if re.search(r"(?:^|[;&|({`\n]|\b(?:then|do|else|builtin|command))\s*\.\s|\bprintf\s+-v|\w\s*\(\s*\)|\bfunction\s", hook):
+        return True
+    for match in re.finditer(r"([A-Za-z_]\w*)\+?=\(?[\"']?(?:\$\(|`)", hook):
+        if re.search(rf"\$\{{?{match[1]}\b", hook):
+            return True
+    # A file the hook writes and names again.
+    for match in re.finditer(r"(?:>\|?|\btee(?:\s+-\w+)*)\s*([^\s'\"`;&|()<>{}$]+)", hook):
+        name = Path(match[1]).name
+        if not match[1].startswith("/dev/") and len(re.findall(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", hook)) > 1:
+            return True
+    return False
+
+
 def _command_text_start(segment: str) -> int | None:
     """Offset after `bash -c`, `su -c`, `flock -c` or `eval`, whose next text is a command."""
     runner = False
@@ -497,6 +533,7 @@ def _hook_literals(
     runs this command's output, so the words it prints are checked too.
     """
     engine = REVIEW_HOOK_ENGINES[key]
+    printed = printed or _runs_printed_text(hook)
     segments, quoted, scan, substitutions = _command_segments(hook)
     for match in (match for start, end in segments for match in _PROGRAM.finditer(scan, start, end)):
         raw = hook[match.start():match.end()]

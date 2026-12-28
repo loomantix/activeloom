@@ -448,11 +448,38 @@ def test_a_changed_roster_replaces_an_unpublished_reservation_only_with_restart(
 ) -> None:
     reserve_unpublished(remote, capsys, tmp_path, monkeypatch)
     explicit = ("--order-source", "explicit", "--cycle")
-    with pytest.raises(remote.controller.HandoffError, match="reordering its roster is refused"):
+    with pytest.raises(remote.controller.HandoffError, match="reordering a drawn roster is refused"):
         remote.start(capsys, *explicit, "codex,claude,gemini", "--restart")
     started = remote.start(capsys, *explicit, "claude,codex", "--restart")
     assert started["sequence"] == ["claude", "codex"]
     assert started["order"]["mode"] == "explicit"
+
+
+@pytest.mark.parametrize("damage", ["{", "[]", "marker"])
+def test_restart_authority_replaces_a_damaged_reservation(
+    remote: Remote, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str,
+) -> None:
+    reserve_unpublished(remote, capsys, tmp_path, monkeypatch)
+    path = remote.controller._order_store(REPO, 7) / "pr-7.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "marker": "damaged"}) if damage == "marker" else damage)
+    explicit = ("--order-source", "explicit", "--cycle", "gemini,claude,codex")
+    with pytest.raises(remote.controller.HandoffError, match="--restart --order-source explicit"):
+        remote.start(capsys, *explicit)
+    started = remote.start(capsys, *explicit, "--restart")
+    assert started["order"]["mode"] == "explicit"
+
+
+def test_restart_authority_reorders_an_unpublished_fixed_order(
+    remote: Remote, capsys: pytest.CaptureFixture[str], tmp_path: Path,
+) -> None:
+    profile(tmp_path, "order_mode.deep=fixed")
+    remote.fail_posts = 1
+    with pytest.raises(remote.controller.HandoffError, match="connection reset"):
+        remote.start(capsys, "--order-source", "profile")
+    explicit = ("--order-source", "explicit", "--cycle", "gemini,claude,codex")
+    with pytest.raises(remote.controller.HandoffError, match="needs restart authority"):
+        remote.start(capsys, *explicit)
+    assert remote.start(capsys, *explicit, "--restart")["sequence"] == ["gemini", "claude", "codex"]
 
 
 def test_public_reservations_preserve_repository_boundaries(controller: ModuleType) -> None:

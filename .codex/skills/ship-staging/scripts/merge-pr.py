@@ -356,6 +356,29 @@ def local_cleanup(ref: str, head: str) -> str:
     return ""
 
 
+# Branches other work depends on, whatever GitHub protects.
+LONG_LIVED = {"main", "master", "trunk", "develop", "dev", "staging", "production", "prod", "release"}
+
+
+def long_lived(repo: str, base: str, ref: str) -> bool:
+    """Whether the name or the base branch's configuration makes `ref` a branch to keep."""
+    if ref.lower() in LONG_LIVED or ref.lower().startswith(("release/", "releases/")):
+        return True
+    owner, _, name = repo.partition("/")
+    full = f"refs/heads/{base}"
+    result = gh(
+        "api", "graphql", "-f", f"query={CONFIG_QUERY}", "-f", f"owner={owner}", "-f", f"name={name}",
+        "-f", f"ref={full}", "-f", f"file={full}:{CONFIG_FILE}",
+    )
+    if result.returncode:
+        raise ValueError(f"could not read {CONFIG_FILE}")
+    blob = json.loads(result.stdout)["data"]["repository"]["object"]
+    if blob is None:
+        return False
+    config = json.loads(blob["text"])
+    return ref in (config.get("integration_branch"), config.get("promotion", {}).get("production_branch"))
+
+
 def delete_branch(repo: str, pr: int, head: str, base: str) -> str:
     """Clean up an unshared, merged head. Cleanup failure preserves the merge outcome."""
     try:
@@ -369,7 +392,7 @@ def delete_branch(repo: str, pr: int, head: str, base: str) -> str:
         if (target["full_name"].lower() != repo.lower() or pull["base"]["ref"] != base
                 or pull["merged"] is not True or pull["head"]["sha"] != head):
             return "kept: merge identity changed"
-        if not ref or not target["default_branch"] or ref in (target["default_branch"], base):
+        if not ref or not target["default_branch"] or ref in (target["default_branch"], base) or long_lived(repo, base, ref):
             return "kept: it is a long-lived branch"
         for field, value in (("base", ref), ("head", f"{repo.split('/')[0]}:{ref}")):
             uses = gh("api", f"repos/{repo}/pulls?state=open&per_page=1&{field}={quote(value, safe='')}")
@@ -378,7 +401,9 @@ def delete_branch(repo: str, pr: int, head: str, base: str) -> str:
         result = gh("api", f"repos/{repo}/branches/{quote(ref, safe='')}")
         branch = json.loads(result.stdout)
         if result.returncode:
-            return "already deleted" if str(branch.get("status")) == "404" else "kept: unreadable"
+            if str(branch.get("status")) != "404":
+                return "kept: unreadable"
+            return "already deleted" + local_cleanup(f"refs/heads/{ref}", head)
         if branch["name"] != ref or branch["protected"] is not False or branch["commit"]["sha"] != head:
             return "kept: it is protected or moved after the merge"
         full_ref = f"refs/heads/{ref}"
@@ -468,8 +493,10 @@ def merge(
             if data["state"] == "MERGED" and require_route == "direct" and error:
                 raise PlanRefused("PR merged after a failed direct request; reconcile the merge")
             result = {**chosen, **outcome(data, chosen)}
-            if constrained and chosen["route"] == "direct" and not error and result.get("approved_head"):
-                result["branch_cleanup"] = delete_branch(repo, pr, head, base)
+            if constrained and chosen["route"] == "direct" and result.get("approved_head"):
+                result["branch_cleanup"] = (
+                    f"kept: the merge request was not confirmed: {error}" if error else delete_branch(repo, pr, head, base)
+                )
             return result
     if error:
         raise ValueError(f"Could not confirm the merge after gh failed: {error}")
