@@ -36,6 +36,31 @@ Strongest first. Choose the strongest type that would have stopped the blocker, 
 
 Write causes and actions in your own words. Leave out issue text, command output, names, secrets, and personal or health data.
 
+## Importing lessons the owner already has
+
+Only while the owner is here. Write them to a private temporary file, in your own words and under the same limits as a proposal:
+
+```json
+{
+  "schema_version": 1,
+  "lessons": [
+    {
+      "type": "rule",
+      "cause": "machine-resources",
+      "operation": "build",
+      "selectors": { "repo": "github.com/example/app" },
+      "body": { "text": "Run one build at a time" }
+    }
+  ]
+}
+```
+
+1. `A lessons import <file>` checks the file and changes nothing. Reword anything it refuses.
+2. Show the owner every lesson in `needs_owner_yes` in full, including where it applies.
+3. On their yes, run the same command with `--owner-accepted`, then delete the file. All of the lessons are added or none, and any already here are skipped. If they accept only some, take the others out of the file first.
+
+`A blocker --help` lists the causes and operations. An imported limit replaces an accepted one for the same place, even when it is looser, so say so when you show it.
+
 ## How they combine
 
 A lesson applies when all of its selectors match. For settings the tightest matching value wins. Otherwise the most specific lesson wins: `repo` with `machine`, `repo`, `machine`, then general; next `engine`; then the newest.

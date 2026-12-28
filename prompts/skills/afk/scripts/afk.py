@@ -26,6 +26,7 @@ import argparse
 import contextlib
 import fcntl
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -1360,20 +1361,27 @@ def retire_replaced(store: dict[str, Any], lesson: dict[str, Any]) -> None:
 def cmd_outcome(args: argparse.Namespace) -> dict[str, Any]:
     with locked(state_dir()), locked(config_dir()):
         run, store = learnable(args.run), load_store()
-        if args.lesson not in loaded_during(run) - {event["lesson"] for event in run.all("outcome")}:
-            raise Refused("not-loaded", f"{args.lesson} was not shown to this run, or is already judged")
-        lesson = next((item for item in store["lessons"] if item["id"] == args.lesson), None)
-        hit = lesson is not None and any(key.startswith(f"{run.id}/") for key in lesson["events"])
-        if args.arose == "no" and hit:
-            raise Refused("arose", f"{args.lesson} was matched to a blocker in this run")
-        # Journal first: a crash between the two writes loses one count rather than adding it twice.
-        run.append("outcome", lesson=args.lesson, arose=args.arose == "yes")
-        if lesson is not None:
-            lesson["idle"] = 0 if args.arose == "yes" else lesson["idle"] + 1
-            lesson["held"] += int(args.arose == "yes" and not hit)
-            lesson["revision"] += 1
+        open_ids = loaded_during(run) - {event["lesson"] for event in run.all("outcome")}
+        current = {item["id"]: item for item in store["lessons"]}
+        hits = {name for name, item in current.items() if any(key.startswith(f"{run.id}/") for key in item["events"])}
+        named = list(dict.fromkeys(args.lessons))
+        for name in named:
+            if name not in open_ids:
+                raise Refused("not-loaded", f"{name} was not shown to this run, or is already judged")
+            if args.arose == "no" and name in hits:
+                raise Refused("arose", f"{name} was matched to a blocker in this run")
+        # Journal first: a crash before the store is saved loses counts rather than adding them twice.
+        for name in named:
+            run.append("outcome", lesson=name, arose=args.arose == "yes")
+        for name in named:
+            if name in current:
+                lesson = current[name]
+                lesson["idle"] = 0 if args.arose == "yes" else lesson["idle"] + 1
+                lesson["held"] += int(args.arose == "yes" and name not in hits)
+                lesson["revision"] += 1
+        if current.keys() & set(named):
             save_store(store)
-        return {"lesson": args.lesson, "held": lesson["held"] if lesson else None}
+        return {"judged": [{"lesson": name, "held": current[name]["held"] if name in current else None} for name in named]}
 
 
 def cmd_learned(args: argparse.Namespace) -> dict[str, Any]:
@@ -1393,6 +1401,10 @@ def cmd_lessons(args: argparse.Namespace) -> dict[str, Any]:
     if args.verb == "list":
         store = load_store()
         return {"file": str(lessons_path()), "lessons": store["lessons"], "retired": len(store["retired"])}
+    if args.verb == "import":
+        if len(args.ids) != 1:
+            raise Invalid("name one file to import")
+        return import_lessons(read_input(args.ids[0]), args.owner_accepted)
     if args.verb != "exhausted" and not args.owner_accepted:
         raise Refused("owner-only", f"`lessons {args.verb}` needs the owner's own yes, then --owner-accepted")
     with locked(config_dir()):
@@ -1416,17 +1428,82 @@ def cmd_lessons(args: argparse.Namespace) -> dict[str, Any]:
                 store["lessons"].remove(lesson)
                 store["retired"].append(lesson)
         if args.verb == "accept":
-            excess = [text for lesson_id in args.ids for text in over_budget(store, context_of(store, lesson_id))]
-            if excess:
-                raise Refused("lessons-over-budget", excess[0] + ". Merge or retire some first")
+            refuse_excess(store, args.ids)
         save_store(store)
         return {"changed": args.ids, "verb": args.verb}
 
 
-def context_of(store: dict[str, Any], lesson_id: str) -> dict[str, str]:
-    here = {"machine": machine(), "repo": checkout()["repo"]}
-    chosen: dict[str, str] = find_lesson(store, lesson_id)["selectors"]
-    return {**here, "engine": "claude", **chosen}
+def refuse_excess(store: dict[str, Any], lesson_ids: list[str]) -> None:
+    """Refuse a change that would leave any known place where these lessons apply over a cap."""
+    changed = [find_lesson(store, lesson_id) for lesson_id in lesson_ids]
+    known = {"machine": {machine()}, "repo": {checkout()["repo"]}, "engine": set(ENGINES)}
+    for lesson in store["lessons"]:
+        for key, value in lesson["selectors"].items():
+            known[key].add(value)
+    for values in itertools.product(*(sorted(known[key]) for key in SELECTORS)):
+        where = dict(zip(SELECTORS, values))
+        excess = over_budget(store, where) if any(applies(lesson, where) for lesson in changed) else []
+        if excess:
+            raise Refused("lessons-over-budget", f"{excess[0]} for {', '.join(values)}. Merge or retire some first")
+
+
+def import_lessons(value: Any, owner_accepted: bool) -> dict[str, Any]:
+    """Add lessons the owner already has, all or none. Without the owner's yes, only check them."""
+    exact_keys(value, {"schema_version", "lessons"}, set(), "import")
+    if type(value["schema_version"]) is not int or value["schema_version"] != SCHEMA:
+        raise Invalid(f"schema_version must be {SCHEMA}")
+    entries = []
+    for index, item in enumerate(text_list(value["lessons"], "lessons"), 1):
+        try:
+            exact_keys(item, {"type", "cause", "operation", "selectors", "body"}, {"safety"}, "lesson")
+            entry = {
+                "type": one_of(item["type"], TYPES, "type"), "cause": one_of(item["cause"], CAUSES, "cause"),
+                "operation": one_of(item["operation"], OPERATIONS, "operation"),
+                "selectors": check_selectors(item["selectors"]), "body": check_body(item["type"], item["body"]),
+                "safety": item.get("safety", False),
+            }
+            if type(entry["safety"]) is not bool:
+                raise Invalid("safety must be true or false")
+            if any(same_place(entry, other) for other in entries):
+                raise Invalid("repeats an earlier lesson, or sets the same limit in the same place")
+        except Invalid as error:
+            raise Invalid(f"lesson {index} in the file: {error}") from None
+        entries.append(entry)
+    if not entries:
+        raise Invalid("lessons must hold at least one lesson")
+    with locked(config_dir()):
+        store = load_store()
+        added, present = [], []
+        for entry in entries:
+            lesson = next((old for old in store["lessons"] if all(old[key] == entry[key] for key in entry)), None)
+            if lesson and lesson["status"] in IN_FORCE:
+                present.append(lesson["id"])
+                continue
+            if lesson is None:
+                lesson = {
+                    "id": f"L{store['next_id']:04d}", "revision": 0, "status": "pending", **entry,
+                    "events": [], "repeats": 0, "held": 0, "failed": 0, "idle": 0, "replaces": None,
+                }
+                store["next_id"] += 1
+                store["lessons"].append(lesson)
+            accept(store, lesson)
+            added.append(lesson)
+        refuse_excess(store, [lesson["id"] for lesson in added])
+        if not owner_accepted:
+            return {"imported": [], "needs_owner_yes": [
+                {key: lesson[key] for key in ("type", "cause", "operation", "selectors", "body", "safety")} for lesson in added
+            ], "already_here": present}
+        if added:
+            save_store(store)
+        return {"imported": [lesson["id"] for lesson in added], "already_here": present}
+
+
+def same_place(one: dict[str, Any], other: dict[str, Any]) -> bool:
+    if one["type"] != other["type"] or one["selectors"] != other["selectors"]:
+        return False
+    if one["type"] == "setting":
+        return bool(one["body"]["setting"] == other["body"]["setting"])
+    return all(one[key] == other[key] for key in ("body", "cause", "operation"))
 
 
 def accept(store: dict[str, Any], lesson: dict[str, Any]) -> None:
@@ -1519,13 +1596,13 @@ def build_parser() -> argparse.ArgumentParser:
     sub = add("dismiss", cmd_dismiss, "a blocker that teaches nothing new")
     sub.add_argument("blocker", type=int)
     sub.add_argument("reason", choices=DISMISSALS)
-    sub = add("outcome", cmd_outcome, "say whether a loaded lesson's situation came up")
-    sub.add_argument("lesson")
+    sub = add("outcome", cmd_outcome, "say whether the situations of loaded lessons came up")
+    sub.add_argument("lessons", nargs="+")
     sub.add_argument("--arose", choices=("yes", "no"), required=True)
     add("learned", cmd_learned, "mark a closed run as fully learned from")
     sub = add("lessons", cmd_lessons, "list, or change on the owner's word", run=False)
-    sub.add_argument("verb", choices=("list", "accept", "reject", "retire", "exhausted", "restore", "reset"))
-    sub.add_argument("ids", nargs="*")
+    sub.add_argument("verb", choices=("list", "accept", "reject", "retire", "exhausted", "import", "restore", "reset"))
+    sub.add_argument("ids", nargs="*", help="lesson ids, or the file for import")
     sub.add_argument("--owner-accepted", action="store_true")
     return parser
 

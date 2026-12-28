@@ -101,8 +101,9 @@ class World:
             if item["state"] in ("not-started", "started"):
                 self.ok("item", run, item["id"], "parked", "--needs", "an answer")
         self.ok("close", run, "work_done")
-        for lesson in self.ok("learn", run)["lessons_to_judge"]:
-            self.ok("outcome", run, lesson, "--arose", "no")
+        loaded = self.ok("learn", run)["lessons_to_judge"]
+        if loaded:
+            self.ok("outcome", run, *loaded, "--arose", "no")
         self.ok("learned", run)
 
     def blocked_run(self, cause: str = "tool-missing", operation: str = "test") -> tuple[str, int]:
@@ -568,7 +569,7 @@ def test_learning_is_complete_only_when_everything_is_judged(world: World) -> No
     assert "unfinished-learning" in world.no("learned", run)
     world.ok("dismiss", run, number, "one-off")
     assert lesson in world.no("learned", run)
-    assert world.ok("outcome", run, lesson, "--arose", "yes")["held"] == 1
+    assert world.ok("outcome", run, lesson, "--arose", "yes")["judged"] == [{"lesson": lesson, "held": 1}]
     world.ok("learned", run)
     assert "already-learned" in world.no("learn", run)
     assert world.ok("preflight", "--engine", "claude")["learn_first"] == []
@@ -599,6 +600,112 @@ def test_too_many_lessons_stop_a_run_and_are_never_dropped(world: World) -> None
     store["lessons"][-1]["status"] = "active"
     world.lessons.write_text(json.dumps(store))
     assert "lessons-over-budget" in world.no("start", world.plan(), "--engine", "claude")
+
+
+def test_judging_several_lessons_at_once_is_all_or_nothing(world: World) -> None:
+    first = accepted_recovery(world)
+    run, number = world.blocked_run("quota", "ci")
+    second = world.ok("propose", run, world.file(proposal("probe", PROBE, [number])))["lesson"]
+    world.finish(run)
+    run, number = world.blocked_run()
+    world.ok("match", run, number, first)
+    assert "arose" in world.no("outcome", run, second, first, "--arose", "no")
+    assert "not-loaded" in world.no("outcome", run, second, "L0099", "--arose", "no")
+    assert world.ok("learn", run)["lessons_to_judge"] == [first, second]
+    judged = world.ok("outcome", run, first, second, second, "--arose", "yes")["judged"]
+    assert judged == [{"lesson": first, "held": 0}, {"lesson": second, "held": 1}]
+    assert world.ok("learn", run)["lessons_to_judge"] == []
+
+
+# --- lessons: importing -------------------------------------------------------
+
+
+def lesson(kind: str, body: dict[str, Any], **extra: Any) -> dict[str, Any]:
+    return {"type": kind, "cause": "machine-resources", "operation": "build", "selectors": {}, "body": body, **extra}
+
+
+def bundle(*lessons: Any) -> dict[str, Any]:
+    return {"schema_version": 1, "lessons": list(lessons)}
+
+
+RULE = {"text": "Run one build at a time"}
+
+
+def test_an_import_changes_nothing_until_the_owner_accepts_and_repeats_safely(world: World) -> None:
+    file = world.file(bundle(lesson("rule", RULE), lesson("probe", PROBE, safety=True)))
+    checked = world.ok("lessons", "import", file)
+    assert checked["imported"] == [] and [item["body"] for item in checked["needs_owner_yes"]] == [RULE, PROBE]
+    assert not world.lessons.exists()
+    assert world.ok("lessons", "import", file, "--owner-accepted")["imported"] == ["L0001", "L0002"]
+    loaded = world.ok("preflight", "--engine", "claude")["lessons"]
+    assert {item["id"] for item in loaded} == {"L0001", "L0002"}
+    before = world.lessons.read_bytes()
+    assert world.ok("lessons", "import", file, "--owner-accepted") == {"imported": [], "already_here": ["L0001", "L0002"]}
+    assert world.lessons.read_bytes() == before
+
+
+def test_an_imported_lesson_can_be_matched_and_replaced_like_any_other(world: World) -> None:
+    world.ok("lessons", "import", world.file(bundle(lesson("rule", RULE))), "--owner-accepted")
+    run, number = world.blocked_run("machine-resources", "build")
+    assert world.ok("match", run, number, "L0001")["failed"] == 1
+    limit = proposal("setting", {"setting": "max_parallel_jobs", "value": 1}, [number], replaces="L0001")
+    assert world.ok("propose", run, world.file(limit))["status"] == "active"
+    assert [item["id"] for item in world.ok("lessons", "list")["lessons"]] == ["L0002"]
+
+
+def test_importing_a_lesson_that_was_waiting_accepts_it(world: World) -> None:
+    run, number = world.blocked_run("machine-resources", "build")
+    made = world.ok("propose", run, world.file(proposal("rule", RULE, [number])))["lesson"]
+    assert world.ok("lessons", "import", world.file(bundle(lesson("rule", RULE))), "--owner-accepted")["imported"] == [made]
+    assert [item["status"] for item in world.ok("lessons", "list")["lessons"]] == ["active"]
+
+
+def test_an_imported_limit_replaces_the_one_for_the_same_place(world: World) -> None:
+    for value in (1, 4):
+        limit = lesson("setting", {"setting": "max_parallel_jobs", "value": value})
+        world.ok("lessons", "import", world.file(bundle(limit)), "--owner-accepted")
+        assert world.ok("preflight", "--engine", "claude")["settings"]["max_parallel_jobs"]["value"] == value
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        lesson("rule", {"text": "run `make fix` first"}),
+        lesson("rule", RULE, approved=True),
+        lesson("rule", RULE, status="active"),
+        lesson("rule", RULE, safety="no"),
+        lesson("rule", RULE, selectors={"space": "home"}),
+        lesson("rule", RULE, cause="weather"),
+        lesson("script", RULE),
+        lesson("setting", {"setting": "allow_merge", "value": 1}),
+        lesson("probe", PROBE),
+        "rule",
+    ],
+)
+def test_one_bad_lesson_stops_the_whole_import(world: World, bad: Any) -> None:
+    file = world.file(bundle(lesson("probe", PROBE), bad))
+    assert "lesson 2 in the file" in world.no("lessons", "import", file, "--owner-accepted", code=2)
+    assert not world.lessons.exists()
+
+
+@pytest.mark.parametrize("value", [[], bundle(), {**bundle(lesson("rule", RULE)), "schema_version": 2}, {"lessons": []}])
+def test_a_malformed_import_file_is_refused(world: World, value: Any) -> None:
+    world.no("lessons", "import", world.file(value), "--owner-accepted", code=2)
+    world.no("lessons", "import", "--owner-accepted", code=2)
+    assert not world.lessons.exists()
+
+
+def test_an_import_may_not_overfill_any_place_even_another_repository(world: World) -> None:
+    elsewhere = {"repo": "github.com/example/else"}
+    full = [lesson("rule", {"text": f"Rule {index}"}, selectors=elsewhere) for index in range(afk.MAX_RULES)]
+    world.ok("lessons", "import", world.file(bundle(*full)), "--owner-accepted")
+    before = world.lessons.read_bytes()
+    general = world.file(bundle(lesson("rule", RULE)))
+    for flags in ([], ["--owner-accepted"]):
+        assert elsewhere["repo"] in world.no("lessons", "import", general, *flags)
+    assert world.lessons.read_bytes() == before
+    here = lesson("rule", RULE, selectors={"repo": world.here["repo"]})
+    world.ok("lessons", "import", world.file(bundle(here)), "--owner-accepted")
 
 
 # --- lessons: the file --------------------------------------------------------

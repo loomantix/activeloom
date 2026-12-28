@@ -13,6 +13,7 @@ What commonly stops unattended work. During `plan`, go through every row for eve
 ## Check now
 
 - **Sign-ins:** source hosting, cloud, package registry, commit signing. Use each one for real; a stored session may already be dead.
+- **Facts the plan rests on:** dates, counts, limits, files or keys that must exist, and how an outside service behaves. Look each one up today, because an issue or note may be out of date.
 - **Prompts:** anything that opens a browser, asks for a password or waits for a key touch. Settle it now or leave that work out.
 - **Tool permissions:** the session can do each kind of step the list needs without asking.
 - **Quotas:** API calls, build minutes and model usage, shared with anything else running.
@@ -24,6 +25,7 @@ What commonly stops unattended work. During `plan`, go through every row for eve
 
 - **Two items in the same files.** Do them one after the other, the second from the first one's result.
 - **A failure that was already there.** Compare with the main branch before fixing it.
+- **CI after a push.** Local checks can pass where CI fails. Read its result; a check that is missing or still running has not passed.
 - **A command that never returns.** Give every wait a time limit.
 - **A temporary refusal.** Slow down and retry a few times, then park.
 - **An empty result.** Check that the command worked before believing it.
