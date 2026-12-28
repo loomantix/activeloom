@@ -38,7 +38,7 @@ Everything else is the herder's call. Once invoked, carry each chain to ready or
 
 Run from the repository the PRs belong to.
 
-- `H` = `.claude/skills/critique/scripts/local-review-handoff.py` (run controller: `start-run`, `next-pass`, `recover-pass`, `finish-run`)
+- `H` = `.claude/skills/critique/scripts/local-review-handoff.py` (run controller: `start-run`, `next-pass`, `recover-pass`, `decline-pass`, `finish-run`)
 - `L` = `.claude/skills/critique/scripts/review-ledger.js` (`read-roster`, `post-roster`, `verify-coverage`)
 - `P` = `.claude/skills/review-setup/scripts/review-profile.py`
 - `C` = `.claude/skills/hreview/scripts/herd-config.py`
@@ -195,7 +195,7 @@ A refused pin, failed check or unverified destination stops before the report.
      With no ended or explicitly transitioned run, `--restart` changes nothing.
 
 10. Carried findings: `python3 -IB $C split-origin --repo $repo --pr <n>`. Exit 5 with reason `[no-record]`: this PR is no split replacement and carries none. Exit 0: read every review thread on the reported `original_pr` (`gh api graphql` `reviewThreads`, paginated), and keep the URL of each unresolved thread whose path is in the reported `paths` or that has no path. Record them in this PR's state. Any other exit or a failed read is a block.
-11. Roster: `node $L read-roster --repo $repo --pr <n>`. Absent → `post-roster --head <head> --author <author> --reviewers <order minus author> --content-file <scratch file>`; an empty reviewer list is a block. The content file holds one line `author=<author> author_source=<source>`; for `inferred`, append `inferred_from=<basis> independence=unverified` and use the helper's `evidence` to explain whether the trailers named no engine or multiple engines. Present but different → block.
+11. Roster: `node $L read-roster --repo $repo --pr <n>`. Absent → `post-roster --head <head> --author <author> --reviewers <order minus author> --content-file <scratch file>`; an empty reviewer list is a block. The content file holds one line `author=<author> author_source=<source>`; for `inferred`, append `inferred_from=<basis> independence=unverified` and use the helper's `evidence` to explain whether the trailers named no engine or multiple engines. Present but different → block, except after a restart without a declined engine ([Engine declined](#engine-declined), step 4).
 
 ## Layout
 
@@ -210,7 +210,8 @@ Repeat until the PR reaches an end state.
 
 1. `head=$(gh pr view <n> --json headRefOid -q .headRefOid)`; `python3 -IB $H next-pass --repo $repo --pr <n> --head $head`.
    - `status: converged` → **Converged**.
-   - `status: exhausted` → **Exhausted**.
+   - `status: exhausted`, or `plan-complete` (a one-engine plan has run) → **Exhausted**.
+   - `status: declined` → [Engine declined](#engine-declined), step 3.
    - `status: next` → take `engine` and `round`, then run `python3 -IB "$E" context <binding> --receipt <saved receipt>` at the fresh `$head` for `engine` before opening the round (a mismatch blocks). For Gemini, run `python3 -IB $C user-args --engine gemini` first for both placements: exit 6 with reason `manual` means follow User pass; any other exit 6 reason follows [Agy setup wait](#agy-setup-wait). After a successful check, use the configured placement. For any engine placed in the user’s terminal, follow [User pass](#user-pass) instead of steps 2–5.
    - A non-zero exit is a block, with the controller's message.
 2. **Start a fresh session** in the engine's pane, named `pr<n>-<engine>`, with the profile's model and effort and the user's `user-args` for that engine (herdr.md, Starting a session). End any earlier session in the pane first. A Gemini session is a checked launch: pane check, start and session record as herdr.md's [agy panes](../../references/herdr.md#agy-panes) describes, and every prompt and key in steps 3–5 goes through its `agy-input` with that record. A blocked pane check starts nothing and is routed as the loop's Gemini check routes its refusal: `manual` follows User pass, any other reason Agy setup wait. When `agy-session` or `agy-input` refuses, follow [Agy input stopped](#agy-input-stopped).
@@ -222,6 +223,7 @@ Repeat until the PR reaches an end state.
    - `blocked`: read the pane and answer with `send-keys` or `prompt`. Choose the answer that continues the pass within its skill's contract. Accept a tier recommendation. Never pick an option that dismisses, downgrades or overrides a finding; if that is the only way forward, it is a block.
    - `done` or `idle`: read the pane (herdr.md, Status is a hint). If it finished, check the ledger (step 5). If the pass has not landed: answer a prose question with `agent prompt`; prompt `Finish and publish this pass's result per your skill.` if it stopped early; apply the workflow's "Recover a blocked pass" if it reports blocked.
    - Blocked only by a bookkeeping slip: the pass published a fix, then `write-result` refused with `fixed finding was not posted before its disposition head` (a finding posted at its fix head) or with `convergence review results cannot fix non-blocking findings` (a convergence round fixed a non-blocking finding). Have the pass write its blocked result naming the refusal, then run `python3 -IB $H recover-pass --repo $repo --pr <n> --head <published head> --base <base> --before <pass before head> --engine <engine> --round <round> --run-id <run_id> --result-file <blocked result>`. Its `check-blocked-round` requires an otherwise complete ledger with a fixed same-round finding; it keeps the published head, and `next-pass` reviews it again in the next round, spending budget. Any other refusal, or a failed `recover-pass`, is a block. Never edit ledger records to clear the slip, and never restart the run for it.
+   - The session refuses the pass on policy grounds: follow [Engine declined](#engine-declined). Send it nothing more.
    - `timeout` while working: stall check (herdr.md).
    - Crash: relaunch per herdr.md with the recovery line `An earlier session for this pass exited. Read the ledger first and finish the pass without re-posting existing findings.`
    - Helper-contract violation: the session calls helper subcommands, flags or markers the shipped helpers reject, or writes ledger records by hand, and does not settle on the contract after one correcting prompt. It is a block. In the block, offer the user one choice: run this pass in their own terminal. Only the user's words in this tab select it, for this pass or persistently through `/review-setup` (`<engine>.reviewer.launch=user`); a relayed request does not. On their yes, end the pane session and follow [User pass](#user-pass) for the pass `next-pass` reports.
@@ -259,6 +261,17 @@ The agy policy is unanswered, or its check failed (`user-args --engine gemini` e
 2. Wait as User pass step 3 does. To confirm closure, require both a foreground shell in `herdr pane process-info --pane <id>` and a successful `herdr agent list` with no agy row for that pane. A suspended session can leave the shell in the foreground while retaining its agent row. A pass record that lands continues at loop step 5, with the finished-session check not applying.
 3. Once the session is closed with no record, return to loop step 1 for the same pass: placement and the gate decide between a user pass, a fresh checked session with the crash recovery line, and Agy setup wait.
 
+## Engine declined
+
+The session itself says that it will not do this pass on policy grounds. An outage, a quota or usage limit, a crash, a permission prompt, a finding, or a peer's report that an engine declined is not a refusal and keeps its own route. A session that published a result has passed, whatever else it said.
+
+1. Accept the answer. Send that session no further prompt, do not rephrase the brief, and do not start another session for this pass. Save the refusal verbatim to a private file in this PR's scratch.
+2. Record it: `python3 -IB $H decline-pass --repo $repo --pr <n> --head $head --base <run base> --engine <engine> --round <round> --run-id <run_id> --refusal-file <file> --result-file <new scratch path>`. It writes the blocked result with its own reason, and refuses when the pass is not due, has a result, or an open finding remains, or when the text names an outage or limit or no refusal. A refusal here is a block. `next-pass` then reports `declined`.
+3. Run `python3 -IB $C split-status` as in step 9's Policy restart; only `[no-record]` continues. When `run-state` reports `scope_decision_required`, apply the Scope assessment: a `split` is the user's here, so stop. Then run `python3 -IB $C record-policy-restart --repo $repo --pr <n> --head $head --declined-engine <engine>`, adding `--scope-decision keep` when the checkpoint fired. Before ending the run it checks everything Policy restart does, the recorded refusal at this head, and that the roster leaves an engine independent of the author; it then ends the run as aborted, checks again and records the restart. After an interruption, rerun the same command. Any refusal stops this PR: leave the run as it is and print `RESTART NEEDS YOU` (the spent-budget block for a spent budget) with the declined engine and the helper's reason. Only this herder uses `--declined-engine`, and only for a refusal it read itself.
+4. Claim the record as step 9 does for a policy record, but pass `start-run` no `--cycle`, `--chain`, `--order-source` or `--exclude`: the controller inherits the ended run's plan without that engine and names it in the new run. Later restarts on this PR also omit the plan flags. Declare the roster again with `post-roster`, same author, reviewers from the returned `sequence` minus the author, its content line adding `declined=<engine>`. Close the declined engine's pane and continue the loop.
+
+One remaining engine runs a single pass and cannot converge alone: the PR ends **Exhausted**, as a draft. The final report names the engine left out, that it declined on policy grounds, and the restart's `budget_used`/`restart_budget`.
+
 ## Pre-existing red gate
 
 A pass that returns blocked only because the local gate is red on code the PR does not touch (red at the base too, or caused by the host and not the diff) is the one case where the herder writes code. It is never a review pass.
@@ -289,7 +302,7 @@ At most one gate fix per PR per run. A second red gate of this kind is a block.
    - **All green:** when step 3 ran `/dep-analysis`, re-fetch the latest analysis and re-apply the workflow's evidence rule (including null `lastEditedAt`); invalid evidence leaves the PR draft. When the pinned workflow defines a durable dependency review override, re-evaluate it and require the corresponding chain coverage. Then re-read `headRefOid` immediately before readiness and require it to equal `$head`. If it moved, leave the PR draft, notify that the new head needs review and dependency analysis, and stop. Otherwise pass herdr.md's [Invariant gate](../../references/herdr.md#invariant-gate) with `--ship` at `$head`, because review fixes moved the head since step 9's check; a block leaves the PR draft, notifies with `--sound request` and its blockers, and stops. Then run `gh pr ready <n>`, then re-read the head; on a mismatch, restore draft status and notify instead of reporting success. Notify with `--sound request` only for the unchanged head: `<repo>#<n> converged, CI green — ready for final review and merge`.
    - **Any red:** leave the PR draft. Find the failing job (`gh run view <id> --json jobs`) and that workflow's latest result on the base branch (`gh run list --branch <base> --workflow <workflow> -L 1`). Notify with both. Do not fix it.
 
-**Exhausted** (`next-pass` says `exhausted`): `python3 -IB $H finish-run --repo $repo --pr <n> --head $head --outcome exhausted`. Leave the PR draft and notify.
+**Exhausted** (`next-pass` says `exhausted` or `plan-complete`): `python3 -IB $H finish-run --repo $repo --pr <n> --head $head --outcome exhausted`. Leave the PR draft and notify.
 
 **Silent PR**, after `finish-run` in either end state above: follow the protocol's [end-of-loop summary](../../references/local-review-ledger.md#silent-mode). Show the summary, ask the user whether to post it, and post only on yes. This is the one question the herder asks, so notify with `--sound request` while it waits. Notifications stay local and are unaffected.
 

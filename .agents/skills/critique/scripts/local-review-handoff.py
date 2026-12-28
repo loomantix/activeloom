@@ -16,6 +16,7 @@ import secrets
 import shlex
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, NoReturn, cast
 from urllib.parse import quote
@@ -102,6 +103,9 @@ RUN_END_V1_RE = re.compile(
 # before assignment, each with an allowlisted reason.
 ORDER_SOURCES = ("profile", "explicit")
 EXCLUDE_REASONS = ("unavailable", "policy-ineligible", "authorship-ineligible")
+# Never a start-run flag: only a policy restart whose recorded parent run holds
+# this engine's policy refusal writes it.
+DECLINED_REASON = "declined"
 ORDER_POLICY = "uniform-v1"
 ORDER_V1_RE = re.compile(
     r"<!-- local-review-order:v1 mode=(?P<mode>random|fixed|explicit) "
@@ -121,6 +125,32 @@ ORDER_PREFIX_RE = r"(?:<!-- local-review-order:v1 [^\n]* -->\n\n)?"
 # Tests inject a seeded random.Random here; production always draws from
 # secrets.SystemRandom. There is deliberately no flag or environment variable.
 _ORDER_RNG: Any = None
+# An engine that refused its pass on policy grounds. The blocked result carries
+# exactly this blocker, so an outage, a quota stop, a finding or an ordinary
+# blocked pass is never read as a refusal.
+DECLINED_BLOCKER = "engine-declined: policy-refusal"
+DECLINED_PREFIX = "<!-- local-review-declined:"
+DECLINED_V1_RE = re.compile(
+    r"<!-- local-review-declined:v1 run=(?P<run_id>[0-9a-f]{64}) "
+    r"engine=(?P<engine>codex|claude|gemini) round=(?P<round>[1-9][0-9]*) "
+    r"base=(?P<base>[0-9a-f]{40}) head=(?P<head>[0-9a-f]{40}) "
+    r"reason=policy-refusal result-sha256=(?P<result_sha>[0-9a-f]{64}) "
+    r"refusal-sha256=(?P<refusal_sha>[0-9a-f]{64}) content-sha256=[0-9a-f]{64} -->"
+)
+# A floor under the herder's reading of the session, not a classifier: text that
+# names no refusal, or that names an outage or a limit, goes to the user.
+REFUSAL_TEXT_RE = re.compile(
+    r"\bdeclin(?:e|es|ed|ing)\b|\brefus(?:e|es|ed|al|ing)\b|\bpolic(?:y|ies)\b|\bsafeguards?\b"
+    r"|\b(?:can(?:no|['\u2019])t|won['\u2019]t|unable to|not able to) (?:help|assist|continue|do|perform|review)\b",
+    re.IGNORECASE,
+)
+OUTAGE_TEXT_RE = re.compile(
+    r"rate.?limit|usage.?limit|session.?limit|limit reached|quota|too many requests|out of credits"
+    r"|overloaded|at capacity|service unavailable|internal server error|bad gateway"
+    r"|timed? ?out|connection (?:error|reset|refused|closed)|network error|not logged in"
+    r"|authentication (?:error|failed)|\b(?:429|500|502|503|504|529)\b",
+    re.IGNORECASE,
+)
 # Every Deep trigger the change matched, as the tier marker records them.
 TRIGGER_RE = re.compile(r"none|[1-6](?:,[1-6])*")
 PASS_V3_RE = re.compile(
@@ -160,6 +190,25 @@ def _recovery_body(
     return (
         f"<!-- local-review-recovery:v1 run={run_id} engine={engine} round={number} "
         f"base={base} before={before} head={head} result-sha256={result_sha} "
+        f"content-sha256={digest} -->\n{content}"
+    )
+
+
+def _declined_body(
+    run_id: str, engine: str, number: int, base: str, head: str, result_sha: str, refusal_sha: str,
+) -> str:
+    """The complete public record; the session's own words stay in private scratch."""
+    content = (
+        f"{ENGINE_LABELS[engine]} declined this pass on policy grounds. The pass is blocked: it is not "
+        "an attestation, and no other engine's evidence changes.\n"
+    )
+    digest = _canonical_digest(dict(
+        run_id=run_id, engine=engine, round=number, base=base, head=head,
+        result_sha=result_sha, refusal_sha=refusal_sha, content=content,
+    ))
+    return (
+        f"{DECLINED_PREFIX}v1 run={run_id} engine={engine} round={number} base={base} head={head} "
+        f"reason=policy-refusal result-sha256={result_sha} refusal-sha256={refusal_sha} "
         f"content-sha256={digest} -->\n{content}"
     )
 
@@ -1397,6 +1446,13 @@ def _start_run(args: argparse.Namespace) -> None:
         ):
             # No user takes part in a policy restart, so no decider is the user.
             _fail("an autonomy-policy restart carries no user scope decision")
+        if record.get("declined_engine") is not None and (
+            any(getattr(args, name, None) is not None for name in ("sequence", "cycle", "chain", "order_source"))
+            or getattr(args, "exclude", None)
+        ):
+            _fail("a restart after an engine declined inherits the ended run's plan without that engine; "
+                  "pass no plan, --order-source or --exclude")
+
         def reserve_checked(run_id: str) -> None:
             # The approval gate sees only the recorded scope. Check an added
             # keep here so reconciliation of a published run stays read-only.
@@ -1437,6 +1493,39 @@ def _restart_marker(record: dict[str, Any], repo: str, pr: int, head: str,
     if not RESTART_V1_RE.fullmatch(marker):
         _fail("malformed restart provenance")
     return marker
+
+
+def _restart_stamp(record: dict[str, Any], repo: str, pr: int, head: str,
+                   previous: dict[str, Any] | None, end: dict[str, Any] | None) -> str:
+    """The provenance marker, plus the engine a policy restart left out and why."""
+    marker = _restart_marker(record, repo, pr, head, previous, end)
+    declined = record.get("declined_engine")
+    if declined is None:
+        return marker
+    return (f"{marker}\n\n{ENGINE_LABELS[declined]} is left out of this run: it declined its pass "
+            "in the ended run on policy grounds.")
+
+
+def _plan_without(pinned: dict[str, Any], engine: str) -> tuple[str, str, str | None]:
+    """The pinned plan minus an engine that declined, in the same relative order.
+
+    A replay reads the successor's own plan, which already lacks the engine.
+    """
+    plan = cast(list[str], pinned["sequence"])
+    mode = cast(str, pinned.get("plan_mode", "cycle"))
+    order = pinned.get("order")
+    marker = cast("str | None", (order or {}).get("marker"))
+    if engine not in plan:
+        return ",".join(plan), mode, marker
+    remaining = [item for item in plan if item != engine]
+    if not remaining:
+        _fail(f"no engine remains of this PR's plan without {engine}; the user decides how to continue")
+    excluded = [*(order or {}).get("excluded", []), f"{engine}:{DECLINED_REASON}"]
+    if len(remaining) == 1:
+        return remaining[0], "chain", _order_marker("fixed", "none", "single", excluded)
+    if order is not None:
+        marker = _order_marker(order["mode"], order["policy"], order["reason"], excluded)
+    return ",".join(remaining), mode, marker
 
 
 def _with_restart_marker(content: str, marker: str) -> str:
@@ -1543,6 +1632,9 @@ def _start_run_checked(args: argparse.Namespace) -> None:
     order_marker: str | None = None
     requested: list[str] | None = None
     pending_profile: tuple[list[str], str, list[str]] | None = None
+    declined = (getattr(args, "restart_record", None) or {}).get("declined_engine")
+    if declined is not None and not (pinned or {}).get("sequence"):
+        _fail("the ended run's plan cannot be read, so no engine can be left out of it")
     if (
         sequence is None and args.restart and pinned is not None
         and getattr(args, "order_source", None) is None
@@ -1555,6 +1647,9 @@ def _start_run_checked(args: argparse.Namespace) -> None:
         sequence = ",".join(requested)
         mode = pinned.get("plan_mode", "cycle")
         order_marker = (pinned.get("order") or {}).get("marker")
+        if declined is not None:
+            sequence, mode, order_marker = _plan_without(pinned, declined)
+            requested = _parse_plan(sequence, mode)
     else:
         # A replay of this unended run at the same inputs is not a fresh start.
         replay_candidate = (
@@ -1635,7 +1730,7 @@ def _start_run_checked(args: argparse.Namespace) -> None:
         if restart_record is not None:
             parent = records[-2] if len(records) > 1 else None
             parent_end = _run_end(rows, parent["run_id"]) if parent else None
-            replay_content = _with_restart_marker(replay_content, _restart_marker(
+            replay_content = _with_restart_marker(replay_content, _restart_stamp(
                 restart_record, args.repo, args.pr, args.head, parent, parent_end,
             ))
         if previous["content"] == replay_content:
@@ -1721,7 +1816,7 @@ def _start_run_checked(args: argparse.Namespace) -> None:
             content, scope_signals, scope_decision, getattr(args, "scope_decided_by", None)
         )
     if restart_record is not None:
-        content = _with_restart_marker(content, _restart_marker(
+        content = _with_restart_marker(content, _restart_stamp(
             restart_record, args.repo, args.pr, args.head, previous, previous_end,
         ))
     order_fields = _order_output(sequence, mode, order_marker, requested)
@@ -2361,8 +2456,9 @@ def _content_order(
         shape not in ORDER_SHAPES
         or ORDER_SHAPES[shape] not in (None, plan_mode)
         or (match["reason"] == "single") != (plan_mode == "chain" and len(sequence) == 1)
-        or (excluded and match["mode"] == "explicit")
-        or any(item.split(":", 1)[1] not in EXCLUDE_REASONS for item in excluded)
+        or any(item.split(":", 1)[1] != DECLINED_REASON
+               and (match["mode"] == "explicit" or item.split(":", 1)[1] not in EXCLUDE_REASONS)
+               for item in excluded)
         or any(engine not in ENGINES or engine in sequence for engine in engines)
         or len(set(engines)) != len(engines)
     ):
@@ -2661,6 +2757,29 @@ def _resolve_order(
     return sequence, mode, marker, requested
 
 
+def _declined_pass(rows: list[dict[str, Any]], run: dict[str, Any]) -> dict[str, Any] | None:
+    """This run's verified policy refusal, or None. Anything malformed fails closed."""
+    found: dict[str, Any] | None = None
+    for row in rows:
+        body = row.get("body")
+        if (
+            not isinstance(body, str) or not body.startswith(DECLINED_PREFIX)
+            or cast(int, row.get("id", 0)) <= run["comment_id"]
+        ):
+            continue
+        match = DECLINED_V1_RE.fullmatch(body.split("\n", 1)[0])
+        if match is None or match["run_id"] != run["run_id"] or match["base"] != run["base"] or body != _declined_body(
+            match["run_id"], match["engine"], int(match["round"]), match["base"], match["head"],
+            match["result_sha"], match["refusal_sha"],
+        ):
+            _fail(f"declined-pass record is malformed or names another run in comment {row.get('id')}")
+        if found is not None and found["body"] != body:
+            _fail("this run holds conflicting declined-pass records")
+        found = found or {"engine": match["engine"], "round": int(match["round"]), "head": match["head"],
+                          "comment_id": row["id"], "body": body}
+    return found
+
+
 def _sequence_decision(
     rows: list[dict[str, Any]], run: dict[str, Any], head: str
 ) -> dict[str, Any]:
@@ -2762,6 +2881,17 @@ def _sequence_decision(
         "max_rounds": run["max_rounds"],
         "mode": "chain" if fixed else "cycle",
     }
+    declined = _declined_pass(rows, run)
+    if declined is not None:
+        # A pass that also attested is a pass, never a refusal.
+        position = len(events) if fixed else len(events) % len(sequence)
+        if (
+            position >= len(sequence) or declined["engine"] != sequence[position]
+            or declined["round"] != 1 + sum(event["engine"] == declined["engine"] for event in events)
+        ):
+            _fail("a declined-pass record conflicts with this run's attestations")
+        return {**result, "status": "declined", "engine": declined["engine"], "round": declined["round"],
+                "declined_head": declined["head"], "reason": "policy-refusal"}
     # The fixing engine's final-lane attestation covers its post-fix head, but a
     # different engine must finish a non-material pass after the last material fix.
     last_material = next(
@@ -3024,6 +3154,64 @@ def _recover_pass(args: argparse.Namespace) -> None:
     print(json.dumps(dict(verified=True, comment_id=comment_id, replayed=replayed)))
 
 
+def _decline_pass(args: argparse.Namespace) -> None:
+    """Record that the engine due next refused its pass on policy grounds.
+
+    The caller has read the refusal in the session. This checks what evidence
+    can show: the pass is due and unattested at the exact head, it changed
+    nothing, no finding is open, and the saved words name a refusal rather than
+    an outage or a limit. It grants nothing; ending or restarting is separate.
+    """
+    try:
+        refusal = Path(args.refusal_file).read_bytes()
+        text = refusal.decode("utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        raise HandoffError("cannot read the saved refusal") from error
+    if OUTAGE_TEXT_RE.search(text):
+        _fail("the saved text names an outage or a limit, not a policy refusal")
+    if not REFUSAL_TEXT_RE.search(text):
+        _fail("the saved text states no refusal")
+    rows = _issue_comments(args.repo, args.pr)
+    run = _handoff_run(rows)
+    if run is None or run["run_id"] != args.run_id or run["base"] != args.base:
+        _fail("the declined pass names a different active run")
+    if not run.get("sequence"):
+        _fail("a run without an engine sequence cannot record a declined pass")
+    refusal_sha = hashlib.sha256(refusal).hexdigest()
+    prior = _declined_pass(rows, run)
+    if prior is not None:
+        match = DECLINED_V1_RE.match(prior["body"])
+        assert match is not None
+        if (prior["engine"], prior["round"], prior["head"], match["refusal_sha"]) != (
+            args.engine, args.round, args.head, refusal_sha
+        ):
+            _fail("this run already records a different declined pass")
+        _sequence_decision(rows, run, args.head)
+        _verify_head(args.repo, args.pr, args.head)
+        print(json.dumps(dict(verified=True, comment_id=prior["comment_id"], replayed=True)))
+        return
+    _pass_authorization(args)
+    # An open or undisposed finding is review work to settle, not a refusal.
+    _ledger_json(["verify-ledger", "--repo", args.repo, "--pr", str(args.pr), "--head", args.head])
+    identity = ["--head", args.head, "--base", args.base, "--before", args.head,
+                "--engine", args.engine, "--round", str(args.round), "--result-file", args.result_file]
+    if not Path(args.result_file).exists():
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".txt") as blocker:
+            blocker.write(DECLINED_BLOCKER + "\n")
+            blocker.flush()
+            _ledger_json(["write-blocked-result", *identity, "--blocker-file", blocker.name])
+    result = _ledger_json(["validate-result", *identity])
+    if result.get("status") != "blocked" or result.get("blocker") != DECLINED_BLOCKER:
+        _fail("this pass already has another result; only a policy refusal is recorded as declined")
+    body = _declined_body(args.run_id, args.engine, args.round, args.base, args.head,
+                          result["resultSha256"], refusal_sha)
+    _verify_head(args.repo, args.pr, args.head)
+    comment_id, replayed = _post_issue_comment(args.repo, args.pr, body.split("\n", 1)[0], body)
+    _verify_head(args.repo, args.pr, args.head)
+    _verify_handoff_run(args.repo, args.pr, args.run_id)
+    print(json.dumps(dict(verified=True, comment_id=comment_id, replayed=replayed)))
+
+
 def _verify_convergence_ledger(args: argparse.Namespace) -> None:
     helper = Path(__file__).with_name("review-ledger.js")
     for command in ("verify-ledger", "verify-coverage"):
@@ -3202,6 +3390,21 @@ def _parser() -> argparse.ArgumentParser:
     recover.add_argument("--run-id", required=True)
     recover.add_argument("--result-file", required=True)
     recover.set_defaults(handler=_recover_pass)
+
+    decline = commands.add_parser(
+        "decline-pass", help="record that the engine due next refused its pass on policy grounds"
+    )
+    decline.add_argument("--repo", required=True)
+    decline.add_argument("--pr", required=True, type=int)
+    decline.add_argument("--head", required=True, type=_sha)
+    decline.add_argument("--base", required=True, type=_sha)
+    decline.add_argument("--engine", required=True, choices=ENGINES)
+    decline.add_argument("--round", required=True, type=int)
+    decline.add_argument("--run-id", required=True)
+    decline.add_argument("--refusal-file", required=True,
+                         help="private file holding the session's refusal verbatim; only its digest is published")
+    decline.add_argument("--result-file", required=True, help="private path for the blocked result")
+    decline.set_defaults(handler=_decline_pass)
 
     finish = commands.add_parser("finish-run")
     finish.add_argument("--repo", required=True)

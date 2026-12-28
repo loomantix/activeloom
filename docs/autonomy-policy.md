@@ -176,6 +176,14 @@ With `--scope-decision keep` it also refuses under a `scope-decision` stop, at
 record and again at claim: that decision is the user's.
 The record contains policy digest, ended run/outcome, and `budget_used` as the
 ordinal the new automatic restart will consume. It does not imply Deep review.
+With `--declined-engine <engine>` the command also handles an active run whose due
+engine refused its pass on policy grounds, recorded by the run controller's
+`decline-pass`. It requires that record at the exact live head and another
+engine, independent of the author, in both the run's plan and the PR's roster.
+After every guard passes it ends the run as aborted, checks the guards again on
+the ended run, and writes the record with `declined_engine`. A failed guard
+leaves the run active and blocked. Without the flag, a run that ended with such
+a record is refused. The restart counts against the same budget.
 Pending records are preserved; resume the original transaction instead of
 minting another. A consumed record is archived before a later ended run at the
 same head receives its next budgeted record. Scope choices and their
