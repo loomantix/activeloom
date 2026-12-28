@@ -1027,15 +1027,21 @@ def cmd_start(args: argparse.Namespace) -> dict[str, Any]:
 
 def overview(run: Run) -> dict[str, Any]:
     end = run.end
+    items = run.items()
+    closed = run.closed
+    if not closed:
+        for planned in run.plan["items"]:
+            items[planned["id"]].update({key: planned[key] for key in ("scope", "decisions") if key in planned})
     return {
         "run": run.id,
         "phase": run.phase,
         "notice": notice(end),
         "minutes_left": max(0, round((end - now()).total_seconds() / 60)) if end else None,
         "minutes_since_planned": round((now() - parse_time(run.events[0]["at"], "event time")).total_seconds() / 60),
-        "items": list(run.items().values()),
-        "approvals": run.plan["approvals"],
-        "exclusions": run.plan["exclusions"],
+        "items": list(items.values()),
+        "contact": None if closed else run.plan["contact"],
+        "approvals": [] if closed else run.plan["approvals"],
+        "exclusions": [] if closed else run.plan["exclusions"],
         "unfinished_actions": run.open_actions(),
         "journal_repaired": bool(run.torn),
     }

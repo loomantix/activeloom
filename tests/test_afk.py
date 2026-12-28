@@ -372,6 +372,29 @@ def test_runs_elsewhere_count_against_the_machine_until_shown_to_be_gone(world: 
     world.ok("start", run, "--engine", "claude")
 
 
+def test_resume_restores_plan_details_without_adding_them_to_reports(world: World) -> None:
+    item = {"id": "1", "summary": "Fix filter", "scope": "revision 2", "decisions": ["Keep old API"]}
+    contact = {"notifier": "pager", "tested": True}
+    run = world.started(items=[item], contact=contact)
+    world.ok("item", run, "1", "started", "--ref", "pr:42")
+    world.kill()
+    for view in (world.ok("start", run, "--engine", "claude"), world.ok("status", run)):
+        assert view["items"] == [{**item, "state": "started", "ref": "pr:42"}]
+        assert view["contact"] == contact
+    report = world.ok("report", run)
+    assert "contact" not in report
+    assert not {"scope", "decisions"} & report["in_progress"][0].keys()
+
+
+def test_status_after_close_omits_owner_details(world: World) -> None:
+    run = world.started(exclusions=["Leave docs alone"])
+    world.ok("close", run, "owner_stop")
+    status = world.ok("status", run)
+    assert status["phase"] == "closed" and len(status["items"]) == 2
+    assert status["approvals"] == status["exclusions"] == []
+    assert status["contact"] is None
+
+
 def test_a_plan_runs_only_where_it_was_made(world: World) -> None:
     run = world.plan()
     world.here["checkout"] = "/work/other/.git"
