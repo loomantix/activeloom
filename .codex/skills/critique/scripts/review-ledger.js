@@ -22,7 +22,7 @@ THE SOFTWARE.
 */
 
 // src/cli.ts
-import { readFileSync as readFileSync10, writeFileSync as writeFileSync5 } from "fs";
+import { readFileSync as readFileSync10, writeFileSync as writeFileSync6 } from "fs";
 
 // src/errors.ts
 var LedgerError = class extends Error {
@@ -880,7 +880,7 @@ import {
   readFileSync as readFileSync3,
   renameSync,
   unlinkSync,
-  writeSync
+  writeFileSync
 } from "fs";
 import { homedir } from "os";
 import { join } from "path";
@@ -928,12 +928,12 @@ function writeRequestLog(command) {
 }
 function cacheDirectory() {
   if (process.env[GH_CACHE_ENV] === "off") return null;
-  const base = process.env[GH_CACHE_DIR_ENV] || join(
-    process.env["XDG_CACHE_HOME"] || join(homedir(), ".cache"),
-    "activeloom",
-    "gh-conditional"
-  );
   try {
+    const base = process.env[GH_CACHE_DIR_ENV] || join(
+      process.env["XDG_CACHE_HOME"] || join(homedir(), ".cache"),
+      "activeloom",
+      "gh-conditional"
+    );
     mkdirSync(base, { recursive: true, mode: 448 });
     const stat = lstatSync2(base);
     if (!stat.isDirectory() || stat.isSymbolicLink()) return null;
@@ -980,7 +980,7 @@ function writeEntry(directory, key, entry) {
   try {
     const fd = openSync(temporary, "wx", 384);
     try {
-      writeSync(fd, JSON.stringify({ v: 1, ...entry }));
+      writeFileSync(fd, JSON.stringify({ v: 1, ...entry }), "utf8");
     } finally {
       closeSync(fd);
     }
@@ -19236,7 +19236,7 @@ import {
   readFileSync as readFileSync5,
   renameSync as renameSync2,
   unlinkSync as unlinkSync2,
-  writeSync as writeSync2
+  writeSync
 } from "fs";
 import { dirname, join as join2 } from "path";
 import { randomBytes as randomBytes2 } from "crypto";
@@ -19354,7 +19354,7 @@ function writeResultFile(pathValue, value) {
   try {
     fd = openSync2(tempPath, "wx", 384);
     fchmodSync(fd, 384);
-    writeSync2(fd, raw);
+    writeSync(fd, raw);
     fsyncSync(fd);
     closeSync2(fd);
     fd = null;
@@ -22713,7 +22713,7 @@ import {
   renameSync as renameSync4,
   statSync,
   unlinkSync as unlinkSync3,
-  writeFileSync
+  writeFileSync as writeFileSync2
 } from "fs";
 import { homedir as homedir2 } from "os";
 import { isAbsolute, join as join3, resolve as resolve2 } from "path";
@@ -22796,7 +22796,7 @@ function writeAtomic(path2, text) {
   const tmp = `${path2}.${process.pid}.tmp`;
   const fd = openSync3(tmp, "w", 384);
   try {
-    writeFileSync(fd, text);
+    writeFileSync2(fd, text);
     fsyncSync2(fd);
   } finally {
     closeSync3(fd);
@@ -22874,7 +22874,7 @@ var LocalStore = class {
     writeAtomic(this.modePath, `${JSON.stringify(pin, null, 2)}
 `);
     if (!existsSync(this.scratchpadPath)) {
-      writeFileSync(
+      writeFileSync2(
         this.scratchpadPath,
         `# Silent review scratchpad: ${this.repo}#${this.pr}
 
@@ -22908,7 +22908,7 @@ Pinned ${pin.pinned_at} (${source}). Nothing in this file is posted to GitHub.
     for (; ; ) {
       try {
         const fd = openSync3(lock, "wx", 384);
-        writeFileSync(fd, String(process.pid));
+        writeFileSync2(fd, String(process.pid));
         closeSync3(fd);
         break;
       } catch (error) {
@@ -25041,7 +25041,7 @@ import {
   readFileSync as readFileSync9,
   renameSync as renameSync6,
   rmSync as rmSync3,
-  writeFileSync as writeFileSync4
+  writeFileSync as writeFileSync5
 } from "fs";
 import { availableParallelism, homedir as homedir3, tmpdir as tmpdir2 } from "os";
 import { isAbsolute as isAbsolute2, join as join6 } from "path";
@@ -25348,7 +25348,7 @@ import {
   readFileSync as readFileSync8,
   renameSync as renameSync5,
   rmSync as rmSync2,
-  writeFileSync as writeFileSync3
+  writeFileSync as writeFileSync4
 } from "fs";
 import { join as join5 } from "path";
 
@@ -25364,7 +25364,7 @@ import {
   rmSync,
   statSync as statSync2,
   symlinkSync,
-  writeFileSync as writeFileSync2
+  writeFileSync as writeFileSync3
 } from "fs";
 import { tmpdir } from "os";
 import { join as join4, resolve as resolve3, sep } from "path";
@@ -25546,7 +25546,7 @@ async function materializeSnapshot(commit, root, gitDir2) {
     for (const entry of files.get(oid) ?? []) {
       const target = safeTarget(root, entry.path);
       mkdirSync4(join4(target, ".."), { recursive: true, mode: 448 });
-      writeFileSync2(target, bytes, {
+      writeFileSync3(target, bytes, {
         flag: "wx",
         mode: entry.mode === "100755" ? 448 : 384
       });
@@ -26107,7 +26107,7 @@ function writeVerdict(dir, key, verdict) {
   const target = join5(dir, `${key}.json`);
   const temp = `${target}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
   try {
-    writeFileSync3(
+    writeFileSync4(
       temp,
       `${JSON.stringify({ version: VERDICT_VERSION, key, verdict, created_at: (/* @__PURE__ */ new Date()).toISOString().replace(/\.\d{3}Z$/, "Z") })}
 `,
@@ -26157,8 +26157,8 @@ function unifiedDiff(change, oldText, newText, workRoot) {
   try {
     const a = join5(dir, "a");
     const b = join5(dir, "b");
-    writeFileSync3(a, oldText, { mode: 384 });
-    writeFileSync3(b, newText, { mode: 384 });
+    writeFileSync4(a, oldText, { mode: 384 });
+    writeFileSync4(b, newText, { mode: 384 });
     const hunks = gitDiffFiles(a, b, dir);
     const mode = change.old_mode === change.new_mode ? "" : `old mode ${change.old_mode}
 new mode ${change.new_mode}
@@ -26566,7 +26566,7 @@ function writePrivate(dir, name, value) {
   mkdirSync6(dir, { recursive: true, mode: 448 });
   const target = join6(dir, name);
   const temp = `${target}.${process.pid}.tmp`;
-  writeFileSync4(temp, `${JSON.stringify(value, null, 2)}
+  writeFileSync5(temp, `${JSON.stringify(value, null, 2)}
 `, {
     mode: 384,
     flag: "w"
@@ -26825,11 +26825,11 @@ async function runRules(cmp, classifierOptions) {
           mkdirSync6(dir, { mode: 448 });
           const files = matched.map((c) => c.new_path).filter((p) => p !== null);
           const filesPath = join6(dir, "files");
-          writeFileSync4(filesPath, files.map((f) => `${f}\0`).join(""), {
+          writeFileSync5(filesPath, files.map((f) => `${f}\0`).join(""), {
             mode: 384
           });
           const manifestPath = join6(dir, "changes.json");
-          writeFileSync4(
+          writeFileSync5(
             manifestPath,
             `${JSON.stringify(
               matched.map((c) => ({
@@ -28771,7 +28771,7 @@ function runCliCommand(argv) {
         "utf8"
       );
       const sha256 = sha256Bytes(bytes);
-      writeFileSync5(args.threadsFile, bytes, { flag: "wx", mode: 384 });
+      writeFileSync6(args.threadsFile, bytes, { flag: "wx", mode: 384 });
       const threads = loadReviewThreads(args.threadsFile, sha256);
       writeSortedJson({
         path: args.threadsFile,

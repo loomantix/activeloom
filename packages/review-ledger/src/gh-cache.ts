@@ -10,7 +10,7 @@ import {
   readFileSync,
   renameSync,
   unlinkSync,
-  writeSync,
+  writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -140,14 +140,14 @@ export function writeRequestLog(command: string): void {
 /** Resolve the owner-only cache directory, or null when it is unusable. */
 export function cacheDirectory(): string | null {
   if (process.env[GH_CACHE_ENV] === 'off') return null;
-  const base =
-    process.env[GH_CACHE_DIR_ENV] ||
-    join(
-      process.env['XDG_CACHE_HOME'] || join(homedir(), '.cache'),
-      'activeloom',
-      'gh-conditional',
-    );
   try {
+    const base =
+      process.env[GH_CACHE_DIR_ENV] ||
+      join(
+        process.env['XDG_CACHE_HOME'] || join(homedir(), '.cache'),
+        'activeloom',
+        'gh-conditional',
+      );
     mkdirSync(base, { recursive: true, mode: 0o700 });
     const stat = lstatSync(base);
     if (!stat.isDirectory() || stat.isSymbolicLink()) return null;
@@ -219,7 +219,7 @@ function writeEntry(directory: string, key: string, entry: Entry): void {
   try {
     const fd = openSync(temporary, 'wx', 0o600);
     try {
-      writeSync(fd, JSON.stringify({ v: 1, ...entry }));
+      writeFileSync(fd, JSON.stringify({ v: 1, ...entry }), 'utf8');
     } finally {
       closeSync(fd);
     }

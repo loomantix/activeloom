@@ -142,6 +142,8 @@ def test_changed_response_replaces_the_cached_copy(github: FakeGitHub) -> None:
     github.save()
     assert json.loads(controller._run_gh(LIST_ARGS)) == [rows(3)]
     assert controller.REQUEST_COUNTS["conditional"]["notModified"] == 0
+    assert json.loads(controller._run_gh(LIST_ARGS)) == [rows(3)]
+    assert controller.REQUEST_COUNTS["conditional"]["notModified"] == 1
 
 
 def test_a_page_added_to_a_full_list_is_noticed(github: FakeGitHub) -> None:
@@ -247,3 +249,30 @@ def test_cache_turned_off_leaves_the_plain_call_untouched(
     assert controller._run_gh(["api", "user", "--jq", ".login"]) == "alice\n"
     assert github.calls() == [["api", "user", "--jq", ".login"]]
     assert not github.cache.exists()
+
+
+def test_unresolvable_home_directory_falls_back_to_plain_read(
+    github: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("ACTIVELOOM_GH_CACHE_DIR", raising=False)
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+    monkeypatch.setattr(Path, "home", lambda: (_ for _ in ()).throw(RuntimeError("no home")))
+    controller = load_controller()
+    assert controller._run_gh(["api", "user", "--jq", ".login"]) == "alice\n"
+    assert github.calls() == [["api", "user", "--jq", ".login"]]
+    assert controller.REQUEST_COUNTS["ghRuns"]["rest"] == 1
+
+
+def test_silent_scope_does_not_count_local_gh_as_github_request(
+    github: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller = load_controller()
+    controller.SILENT_SCOPE = ("o/r", 7)
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **kw: subprocess.CompletedProcess(a[0], 0, stdout="alice\n", stderr=""),
+    )
+    assert controller._run_gh(["api", "user", "--jq", ".login"]) == "alice\n"
+    assert controller.REQUEST_COUNTS["ghRuns"] == {"rest": 0, "graphql": 0}
+    assert github.calls() == []

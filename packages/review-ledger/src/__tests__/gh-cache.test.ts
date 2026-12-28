@@ -88,11 +88,14 @@ const rows = (count: number, from = 1): Array<{ id: number }> =>
 describe('conditional GitHub reads', () => {
   let directory: string;
   let server: FakeServer;
+  let originalGhHost: string | undefined;
   const read = (target: typeof LIST | typeof USER): string | null =>
     conditionalRead(server.exec, target, credentialKey(server.token));
 
   beforeEach(() => {
     directory = join(mkdtempSync(join(tmpdir(), 'gh-cache-')), 'cache');
+    originalGhHost = process.env['GH_HOST'];
+    delete process.env['GH_HOST'];
     process.env[GH_CACHE_DIR_ENV] = directory;
     delete process.env[GH_CACHE_ENV];
     server = new FakeServer();
@@ -102,6 +105,8 @@ describe('conditional GitHub reads', () => {
 
   afterEach(() => {
     rmSync(join(directory, '..'), { recursive: true, force: true });
+    if (originalGhHost === undefined) delete process.env['GH_HOST'];
+    else process.env['GH_HOST'] = originalGhHost;
     delete process.env[GH_CACHE_DIR_ENV];
     process.env[GH_CACHE_ENV] = 'off';
   });
@@ -321,9 +326,12 @@ describe('conditional GitHub reads', () => {
 describe('DefaultGitHubRunner conditional route', () => {
   let root: string;
   let originalPath: string | undefined;
+  let originalGhHost: string | undefined;
 
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), 'gh-cache-runner-'));
+    originalGhHost = process.env['GH_HOST'];
+    delete process.env['GH_HOST'];
     const bin = join(root, 'bin');
     mkdirSync(bin);
     // Answers like gh: 304 (exit 1) for the current ETag, 200 otherwise.
@@ -354,6 +362,8 @@ process.stderr.write('unexpected'); process.exit(97);
 
   afterEach(() => {
     process.env['PATH'] = originalPath;
+    if (originalGhHost === undefined) delete process.env['GH_HOST'];
+    else process.env['GH_HOST'] = originalGhHost;
     delete process.env[GH_CACHE_DIR_ENV];
     process.env[GH_CACHE_ENV] = 'off';
     rmSync(root, { recursive: true, force: true });

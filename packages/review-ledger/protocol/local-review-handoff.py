@@ -398,15 +398,15 @@ def _gh_credential() -> str | None:
 def _gh_cache_dir() -> Path | None:
     if os.environ.get(GH_CACHE_ENV) == "off":
         return None
-    base = os.environ.get(GH_CACHE_DIR_ENV) or os.path.join(
-        os.environ.get("XDG_CACHE_HOME") or os.path.join(Path.home(), ".cache"),
-        "activeloom",
-        "gh-conditional",
-    )
     try:
+        base = os.environ.get(GH_CACHE_DIR_ENV) or os.path.join(
+            os.environ.get("XDG_CACHE_HOME") or os.path.join(Path.home(), ".cache"),
+            "activeloom",
+            "gh-conditional",
+        )
         os.makedirs(base, mode=0o700, exist_ok=True)
         stat = os.lstat(base)
-    except OSError:
+    except (OSError, RuntimeError):
         return None
     if (
         not (stat.st_mode & 0o170000 == 0o040000)
@@ -590,9 +590,10 @@ def _run_gh(args: list[str], payload: dict[str, Any] | None = None) -> str:
         cached = _conditional_gh(args)
         if cached is not None:
             return cached
-    _count_gh_run(args)
-    command = ["gh", *args]
-    if SILENT_SCOPE is not None:
+    if SILENT_SCOPE is None:
+        _count_gh_run(args)
+        command = ["gh", *args]
+    else:
         repo, pr = SILENT_SCOPE
         command = [
             "node", _ledger_helper(), "local-gh", "--repo", repo, "--pr", str(pr), "--", *args,
