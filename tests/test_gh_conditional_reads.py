@@ -267,7 +267,7 @@ def test_silent_scope_does_not_count_local_gh_as_github_request(
     github: FakeGitHub, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     controller = load_controller()
-    controller.SILENT_SCOPE = ("o/r", 7)
+    monkeypatch.setattr(controller, "SILENT_SCOPE", ("o/r", 7))
     monkeypatch.setattr(
         subprocess,
         "run",
