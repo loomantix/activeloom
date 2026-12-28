@@ -152,7 +152,9 @@ def test_direct_merge_uses_the_allowed_method(
     result = helper.merge(REPO, 42, HEAD, "staging", 3600, route="direct", method=method)
     assert result["state"] == "merged"
     assert result["merge_commit"] == MERGE
-    assert github.actions == [("pr", "merge", "42", f"--{method}", "--delete-branch", "--match-head-commit", HEAD)]
+    assert github.actions == [
+        ("pr", "merge", "42", "--repo", REPO, f"--{method}", "--match-head-commit", HEAD), *cleanup(helper),
+    ]
 
 
 @pytest.mark.parametrize(("before", "after", "rules", "detail"), [
@@ -391,12 +393,13 @@ def test_a_met_requirement_merges(helper: ModuleType, monkeypatch: pytest.Monkey
       "base": {"ref": "staging", "repo": {"full_name": "example/moved", "default_branch": "main", "node_id": "R_1"}}}, {},
      "kept: merge identity changed", 0),
 ])
-def test_a_constrained_direct_merge_deletes_only_its_own_unchanged_branch(
+@pytest.mark.parametrize("config", [None, ship_config(["merge"])])
+def test_a_direct_merge_deletes_only_its_own_unchanged_branch(
     helper: ModuleType, monkeypatch: pytest.MonkeyPatch,
-    pull_change: dict[str, Any], branch: dict[str, Any], expected: str, actions: int,
+    pull_change: dict[str, Any], branch: dict[str, Any], expected: str, actions: int, config: str | None,
 ) -> None:
     github = serve(monkeypatch, helper, pull(), pull(**MERGED))
-    github.config = ship_config(["merge"])
+    github.config = config
     github.pull.update(pull_change)
     github.branch.update(branch)
     result = helper.merge(REPO, 42, HEAD, "staging", 3600, **DIRECT)
@@ -409,9 +412,12 @@ def test_a_constrained_direct_merge_deletes_only_its_own_unchanged_branch(
 
 
 @pytest.mark.parametrize("shared", ["&base=fix%2Fone", "&head=example%3Afix%2Fone"])
-def test_keep_a_branch_used_by_another_pr(helper: ModuleType, monkeypatch: pytest.MonkeyPatch, shared: str) -> None:
+@pytest.mark.parametrize("config", [None, ship_config(["merge"])])
+def test_keep_a_branch_used_by_another_pr(
+    helper: ModuleType, monkeypatch: pytest.MonkeyPatch, shared: str, config: str | None,
+) -> None:
     github = serve(monkeypatch, helper, pull(), pull(**MERGED))
-    github.config = ship_config(["merge"])
+    github.config = config
     github.shared = shared
     result = helper.merge(REPO, 42, HEAD, "staging", 3600, **DIRECT)
     assert result["branch_cleanup"].startswith("kept: shared")
@@ -456,14 +462,15 @@ def test_long_lived_keeps_branch_on_partial_or_truncated_config_reply(
     assert len(github.actions) == 1 and not github.local
 
 
+@pytest.mark.parametrize("config", [None, ship_config(["merge"])])
 def test_cleanup_needs_the_approved_head_and_a_confirmed_request(
-    helper: ModuleType, monkeypatch: pytest.MonkeyPatch,
+    helper: ModuleType, monkeypatch: pytest.MonkeyPatch, config: str | None,
 ) -> None:
     github = serve(monkeypatch, helper, pull(), pull(**{**MERGED, "headRefOid": "b" * 40}))
-    github.config = ship_config(["merge"])
+    github.config = config
     assert "branch_cleanup" not in helper.merge(REPO, 42, HEAD, "staging", 3600, **DIRECT)
     github = serve(monkeypatch, helper, pull(), pull(**MERGED))
-    github.config = ship_config(["merge"])
+    github.config = config
     github.action = subprocess.CompletedProcess(["gh"], 1, "", "HTTP 502")
     result = helper.merge(REPO, 42, HEAD, "staging", 3600, **DIRECT)
     assert (result["state"], result["branch_cleanup"]) == ("merged", "kept: the merge request was not confirmed: HTTP 502")
@@ -595,8 +602,9 @@ def test_without_a_constraint_gh_decides_on_the_merge_state(
 ) -> None:
     github = serve(monkeypatch, helper, pull(mergeStateStatus=status), pull(**MERGED))
     assert run(monkeypatch, helper, "merge", "--route", "direct", "--method", "merge") == 0
-    [action] = github.actions
+    action, *actions = github.actions
     assert action[:2] == ("pr", "merge")
+    assert "--delete-branch" not in action and actions == cleanup(helper)
 
 
 def test_a_required_method_alone_uses_the_direct_request(helper: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:

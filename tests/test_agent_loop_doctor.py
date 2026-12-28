@@ -988,6 +988,9 @@ def test_printed_text_that_nothing_runs_stays_inert(hook: str) -> None:
     'f=s; echo claude --effort low > "$f"; chmod +x "$f"; ./"$f"',
     'echo claude --effort low | tee "s" >/dev/null; chmod +x "s"; ./"s"',
     "echo claude --effort low > /dev/shm/run_s; chmod +x /dev/shm/run_s; /dev/shm/run_s",
+    "echo claude --effort low > s; chmod +x *; ./*",
+    "echo claude --effort low | tee a b; chmod +x b; ./b",
+    "echo claude --effort low | tee -- script; chmod +x script; ./script",
 ])
 def test_printed_text_written_to_quoted_dynamic_or_shm_target_is_checked(hook: str) -> None:
     literals = _load_doctor()._hook_literals("claude_review_hook", hook)

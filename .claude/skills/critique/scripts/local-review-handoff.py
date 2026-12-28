@@ -2487,6 +2487,8 @@ def _read_reservation(repo: str, pr: int, *, replace: bool = False) -> tuple[lis
         or record.get("pr") != pr
         or not isinstance(record.get("sequence"), list) or not isinstance(record.get("marker"), str)
         or any(engine not in ENGINES for engine in record["sequence"])
+        or not 2 <= len(record["sequence"]) <= len(ENGINES)
+        or len(set(record["sequence"])) != len(record["sequence"])
     ):
         if replace:
             return None

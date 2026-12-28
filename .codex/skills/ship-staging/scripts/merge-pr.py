@@ -482,12 +482,11 @@ def merge(
             "-f", f"sha={head}", "-f", f"merge_method={method}",
         )
     else:
-        # Without --repo, so gh also deletes the local branch.
+        # Leave both refs alone until the approved merge is confirmed.
         error = attempt(
-            "pr", "merge", str(pr), f"--{chosen['method']}", "--delete-branch", "--match-head-commit", head,
+            "pr", "merge", str(pr), "--repo", repo, f"--{chosen['method']}", "--match-head-commit", head,
         )
-    # The PR's state decides the outcome, not the command's exit code: local
-    # branch cleanup can fail after the server has merged.
+    # The server may have merged even if the request timed out.
     for read_number in range(CONFIRM_READS):
         if read_number:
             time.sleep(2)
@@ -499,7 +498,7 @@ def merge(
             if data["state"] == "MERGED" and require_route == "direct" and error:
                 raise PlanRefused("PR merged after a failed direct request; reconcile the merge")
             result = {**chosen, **outcome(data, chosen)}
-            if constrained and chosen["route"] == "direct" and result.get("approved_head"):
+            if chosen["route"] == "direct" and result.get("approved_head"):
                 result["branch_cleanup"] = (
                     f"kept: the merge request was not confirmed: {error}" if error else delete_branch(repo, pr, head, base)
                 )

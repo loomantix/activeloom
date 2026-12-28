@@ -455,18 +455,27 @@ def test_a_changed_roster_replaces_an_unpublished_reservation_only_with_restart(
     assert started["order"]["mode"] == "explicit"
 
 
-@pytest.mark.parametrize("damage", ["{", "[]", "marker"])
+@pytest.mark.parametrize("damage", ["{", "[]", "marker", "duplicate", "single"])
 def test_restart_authority_replaces_a_damaged_reservation(
     remote: Remote, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str,
 ) -> None:
     reserve_unpublished(remote, capsys, tmp_path, monkeypatch)
     path = remote.controller._order_store(REPO, 7) / "pr-7.json"
-    path.write_text(json.dumps({**json.loads(path.read_text()), "marker": "damaged"}) if damage == "marker" else damage)
     explicit = ("--order-source", "explicit", "--cycle", "gemini,claude,codex")
+    record = json.loads(path.read_text())
+    if damage == "marker":
+        record["marker"] = "damaged"
+    elif damage == "duplicate":
+        record["sequence"] = ["codex", "claude", "codex"]
+        explicit = ("--order-source", "explicit", "--cycle", "codex,claude")
+    elif damage == "single":
+        record["sequence"] = ["codex"]
+        explicit = ("--order-source", "explicit", "--chain", "codex")
+    path.write_text(damage if damage in ("{", "[]") else json.dumps(record))
     with pytest.raises(remote.controller.HandoffError, match="--restart --order-source explicit"):
         remote.start(capsys, *explicit)
     started = remote.start(capsys, *explicit, "--restart")
-    assert started["order"]["mode"] == "explicit"
+    assert started["order"]["mode"] == ("fixed" if damage == "single" else "explicit")
 
 
 def test_restart_authority_reorders_an_unpublished_fixed_order(

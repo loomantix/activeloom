@@ -1877,10 +1877,34 @@ def test_the_users_scope_decision_reaches_start_run(start_run_harness: Any) -> N
     assert start[start.index("--order-source") + 1] == "explicit" and "--exclude" not in start
 
 
-def test_a_profile_plan_is_recorded_as_profile_and_follows_the_realized_order(start_run_harness: Any) -> None:
+@pytest.fixture
+def profile_start(start_run_harness: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    monkeypatch.setenv("ACTIVELOOM_REVIEW_PROFILE", str(tmp_path / "review-profile.json"))
+    subprocess.run(
+        [sys.executable, "-I", str(SCRIPTS / "review-profile.py"), "init", "--accept-defaults",
+         "order.deep=codex,claude,gemini", "order_mode.deep=random"],
+        capture_output=True, check=True,
+    )
     h = start_run_harness
     h.args.chain, h.args.cycle = None, "claude,gemini"
     h.args.order_source, h.args.exclude = "profile", ["codex:authorship-ineligible"]
+    return h
+
+
+@pytest.mark.parametrize("excluded", [[], ["codex:typo"], ["codex:unavailable", "codex:unavailable"]])
+def test_invalid_profile_start_leaves_no_checkpoint(profile_start: Any, excluded: list[str]) -> None:
+    h = profile_start
+    h.args.exclude = excluded
+    with pytest.raises(h.module.Blocked, match="exclude|reason"):
+        h.runner(h.args, h.directory).initialize()
+    assert not (h.directory / "state.json").exists()
+    h.args.exclude = ["codex:authorship-ineligible"]
+    h.runner(h.args, h.directory).initialize()
+    assert (h.directory / "state.json").is_file()
+
+
+def test_a_profile_plan_is_recorded_as_profile_and_follows_the_realized_order(profile_start: Any) -> None:
+    h = profile_start
     h.realized = ["gemini", "claude"]
     runner = h.runner(h.args, h.directory)
     runner.initialize()

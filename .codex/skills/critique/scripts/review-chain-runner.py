@@ -1728,6 +1728,19 @@ class Runner:
             return
         if self.args.resume:
             raise Blocked("no checkpoint to resume")
+        if config.get("order_source") == "profile":
+            # Reject an invalid cycle before an immutable checkpoint makes
+            # correcting it impossible. Only start-run reserves or draws.
+            source = Path(__file__).with_name("local-review-handoff.py")
+            controller = ModuleType("profile_handoff")
+            controller.__file__ = str(source)
+            exec(compile(source.read_bytes(), str(source), "exec"), controller.__dict__)
+            try:
+                request = argparse.Namespace(**vars(self.args))
+                request.exclude = [controller._exclusion(item) for item in config["exclude"]]
+                controller._plan_order(request, request.cycle, "cycle", None, False)
+            except (argparse.ArgumentTypeError, controller.HandoffError) as error:
+                raise Blocked(str(error)) from error
         # No checkpoint means no worker was launched. Rebuild a partial
         # snapshot left by failed initialization, without following symlinks.
         if self.control.is_symlink():

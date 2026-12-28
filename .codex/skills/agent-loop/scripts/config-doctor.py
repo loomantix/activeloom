@@ -503,7 +503,10 @@ def _runs_printed_text(hook: str) -> bool:
     for match in re.finditer(r"([A-Za-z_]\w*)\+?=\(?[\"']?(?:\$\(|`)", hook):
         if re.search(rf"\$\{{?{match[1]}\b", hook):
             return True
-    # A file the hook writes (to a dynamic path, or one named again).
+    # tee can write several paths, with options before them. A later command
+    # may run any of those files, including one selected by a glob.
+    if re.search(r"\btee\s+\S[^;&|\n]*[;&|\n]", hook):
+        return True
     target = r"""(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s;&|()<>{}])+"""
     sinks = {"/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"}
     for match in re.finditer(rf"(?:>\|?|\btee(?:\s+-\w+)*)\s*({target})", hook):
@@ -513,6 +516,10 @@ def _runs_printed_text(hook: str) -> bool:
         path = raw.replace('"', "").replace("'", "")
         if path in sinks or path.startswith("/dev/fd/"):
             continue
+        # Expansion or a file operation can make a script reachable without
+        # repeating its literal basename.
+        if re.search(r"[*?\[$`]|(?:^|[\s;&|/])(?:chmod|ln|mv|cp)\s", hook[match.end():]):
+            return True
         name = Path(path).name
         if name and len(re.findall(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", hook)) > 1:
             return True
