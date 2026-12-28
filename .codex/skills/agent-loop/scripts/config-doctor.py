@@ -59,28 +59,14 @@ RETIRED_KEYS = ("claude_effort_policy", "worker_model", "worker_fallback_model",
 REVIEW_HOOK_ENGINES = {"claude_review_hook": "claude", "codex_review_hook": "codex"}
 PROFILE_HELPER = ".codex/skills/critique/scripts/review-profile.py"
 
-# One shell word: a quoted string or an unquoted run up to whitespace,
-# quotes, redirection, or grouping.
-_WORD = r"""(?:"[^"]*"|'[^']*'|[^\s'"<>()]+)"""
-_FLAG_PATTERNS = {
-    "claude": (
-        ("model", re.compile(rf"(?<![\w-])(?P<flag>--model)(?:=|\s+)(?P<value>{_WORD})")),
-        ("effort", re.compile(rf"(?<![\w-])(?P<flag>--effort)(?:=|\s+)(?P<value>{_WORD})")),
-    ),
-    "codex": (
-        (
-            "model",
-            re.compile(rf"(?<![\w-])(?P<flag>-m\s+|--model(?:=|\s+))(?P<value>{_WORD})"),
-        ),
-    ),
-}
-# `codex -c key=value`, with the token optionally quoted and the TOML value
-# optionally quoted inside it.
-_CODEX_CONFIG = re.compile(
-    r"""(?<![\w-])(?:-c|--config)(?:=|\s+)"""
-    r"""(?P<token>(?P<q>['"]?)(?P<key>model|model_reasoning_effort)="""
-    r"""(?P<value>\\"[^"\\]*\\"|"[^"]*"|'[^']*'|[^\s'"<>()\\]+)(?P=q))"""
+# Keep adjacent quoted and unquoted pieces together until quote removal.
+_SHELL_WORD = r"""(?:\$'(?:[^'\\]|\\.)*'|\$(?!')|[^$\s()<>\\"']|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+"""
+_PROGRAM = re.compile(rf"(?<![^\s()<>]){_SHELL_WORD}(?=[\s()<>]|$)")
+_ARGUMENT = re.compile(
+    rf"(?P<redirect>(?:(?<!\S)\d+)?(?:&>>?|<<<|<<-?|<>|<&|>>|>&|>\||[<>]))\s*{_SHELL_WORD}"
+    rf"|(?P<word>{_SHELL_WORD})"
 )
+_FLAGS = {"claude": {"--model": "model", "--effort": "effort"}, "codex": {"-m": "model", "--model": "model"}}
 _CODEX_CONFIG_FIELDS = {"model": "model", "model_reasoning_effort": "effort"}
 
 
@@ -96,16 +82,28 @@ class HookLiteral:
         return f"AGENT_LOOP_{self.engine.upper()}_{self.field.upper()}"
 
 
+_CASE = re.compile(r"(?<![\w-])case\s.+?\sin\b", re.DOTALL)
+
+
 def _substitution_end(hook: str, start: int) -> int | None:
-    """Offset of the `)` closing the `$(` at `start`, or None when it never closes.
+    """Offset of the `)` closing the `$(`, `<(` or `>(` at `start`, or None when it never closes.
 
     Quotes inside a substitution open a context of their own, even when the
     substitution itself sits inside double quotes.
     """
     stack = ["("]
     index = start + 2
+    word_start = True
     while index < len(hook):
         char = hook[index]
+        if stack[-1] != '"' and word_start and char == "#":
+            end = hook.find("\n", index)
+            if end < 0:
+                return None
+            index = end + 1
+            word_start = True
+            continue
+        word_start = stack[-1] != '"' and char in " \t\n;&|()<>"
         if char == "\\":
             index += 2
             continue
@@ -115,13 +113,15 @@ def _substitution_end(hook: str, start: int) -> int | None:
             elif hook.startswith("$(", index):
                 stack.append("(")
                 index += 1
+                word_start = True
         elif char == "'":
-            close = hook.find("'", index + 1)
-            if close < 0:
+            close = _single_quote_end(hook, index)
+            if close is None:
                 return None
             index = close
         elif char in '"(':
             stack.append(char)
+            word_start = char == "("
         elif char == ")":
             stack.pop()
             if not stack:
@@ -130,13 +130,64 @@ def _substitution_end(hook: str, start: int) -> int | None:
     return None
 
 
+def _single_quote_end(text: str, start: int) -> int | None:
+    """Offset closing the single quote at `start`; `$'...'` can hold an escaped quote."""
+    ansi = start > 0 and text[start - 1] == "$"
+    index = start + 1
+    while index < len(text):
+        if text[index] == "'":
+            return index
+        index += 2 if ansi and text[index] == "\\" else 1
+    return None
+
+
+def _engine_word(word: str, engine: str) -> bool:
+    try:
+        name = _shell_value(word)
+        # `${CLAUDE_BIN:-claude}` runs its default.
+        default = re.fullmatch(r"\$\{\w+:?[-=](.+)\}", name)
+        # A package runner names a package, perhaps with a version.
+        program = Path(default[1] if default else name).name.split("@")[0]
+        return program in (engine, f"{engine}-code")
+    except (ValueError, IndexError):
+        return engine in word
+
+
+def _names_engine(word: str, raw: str, engine: str, names: frozenset[str]) -> bool:
+    """Whether a word runs the engine: by name, through one of `names`, or by looking it up.
+
+    `word` has its substitutions masked; `raw` is the same text unmasked.
+    """
+    text = raw.strip('"')
+    if default := re.fullmatch(r"\$\{\w+:?[-=](.+)\}", text, re.DOTALL):
+        text = default[1].strip('"')
+    if lookup := re.fullmatch(r"\$\((.*)\)|`(.*)`", text, re.DOTALL):
+        body = lookup[1] or lookup[2] or ""
+        return _mentions_only(body) and any(_engine_word(part, engine) for part in body.split())
+    variable = re.fullmatch(r"\$(?:(\w+)|\{(\w+)(?::?[-=?+].*)?\})", text, re.DOTALL)
+    if variable and (variable[1] or variable[2]) in names:
+        return True
+    return _engine_word(word, engine)
+
+
+def _backtick_end(hook: str, start: int) -> int | None:
+    index = start + 1
+    while index < len(hook):
+        if hook[index] == "`":
+            return index
+        index += 2 if hook[index] == "\\" else 1
+    return None
+
+
 def _command_segments(
     hook: str,
 ) -> tuple[list[tuple[int, int]], set[int], str, list[tuple[int, int]]]:
     """Return command spans, quoted offsets, a scan with substitutions masked, and their bodies.
 
-    Commands split at unquoted ; & | and newlines outside `$(...)`. The bodies
-    are the outermost `$(...)` commands, quoted or not; single quotes hold none.
+    Commands split at unquoted ; & | and newlines outside substitutions. The
+    bodies are the outermost backtick and `$(...)` commands, quoted or not, and unquoted
+    `<(...)` and `>(...)` ones; single quotes hold none. When the scanner cannot
+    tell where a substitution ends, everything after it is a body too.
     """
     segments: list[tuple[int, int]] = []
     quoted: set[int] = set()
@@ -146,6 +197,8 @@ def _command_segments(
     scan = list(hook)
     index = 0
     word_start = True
+    open_ended = False
+    escaped_end = -1
     while index < len(hook):
         char = hook[index]
         # Mask the whole comment so quotes and substitutions in examples
@@ -162,24 +215,49 @@ def _command_segments(
             if quote:
                 quoted.update((index, index + 1))
             index += 2
+            escaped_end = index
             continue
-        if quote != "'" and hook.startswith("$(", index):
-            end = _substitution_end(hook, index)
+        # `${ cmd; }` and `${| cmd; }` run commands too. Their end is not
+        # tracked, so everything after the start is a body.
+        if quote != "'" and not open_ended and re.match(r"\$\{[\s|(]", hook[index : index + 3]):
+            open_ended = True
+            substitutions.append((index + 2, len(hook)))
+        if (quote != "'" and hook.startswith(("$(", "`"), index)) or (
+            not quote and hook.startswith(("<(", ">("), index)
+        ):
+            body = index + (1 if char == "`" else 2)
+            end = _backtick_end(hook, index) if char == "`" else _substitution_end(hook, index)
+            # The `)` after a `case` pattern looks like the end of the substitution.
+            if not open_ended:
+                open_ended = end is None or (char != "`" and bool(_CASE.search(hook, body, end)))
+                substitutions.append((body, len(hook) if open_ended or end is None else end))
             if end is not None:
-                # Keep the leading $ and original offsets. The expansion is
-                # dynamic, but it must not split a word or a command.
-                substitutions.append((index + 2, end))
+                # A process substitution passes a dynamic path, even as the
+                # target of another redirect. Keep it as one argument.
+                if char in "<>":
+                    scan[index] = "$"
                 scan[index + 1 : end + 1] = "x" * (end - index)
                 if quote:
                     quoted.update(range(index, end + 1))
+                word_start = False
                 index = end + 1
                 continue
         if quote:
             quoted.add(index)
             if char == quote:
                 quote = ""
-        elif char in "'\"":
+        elif char == "'":
+            end = _single_quote_end(hook, index)
+            end = len(hook) - 1 if end is None else end
+            quoted.update(range(index + 1, end + 1))
+            index = end + 1
+            continue
+        elif char == '"':
             quote = char
+        elif (char == "&" and hook[index + 1 : index + 2] == ">") or (
+            index != escaped_end and hook[max(index - 1, 0) : index + 1] in ("<&", ">&", ">|")
+        ):
+            pass  # `2>&1`, `&>file` and `>|file` redirect; they do not end the command.
         elif char in ";&|\n":
             segments.append((start, index))
             start = index + 1
@@ -188,7 +266,26 @@ def _command_segments(
     return segments, quoted, "".join(scan), substitutions
 
 
+_ANSI_ESCAPES = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}
+
+
+def _ansi_text(text: str) -> str:
+    """The text inside `$'...'` as Bash decodes it."""
+    def decode(match: re.Match[str]) -> str:
+        code = match[1]
+        if code[0] in "xuU" and len(code) > 1:
+            return chr(min(int(code[1:], 16), 0x10FFFF))
+        if code[0] in "01234567":
+            return chr(int(code, 8))
+        return _ANSI_ESCAPES.get(code, code if code in "'\"\\?" else match[0])
+
+    pattern = r"\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|.)"
+    return re.sub(pattern, decode, text, flags=re.DOTALL)
+
+
 def _unquote(word: str) -> str:
+    if len(word) >= 3 and word.startswith("$'") and word.endswith("'"):
+        return _ansi_text(word[2:-1])
     if len(word) >= 4 and word.startswith('\\"') and word.endswith('\\"'):
         return word[2:-2]
     if len(word) >= 2 and word[0] == word[-1] and word[0] in "'\"":
@@ -203,68 +300,282 @@ _MENTION_COMMANDS = {
 }
 
 
+# Options of the wrappers `_mentions_only` looks past: those that stand alone,
+# and those whose value is the next word.
+_WRAPPER_OPTIONS: dict[str, tuple[set[str], set[str]]] = {
+    "env": ({"-", "-i", "--ignore-environment", "-v", "--debug"}, {"-u", "--unset", "-C", "--chdir"}),
+    "exec": ({"-c", "-l", "-cl", "-lc"}, {"-a"}),
+    "command": ({"-p"}, set()),
+    "builtin": (set(), set()),
+}
+
+
 def _mentions_only(segment: str) -> bool:
-    """Look past assignments and simple wrappers to the command consuming the arguments."""
+    """Whether the command consuming the arguments only prints or looks them up.
+
+    Looks past assignments and simple wrappers. Any word it does not know, such
+    as another wrapper option, makes the answer False, so the segment is checked.
+    """
     try:
-        words = iter(shlex.split(segment))
+        words = shlex.split(segment)
     except ValueError:
         return False
-    for word in words:
+    wrapper = ""
+    while words:
+        word = words.pop(0)
+        # A redirection target is not the command.
+        if "<" in word or ">" in word:
+            return False
+        if wrapper and word.startswith("-"):
+            flags, valued = _WRAPPER_OPTIONS[wrapper]
+            if word == "--":
+                wrapper = ""
+            elif wrapper == "command" and re.fullmatch(r"-p*[vV][pvV]*", word):
+                return True
+            elif word in valued:
+                # An expansion can supply more words than the option takes.
+                if not words or re.search(r"[$`<>]", words.pop(0)):
+                    return False
+            elif word not in flags and not re.fullmatch(r"--(?:unset|chdir)=[^$`<>]+", word):
+                return False
+            continue
         if re.match(r"[A-Za-z_][A-Za-z0-9_]*=", word):
             continue
-        if word == "command":
-            word = next(words, "")
-            if word in ("-v", "-V"):
-                return True
-            if word in ("-p", "--"):
-                continue
         name = Path(word).name
-        if name in {"env", "exec", "builtin"}:
-            continue
-        return name in _MENTION_COMMANDS
+        if name not in _WRAPPER_OPTIONS:
+            if name == "alias":
+                return not any("=" in arg for arg in words)
+            return name in _MENTION_COMMANDS
+        wrapper = name
     return False
 
 
-def _hook_literals(key: str, hook: str) -> list[HookLiteral]:
+def _shell_value(word: str) -> str:
+    # shlex understands ordinary quote concatenation but treats the `$` of
+    # `$'...'` and `$"..."` as a literal dollar sign.
+    def plain(match: re.Match[str]) -> str:
+        piece = match[0]
+        if piece.startswith("$'"):
+            return shlex.quote(_unquote(piece))
+        return piece.removeprefix("$")
+
+    word = re.sub(r"""\$'(?:[^'\\]|\\.)*'|\$?"(?:[^"\\]|\\.)*"|'[^']*'|\\.""", plain, word, flags=re.DOTALL)
+    try:
+        return shlex.split(word)[0]
+    except (ValueError, IndexError):
+        return word
+
+
+def _argument_literals(engine: str, tail: str) -> list[HookLiteral]:
+    # Bash removes redirects and their targets before passing argv. Substitutions
+    # in those targets have already been scanned independently.
+    tail = tail.replace("\\\n", "")
+    args = [_shell_value(m["word"]) for m in _ARGUMENT.finditer(tail) if m["word"]]
+    literals = []
+    for index, arg in enumerate(args):
+        flag, equals, value = arg.partition("=")
+        if engine == "codex" and re.match(r"-[mc][^=]", arg):
+            flag, value = arg[:2], arg[2:]
+        elif not equals:
+            value = args[index + 1] if index + 1 < len(args) else ""
+        field = _FLAGS[engine].get(flag)
+        if engine == "codex" and flag in ("-c", "--config"):
+            key, _, value = value.partition("=")
+            key = key.strip()
+            field = _CODEX_CONFIG_FIELDS.get(key)
+            flag = f"-c {key}"
+            value = _unquote(value.strip())
+        if field and value and not any(char in value for char in "$`\\"):
+            literals.append(HookLiteral(engine, field, flag, value))
+    return literals
+
+
+def _quoted_text(scan: str, quoted: set[int], start: int, end: int) -> list[str]:
+    """The quoted strings between two offsets, as the command they are passed to receives them."""
+    texts: list[str] = []
+    index = start
+    while index < end:
+        if index not in quoted:
+            index += 1
+            continue
+        parts: list[str] = []
+        while index < end and index in quoted:
+            stop = index
+            while stop in quoted:
+                stop += 1
+            text = scan[index : stop - 1]
+            if scan[index - 1] == '"':
+                text = re.sub(r'\\(["\\$`])', r"\1", text)
+            elif scan[max(index - 2, 0)] == "$":
+                text = _ansi_text(text)
+            parts.append(text)
+            index = stop
+            # Adjacent quoted spans in the same shell word (e.g. "a"'b') concatenate.
+            if index < end and scan[index] in "\"'" and index + 1 in quoted:
+                index += 1
+            elif index + 1 < end and scan[index : index + 2] == "$'" and index + 2 in quoted:
+                index += 2
+        texts.append("".join(parts))
+    return texts
+
+
+_SHELLS = {"sh", "bash", "dash", "zsh", "ksh"}
+_SHELL_KEYWORDS = {"if", "then", "elif", "else", "while", "until", "do", "{", "!", "time", "coproc"}
+_ASSIGNMENT = re.compile(r"([A-Za-z_]\w*)\+?=")
+
+
+def _leading_command(words: list[str]) -> str | None:
+    """The command word after leading keywords, assignments and wrappers, or None if none yet."""
+    remaining = list(words)
+    wrapper = ""
+    while remaining:
+        word = remaining.pop(0)
+        if wrapper and word.startswith("-"):
+            flags, valued = _WRAPPER_OPTIONS[wrapper]
+            if word == "--":
+                wrapper = ""
+            elif word in valued:
+                if not remaining:
+                    return None
+                remaining.pop(0)
+            elif word not in flags and not re.fullmatch(r"--(?:unset|chdir)=.+", word):
+                return None
+            continue
+        if _ASSIGNMENT.match(word) or (not wrapper and word in _SHELL_KEYWORDS):
+            continue
+        name = Path(word).name
+        if name in _WRAPPER_OPTIONS:
+            wrapper = name
+            continue
+        return word
+    return None
+
+
+def _in_command_position(prefix: str) -> bool:
+    """Whether a substitution after `prefix` sits where the shell runs its output as a command."""
+    if prefix.rstrip('"').endswith("="):
+        return False
+    cleaned = prefix.strip(' \t\n"$(')
+    if not cleaned:
+        return True
+    words = [_shell_value(match.group()) for match in _PROGRAM.finditer(cleaned)]
+    return _leading_command(words) is None
+
+
+def _runs_input(segment: str) -> bool:
+    """Whether a command runs text it is given: a shell, `eval` or `source`."""
+    words = [_shell_value(match.group()) for match in _PROGRAM.finditer(segment)]
+    return _leading_command(words) in (".", "source") or any(
+        Path(word).name in _SHELLS | {"eval"} for word in words
+    )
+
+
+def _command_text_start(segment: str) -> int | None:
+    """Offset after `bash -c`, `su -c`, `flock -c` or `eval`, whose next text is a command."""
+    runner = False
+    for match in _PROGRAM.finditer(segment):
+        value = _shell_value(match.group())
+        name = Path(value).name
+        if name == "eval" or (runner and re.fullmatch(r"-[A-Za-z]*c|--command", value)):
+            return match.end()
+        runner = runner or name in _SHELLS | {"su", "runuser", "flock"}
+    return None
+
+
+def _hook_literals(
+    key: str, hook: str, names: frozenset[str] = frozenset(), printed: bool = False
+) -> list[HookLiteral]:
     """Model and effort flags with a literal value, in commands that run the hook's engine CLI.
 
-    A value that expands a variable is not a literal and is left alone.
+    A value that expands a variable is not a literal and is left alone. `names`
+    are variables an enclosing command set to the engine. `printed` means a shell
+    runs this command's output, so the words it prints are checked too.
     """
     engine = REVIEW_HOOK_ENGINES[key]
-    program = re.compile(rf"(?:^|(?<=[\s(]))(?:[^\s'\"]*/)?{engine}(?=\s|$)")
     segments, quoted, scan, substitutions = _command_segments(hook)
-    literals: list[HookLiteral] = []
+    for match in (match for start, end in segments for match in _PROGRAM.finditer(scan, start, end)):
+        raw = hook[match.start():match.end()]
+        assigned = _ASSIGNMENT.match(raw) or re.match(r'"?\$\{(\w+):?=', raw)
+        if assigned:
+            offset = assigned.end() if raw[0] not in '"$' else 0
+            if _names_engine(match.group()[offset:], raw[offset:], engine, names):
+                names |= {assigned[1]}
+    # Text piped into a shell runs, however many commands it passes through.
+    runs = [_runs_input(scan[start:end]) for start, end in segments]
+    fed = [False] * len(segments)
+    sub_segments: list[tuple[int, str, int]] = []
     for body_start, body_end in substitutions:
-        literals.extend(_hook_literals(key, hook[body_start:body_end]))
-    for seg_start, seg_end in segments:
+        body = hook[body_start:body_end]
+        if hook[body_start - 1] == "`":
+            body = re.sub(r"\\([`$\\])", r"\1", body)
+        index = next(i for i, (_, end) in enumerate(segments) if body_start <= end)
+        if hook[body_start - 2 : body_start] == ">(" and _runs_input(body):
+            fed[index] = True
+        sub_segments.append((body_start, body, index))
+    for index in range(len(segments) - 2, -1, -1):
+        start, end = segments[index]
+        piped = hook[end] == "|" and start < end and hook[end + 1 : end + 2] != "|"
+        # The empty segment inside `|&`.
+        piped = piped or (hook[end] == "&" and start == end and hook[end - 1 : end] == "|")
+        fed[index] = fed[index] or (piped and (runs[index + 1] or fed[index + 1]))
+    literals: list[HookLiteral] = []
+    for body_start, body, index in sub_segments:
+        seg_start, _ = segments[index]
+        # `$(echo ...)` in place of a command runs what it prints.
+        is_procsub = hook[body_start - 2 : body_start] in ("<(", ">(")
+        prefix_end = body_start - (1 if hook[body_start - 1] == "`" else 2)
+        command = not is_procsub and _in_command_position(hook[seg_start:prefix_end])
+        literals.extend(_hook_literals(key, body, names, printed or runs[index] or fed[index] or command))
+    for (seg_start, seg_end), is_fed in zip(segments, fed, strict=True):
         segment = scan[seg_start:seg_end]
-        if _mentions_only(segment):
-            continue
-        launch = next(
-            (m for m in program.finditer(segment) if seg_start + m.start() not in quoted),
-            None,
-        )
-        if launch is None:
-            continue
-        # (field, flag, start of the match, raw value)
-        found: list[tuple[str, str, int, str]] = []
-        for field, pattern in _FLAG_PATTERNS[engine]:
-            for match in pattern.finditer(segment, launch.end()):
-                flag = match["flag"].strip().rstrip("=")
-                found.append((field, flag, match.start(), match["value"]))
-        if engine == "codex":
-            for match in _CODEX_CONFIG.finditer(segment, launch.end()):
-                field = _CODEX_CONFIG_FIELDS[match["key"]]
-                found.append((field, f"-c {match['key']}", match.start(), match["value"]))
-        for field, flag, start, raw in sorted(found, key=lambda item: item[2]):
-            value = _unquote(raw)
-            # Flag-like text inside a quoted argument — a prompt, typically — is
-            # not a flag on the command line.
-            if seg_start + start in quoted:
+        # A mention command consumes its words up to an unquoted `)`. What follows
+        # one, as after a `case` pattern, may be a command of its own.
+        launch_from = 0
+        if not (printed or is_fed) and _mentions_only(segment):
+            launch_from = next(
+                (i for i, char in enumerate(segment) if char == ")" and seg_start + i not in quoted),
+                len(segment),
+            )
+        launch = None
+        skip_value = False
+        wrapper = ""
+        for match in _PROGRAM.finditer(segment):
+            if match.start() < launch_from or seg_start + match.start() in quoted:
                 continue
-            if not value or any(char in value for char in "$`\\"):
+            word = match.group()
+            if skip_value:
+                skip_value = False
                 continue
-            literals.append(HookLiteral(engine, field, flag, value))
+            if wrapper and word in _WRAPPER_OPTIONS[wrapper][1]:
+                skip_value = True
+                continue
+            value = _shell_value(word)
+            # A command string can use escaped spaces instead of quotes.
+            if "\\ " in word and len(value) < len(word) and " " in value:
+                literals.extend(_hook_literals(key, value, names))
+            if not value.startswith("-") or value == "--":
+                name = Path(value).name
+                wrapper = name if name in _WRAPPER_OPTIONS else ""
+            # An assignment or option can hold a path named after the engine.
+            if value.startswith("-") or _ASSIGNMENT.match(word):
+                continue
+            raw = hook[seg_start + match.start() : seg_start + match.end()]
+            if _names_engine(word, raw, engine, names):
+                launch = match
+                break
+        # Quoted text ahead of a launch can be a command of its own, as in
+        # `bash -c '...'`, `eval '...'` or `RUN='...'`. After one it is a prompt,
+        # unless it is passed to a shell: the engine word was then an argument.
+        text_end = seg_start + launch.start() if launch else seg_end
+        texts = _quoted_text(scan, quoted, seg_start + launch_from, text_end)
+        command_text = _command_text_start(segment[launch_from:]) if launch else None
+        if command_text is not None:
+            start = max(text_end, seg_start + launch_from + command_text)
+            texts += _quoted_text(scan, quoted, start, seg_end)
+        for text in texts:
+            literals.extend(_hook_literals(key, text, names))
+        if launch is not None:
+            literals.extend(_argument_literals(engine, segment[launch.end():]))
     return literals
 
 

@@ -106,6 +106,7 @@ USER_ENV = "ACTIVELOOM_HERD_USER_CONFIG"
 ENGINES = ("claude", "codex", "gemini")
 ON_SHIP = ("label", "close", "none")
 CHECKS = ("required", "all-runs")
+MERGE_METHODS = ("merge", "squash", "rebase")
 TELEMETRY_STORES = ("pr", "issue")
 DEPLOY_TRIGGERS = ("merge", "manual")
 # The review ledger reads its metrics destination from this variable. Herd sets
@@ -326,9 +327,10 @@ def validate_repo(config: Any) -> dict[str, Any]:
             "label": None,
             "checks": "all-runs",
             "post_ship_checks": [],
+            "merge_methods": None,
         }
     else:
-        _check_keys(ship, ("on_ship", "label", "checks", "post_ship_checks"), "ship", errors)
+        _check_keys(ship, ("on_ship", "label", "checks", "post_ship_checks", "merge_methods"), "ship", errors)
         on_ship = ship.get("on_ship", "none")
         if on_ship not in ON_SHIP:
             errors.append(f"ship.on_ship: must be one of {', '.join(ON_SHIP)}")
@@ -338,12 +340,18 @@ def validate_repo(config: Any) -> dict[str, Any]:
         checks = ship.get("checks", "all-runs")
         if checks not in CHECKS:
             errors.append(f"ship.checks: must be one of {', '.join(CHECKS)}")
+        methods = None
+        if "merge_methods" in ship:
+            methods = _string_list(ship["merge_methods"], "ship.merge_methods", errors, unique=True)
+            if not methods or not set(methods) <= set(MERGE_METHODS):
+                errors.append(f"ship.merge_methods: must list one or more of {', '.join(MERGE_METHODS)}")
         effective["ship"] = {
             "enabled": True,
             "on_ship": on_ship,
             "label": label,
             "checks": checks,
             "post_ship_checks": _argv_list(ship.get("post_ship_checks", []), "ship.post_ship_checks", errors),
+            "merge_methods": methods,
         }
 
     builds = _section(config, "builds", errors) or {}

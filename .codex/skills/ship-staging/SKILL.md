@@ -18,6 +18,9 @@ is intentionally narrow: it ships staging-base PRs only.
   branch allows one, a squash when it does not, and the merge queue when the
   branch requires one, always at `$APPROVED_HEAD` and only by the route and
   method approved in step 6.
+- Never ship by a method outside `ship.merge_methods` in the base branch's
+  `.activeloom-herd.json`, with `--yes` too. The helper enforces it; a refusal
+  is final until the repository changes the setting or the branch rules.
 - Never use `--admin`, `--rebase`, `--auto`, or `--no-verify`, and never pick a
   method other than the one the helper reports.
 - A queued PR is not shipped. Confirm the notification, label issues, and report
@@ -41,14 +44,48 @@ is intentionally narrow: it ships staging-base PRs only.
 ## Process
 
 1. Parse the PR number from the first argument. Accept optional `--yes` only
-   when the user explicitly requested an automatic path. Two more options serve
-   an orchestrator that watches the merge queue itself:
+   when the user explicitly requested an automatic path. The other options serve
+   an orchestrator:
    - `--no-wait`: stop after step 7 when the PR is queued, and report it as queued.
    - `--resume <head>`: finish a ship that was queued at that head. Set
      `APPROVED_HEAD=<head>`, run step 2, set
      `NOTIFICATION_ID="$CURRENT_REPO#<pr>"`, then continue from step 8. Skip
      steps 3-7: the PR is already approved and queued. Step 8 still verifies
      that the settled merge targeted `staging`.
+   - `--require-head <sha>`: ship only the exact head the caller verified.
+   - `--require-route <direct|queue>` and `--require-method <merge|squash|rebase>`:
+     the only plan the caller accepts. Set `REQUIRED_PLAN` to the options you were
+     given, unchanged, and to `()` when there were none.
+
+   ```bash
+   # Pass the original ship arguments to this block as "$@", every time it runs.
+   (($#)) || { echo "Pass the original ship arguments" >&2; exit 1; }
+   REQUIRED_PLAN=()
+   REQUIRED_HEAD=""
+   while (($#)); do
+     case "$1" in
+       --require-head|--require-head=*)
+         [[ -z "$REQUIRED_HEAD" ]] || exit 1
+         if [[ $1 == --require-head ]]; then
+           (($# >= 2)) || exit 1
+           REQUIRED_HEAD=$2
+           shift 2
+         else
+           REQUIRED_HEAD=${1#*=}
+           shift
+         fi
+         [[ $REQUIRED_HEAD =~ ^[0-9a-f]{40}$ ]] || exit 1 ;;
+       --require-route|--require-method)
+         (($# >= 2)) || exit 1
+         REQUIRED_PLAN+=("$1" "$2")
+         shift 2 ;;
+       --require-route=*|--require-method=*) REQUIRED_PLAN+=("$1"); shift ;;
+       --require-*) echo "Unknown option: $1" >&2; exit 1 ;;
+       *) shift ;;
+     esac
+   done
+   ```
+
 2. Locate the notification outbox and confirm it can be written. It lives in
    the private state directory (`$XDG_STATE_HOME`, else `~/.local/state`, under
    `activeloom/ship-staging/`), outside any worktree, and holds identifiers,
@@ -77,10 +114,11 @@ is intentionally narrow: it ships staging-base PRs only.
    or report it for reconciliation when that head is unknown. `discard` it if
    the PR closed unmerged.
 
-3. Fetch PR state. Refuse before changing draft state unless the PR is
-   open and targets `staging`. If it is a draft, mark it ready, refetch the same
-   fields, and verify that the PR is still open, still targets `staging`, has
-   the same head, and is no longer a draft:
+3. Fetch PR state and read how the PR will merge. Refuse before changing draft
+   state unless the PR is open, targets `staging`, and has a plan the
+   repository's settings and `REQUIRED_PLAN` both permit. If it is a draft,
+   mark it ready, refetch the same fields, and verify that the PR is still open,
+   still targets `staging`, has the same head, and is no longer a draft:
 
    ```bash
    if ! PR_JSON=$(gh pr view <pr> --json number,title,state,isDraft,baseRefName,headRefName,headRefOid,mergeable,mergeStateStatus,url,body,author,reviewDecision,statusCheckRollup,labels); then
@@ -91,6 +129,20 @@ is intentionally narrow: it ships staging-base PRs only.
      echo "PR must be open and target staging; refusing to change readiness" >&2
      exit 1
    fi
+
+   declare -p REQUIRED_PLAN >/dev/null 2>&1 || { echo "REQUIRED_PLAN is not set; run step 1 in this shell with the original ship arguments" >&2; exit 1; }
+   EXPECTED_HEAD=$(jq -er '.headRefOid' <<<"$PR_JSON") || exit 1
+   if [[ -n "${REQUIRED_HEAD?run step 1 in this shell}" && "$EXPECTED_HEAD" != "$REQUIRED_HEAD" ]]; then
+     echo "PR head changed since caller verification" >&2
+     exit 1
+   fi
+   if ! PLAN=$(python3 "$MERGE_HELPER" plan --repo "$CURRENT_REPO" --pr <pr> \
+       --base staging --head "$EXPECTED_HEAD" "${REQUIRED_PLAN[@]}"); then
+     echo "No permitted merge plan; the PR was not changed" >&2
+     exit 1
+   fi
+   MERGE_ROUTE=$(jq -er '.route' <<<"$PLAN") || exit 1
+   MERGE_METHOD=$(jq -er '.method' <<<"$PLAN") || exit 1
 
    READY_TRANSITION="already ready"
    if jq -e '.isDraft == true' <<<"$PR_JSON" >/dev/null; then
@@ -172,26 +224,24 @@ is intentionally narrow: it ships staging-base PRs only.
    printf '%s\n' "$MESSAGE" > "$MESSAGE_FILE"
    ```
 
-6. Read how the PR will merge:
+6. Unless `--yes` was explicitly requested, show the assembled message, the
+   route (`direct` or `queue`) and the method from step 3's plan, then ask the
+   user to choose ship, edit summary, or cancel. That one plan is what step 7
+   carries out, with `--yes` too: pass its values on, and read a new plan, with
+   `REQUIRED_PLAN` again, only to ask for approval again.
 
-   ```bash
-   PLAN=$(python3 "$MERGE_HELPER" plan --repo "$CURRENT_REPO" --pr <pr>) || exit 1
-   MERGE_ROUTE=$(jq -er '.route' <<<"$PLAN") || exit 1
-   MERGE_METHOD=$(jq -er '.method' <<<"$PLAN") || exit 1
-   ```
-
-   A failure stops the ship. Unless `--yes` was explicitly requested, show the
-   assembled message, the route (`direct` or `queue`) and the method, then ask
-   the user to choose ship, edit summary, or cancel. This one plan is what step 7
-   carries out, with `--yes` too: pass its values on, and read a new plan only to
-   ask for approval again.
-
-7. Record the notification intent, then merge. The intent is keyed by
+7. Recheck the approved plan after any wait, including with `--yes`. Stop on
+   any change. Then record the notification intent and merge. The intent is keyed by
    `<repo>#<pr>` and keeps one request ID for its whole life, so re-running
    this step after an edited summary updates the same unmerged intent. If
    recording fails, stop without merging.
 
    ```bash
+   declare -p REQUIRED_PLAN >/dev/null 2>&1 || { echo "REQUIRED_PLAN is not set; run step 1 in this shell with the original ship arguments" >&2; exit 1; }
+   CURRENT_PLAN=$(python3 "$MERGE_HELPER" plan --repo "$CURRENT_REPO" --pr <pr> \
+     --base staging --head "$APPROVED_HEAD" "${REQUIRED_PLAN[@]}") || exit 1
+   jq -e --arg route "$MERGE_ROUTE" --arg method "$MERGE_METHOD" \
+     '.route == $route and .method == $method' <<<"$CURRENT_PLAN" >/dev/null || exit 1
    if ! RECORD=$(python3 "$OUTBOX" record --repo "$CURRENT_REPO" --pr <pr> \
        --head "$APPROVED_HEAD" --message-file "$MESSAGE_FILE"); then
      echo "Could not record notification intent; refusing to merge" >&2
@@ -203,7 +253,7 @@ is intentionally narrow: it ships staging-base PRs only.
    rc=0
    RESULT=$(python3 "$MERGE_HELPER" merge --repo "$CURRENT_REPO" --pr <pr> \
      --base staging --head "$APPROVED_HEAD" \
-     --route "$MERGE_ROUTE" --method "$MERGE_METHOD") || rc=$?
+     --route "$MERGE_ROUTE" --method "$MERGE_METHOD" "${REQUIRED_PLAN[@]}") || rc=$?
    ```
 
    The helper reads the PR back from GitHub, so its result is the outcome:
@@ -217,8 +267,10 @@ is intentionally narrow: it ships staging-base PRs only.
      not queue or merge the PR again; that needs the user's go-ahead and, after
      a changed head, fresh checks and summary approval. `plan-changed` means the
      base branch now requires another route or method and nothing was merged; the
-     go-ahead must be for the new plan. When `in_queue` is
-     false, drop the intent with
+     go-ahead must be for the new plan. `plan-refused` means the repository's
+     settings or `REQUIRED_PLAN` do not permit the plan; no go-ahead overrides
+     it. `not-mergeable` means the merge state is no longer clean, so nothing was
+     merged. When `in_queue` is false, drop the intent with
      `python3 "$OUTBOX" discard --id "$NOTIFICATION_ID"`. When it is true, the
      PR can still merge: keep the intent and say so. Without an orchestrator
      watching the queue, tell the user to finish the ship with
@@ -227,7 +279,8 @@ is intentionally narrow: it ships staging-base PRs only.
      `isInMergeQueue` yourself before deciding. Keep the intent while the action's
      outcome is uncertain, even if the PR still appears open and outside the
      queue. Report the unresolved ship for later reconciliation; never repeat
-     the merge blindly. If the PR merges later, finish the ship with
+     the merge blindly. If a direct merge was required, stop for manual
+     reconciliation even if the PR has merged. Otherwise, if it merges later, finish the ship with
      `--resume $APPROVED_HEAD`.
 
 8. Read the settled merge and confirm the intent with its merge commit. Only a

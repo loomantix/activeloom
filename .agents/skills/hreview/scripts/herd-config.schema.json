@@ -104,6 +104,13 @@
         "post_ship_checks": {
           "$ref": "#/$defs/commands",
           "description": "Run in the primary checkout after a ship."
+        },
+        "merge_methods": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "enum": ["merge", "squash", "rebase"] },
+          "description": "Methods ship-staging may merge or queue by; a plan with any other method is refused. Absent: whatever the branch rules allow."
         }
       },
       "if": {
