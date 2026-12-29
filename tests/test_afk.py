@@ -231,9 +231,217 @@ def test_only_approved_actions_on_started_items_are_allowed(world: World) -> Non
     assert world.ok("act", run, "1", "push-branch")["allowed"] is True
 
 
-@pytest.mark.parametrize("action", ["merge", "deploy", "publish", "release"])
+@pytest.mark.parametrize("action", ["merge", "deploy", "publish", "release", "promote", "hpromote", "ship-production"])
 def test_no_plan_can_approve_a_merge_or_release(world: World, action: str) -> None:
     world.no("plan", world.file(plan(approvals=[{"quote": "yes", "items": "all", "actions": [action]}])), code=2)
+
+
+def test_review_pr_requires_explicit_owner_approval(world: World) -> None:
+    run = world.started()
+    world.ok("item", run, "1", "started")
+    assert "not-approved" in world.no("act", run, "1", "review-pr")
+    world.finish(run)
+
+    approvals = [{"quote": "review 1", "items": ["1"], "actions": ["review-pr"]}]
+    run = world.started(approvals=approvals)
+    world.ok("item", run, "1", "started")
+    world.ok("item", run, "2", "started")
+    action = world.ok("act", run, "1", "review-pr")["action"]
+    world.ok("done", run, action, "done")
+    assert "not-approved" in world.no("act", run, "2", "review-pr")
+
+
+def _stub_ship_env(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    default: str | None = "main",
+    configs: dict[str, dict[str, Any] | None] | None = None,
+    skill_installed: bool = True,
+) -> None:
+    monkeypatch.setattr(afk, "default_branch", lambda: default)
+    mapping = configs if configs is not None else {}
+    monkeypatch.setattr(afk, "read_herd_config", lambda branch: mapping.get(branch))
+    monkeypatch.setattr(afk, "ship_staging_installed", lambda: skill_installed)
+
+
+@pytest.mark.parametrize(
+    "ship_section",
+    [{"enabled": True}, {"on_ship": "label", "label": "status: on-staging"}],
+    ids=["explicit-enabled", "herd-ship-section"],
+)
+def test_ship_integration_allowed_when_all_preconditions_met(
+    world: World, monkeypatch: pytest.MonkeyPatch, ship_section: dict[str, Any]
+) -> None:
+    cfg = {
+        "schema_version": 1,
+        "integration_branch": "staging",
+        "ship": ship_section,
+        "promotion": {"production_branch": "main"},
+    }
+    _stub_ship_env(monkeypatch, default="main", configs={"main": cfg, "staging": cfg}, skill_installed=True)
+    approvals = [{"quote": "ship 1 to staging", "items": ["1"], "actions": ["review-pr", "ship-integration"]}]
+    run = world.started(approvals=approvals)
+    world.ok("item", run, "1", "started")
+    result = world.ok("act", run, "1", "ship-integration")
+    assert result["allowed"] is True
+    assert result["integration_branch"] == "staging"
+
+
+@pytest.mark.parametrize(
+    ("default", "configs", "skill_installed", "expected_reason"),
+    [
+        ("main", {}, True, "ship-not-configured"),
+        ("main", {"main": {"schema_version": 1, "ship": {"enabled": True}}}, True, "ship-not-configured"),
+        (
+            "main",
+            {"main": {"schema_version": 1, "integration_branch": "staging", "ship": {"enabled": True}}},
+            True,
+            "ship-not-configured",
+        ),
+        (
+            "main",
+            {
+                "main": {"schema_version": 1, "integration_branch": "staging"},
+                "staging": {"schema_version": 1, "integration_branch": "staging"},
+            },
+            True,
+            "ship-disabled",
+        ),
+        (
+            "main",
+            {
+                "main": {"schema_version": 1, "integration_branch": "staging", "ship": {"enabled": False}},
+                "staging": {"schema_version": 1, "integration_branch": "staging", "ship": {"enabled": False}},
+            },
+            True,
+            "ship-disabled",
+        ),
+        (
+            "main",
+            {
+                "main": {"schema_version": 1, "integration_branch": "staging", "ship": {"enabled": True}},
+                "staging": {"schema_version": 1, "integration_branch": "staging", "ship": {"enabled": True}},
+            },
+            False,
+            "ship-skill-missing",
+        ),
+        (
+            "main",
+            {
+                "main": {
+                    "schema_version": 1,
+                    "integration_branch": "prod",
+                    "ship": {"enabled": True},
+                    "promotion": {"production_branch": "prod"},
+                },
+                "prod": {
+                    "schema_version": 1,
+                    "integration_branch": "prod",
+                    "ship": {"enabled": True},
+                    "promotion": {"production_branch": "prod"},
+                },
+            },
+            True,
+            "ship-production-forbidden",
+        ),
+        (
+            "trunk",
+            {
+                "trunk": {"schema_version": 1, "integration_branch": "main", "ship": {"enabled": True}},
+                "main": {"schema_version": 1, "integration_branch": "main", "ship": {"enabled": True}},
+            },
+            True,
+            "ship-production-forbidden",
+        ),
+        (
+            "trunk",
+            {"trunk": {"schema_version": 1, "integration_branch": "trunk", "ship": {"enabled": True}}},
+            True,
+            "ship-production-forbidden",
+        ),
+    ],
+    ids=[
+        "missing-config",
+        "missing-integration-branch",
+        "missing-integration-branch-config",
+        "missing-ship-section",
+        "ship-disabled",
+        "missing-ship-staging-skill",
+        "equals-production-branch",
+        "equals-main",
+        "equals-default-branch",
+    ],
+)
+def test_ship_integration_refused_when_precondition_unmet(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    default: str,
+    configs: dict[str, dict[str, Any] | None],
+    skill_installed: bool,
+    expected_reason: str,
+) -> None:
+    _stub_ship_env(monkeypatch, default=default, configs=configs, skill_installed=skill_installed)
+    approvals = [{"quote": "ship 1", "items": ["1"], "actions": ["ship-integration"]}]
+    run = world.started(approvals=approvals)
+    world.ok("item", run, "1", "started")
+    err = world.no("act", run, "1", "ship-integration", code=3)
+    assert expected_reason in err
+
+
+def test_ship_integration_refused_without_owner_approval(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = {"schema_version": 1, "integration_branch": "staging", "ship": {"enabled": True}}
+    _stub_ship_env(monkeypatch, default="main", configs={"main": cfg, "staging": cfg}, skill_installed=True)
+    run = world.started()
+    world.ok("item", run, "1", "started")
+    assert "not-approved" in world.no("act", run, "1", "ship-integration", code=3)
+
+
+def test_ship_staging_installed_checks_repo_and_user_roots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = tmp_path / "repo"
+    home = tmp_path / "home"
+    repo.mkdir()
+    home.mkdir()
+    monkeypatch.setattr(afk.Path, "home", lambda: home)
+    monkeypatch.setattr(afk, "run_command", lambda *argv, **__: (0, str(repo)) if argv[:2] == ("git", "rev-parse") else (1, ""))
+    fake_script = tmp_path / "isolated" / "afk" / "scripts" / "afk.py"
+    monkeypatch.setattr(afk, "__file__", str(fake_script))
+    assert afk.ship_staging_installed() is False
+    skill = repo / ".codex" / "skills" / "ship-staging" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("# ship-staging\n")
+    assert afk.ship_staging_installed() is True
+
+
+@pytest.mark.parametrize(
+    ("cause", "operation"),
+    [
+        ("review-blocked", "review"),
+        ("review-exhausted", "review"),
+        ("ci-red", "ci"),
+        ("merge-conflict", "ship"),
+        ("ship-blocked", "ship"),
+    ],
+)
+def test_review_and_ship_blockers_feed_into_afk_learn(world: World, cause: str, operation: str) -> None:
+    run = world.started()
+    blocker = world.ok("blocker", run, cause, operation, "--item", "1")["blocker"]
+    world.ok("item", run, "1", "parked", "--needs", "resolve blocker")
+    world.ok("item", run, "2", "parked", "--needs", "waiting")
+    world.ok("close", run, "work_done")
+    learn = world.ok("learn", run)
+    assert [event["n"] for event in learn["blockers"]] == [blocker]
+    assert learn["blockers"][0]["cause"] == cause
+    assert learn["blockers"][0]["operation"] == operation
+    made = world.ok(
+        "propose",
+        run,
+        world.file(proposal("rule", {"text": f"Handle {cause} before retrying"}, [blocker])),
+    )
+    assert made["status"] == "pending"
+    world.ok("lessons", "accept", made["lesson"], "--owner-accepted")
+    world.ok("learned", run)
+    lessons = world.ok("lessons", "list")["lessons"]
+    assert any(item["id"] == made["lesson"] and item["cause"] == cause and item["operation"] == operation for item in lessons)
 
 
 def test_approvals_survive_a_kill_and_a_long_gap_but_not_a_close(world: World) -> None:

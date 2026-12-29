@@ -55,21 +55,23 @@ MAX_LOADED_BYTES = 8 * 1024
 RETIRE_AFTER = 10
 LOCK_SECONDS = 10.0
 
-# Outside actions a plan may approve. Merging, deploying, publishing and
-# releasing are absent on purpose: the core never does them.
+# Outside actions a plan may approve. Merging to production, promoting,
+# deploying, publishing and releasing are absent on purpose: afk never does them.
+# `ship-integration` is gated in `cmd_act` to a non-production integration branch.
 ACTIONS = (
-    "push-branch", "open-draft-pr", "update-pr", "comment", "label",
-    "create-issue", "close-issue", "run-workflow", "notify-owner",
+    "push-branch", "open-draft-pr", "update-pr", "review-pr", "ship-integration",
+    "comment", "label", "create-issue", "close-issue", "run-workflow", "notify-owner",
 )
 CAUSES = (
     "owner-decision", "approval-missing", "credential-expired", "permission-denied",
     "quota", "machine-resources", "machine-sleep", "tool-missing", "tool-failure",
     "test-flaky", "test-slow", "ci-red", "merge-conflict", "scope-changed",
+    "review-blocked", "review-exhausted", "ship-blocked",
     "external-service", "agent-error", "other",
 )
 OPERATIONS = (
     "plan", "read", "edit", "build", "test", "commit", "push", "pull-request",
-    "ci", "issue", "contact", "other",
+    "review", "ship", "ci", "issue", "contact", "other",
 )
 SKIPS = ("no-shipped-probe", "not-knowable-beforehand", "no-matching-setting", "not-run-behaviour")
 DISMISSALS = ("one-off", "owner-choice", "already-covered")
@@ -1174,6 +1176,99 @@ def cmd_item(args: argparse.Namespace) -> dict[str, Any]:
         return {"item": args.item, "state": args.state, "phase": run.phase}
 
 
+def default_branch() -> str | None:
+    """Resolve `origin`'s default branch from the local remote-tracking HEAD."""
+    code, ref = run_command("git", "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
+    prefix = "refs/remotes/origin/"
+    if code == 0 and ref.startswith(prefix):
+        branch = ref[len(prefix) :].strip()
+        if branch and not any(char.isspace() for char in branch):
+            return branch
+    return None
+
+
+def read_herd_config(branch: str) -> dict[str, Any] | None:
+    """Read `.activeloom-herd.json` from `origin/<branch>`, never from the working tree."""
+    code, raw = run_command("git", "show", f"refs/remotes/origin/{branch}:.activeloom-herd.json")
+    if code != 0 or not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except (ValueError, RecursionError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def ship_staging_installed() -> bool:
+    """True when the `ship-staging` skill is installed in this repository or user skill roots."""
+    candidates: list[Path] = []
+    code, toplevel = run_command("git", "rev-parse", "--show-toplevel")
+    if code == 0 and toplevel:
+        repo_root = Path(toplevel)
+        candidates.extend(
+            repo_root / root / "skills" / "ship-staging" / "SKILL.md"
+            for root in (".claude", ".codex", ".agents")
+        )
+    home = Path.home()
+    candidates.extend(
+        home / root / "skills" / "ship-staging" / "SKILL.md"
+        for root in (".claude", ".codex", ".agents", ".gemini/antigravity-cli")
+    )
+    sibling = Path(__file__).resolve().parents[2] / "ship-staging" / "SKILL.md"
+    if sibling not in candidates:
+        candidates.append(sibling)
+    return any(path.is_file() for path in candidates)
+
+
+def check_ship_integration() -> str:
+    """Verify every precondition for `ship-integration`; return the integration branch or refuse."""
+    default = default_branch()
+    if not default:
+        raise Refused("ship-not-configured", "cannot resolve origin's default branch; stop at a draft PR")
+    config = read_herd_config(default)
+    if config is None:
+        raise Refused("ship-not-configured", ".activeloom-herd.json is missing or invalid on the default branch")
+    integration = config.get("integration_branch")
+    if not isinstance(integration, str) or not integration.strip() or any(char.isspace() for char in integration):
+        raise Refused("ship-not-configured", ".activeloom-herd.json does not define integration_branch")
+    forbidden = {"main", default}
+    default_promotion = config.get("promotion")
+    if isinstance(default_promotion, dict):
+        prod = default_promotion.get("production_branch")
+        if isinstance(prod, str) and prod.strip():
+            forbidden.add(prod.strip())
+    if integration != default:
+        branch_config = read_herd_config(integration)
+        if branch_config is None:
+            raise Refused(
+                "ship-not-configured",
+                f".activeloom-herd.json is missing or invalid on origin/{integration}",
+            )
+        if branch_config.get("integration_branch") != integration:
+            raise Refused(
+                "ship-not-configured",
+                f"origin/{integration}:.activeloom-herd.json does not agree on integration_branch {integration!r}",
+            )
+        config = branch_config
+    ship = config.get("ship")
+    if not isinstance(ship, dict):
+        raise Refused("ship-disabled", "ship is not enabled in .activeloom-herd.json; stop at a draft PR")
+    if "enabled" in ship and ship["enabled"] is not True:
+        raise Refused("ship-disabled", "ship.enabled is not true in .activeloom-herd.json; stop at a draft PR")
+    promotion = config.get("promotion")
+    production = promotion.get("production_branch") if isinstance(promotion, dict) else None
+    if isinstance(production, str) and production.strip():
+        forbidden.add(production.strip())
+    if integration in forbidden:
+        raise Refused(
+            "ship-production-forbidden",
+            f"integration_branch {integration!r} is not distinct from the production or default branch; stop at a draft PR",
+        )
+    if not ship_staging_installed():
+        raise Refused("ship-skill-missing", "ship-staging skill is not installed; stop at a draft PR")
+    return integration
+
+
 def cmd_act(args: argparse.Namespace) -> dict[str, Any]:
     if args.ref:
         matches(args.ref, REF_RE, "--ref")
@@ -1197,9 +1292,12 @@ def cmd_act(args: argparse.Namespace) -> dict[str, Any]:
             for approval in run.plan["approvals"]
         ):
             raise Refused("not-approved", f"the owner did not approve {args.action} for {args.item}; park it")
+        extra: dict[str, Any] = {}
+        if args.action == "ship-integration":
+            extra["integration_branch"] = check_ship_integration()
         facts = {"ref": args.ref} if args.ref else {}
         entry = run.append("action", item=args.item, action=args.action, **facts)
-        return {"allowed": True, "action": entry["n"]}
+        return {"allowed": True, "action": entry["n"], **extra}
 
 
 def cmd_done(args: argparse.Namespace) -> dict[str, Any]:
