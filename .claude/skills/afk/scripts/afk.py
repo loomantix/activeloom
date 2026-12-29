@@ -55,21 +55,23 @@ MAX_LOADED_BYTES = 8 * 1024
 RETIRE_AFTER = 10
 LOCK_SECONDS = 10.0
 
-# Outside actions a plan may approve. Merging, deploying, publishing and
-# releasing are absent on purpose: the core never does them.
+# Outside actions a plan may approve. Merging to production, promoting,
+# deploying, publishing and releasing are absent on purpose: afk never does them.
+# `ship-integration` is gated in `cmd_act` to a non-production integration branch.
 ACTIONS = (
-    "push-branch", "open-draft-pr", "update-pr", "comment", "label",
-    "create-issue", "close-issue", "run-workflow", "notify-owner",
+    "push-branch", "open-draft-pr", "update-pr", "review-pr", "ship-integration",
+    "comment", "label", "create-issue", "close-issue", "run-workflow", "notify-owner",
 )
 CAUSES = (
     "owner-decision", "approval-missing", "credential-expired", "permission-denied",
     "quota", "machine-resources", "machine-sleep", "tool-missing", "tool-failure",
     "test-flaky", "test-slow", "ci-red", "merge-conflict", "scope-changed",
+    "review-blocked", "review-exhausted", "ship-blocked",
     "external-service", "agent-error", "other",
 )
 OPERATIONS = (
     "plan", "read", "edit", "build", "test", "commit", "push", "pull-request",
-    "ci", "issue", "contact", "other",
+    "review", "ship", "ci", "issue", "contact", "other",
 )
 SKIPS = ("no-shipped-probe", "not-knowable-beforehand", "no-matching-setting", "not-run-behaviour")
 DISMISSALS = ("one-off", "owner-choice", "already-covered")
@@ -103,6 +105,7 @@ CLOSE_REASONS = ("work_done", "owner_stop", "end_time")
 
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 REF_RE = re.compile(r"^(issue|pr):[1-9][0-9]{0,9}$")
+HEAD_RE = re.compile(r"^[0-9a-f]{40}$")
 WORD_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$")
 VARIABLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 RUN_RE = re.compile(r"^[0-9]{8}-[0-9]{4}-[0-9a-f]{6}$")
@@ -1174,44 +1177,142 @@ def cmd_item(args: argparse.Namespace) -> dict[str, Any]:
         return {"item": args.item, "state": args.state, "phase": run.phase}
 
 
+def default_branch() -> str | None:
+    """A local origin/HEAD can outlive a change of default branch."""
+    code, refs = run_command("git", "ls-remote", "--symref", "origin", "HEAD")
+    match = re.search(r"^ref: refs/heads/(\S+)\s+HEAD$", refs, re.MULTILINE)
+    return match.group(1) if code == 0 and match else None
+
+
+def ship_staging_skill() -> Path | None:
+    """The installed `ship-staging` instructions, this skill root's own copy first."""
+    roots = [Path(__file__).resolve().parents[2]]
+    code, toplevel = run_command("git", "rev-parse", "--show-toplevel")
+    if code == 0 and toplevel:
+        roots.extend(Path(toplevel) / root / "skills" for root in (".claude", ".codex", ".agents"))
+    roots.extend(Path.home() / root / "skills" for root in (".claude", ".codex", ".agents", ".gemini/antigravity-cli"))
+    return next((path for root in roots if (path := root / "ship-staging" / "SKILL.md").is_file()), None)
+
+
+def check_ship_integration() -> dict[str, str]:
+    """Verify every precondition for `ship-integration`; return where and how to ship, or refuse."""
+    default = default_branch()
+    if not default:
+        raise Refused("ship-check-failed", "cannot read origin's default branch; retry, then leave the PR unmerged")
+    # Use the same fetched, validated effective settings as hreview. Only
+    # the effective ship section has an enabled flag.
+    reader = Path(__file__).resolve().parents[2] / "hreview" / "scripts" / "herd-config.py"
+    if not reader.is_file():
+        raise Refused("ship-not-configured", "hreview is not installed beside afk; leave the PR unmerged")
+    code, raw = run_command(sys.executable, "-IB", str(reader), "repo", "--default-branch", default, timeout=60)
+    detail = f"`{reader} repo --default-branch {default}` shows why"
+    if code == 1:  # the reader's exit for settings it read and rejected
+        raise Refused("ship-not-configured", f"origin's herd configuration is invalid; {detail}")
+    try:
+        config = json.loads(raw)["config"] if code == 0 else None
+    except (ValueError, KeyError, TypeError, RecursionError):
+        config = None
+    if not isinstance(config, dict):
+        raise Refused("ship-check-failed", f"cannot read herd configuration from origin; retry; {detail}")
+    integration = config.get("integration_branch")
+    if integration in {"main", default}:
+        raise Refused(
+            "ship-production-forbidden",
+            f"integration_branch {integration!r} is not distinct from the production or default branch; leave the PR unmerged",
+        )
+    if integration != "staging":
+        raise Refused(
+            "ship-branch-unsupported", f"ship-staging merges only into 'staging', not {integration!r}; leave the PR unmerged"
+        )
+    ship = config.get("ship")
+    if not isinstance(ship, dict) or ship.get("enabled") is not True:
+        raise Refused("ship-disabled", "shipping is disabled; leave the PR unmerged")
+    skill = ship_staging_skill()
+    if not skill:
+        raise Refused("ship-skill-missing", "ship-staging skill is not installed; leave the PR unmerged")
+    return {"integration_branch": integration, "ship_staging": str(skill)}
+
+
+def reviewed_pr(run: Run, item: str) -> dict[str, str]:
+    """The PR and head of the item's last review, unless a push or PR update came after it."""
+    latest = next((
+        event for event in reversed(run.all("action"))
+        if event["item"] == item and event["action"] in ("review-pr", "push-branch", "open-draft-pr", "update-pr")
+    ), None)
+    done = next((event for event in run.all("action-done") if latest and event["action"] == latest["n"]), None)
+    if not latest or latest["action"] != "review-pr" or not done or done["outcome"] != "done":
+        raise Refused("review-required", "complete review-pr for this item before shipping")
+    return {"ref": done["ref"], "head": done["head"]}
+
+
+def allowed_run(args: argparse.Namespace) -> Run:
+    """The run, once its records allow this action. Call it while holding the state lock."""
+    run = owned_run(args.run)
+    if run.expired:
+        raise Refused("end-time-passed", "the end time has passed; no outside action may start")
+    items = run.items()
+    if args.item not in items:
+        raise Refused("not-in-plan", f"{args.item} is not in this plan")
+    # A review can take hours, so it holds back only its own item.
+    waiting = [event for event in run.open_actions() if event["item"] == args.item or event["action"] != "review-pr"]
+    if waiting:
+        raise Refused("unfinished-action", f"record how action {waiting[0]['n']} ended first")
+    if args.action == "notify-owner":
+        if not run.plan["contact"]:
+            raise Refused("no-contact", "the owner is gone completely; park the item instead")
+    elif items[args.item]["state"] != "started":
+        raise Refused("item-not-started", f"{args.item} is {items[args.item]['state']}")
+    if not any(
+        args.action in approval["actions"] and (approval["items"] == "all" or args.item in approval["items"])
+        for approval in run.plan["approvals"]
+    ):
+        raise Refused("not-approved", f"the owner did not approve {args.action} for {args.item}; park it")
+    if args.action == "ship-integration":
+        reviewed = reviewed_pr(run, args.item)
+        if args.ref and args.ref != reviewed["ref"]:
+            raise Refused("review-required", f"the last review of {args.item} covered {reviewed['ref']}, another PR")
+    return run
+
+
 def cmd_act(args: argparse.Namespace) -> dict[str, Any]:
     if args.ref:
         matches(args.ref, REF_RE, "--ref")
+    if args.action == "review-pr" and not (args.ref or "").startswith("pr:"):
+        raise Invalid("review-pr needs --ref pr:<n>")
+    extra: dict[str, str] = {}
+    if args.action == "ship-integration":
+        with locked(state_dir()):
+            allowed_run(args)
+        # Every run on this machine shares the lock, so never hold it across the network.
+        extra = check_ship_integration()
     with locked(state_dir()):
-        run = owned_run(args.run)
-        if run.expired:
-            raise Refused("end-time-passed", "the end time has passed; no outside action may start")
-        items = run.items()
-        if args.item not in items:
-            raise Refused("not-in-plan", f"{args.item} is not in this plan")
-        waiting = run.open_actions()
-        if waiting:
-            raise Refused("unfinished-action", f"record how action {waiting[0]['n']} ended first")
-        if args.action == "notify-owner":
-            if not run.plan["contact"]:
-                raise Refused("no-contact", "the owner is gone completely; park the item instead")
-        elif items[args.item]["state"] != "started":
-            raise Refused("item-not-started", f"{args.item} is {items[args.item]['state']}")
-        if not any(
-            args.action in approval["actions"] and (approval["items"] == "all" or args.item in approval["items"])
-            for approval in run.plan["approvals"]
-        ):
-            raise Refused("not-approved", f"the owner did not approve {args.action} for {args.item}; park it")
+        run = allowed_run(args)
         facts = {"ref": args.ref} if args.ref else {}
+        if extra:
+            facts = reviewed_pr(run, args.item)
+            extra.update(facts)
         entry = run.append("action", item=args.item, action=args.action, **facts)
-        return {"allowed": True, "action": entry["n"]}
+        return {"allowed": True, "action": entry["n"], **extra}
 
 
 def cmd_done(args: argparse.Namespace) -> dict[str, Any]:
     if args.ref:
         matches(args.ref, REF_RE, "--ref")
+    if args.head:
+        matches(args.head, HEAD_RE, "--head")
     with locked(state_dir()):
         run = owned_run(args.run)
         waiting = {action["n"]: action for action in run.open_actions()}
         if args.action not in waiting:
             raise Refused("no-such-action", f"action {args.action} is not waiting for a result")
         item = waiting[args.action]["item"]
-        facts = {"ref": args.ref} if args.ref else {}
+        facts = {key: value for key, value in (("ref", args.ref), ("head", args.head)) if value}
+        action = waiting[args.action]
+        if action["action"] == "review-pr" and args.outcome == "done":
+            if not args.head or not (args.ref or "").startswith("pr:"):
+                raise Invalid("a completed review needs --ref pr:<n> and --head <the reviewed commit>")
+            if action.get("ref") != args.ref:
+                raise Invalid(f"review action {args.action} started for {action.get('ref')}")
         run.append("action-done", action=args.action, outcome=args.outcome, **facts)
         return {"action": args.action, "outcome": args.outcome, "item": item, "state": run.items()[item]["state"]}
 
@@ -1284,7 +1385,7 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
             "in_progress": [item for item in items if item["state"] == "started"],
             "not_reached": [item for item in items if item["state"] == "not-started"],
             "actions": [
-                {**{k: a[k] for k in ("item", "action", "ref") if k in a}, "outcome": d["outcome"], **({"ref": d["ref"]} if "ref" in d else {})}
+                {**{k: a[k] for k in ("item", "action", "ref", "head") if k in a}, "outcome": d["outcome"], **({"ref": d["ref"]} if "ref" in d else {})}
                 for a in run.all("action") for d in run.all("action-done") if d["action"] == a["n"]
             ],
             "unfinished_actions": run.open_actions(),
@@ -1689,6 +1790,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("action", type=int)
     sub.add_argument("outcome", choices=("done", "failed", "unclear"))
     sub.add_argument("--ref")
+    sub.add_argument("--head", help="the full commit a completed review covered")
     sub = add("blocker", cmd_blocker, "record what stopped the work, before moving on")
     sub.add_argument("cause", choices=CAUSES)
     sub.add_argument("operation", choices=OPERATIONS)

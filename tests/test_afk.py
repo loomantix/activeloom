@@ -231,9 +231,276 @@ def test_only_approved_actions_on_started_items_are_allowed(world: World) -> Non
     assert world.ok("act", run, "1", "push-branch")["allowed"] is True
 
 
-@pytest.mark.parametrize("action", ["merge", "deploy", "publish", "release"])
+@pytest.mark.parametrize("action", ["merge", "deploy", "publish", "release", "promote", "hpromote", "ship-production"])
 def test_no_plan_can_approve_a_merge_or_release(world: World, action: str) -> None:
     world.no("plan", world.file(plan(approvals=[{"quote": "yes", "items": "all", "actions": [action]}])), code=2)
+
+
+def test_review_pr_requires_explicit_owner_approval(world: World) -> None:
+    run = world.started()
+    world.ok("item", run, "1", "started")
+    assert "not-approved" in world.no("act", run, "1", "review-pr", "--ref", "pr:10")
+    world.finish(run)
+
+    approvals = [{"quote": "review 1", "items": ["1"], "actions": ["review-pr"]}]
+    run = world.started(approvals=approvals)
+    world.ok("item", run, "1", "started")
+    world.ok("item", run, "2", "started")
+    _review(world, run)
+    assert "not-approved" in world.no("act", run, "2", "review-pr", "--ref", "pr:10")
+
+
+RUN_COMMAND = afk.run_command
+HEAD = "a" * 40
+SHIP = {"integration_branch": "staging", "ship_staging": "/skills/ship-staging/SKILL.md"}
+
+
+def _ship_run(world: World, actions: list[str], **changes: Any) -> str:
+    run = world.started(approvals=[{"quote": "approved", "items": "all", "actions": actions}], **changes)
+    world.ok("item", run, "1", "started")
+    return run
+
+
+def _review(world: World, run: str, item: str = "1", outcome: str = "done") -> None:
+    action = world.ok("act", run, item, "review-pr", "--ref", "pr:10")["action"]
+    world.ok("done", run, action, outcome, "--ref", "pr:10", "--head", HEAD)
+
+
+def test_ship_requires_successful_review_of_same_item(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(afk, "check_ship_integration", lambda: dict(SHIP))
+    run = _ship_run(world, ["ship-integration"])
+    assert "review-required" in world.no("act", run, "1", "ship-integration")
+    world.finish(run)
+
+    later = ["push-branch", "open-draft-pr", "update-pr"]
+    run = _ship_run(world, ["review-pr", "ship-integration", *later])
+    world.ok("item", run, "2", "started")
+    for item, outcome in [("2", "done"), ("1", "failed")]:
+        _review(world, run, item, outcome)
+        assert "review-required" in world.no("act", run, "1", "ship-integration")
+    for change in later:
+        _review(world, run)
+        shipped = world.ok("act", run, "1", "ship-integration")["action"]
+        world.ok("done", run, shipped, "failed")
+        action = world.ok("act", run, "1", change)["action"]
+        world.ok("done", run, action, "done")
+        assert "review-required" in world.no("act", run, "1", "ship-integration")
+
+
+def test_ship_is_bound_to_the_reviewed_pr_and_head(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(afk, "check_ship_integration", lambda: dict(SHIP))
+    run = _ship_run(world, ["review-pr", "ship-integration"])
+    for given in ([], ["--ref", "issue:10"]):
+        assert "needs --ref pr" in world.no("act", run, "1", "review-pr", *given, code=2)
+    action = world.ok("act", run, "1", "review-pr", "--ref", "pr:10")["action"]
+    assert "started for pr:10" in world.no("done", run, action, "done", "--ref", "pr:11", "--head", HEAD, code=2)
+    for given in ([], ["--ref", "pr:10"], ["--head", HEAD], ["--ref", "issue:10", "--head", HEAD]):
+        assert "completed review needs" in world.no("done", run, action, "done", *given, code=2)
+    world.no("done", run, action, "done", "--ref", "pr:10", "--head", "abc123", code=2)
+    world.ok("done", run, action, "done", "--ref", "pr:10", "--head", HEAD)
+    assert "another PR" in world.no("act", run, "1", "ship-integration", "--ref", "pr:11")
+    shipped = world.ok("act", run, "1", "ship-integration", "--ref", "pr:10")
+    assert {key: shipped[key] for key in ("ref", "head", *SHIP)} == {"ref": "pr:10", "head": HEAD, **SHIP}
+    waiting = world.ok("report", run)["unfinished_actions"][0]
+    assert (waiting["ref"], waiting["head"]) == ("pr:10", HEAD)
+    world.ok("done", run, shipped["action"], "unclear")
+    assert world.ok("report", run)["actions"][-1] == {
+        "item": "1", "action": "ship-integration", "ref": "pr:10", "head": HEAD, "outcome": "unclear",
+    }
+
+
+def test_an_open_review_holds_back_only_its_own_item(world: World) -> None:
+    run = _ship_run(world, ["review-pr", "push-branch"])
+    world.ok("item", run, "2", "started")
+    review = world.ok("act", run, "1", "review-pr", "--ref", "pr:10")["action"]
+    assert "unfinished-action" in world.no("act", run, "1", "push-branch")
+    world.ok("act", run, "2", "push-branch")
+    assert "unfinished-action" in world.no("act", run, "2", "review-pr", "--ref", "pr:11")
+    world.ok("done", run, review, "failed")
+    assert "unfinished-action" in world.no("act", run, "1", "push-branch")  # item 2's push is still open
+
+
+def test_the_ship_check_runs_unlocked_and_cannot_outlast_the_end_time(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    run = _ship_run(world, ["review-pr", "ship-integration"], end_time=afk.stamp(START + timedelta(hours=1)))
+    _review(world, run)
+
+    def slow_check() -> dict[str, str]:
+        with afk.locked(afk.state_dir()):  # another run can still write its records
+            world.forward(hours=2)
+        return dict(SHIP)
+
+    monkeypatch.setattr(afk, "LOCK_SECONDS", 0.0)
+    monkeypatch.setattr(afk, "check_ship_integration", slow_check)
+    assert "end-time-passed" in world.no("act", run, "1", "ship-integration")
+    assert '"action": "ship-integration"' not in world.journal(run).read_text()
+
+
+@pytest.mark.parametrize(
+    ("answers", "reason"),
+    [
+        ([(99, "")], "ship-check-failed"),
+        ([(0, "0000\tHEAD")], "ship-check-failed"),
+        ([(0, "ref: refs/heads/main\tHEAD"), (99, "")], "ship-check-failed"),
+        ([(0, "ref: refs/heads/main\tHEAD"), (2, "")], "ship-check-failed"),
+        ([(0, "ref: refs/heads/main\tHEAD"), (0, "not json")], "ship-check-failed"),
+        ([(0, "ref: refs/heads/main\tHEAD"), (1, "")], "ship-not-configured"),
+    ],
+)
+def test_a_failed_ship_check_is_told_apart_from_a_rejected_setting(
+    monkeypatch: pytest.MonkeyPatch, answers: list[tuple[int, str]], reason: str
+) -> None:
+    left = iter(answers)
+    monkeypatch.setattr(afk, "run_command", lambda *_, **__: next(left))
+    with pytest.raises(afk.Refused, match=reason):
+        afk.check_ship_integration()
+
+
+def test_the_ship_check_needs_hreview_beside_afk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(afk, "default_branch", lambda: "main")
+    monkeypatch.setattr(afk, "run_command", RUN_COMMAND)
+    monkeypatch.setattr(afk, "__file__", str(tmp_path / "skills/afk/scripts/afk.py"))
+    with pytest.raises(afk.Refused, match="ship-not-configured"):
+        afk.check_ship_integration()
+
+
+@pytest.mark.parametrize(("default", "target"), [("develop", "master"), ("main", "develop")])
+def test_only_the_staging_branch_can_be_shipped_to(monkeypatch: pytest.MonkeyPatch, default: str, target: str) -> None:
+    answer = json.dumps({"config": {"integration_branch": target, "ship": {"enabled": True}}})
+    monkeypatch.setattr(afk, "default_branch", lambda: default)
+    monkeypatch.setattr(afk, "run_command", lambda *_, **__: (0, answer))
+    with pytest.raises(afk.Refused, match="ship-branch-unsupported"):
+        afk.check_ship_integration()
+
+
+def test_ship_integration_refused_without_owner_approval(world: World) -> None:
+    run = _ship_run(world, ["review-pr"])
+    assert "not-approved" in world.no("act", run, "1", "ship-integration")
+
+
+@pytest.mark.parametrize(
+    ("default", "target", "ship", "installed", "reason"),
+    [
+        ("main", "staging", {}, True, None),
+        ("main", "staging", {"on_ship": "label", "label": "landed"}, True, None),
+        ("main", "staging", None, True, "ship-disabled"),
+        ("main", "staging", {"enabled": False}, True, "ship-not-configured"),
+        ("main", "staging", {"checks": "invalid"}, True, "ship-not-configured"),
+        ("main", "staging", {}, False, "ship-skill-missing"),
+        ("trunk", "main", {}, True, "ship-production-forbidden"),
+        ("trunk", "trunk", {}, True, "ship-production-forbidden"),
+        ("main", "prod", {}, True, "ship-not-configured"),
+        ("main", None, {}, True, "ship-production-forbidden"),
+    ],
+)
+def test_ship_uses_live_herd_config(
+    world: World, monkeypatch: pytest.MonkeyPatch, default: str, target: str | None,
+    ship: dict[str, Any] | None, installed: bool, reason: str | None,
+) -> None:
+    remote, work = world.tmp / "remote", world.tmp / "work"
+
+    def git(*args: str) -> None:
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@invalid", "-c", "commit.gpgsign=false", *args],
+            check=True, capture_output=True,
+        )
+
+    def commit(config: dict[str, Any]) -> None:
+        (remote / ".activeloom-herd.json").write_text(json.dumps(config))
+        git("-C", str(remote), "add", ".activeloom-herd.json")
+        git("-C", str(remote), "commit", "-qm", "config")
+
+    git("init", "-q", "-b", default, str(remote))
+    config: dict[str, Any] = {"schema_version": 1, "promotion": {"production_branch": "prod"}}
+    if target:
+        config["integration_branch"] = target
+    if ship is not None:
+        config["ship"] = ship
+    commit(config)
+    if target and target != default:
+        git("-C", str(remote), "branch", target)
+    git("clone", "-q", str(remote), str(work))
+    monkeypatch.chdir(work)
+    monkeypatch.setattr(afk, "run_command", RUN_COMMAND)
+    monkeypatch.setattr(afk, "ship_staging_skill", lambda: Path("/skill") if installed else None)
+    run = _ship_run(world, ["review-pr", "ship-integration"])
+    _review(world, run)
+    if reason:
+        assert reason in world.no("act", run, "1", "ship-integration")
+        return
+
+    # A cached origin/HEAD still names main after the remote changes its default.
+    git("-C", str(remote), "symbolic-ref", "HEAD", "refs/heads/staging")
+    assert "ship-production-forbidden" in world.no("act", run, "1", "ship-integration")
+    git("-C", str(remote), "symbolic-ref", "HEAD", "refs/heads/main")
+    # The cached main still allows shipping; the new default's own settings do not.
+    git("-C", str(remote), "checkout", "-q", "--orphan", "trunk")
+    commit({"schema_version": 1})
+    assert "ship-production-forbidden" in world.no("act", run, "1", "ship-integration")
+    git("-C", str(remote), "checkout", "-q", "main")
+    result = world.ok("act", run, "1", "ship-integration")
+    assert (result["integration_branch"], result["ship_staging"]) == ("staging", "/skill")
+    world.ok("done", run, result["action"], "failed")
+    git("-C", str(remote), "symbolic-ref", "HEAD", "refs/heads/staging")
+    del config["ship"]
+    commit(config)
+    git("-C", str(remote), "symbolic-ref", "HEAD", "refs/heads/main")
+    assert "ship-disabled" in world.no("act", run, "1", "ship-integration")
+
+    for branch, expected in (("staging", "ship-not-configured"), ("main", "ship-production-forbidden")):
+        git("-C", str(remote), "symbolic-ref", "HEAD", f"refs/heads/{branch}")
+        git("-C", str(remote), "read-tree", "--empty")
+        git("-C", str(remote), "commit", "-qm", "remove config")
+        git("-C", str(remote), "symbolic-ref", "HEAD", "refs/heads/main")
+        assert expected in world.no("act", run, "1", "ship-integration")
+
+
+@pytest.mark.parametrize("place", ["repo/.claude", "repo/.codex", "repo/.agents", "home/.claude", "home/.codex",
+                                   "home/.agents", "home/.gemini/antigravity-cli", "own"])
+def test_ship_staging_is_found_in_every_root_and_its_own_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, place: str
+) -> None:
+    monkeypatch.setattr(afk.Path, "home", lambda: tmp_path / "home")
+    monkeypatch.setattr(afk, "run_command", lambda *_, **__: (0, str(tmp_path / "repo")))
+    monkeypatch.setattr(afk, "__file__", str(tmp_path / "own/skills/afk/scripts/afk.py"))
+    assert afk.ship_staging_skill() is None
+    skill = tmp_path / place / "skills/ship-staging/SKILL.md"
+    own = tmp_path / "own/skills/ship-staging/SKILL.md"
+    for path in (skill, own):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("# ship-staging\n")
+        assert afk.ship_staging_skill() == path
+
+
+@pytest.mark.parametrize(
+    ("cause", "operation"),
+    [
+        ("review-blocked", "review"),
+        ("review-exhausted", "review"),
+        ("ci-red", "ci"),
+        ("merge-conflict", "ship"),
+        ("ship-blocked", "ship"),
+    ],
+)
+def test_review_and_ship_blockers_feed_into_afk_learn(world: World, cause: str, operation: str) -> None:
+    run = world.started()
+    blocker = world.ok("blocker", run, cause, operation, "--item", "1")["blocker"]
+    world.ok("item", run, "1", "parked", "--needs", "resolve blocker")
+    world.ok("item", run, "2", "parked", "--needs", "waiting")
+    world.ok("close", run, "work_done")
+    learn = world.ok("learn", run)
+    assert [event["n"] for event in learn["blockers"]] == [blocker]
+    assert learn["blockers"][0]["cause"] == cause
+    assert learn["blockers"][0]["operation"] == operation
+    made = world.ok(
+        "propose",
+        run,
+        world.file(proposal("rule", {"text": f"Handle {cause} before retrying"}, [blocker])),
+    )
+    assert made["status"] == "pending"
+    world.ok("lessons", "accept", made["lesson"], "--owner-accepted")
+    world.ok("learned", run)
+    lessons = world.ok("lessons", "list")["lessons"]
+    assert any(item["id"] == made["lesson"] and item["cause"] == cause and item["operation"] == operation for item in lessons)
 
 
 def test_approvals_survive_a_kill_and_a_long_gap_but_not_a_close(world: World) -> None:
