@@ -251,149 +251,109 @@ def test_review_pr_requires_explicit_owner_approval(world: World) -> None:
     assert "not-approved" in world.no("act", run, "2", "review-pr")
 
 
-def _stub_ship_env(
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    default: str | None = "main",
-    configs: dict[str, dict[str, Any] | None] | None = None,
-    skill_installed: bool = True,
-) -> None:
-    monkeypatch.setattr(afk, "default_branch", lambda: default)
-    mapping = configs if configs is not None else {}
-    monkeypatch.setattr(afk, "read_herd_config", lambda branch: mapping.get(branch))
-    monkeypatch.setattr(afk, "ship_staging_installed", lambda: skill_installed)
-
-
-@pytest.mark.parametrize(
-    "ship_section",
-    [{"enabled": True}, {"on_ship": "label", "label": "status: on-staging"}],
-    ids=["explicit-enabled", "herd-ship-section"],
-)
-def test_ship_integration_allowed_when_all_preconditions_met(
-    world: World, monkeypatch: pytest.MonkeyPatch, ship_section: dict[str, Any]
-) -> None:
-    cfg = {
-        "schema_version": 1,
-        "integration_branch": "staging",
-        "ship": ship_section,
-        "promotion": {"production_branch": "main"},
-    }
-    _stub_ship_env(monkeypatch, default="main", configs={"main": cfg, "staging": cfg}, skill_installed=True)
-    approvals = [{"quote": "ship 1 to staging", "items": ["1"], "actions": ["review-pr", "ship-integration"]}]
-    run = world.started(approvals=approvals)
+def _ship_run(world: World, actions: list[str]) -> str:
+    run = world.started(approvals=[{"quote": "approved", "items": "all", "actions": actions}])
     world.ok("item", run, "1", "started")
-    result = world.ok("act", run, "1", "ship-integration")
-    assert result["allowed"] is True
-    assert result["integration_branch"] == "staging"
+    return run
+
+
+def test_ship_requires_successful_review_of_same_item(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(afk, "check_ship_integration", lambda: "staging")
+    run = _ship_run(world, ["ship-integration"])
+    assert "review-required" in world.no("act", run, "1", "ship-integration")
+    world.finish(run)
+
+    run = _ship_run(world, ["review-pr", "ship-integration", "push-branch"])
+    world.ok("item", run, "2", "started")
+    for item, outcome in [("2", "done"), ("1", "failed")]:
+        action = world.ok("act", run, item, "review-pr")["action"]
+        world.ok("done", run, action, outcome)
+        assert "review-required" in world.no("act", run, "1", "ship-integration")
+    for action_name in ("review-pr", "push-branch"):
+        action = world.ok("act", run, "1", action_name)["action"]
+        world.ok("done", run, action, "done")
+    assert "review-required" in world.no("act", run, "1", "ship-integration")
+
+
+def test_ship_integration_refused_without_owner_approval(world: World) -> None:
+    run = _ship_run(world, ["review-pr"])
+    assert "not-approved" in world.no("act", run, "1", "ship-integration")
+
+
+RUN_COMMAND = afk.run_command
 
 
 @pytest.mark.parametrize(
-    ("default", "configs", "skill_installed", "expected_reason"),
+    ("default", "target", "ship", "installed", "reason"),
     [
-        ("main", {}, True, "ship-not-configured"),
-        ("main", {"main": {"schema_version": 1, "ship": {"enabled": True}}}, True, "ship-not-configured"),
-        (
-            "main",
-            {"main": {"schema_version": 1, "integration_branch": "staging", "ship": {"enabled": True}}},
-            True,
-            "ship-not-configured",
-        ),
-        (
-            "main",
-            {
-                "main": {"schema_version": 1, "integration_branch": "staging"},
-                "staging": {"schema_version": 1, "integration_branch": "staging"},
-            },
-            True,
-            "ship-disabled",
-        ),
-        (
-            "main",
-            {
-                "main": {"schema_version": 1, "integration_branch": "staging", "ship": {"enabled": False}},
-                "staging": {"schema_version": 1, "integration_branch": "staging", "ship": {"enabled": False}},
-            },
-            True,
-            "ship-disabled",
-        ),
-        (
-            "main",
-            {
-                "main": {"schema_version": 1, "integration_branch": "staging", "ship": {"enabled": True}},
-                "staging": {"schema_version": 1, "integration_branch": "staging", "ship": {"enabled": True}},
-            },
-            False,
-            "ship-skill-missing",
-        ),
-        (
-            "main",
-            {
-                "main": {
-                    "schema_version": 1,
-                    "integration_branch": "prod",
-                    "ship": {"enabled": True},
-                    "promotion": {"production_branch": "prod"},
-                },
-                "prod": {
-                    "schema_version": 1,
-                    "integration_branch": "prod",
-                    "ship": {"enabled": True},
-                    "promotion": {"production_branch": "prod"},
-                },
-            },
-            True,
-            "ship-production-forbidden",
-        ),
-        (
-            "trunk",
-            {
-                "trunk": {"schema_version": 1, "integration_branch": "main", "ship": {"enabled": True}},
-                "main": {"schema_version": 1, "integration_branch": "main", "ship": {"enabled": True}},
-            },
-            True,
-            "ship-production-forbidden",
-        ),
-        (
-            "trunk",
-            {"trunk": {"schema_version": 1, "integration_branch": "trunk", "ship": {"enabled": True}}},
-            True,
-            "ship-production-forbidden",
-        ),
-    ],
-    ids=[
-        "missing-config",
-        "missing-integration-branch",
-        "missing-integration-branch-config",
-        "missing-ship-section",
-        "ship-disabled",
-        "missing-ship-staging-skill",
-        "equals-production-branch",
-        "equals-main",
-        "equals-default-branch",
+        ("main", "staging", {}, True, None),
+        ("main", "staging", {"on_ship": "label", "label": "landed"}, True, None),
+        ("main", "staging", None, True, "ship-disabled"),
+        ("main", "staging", {"enabled": False}, True, "ship-not-configured"),
+        ("main", "staging", {"checks": "invalid"}, True, "ship-not-configured"),
+        ("main", "staging", {}, False, "ship-skill-missing"),
+        ("trunk", "main", {}, True, "ship-production-forbidden"),
+        ("trunk", "trunk", {}, True, "ship-production-forbidden"),
+        ("main", "prod", {}, True, "ship-not-configured"),
+        ("main", None, {}, True, "ship-production-forbidden"),
     ],
 )
-def test_ship_integration_refused_when_precondition_unmet(
-    world: World,
-    monkeypatch: pytest.MonkeyPatch,
-    default: str,
-    configs: dict[str, dict[str, Any] | None],
-    skill_installed: bool,
-    expected_reason: str,
+def test_ship_uses_live_herd_config(
+    world: World, monkeypatch: pytest.MonkeyPatch, default: str, target: str | None,
+    ship: dict[str, Any] | None, installed: bool, reason: str | None,
 ) -> None:
-    _stub_ship_env(monkeypatch, default=default, configs=configs, skill_installed=skill_installed)
-    approvals = [{"quote": "ship 1", "items": ["1"], "actions": ["ship-integration"]}]
-    run = world.started(approvals=approvals)
-    world.ok("item", run, "1", "started")
-    err = world.no("act", run, "1", "ship-integration", code=3)
-    assert expected_reason in err
+    remote, work = world.tmp / "remote", world.tmp / "work"
 
+    def git(*args: str) -> None:
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@invalid", "-c", "commit.gpgsign=false", *args],
+            check=True, capture_output=True,
+        )
 
-def test_ship_integration_refused_without_owner_approval(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
-    cfg = {"schema_version": 1, "integration_branch": "staging", "ship": {"enabled": True}}
-    _stub_ship_env(monkeypatch, default="main", configs={"main": cfg, "staging": cfg}, skill_installed=True)
-    run = world.started()
-    world.ok("item", run, "1", "started")
-    assert "not-approved" in world.no("act", run, "1", "ship-integration", code=3)
+    def commit(config: dict[str, Any]) -> None:
+        (remote / ".activeloom-herd.json").write_text(json.dumps(config))
+        git("-C", str(remote), "add", ".activeloom-herd.json")
+        git("-C", str(remote), "commit", "-qm", "config")
+
+    git("init", "-q", "-b", default, str(remote))
+    config: dict[str, Any] = {"schema_version": 1, "promotion": {"production_branch": "prod"}}
+    if target:
+        config["integration_branch"] = target
+    if ship is not None:
+        config["ship"] = ship
+    commit(config)
+    if target and target != default:
+        git("-C", str(remote), "branch", target)
+    git("clone", "-q", str(remote), str(work))
+    monkeypatch.chdir(work)
+    monkeypatch.setattr(afk, "run_command", RUN_COMMAND)
+    monkeypatch.setattr(afk, "ship_staging_installed", lambda: installed)
+    run = _ship_run(world, ["review-pr", "ship-integration"])
+    review = world.ok("act", run, "1", "review-pr")["action"]
+    world.ok("done", run, review, "done")
+    if reason:
+        assert reason in world.no("act", run, "1", "ship-integration")
+        return
+
+    # A cached origin/HEAD still names main after the remote changes its default.
+    git("-C", str(remote), "symbolic-ref", "HEAD", "refs/heads/staging")
+    assert "ship-production-forbidden" in world.no("act", run, "1", "ship-integration")
+    git("-C", str(remote), "symbolic-ref", "HEAD", "refs/heads/main")
+    result = world.ok("act", run, "1", "ship-integration")
+    assert result["integration_branch"] == "staging"
+    world.ok("done", run, result["action"], "failed")
+    git("-C", str(remote), "symbolic-ref", "HEAD", "refs/heads/staging")
+    del config["ship"]
+    commit(config)
+    git("-C", str(remote), "symbolic-ref", "HEAD", "refs/heads/main")
+    assert "ship-disabled" in world.no("act", run, "1", "ship-integration")
+
+    for branch, expected in (("staging", "ship-not-configured"), ("main", "ship-production-forbidden")):
+        git("-C", str(remote), "symbolic-ref", "HEAD", f"refs/heads/{branch}")
+        git("-C", str(remote), "read-tree", "--empty")
+        git("-C", str(remote), "commit", "-qm", "remove config")
+        git("-C", str(remote), "symbolic-ref", "HEAD", "refs/heads/main")
+        assert expected in world.no("act", run, "1", "ship-integration")
 
 
 def test_ship_staging_installed_checks_repo_and_user_roots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

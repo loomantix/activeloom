@@ -1177,26 +1177,10 @@ def cmd_item(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def default_branch() -> str | None:
-    """Resolve `origin`'s default branch from the local remote-tracking HEAD."""
-    code, ref = run_command("git", "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
-    prefix = "refs/remotes/origin/"
-    if code == 0 and ref.startswith(prefix):
-        branch = ref[len(prefix) :].strip()
-        if branch and not any(char.isspace() for char in branch):
-            return branch
-    return None
-
-
-def read_herd_config(branch: str) -> dict[str, Any] | None:
-    """Read `.activeloom-herd.json` from `origin/<branch>`, never from the working tree."""
-    code, raw = run_command("git", "show", f"refs/remotes/origin/{branch}:.activeloom-herd.json")
-    if code != 0 or not raw:
-        return None
-    try:
-        parsed = json.loads(raw)
-    except (ValueError, RecursionError):
-        return None
-    return parsed if isinstance(parsed, dict) else None
+    """A local origin/HEAD can outlive a change of default branch."""
+    code, refs = run_command("git", "ls-remote", "--symref", "origin", "HEAD")
+    match = re.search(r"^ref: refs/heads/(\S+)\s+HEAD$", refs, re.MULTILINE)
+    return match.group(1) if code == 0 and match else None
 
 
 def ship_staging_installed() -> bool:
@@ -1225,45 +1209,27 @@ def check_ship_integration() -> str:
     default = default_branch()
     if not default:
         raise Refused("ship-not-configured", "cannot resolve origin's default branch; stop at a draft PR")
-    config = read_herd_config(default)
-    if config is None:
-        raise Refused("ship-not-configured", ".activeloom-herd.json is missing or invalid on the default branch")
+    # Use the same fetched, validated effective settings as hreview. Only
+    # the effective ship section has an enabled flag.
+    reader = Path(__file__).resolve().parents[2] / "hreview" / "scripts" / "herd-config.py"
+    code, raw = run_command(sys.executable, "-IB", str(reader), "repo", "--default-branch", default)
+    try:
+        config = json.loads(raw)["config"] if code == 0 else None
+    except (ValueError, KeyError, TypeError, RecursionError):
+        config = None
+    if not isinstance(config, dict):
+        raise Refused("ship-not-configured", "cannot load validated herd configuration from origin")
     integration = config.get("integration_branch")
-    if not isinstance(integration, str) or not integration.strip() or any(char.isspace() for char in integration):
-        raise Refused("ship-not-configured", ".activeloom-herd.json does not define integration_branch")
-    forbidden = {"main", default}
-    default_promotion = config.get("promotion")
-    if isinstance(default_promotion, dict):
-        prod = default_promotion.get("production_branch")
-        if isinstance(prod, str) and prod.strip():
-            forbidden.add(prod.strip())
-    if integration != default:
-        branch_config = read_herd_config(integration)
-        if branch_config is None:
-            raise Refused(
-                "ship-not-configured",
-                f".activeloom-herd.json is missing or invalid on origin/{integration}",
-            )
-        if branch_config.get("integration_branch") != integration:
-            raise Refused(
-                "ship-not-configured",
-                f"origin/{integration}:.activeloom-herd.json does not agree on integration_branch {integration!r}",
-            )
-        config = branch_config
-    ship = config.get("ship")
-    if not isinstance(ship, dict):
-        raise Refused("ship-disabled", "ship is not enabled in .activeloom-herd.json; stop at a draft PR")
-    if "enabled" in ship and ship["enabled"] is not True:
-        raise Refused("ship-disabled", "ship.enabled is not true in .activeloom-herd.json; stop at a draft PR")
-    promotion = config.get("promotion")
-    production = promotion.get("production_branch") if isinstance(promotion, dict) else None
-    if isinstance(production, str) and production.strip():
-        forbidden.add(production.strip())
-    if integration in forbidden:
+    if not isinstance(integration, str) or not integration:
+        raise Refused("ship-not-configured", "missing integration branch")
+    if integration in {"main", default}:
         raise Refused(
             "ship-production-forbidden",
             f"integration_branch {integration!r} is not distinct from the production or default branch; stop at a draft PR",
         )
+    ship = config.get("ship")
+    if not isinstance(ship, dict) or ship.get("enabled") is not True:
+        raise Refused("ship-disabled", "shipping is disabled; stop at a draft PR")
     if not ship_staging_installed():
         raise Refused("ship-skill-missing", "ship-staging skill is not installed; stop at a draft PR")
     return integration
@@ -1294,7 +1260,19 @@ def cmd_act(args: argparse.Namespace) -> dict[str, Any]:
             raise Refused("not-approved", f"the owner did not approve {args.action} for {args.item}; park it")
         extra: dict[str, Any] = {}
         if args.action == "ship-integration":
+            # A new push or PR update invalidates the last review of this item.
+            latest = next((
+                event for event in reversed(run.all("action"))
+                if event["item"] == args.item
+                and event["action"] in ("review-pr", "push-branch", "open-draft-pr", "update-pr")
+            ), None)
+            if not latest or latest["action"] != "review-pr" or not any(
+                done["action"] == latest["n"] and done["outcome"] == "done" for done in run.all("action-done")
+            ):
+                raise Refused("review-required", "complete review-pr for this item before shipping")
             extra["integration_branch"] = check_ship_integration()
+            if run.expired:
+                raise Refused("end-time-passed", "the end time passed while checking the shipping configuration")
         facts = {"ref": args.ref} if args.ref else {}
         entry = run.append("action", item=args.item, action=args.action, **facts)
         return {"allowed": True, "action": entry["n"], **extra}
