@@ -6,6 +6,7 @@ import importlib.util
 import itertools
 import json
 import random
+import shutil
 import subprocess
 import sys
 import threading
@@ -385,6 +386,111 @@ def test_pending_draw_rejects_conflicting_retries(
     assert remote.start(capsys, *flags)["sequence"] == ["claude", "codex"]
 
 
+def reserve_unpublished(remote: Remote, capsys: pytest.CaptureFixture[str], tmp_path: Path,
+                        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Draw `gemini,claude,codex`, then lose the publication."""
+    profile(tmp_path, "order_mode.deep=random")
+    monkeypatch.setattr(remote.controller, "_ORDER_RNG", SimpleNamespace(randrange=lambda n: n - 1))
+    remote.fail_posts = 1
+    with pytest.raises(remote.controller.HandoffError, match="connection reset"):
+        remote.start(capsys, "--order-source", "profile")
+    monkeypatch.setattr(remote.controller, "_ORDER_RNG", NoDraw())
+
+
+@pytest.mark.parametrize("change", [
+    ("--order-source", "profile", "--exclude", "gemini:unavailable"),
+    ("--order-source", "explicit", "--cycle", "claude,codex"),
+    ("--order-source", "explicit", "--cycle", "codex,claude,gemini"),
+])
+def test_every_refusal_of_an_unpublished_reservation_names_a_start_that_works(
+    remote: Remote, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    change: tuple[str, ...],
+) -> None:
+    reserve_unpublished(remote, capsys, tmp_path, monkeypatch)
+    with pytest.raises(remote.controller.HandoffError) as refused:
+        remote.start(capsys, *change)
+    command = "--order-source explicit --cycle gemini,claude,codex"
+    assert command in str(refused.value)
+    assert remote.remote.rows == []
+    started = remote.start(capsys, *command.split())
+    assert started["sequence"] == ["gemini", "claude", "codex"]
+    # The published run still says the order was drawn, not named.
+    assert started["order"]["mode"] == "random" and started["order"]["reason"] == "drawn"
+
+
+def test_profile_order_in_the_runners_flat_directory(
+    controller: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    profile(tmp_path, "order_mode.deep=random")
+    control = tmp_path / "control"
+    control.mkdir()
+    source = ROOT / ".codex/skills/critique/scripts"
+    for name in ("local-review-handoff.py", "review-profile.py", "review-profile.defaults.json"):
+        shutil.copyfile(source / name, control / name)
+    monkeypatch.setattr(controller, "__file__", str(control / "local-review-handoff.py"))
+    assert controller._profile_plan(REPO, "deep") == (["codex", "claude", "gemini"], "random")
+
+
+@pytest.mark.parametrize("marker", ["damaged", "<!-- local-review-order:v1 mode=explicit policy=none reason=named excluded=none -->"])
+def test_explicit_recovery_refuses_damaged_profile_evidence(
+    remote: Remote, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, marker: str,
+) -> None:
+    reserve_unpublished(remote, capsys, tmp_path, monkeypatch)
+    path = remote.controller._order_store(REPO, 7) / "pr-7.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "marker": marker}))
+    with pytest.raises(remote.controller.HandoffError, match="malformed"):
+        remote.start(capsys, "--order-source", "explicit", "--cycle", "gemini,claude,codex")
+    assert remote.remote.rows == []
+
+
+def test_a_changed_roster_replaces_an_unpublished_reservation_only_with_restart(
+    remote: Remote, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reserve_unpublished(remote, capsys, tmp_path, monkeypatch)
+    explicit = ("--order-source", "explicit", "--cycle")
+    with pytest.raises(remote.controller.HandoffError, match="reordering a drawn roster is refused"):
+        remote.start(capsys, *explicit, "codex,claude,gemini", "--restart")
+    started = remote.start(capsys, *explicit, "claude,codex", "--restart")
+    assert started["sequence"] == ["claude", "codex"]
+    assert started["order"]["mode"] == "explicit"
+
+
+@pytest.mark.parametrize("damage", ["{", "[]", "marker", "duplicate", "single"])
+def test_restart_authority_replaces_a_damaged_reservation(
+    remote: Remote, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str,
+) -> None:
+    reserve_unpublished(remote, capsys, tmp_path, monkeypatch)
+    path = remote.controller._order_store(REPO, 7) / "pr-7.json"
+    explicit = ("--order-source", "explicit", "--cycle", "gemini,claude,codex")
+    record = json.loads(path.read_text())
+    if damage == "marker":
+        record["marker"] = "damaged"
+    elif damage == "duplicate":
+        record["sequence"] = ["codex", "claude", "codex"]
+        explicit = ("--order-source", "explicit", "--cycle", "codex,claude")
+    elif damage == "single":
+        record["sequence"] = ["codex"]
+        explicit = ("--order-source", "explicit", "--chain", "codex")
+    path.write_text(damage if damage in ("{", "[]") else json.dumps(record))
+    with pytest.raises(remote.controller.HandoffError, match="--restart --order-source explicit"):
+        remote.start(capsys, *explicit)
+    started = remote.start(capsys, *explicit, "--restart")
+    assert started["order"]["mode"] == ("fixed" if damage == "single" else "explicit")
+
+
+def test_restart_authority_reorders_an_unpublished_fixed_order(
+    remote: Remote, capsys: pytest.CaptureFixture[str], tmp_path: Path,
+) -> None:
+    profile(tmp_path, "order_mode.deep=fixed")
+    remote.fail_posts = 1
+    with pytest.raises(remote.controller.HandoffError, match="connection reset"):
+        remote.start(capsys, "--order-source", "profile")
+    explicit = ("--order-source", "explicit", "--cycle", "gemini,claude,codex")
+    with pytest.raises(remote.controller.HandoffError, match="needs restart authority"):
+        remote.start(capsys, *explicit)
+    assert remote.start(capsys, *explicit, "--restart")["sequence"] == ["gemini", "claude", "codex"]
+
+
 def test_public_reservations_preserve_repository_boundaries(controller: ModuleType) -> None:
     participants = ["codex", "claude"]
     for repo in ("a-b/c", "a/b-c"):
@@ -516,3 +622,27 @@ def test_prepublication_validation_failure_does_not_reserve_or_deadlock(
     monkeypatch.setattr(remote.controller, "_ORDER_RNG", SimpleNamespace(randrange=lambda n: n - 1))
     started = remote.start(capsys, "--order-source", "profile", "--trigger", "3", tier="deep")
     assert started["sequence"] == ["gemini", "claude", "codex"]
+
+
+@pytest.mark.parametrize(("marker", "plan"), [
+    ("<!-- local-review-order:v1 mode=random policy=bad reason=drawn excluded=none -->", "claude,codex"),
+    ("<!-- local-review-order:v1 mode=random policy=bad reason=drawn excluded=none -->", "codex,claude"),
+    ("garbage mode=random text", "claude,codex"),
+    ("<!-- local-review-order:v1 mode=fixed policy=none reason=profile excluded=claude:unavailable -->", "claude,codex"),
+])
+def test_damaged_reservation_marker_is_replaceable_with_restart(
+    remote: Remote, marker: str, plan: str,
+) -> None:
+    store = remote.controller._order_store(REPO, 7)
+    store.mkdir(parents=True, exist_ok=True)
+    (store / "pr-7.json").write_text(
+        json.dumps({"version": 1, "repo": REPO, "pr": 7, "sequence": ["claude", "codex"], "marker": marker}),
+        encoding="utf-8",
+    )
+    args = SimpleNamespace(repo=REPO, pr=7, tier="deep", order_source="explicit", exclude=[], restart=False)
+    with pytest.raises(remote.controller.HandoffError, match="malformed profile order reservation"):
+        remote.controller._plan_order(args, plan, "cycle", None, False)
+    args.restart = True
+    realized, mode, new_marker, _, _ = remote.controller._plan_order(args, plan, "cycle", None, False)
+    assert (realized, mode) == (plan, "cycle")
+    assert new_marker is not None and "mode=explicit" in new_marker

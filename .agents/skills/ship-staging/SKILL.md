@@ -254,10 +254,12 @@ is intentionally narrow: it ships staging-base PRs only.
    RESULT=$(python3 "$MERGE_HELPER" merge --repo "$CURRENT_REPO" --pr <pr> \
      --base staging --head "$APPROVED_HEAD" \
      --route "$MERGE_ROUTE" --method "$MERGE_METHOD" "${REQUIRED_PLAN[@]}") || rc=$?
+   jq -r '.branch_cleanup // empty' <<<"$RESULT"
    ```
 
    The helper reads the PR back from GitHub, so its result is the outcome:
-   - **0, merged:** continue to step 8.
+   - **0, merged:** continue to step 8. A `branch_cleanup` that starts with
+     `kept:` or mentions a kept local branch is not a failed ship; report it.
    - **3, queued:** with `--no-wait`, report the PR as queued at
      `$APPROVED_HEAD` and stop here, keeping the intent. Otherwise wait in the
      background until it settles, for at most an hour in the queue, and handle

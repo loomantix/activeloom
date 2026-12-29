@@ -72,7 +72,8 @@ explicit `--author`, else the single engine the commit trailers name, else,
 only under protected full auto without the `author` stop, an inferred worker
 engine (the first of `builds.engines`, or of the lean review order, that the
 review profile resolves as a worker). An inferred author's independence is
-unverified, and callers say so wherever they report it.
+unverified, and callers say so wherever they report it. Its `reviewers` then
+also leave out every engine the trailers name.
 """
 
 from __future__ import annotations
@@ -2634,11 +2635,14 @@ def _resolves_as_worker(engine: str, repo: str) -> bool:
 
 def resolve_author(repo: str, author: str | None, trailer_engines: list[str], tier: str,
                    builds_engines: Callable[[], list[str] | None]) -> dict[str, Any]:
-    """Decide the PR's author engine and its reviewers (order minus author).
+    """Decide the PR's author engine and its reviewers.
 
     Explicit `--author` wins, then exactly one trailer engine. Without either,
     only protected full auto without the `author` stop infers one; otherwise the
     caller asks for `--author` exactly as before.
+
+    The reviewers are the order minus the author. An inferred author does not
+    clear the engines the trailers name, so none of those is a reviewer either.
     """
     flat_repo(repo)
     named = sorted(set(trailer_engines))
@@ -2672,10 +2676,13 @@ def resolve_author(repo: str, author: str | None, trailer_engines: list[str], ti
         result.update(author=inferred, author_source="inferred", independence="unverified",
                       inferred_from=basis, policy_sha256=policy.get("policy_sha256"),
                       evidence=f"the commit trailers name {evidence}")
-    reviewers = [engine for engine in _profile_order(tier, repo) if engine != result["author"]]
+    dropped = {result["author"], *(named if result["author_source"] == "inferred" else ())}
+    reviewers = [engine for engine in _profile_order(tier, repo) if engine not in dropped]
     if not reviewers:
+        others = sorted(dropped - {result["author"]})
+        also = f" and the engines the commit trailers name ({', '.join(others)}); pass --author" if others else ""
         raise AuthorError("no-reviewer", f"no engine in the {tier} review order remains after excluding"
-                          f" the author {result['author']} ({result['author_source']})")
+                          f" the author {result['author']} ({result['author_source']}){also}")
     result["reviewers"] = reviewers
     return result
 

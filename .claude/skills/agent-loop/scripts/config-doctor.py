@@ -83,8 +83,8 @@ _CODEX_CONFIG_FIELDS = {"model": "model", "model_reasoning_effort": "effort"}
 # gives its effort variable precedence over `--effort`.
 _ENV_FIELDS = {"claude": {"ANTHROPIC_MODEL": "model", "CLAUDE_CODE_EFFORT_LEVEL": "effort"}}
 # Adjacent quoted and unquoted pieces belong to the same assignment word.
-_PREFIX_WORD = re.compile(r"""\(|\)|(?:[^\s()'\"\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+""")
-_REDIR_OP = re.compile(r"^\d*(?:<<-|<<|<>|>>|>&|<&|>\|?|<)(.*)$")
+_PREFIX_WORD = re.compile(r"""\(|\)|(?:\$'(?:[^'\\]|\\.)*'|[^\s()'\"\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+""")
+_REDIR_OP = re.compile(r"^(?:\d*|\{\w+\})(?:<<<|<<-|<<|<>|>>|>&|<&|>\|?|<)(.*)$")
 
 
 @dataclass(frozen=True)
@@ -106,16 +106,29 @@ def _setting_variable(engine: str, field: str) -> str:
     return f"AGENT_LOOP_{engine.upper()}_{field.upper()}"
 
 
+# A `case` pattern ends in `)`, which looks like the end of a substitution.
+_CASE = re.compile(r"(?<![\w-])case\s.+?\sin\b", re.DOTALL)
+
+
 def _substitution_end(hook: str, start: int) -> int | None:
-    """Offset of the `)` closing the `$(` at `start`, or None when it never closes.
+    """Offset of the `)` closing the `$(`, `<(` or `>(` at `start`, or None when it never closes.
 
     Quotes inside a substitution open a context of their own, even when the
     substitution itself sits inside double quotes.
     """
     stack = ["("]
     index = start + 2
+    word_start = True
     while index < len(hook):
         char = hook[index]
+        if stack[-1] != '"' and word_start and char == "#":
+            end = hook.find("\n", index)
+            if end < 0:
+                return None
+            index = end + 1
+            word_start = True
+            continue
+        word_start = stack[-1] != '"' and char in " \t\n;&|()<>"
         if char == "\\":
             index += 2
             continue
@@ -125,13 +138,15 @@ def _substitution_end(hook: str, start: int) -> int | None:
             elif hook.startswith("$(", index):
                 stack.append("(")
                 index += 1
+                word_start = True
         elif char == "'":
-            close = hook.find("'", index + 1)
-            if close < 0:
+            close = _single_quote_end(hook, index)
+            if close is None:
                 return None
             index = close
         elif char in '"(':
             stack.append(char)
+            word_start = char == "("
         elif char == ")":
             stack.pop()
             if not stack:
@@ -140,13 +155,35 @@ def _substitution_end(hook: str, start: int) -> int | None:
     return None
 
 
+def _single_quote_end(text: str, start: int) -> int | None:
+    """Offset closing the single quote at `start`; `$'...'` can hold an escaped quote."""
+    ansi = start > 0 and text[start - 1] == "$"
+    index = start + 1
+    while index < len(text):
+        if text[index] == "'":
+            return index
+        index += 2 if ansi and text[index] == "\\" else 1
+    return None
+
+
+def _backtick_end(hook: str, start: int) -> int | None:
+    index = start + 1
+    while index < len(hook):
+        if hook[index] == "`":
+            return index
+        index += 2 if hook[index] == "\\" else 1
+    return None
+
+
 def _command_segments(
     hook: str,
 ) -> tuple[list[tuple[int, int]], set[int], str, list[tuple[int, int]]]:
     """Return command spans, quoted offsets, a scan with substitutions masked, and their bodies.
 
-    Commands split at unquoted ; & | and newlines outside `$(...)`. The bodies
-    are the outermost `$(...)` commands, quoted or not; single quotes hold none.
+    Commands split at unquoted ; & | and newlines outside substitutions. The
+    bodies are the outermost backtick and `$(...)` commands, quoted or not, and unquoted
+    `<(...)` and `>(...)` ones; single quotes hold none. When the scanner cannot
+    tell where a substitution ends, everything after it is a body too.
     """
     segments: list[tuple[int, int]] = []
     quoted: set[int] = set()
@@ -156,6 +193,8 @@ def _command_segments(
     scan = list(hook)
     index = 0
     word_start = True
+    open_ended = False
+    escaped_end = -1
     while index < len(hook):
         char = hook[index]
         # Mask the whole comment so quotes and substitutions in examples
@@ -172,24 +211,44 @@ def _command_segments(
             if quote:
                 quoted.update((index, index + 1))
             index += 2
+            escaped_end = index
             continue
-        if quote != "'" and hook.startswith("$(", index):
-            end = _substitution_end(hook, index)
+        if (quote != "'" and hook.startswith(("$(", "`"), index)) or (
+            not quote and hook.startswith(("<(", ">("), index)
+        ):
+            body = index + (1 if char == "`" else 2)
+            end = _backtick_end(hook, index) if char == "`" else _substitution_end(hook, index)
+            if not open_ended:
+                open_ended = end is None or (char != "`" and bool(_CASE.search(hook, body, end)))
+                substitutions.append((body, len(hook) if open_ended or end is None else end))
             if end is not None:
-                # Keep the leading $ and original offsets. The expansion is
-                # dynamic, but it must not split a word or a command.
-                substitutions.append((index + 2, end))
-                scan[index + 1 : end + 1] = "x" * (end - index)
+                # Keep the original offsets, and one dynamic word: the expansion
+                # must not split a word or a command, and a process substitution
+                # can be the target of another redirection.
+                scan[index : end + 1] = "$" + "x" * (end - index)
                 if quote:
                     quoted.update(range(index, end + 1))
+                word_start = False
                 index = end + 1
                 continue
         if quote:
             quoted.add(index)
             if char == quote:
                 quote = ""
-        elif char in "'\"":
+        elif char == "'":
+            end = _single_quote_end(hook, index)
+            end = len(hook) - 1 if end is None else end
+            quoted.update(range(index + 1, end + 1))
+            index = end + 1
+            continue
+        elif char == '"':
             quote = char
+        elif (char == ")" or (index > start and hook.startswith("]]", index - 1))) and re.match(r"[ \t]*[^ \t\n;|&<>)]", hook[index + 1 :]):
+            # End a subshell, case pattern or `[[ ]]` before scanning the command after it.
+            segments.append((start, index + 1))
+            start = index + 1
+        elif hook[max(index - 1, 0) : index + 1] in (">|", ">&", "<&") and index != escaped_end:
+            pass  # `>|file` and `>&file` redirect; they do not end the command.
         elif char in ";&|\n":
             segments.append((start, index))
             start = index + 1
@@ -283,6 +342,7 @@ def _launch_words(segment: str) -> Iterator[re.Match[str]]:
 
 _OPTIONS_WITH_VALUE = {
     "doas": {"-a", "-C", "-u"},
+    "exec": {"-a"},
     "flock": {"-w", "--wait", "--timeout", "-E", "--conflict-exit-code"},
     "runuser": {
         "-u", "--user", "-g", "--group", "-G", "--supp-group",
@@ -314,6 +374,7 @@ def _scan_launch_and_env(
     offset: int,
     quoted: set[int],
     exports: dict[str, HookLiteral],
+    printed: bool = False,
 ) -> tuple[re.Match[str] | None, list[HookLiteral]]:
     """Locate the engine launch word after wrapper prefixes and collect its env literals.
 
@@ -328,7 +389,8 @@ def _scan_launch_and_env(
     like a printing command or the engine can hide a literal. Assignments before
     the launch word stay in force unless `env` or a later assignment removes
     them: a wrapper normally passes its environment on, and refusing a conflict
-    is the safe side when one does not.
+    is the safe side when one does not. `printed` means a shell runs what this
+    command prints, so a printing command does not end the scan.
     """
     fields = _ENV_FIELDS.get(engine)
     found = exports.copy() if fields else {}
@@ -337,7 +399,19 @@ def _scan_launch_and_env(
     wrapper = ""
     after_command = False
     skipped = False
+    # A dynamic operand can disappear, making the next word an operand too.
+    uncertain = printed
     words = _launch_words(segment)
+
+    def take_operand() -> str:
+        nonlocal uncertain
+        operand = next(words, None)
+        if operand is None:
+            return ""
+        raw = operand.group()
+        uncertain = uncertain or bool(re.search(r"[$`*?\[]", raw))
+        return _plain_word(raw)
+
     for match in words:
         word = match.group()
         plain = _plain_word(word)
@@ -347,15 +421,16 @@ def _scan_launch_and_env(
             # A user, lock path or duration can itself look like a command.
             if plain.startswith("-") and plain not in {"-", "--"}:
                 if _takes_next_word(wrapper, plain):
-                    next(words, None)
+                    take_operand()
                 continue
             positional = wrapper in {"flock", "timeout"}
             wrapper = ""
             if plain == "--":
                 if positional:
-                    next(words, None)
+                    take_operand()
                 continue
             if positional:
+                uncertain = uncertain or "$" in word or "`" in word
                 continue
         if after_command and plain.startswith("-"):
             # `command -v` and `command -V` look a name up without running it.
@@ -363,7 +438,7 @@ def _scan_launch_and_env(
                 return None, []
             continue
         after_command = word == "command"
-        if word in {"(", ")", "{", "}", "!", "if", "then", "else", "do", "exec", "command", "time"}:
+        if word in {"(", ")", "{", "}", "!", "if", "then", "else", "do", "command", "time"}:
             continue
         if not in_env and word == "-p":
             continue
@@ -385,16 +460,14 @@ def _scan_launch_and_env(
             elif word in {"-i", "--ignore-environment", "-"}:
                 found.clear()
             elif word in {"-u", "--unset"}:
-                operand = next(words, None)
-                if operand:
-                    found.pop(_plain_word(operand.group()), None)
+                found.pop(take_operand(), None)
             elif word.startswith("--unset="):
                 found.pop(word.removeprefix("--unset="), None)
-            elif word in {"-C", "--chdir"}:
-                next(words, None)
-            elif word.startswith("--chdir="):
-                pass
-            elif not word.startswith("--"):
+            elif word in {"-C", "--chdir", "-a", "--argv0"}:
+                take_operand()
+            elif word.startswith("--"):
+                uncertain = uncertain or "=" not in word or word.startswith("--split-string=")
+            else:
                 # Parse bundled short options such as `-iu FOO` or `-iC /tmp`.
                 chars = word[1:]
                 for idx, ch in enumerate(chars):
@@ -405,13 +478,15 @@ def _scan_launch_and_env(
                         if rest:
                             found.pop(rest, None)
                         else:
-                            operand = next(words, None)
-                            if operand:
-                                found.pop(_plain_word(operand.group()), None)
+                            found.pop(take_operand(), None)
                         break
-                    elif ch == "C":
+                    elif ch in "Ca":
                         if not chars[idx + 1 :]:
-                            next(words, None)
+                            take_operand()
+                        break
+                    elif ch != "v":
+                        # Includes -S, whose split string can itself supply options.
+                        uncertain = True
                         break
             continue
         # Bare prefix assignments reject quotes around NAME; env and sudo operands accept them.
@@ -431,7 +506,7 @@ def _scan_launch_and_env(
             and Path(word).name == engine
         ):
             return match, list(found.values())
-        if command in _MENTION_COMMANDS or (not skipped and command in _NON_LAUNCHERS):
+        if (command in _MENTION_COMMANDS and not uncertain) or (not skipped and command in _NON_LAUNCHERS):
             return None, []
         # An unknown wrapper, its option or operand, or the command an `env`
         # runs: skip it and keep looking for the launch word.
@@ -439,6 +514,132 @@ def _scan_launch_and_env(
         in_env = False
         env_opts = False
     return None, []
+
+
+_SHELLS = frozenset({"sh", "bash", "dash", "zsh", "ksh", "eval"})
+_KEYWORDS = frozenset({"(", ")", "{", "}", "!", "if", "then", "else", "elif", "do", "while", "until", "time", "builtin", "command"})
+
+
+def _runs_input(segment: str) -> bool:
+    """Whether a command runs the text it is given: a shell, `eval` or `source`."""
+    words = [_plain_word(match.group()) for match in _launch_words(segment)]
+    leading = next(
+        (word for word in words if word not in _KEYWORDS and not re.match(r"[A-Za-z_]\w*\+?=", word)), ""
+    )
+    return leading in {".", "source"} or any(Path(word).name in _SHELLS for word in words)
+
+
+def _in_command_position(prefix: str) -> bool:
+    """Whether the word after `prefix` is a command to run, directly or behind a wrapper."""
+    if prefix.rstrip('"').endswith("="):
+        return False
+    for match in _launch_words(prefix):
+        word = _plain_word(match.group())
+        if word in _KEYWORDS or re.match(r"[A-Za-z_]\w*\+?=", word):
+            continue
+        # Unknown prefixes can be wrappers, including options of shell keywords.
+        return Path(word).name not in _MENTION_COMMANDS | _NON_LAUNCHERS | set(REVIEW_HOOK_ENGINES.values())
+    return True
+
+
+# Characters that separate words in raw hook text, whatever the quoting.
+_BREAK = r"[\s'\"`;&|()<>{}]"
+
+
+# Commands that only read or print the text they are given.
+_READERS = frozenset({"cat", "grep", "head", "tail", "wc", "cut", "tr", "jq"})
+
+
+def _leaves_output_loose(hook: str, fed: bool = False) -> bool:
+    """Whether output can reach a file, or a command not known to only read it.
+
+    `fed` means the hook's own commands receive another command's output.
+    """
+    segments, quoted, scan, substitutions = _command_segments(hook)
+    readers = _READERS | _MENTION_COMMANDS | set(REVIEW_HOOK_ENGINES.values())
+    previous = 0
+    for start, end in segments:
+        segment = scan[start:end]
+        if not segment.strip():
+            continue
+        name = re.match(r"\s*([\w-]+|:|\[)(?=\s|$)", segment)
+        reads = name is not None and name[1] in readers
+        piped = "".join(scan[previous:start].split()) in ("|", "|&")
+        previous = end
+        if (piped or fed) and not reads:
+            return True
+        for match in re.finditer(r">[>|]?\s*", segment):
+            target = hook[start + match.end() :]
+            if start + match.start() not in quoted and not re.match(
+                r"&(?:\d+|-)(?![^\s;&|)])|>\(|/dev/(?:null|stdout|stderr|tty|fd/\d+)(?![^\s;&|)])", target
+            ):
+                return True
+        for body_start, body_end in substitutions:
+            kind = hook[body_start - 2 : body_start]
+            if start <= body_start <= end and (
+                (kind == "<(" and not reads)
+                or _leaves_output_loose(hook[body_start:body_end], kind == ">(")
+            ):
+                return True
+    return False
+
+
+def _runs_printed_text(hook: str) -> bool:
+    """Whether anything in the hook can run text that another of its commands prints.
+
+    Printed text can reach a shell through a pipe, file, variable or function.
+    This looks for the receiving end rather than following each route, so doubt
+    means the printed words are checked: only output that stays on a standard
+    stream, or that a known reader takes, is left alone.
+    """
+    word = r"""(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s;&|'"])+"""
+    runner = rf"(?:^|(?<=/)|(?<={_BREAK}))(sh|bash|dash|zsh|ksh|eval)(?=$|{_BREAK})"
+    for match in re.finditer(runner, hook):
+        rest = hook[match.end():]
+        # A command string without an expansion is scanned where it stands.
+        pattern = rf"(?:\s+{word})+" if match[1] == "eval" else rf"(?:\s+-\w+)*\s+-\w*c\s+{word}"
+        given = re.match(pattern, rest)
+        if given is None or re.search(r"[$`]", given[0]):
+            return True
+    if re.search(rf"(?:^|(?<={_BREAK})|(?<=/))(?:source|read|mapfile|readarray|xargs(?!\s+(?:echo|printf)\s))(?=$|{_BREAK})", hook):
+        return True
+    # `. file`, `printf -v name`, and a function whose output can be a command.
+    if re.search(r"(?:^|[;&|({`\n]|\b(?:then|do|else|builtin|command))\s*\.\s|\bprintf\s+-v|\w\s*\(\s*\)|\bfunction\s", hook):
+        return True
+    # `$_`, `${!name}` and `coproc` reach output without naming a variable it is assigned to.
+    if re.search(r"\$_\b|\$\{[_!]|\bcoproc\s", hook):
+        return True
+    for match in re.finditer(r"([A-Za-z_]\w*)(?:\[[^\]]*\])?(?:\+|:)?=", hook):
+        if re.search(r"\$\(|`", hook[match.end():]) and len(re.findall(rf"\b{match[1]}\b", hook)) > 1:
+            return True
+    return _leaves_output_loose(hook)
+
+
+def _printed_and_run(
+    hook: str, scan: str, segments: list[tuple[int, int]], substitutions: list[tuple[int, int]]
+) -> tuple[list[bool], set[int]]:
+    """The segments, and the starts of the substitutions, whose output a shell runs."""
+    runs = [_runs_input(scan[start:end]) for start, end in segments]
+    fed = [False] * len(segments)
+    bodies: set[int] = set()
+    for index in range(len(segments) - 1, -1, -1):
+        start, end = segments[index]
+        for body_start, body_end in substitutions:
+            if start <= body_start <= end and hook[body_start - 2 : body_start] == ">(":
+                fed[index] = fed[index] or _runs_input(hook[body_start:body_end])
+        if hook[end : end + 1] == "|" and hook[end + 1 : end + 2] != "|":
+            # The segment inside `|&` is empty.
+            after = index + 2 if hook[end + 1 : end + 2] == "&" else index + 1
+            fed[index] = fed[index] or runs[after] or fed[after]
+        for body_start, _ in substitutions:
+            if start <= body_start <= end and (
+                runs[index]
+                or fed[index]
+                or (hook[body_start - 1] == "`" and _in_command_position(scan[start : body_start - 1]))
+                or (hook[body_start - 2 : body_start] == "$(" and _in_command_position(scan[start : body_start - 2]))
+            ):
+                bodies.add(body_start)
+    return fed, bodies
 
 
 def _update_exports(
@@ -556,7 +757,7 @@ def _hook_literals(key: str, hook: str) -> list[HookLiteral]:
     is replaced whole by a form that drops it for a pinned model of `inherit`.
     """
     # A persistent export can reach several launches.
-    literals = set(_scan_commands(REVIEW_HOOK_ENGINES[key], hook, {}, {}, set()))
+    literals = set(_scan_commands(REVIEW_HOOK_ENGINES[key], hook, {}, {}, set(), _runs_printed_text(hook)))
     return sorted(literals, key=lambda literal: literal.start)
 
 
@@ -566,27 +767,34 @@ def _scan_commands(
     exports: dict[str, HookLiteral],
     shell_vars: dict[str, HookLiteral | None],
     exported_names: set[str],
+    printed: bool = False,
 ) -> list[HookLiteral]:
-    """The literals of one command list, starting from the caller's shell state."""
+    """The literals of one command list, starting from the caller's shell state.
+
+    `printed` means a shell runs what the list prints.
+    """
     segments, quoted, scan, substitutions = _command_segments(hook)
+    fed, run_bodies = _printed_and_run(hook, scan, segments, substitutions)
     literals: list[HookLiteral] = []
     scopes: list[tuple[dict[str, HookLiteral], dict[str, HookLiteral | None], set[str]]] = []
-    for seg_start, seg_end in segments:
+    for (seg_start, seg_end), is_fed in zip(segments, fed, strict=True):
         segment = scan[seg_start:seg_end]
         for idx, ch in enumerate(segment):
             if ch == "(" and seg_start + idx not in quoted:
                 scopes.append((exports.copy(), shell_vars.copy(), exported_names.copy()))
         for body_start, body_end in substitutions:
-            if seg_start <= body_start < seg_end:
+            # An open-ended body can start at the separator that ends its segment.
+            if seg_start <= body_start <= seg_end:
                 # A substitution runs in a subshell that inherits the state so
                 # far. Blanking what precedes it keeps every offset absolute.
                 body = " " * body_start + hook[body_start:body_end]
                 literals.extend(
                     _scan_commands(
-                        engine, body, exports.copy(), shell_vars.copy(), exported_names.copy()
+                        engine, body, exports.copy(), shell_vars.copy(), exported_names.copy(),
+                        printed or body_start in run_bodies,
                     )
                 )
-        launch, env_lits = _scan_launch_and_env(engine, segment, seg_start, quoted, exports)
+        launch, env_lits = _scan_launch_and_env(engine, segment, seg_start, quoted, exports, printed or is_fed)
         if launch is None:
             next_pipe = hook[seg_end : seg_end + 1] == "|" and hook[seg_end : seg_end + 2] != "||"
             prev_pipe = (
@@ -628,6 +836,22 @@ def _scan_commands(
                 for match in _CODEX_CONFIG.finditer(segment, launch.end()):
                     name = match["key"]
                     add(_CODEX_CONFIG_FIELDS[name], f"-c {name}", f"-c {name}=", match, "token", f"{name}=")
+            for body_start, body_end in substitutions:
+                # An unquoted substitution can print the launch's own flags.
+                if hook[body_start - 1] in "(`" and hook[body_start - 2] not in "<>" and (
+                    seg_start + launch.end() < body_start <= seg_end and body_start not in quoted
+                ):
+                    body_quoted = _command_segments(" " * body_start + hook[body_start:body_end])[1]
+                    for field, pattern in (*_FLAG_PATTERNS[engine], ("", _CODEX_CONFIG)):
+                        for match in pattern.finditer(hook, body_start, body_end) if field or engine == "codex" else ():
+                            value = _unquote(match["value"])
+                            if match.start() in body_quoted or not value or any(c in value for c in "$`\\%"):
+                                continue
+                            name = field or _CODEX_CONFIG_FIELDS[match["key"]]
+                            flag = match["flag"].strip().rstrip("=") if field else f"-c {match['key']}"
+                            found.append(HookLiteral(
+                                engine, name, flag, value, *match.span(), f'"${_setting_variable(engine, name)}"',
+                            ))
             found.extend(env_lits)
             literals.extend(found)
         for idx, ch in enumerate(segment):

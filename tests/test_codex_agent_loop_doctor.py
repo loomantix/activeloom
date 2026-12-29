@@ -407,7 +407,52 @@ def test_commented_substitution_is_not_a_launch(tmp_path: Path) -> None:
     "source <(printf %s 'claude --effort low')",
     "eval \"$(echo 'claude --effort low')\"",
     "echo 'claude --effort low' > >(bash)",
+    "echo claude --effort low > s; bash s",
+    "echo claude --effort low > s; . ./s",
+    "echo claude --effort low > s; ./s",
+    "echo claude --effort low | tee s; sh s",
+    "{ :; echo claude --effort low; } | bash",
+    "for i in 1; do echo claude --effort low; done | bash",
+    "if true; then echo claude --effort low; fi | bash",
+    "case a in a) echo claude --effort low;; esac | bash",
+    "echo claude --effort low | if true; then bash; fi",
+    "echo claude --effort low | { read -r c; $c; }",
+    "while read -r c; do $c; done < <(echo claude --effort low)",
+    'c=$(echo claude --effort low); eval "$c"',
+    "c=$(echo claude --effort low); $c",
+    "f() { echo claude --effort low; }; $(f)",
+    "echo claude --effort low | xargs env",
+    ">| echo claude --effort low",
+    "<<< echo claude --effort low",
+    "echo `env claude --effort low -p hello`",
+    "echo claude --effort low | $BASH",
+    "X=bash; echo claude --effort low | $X",
+    "echo claude --effort low | dd of=s; chmod 755 s; ./s",
+    "echo claude --effort low | sort -o s; chmod 755 s; ./s",
+    "echo claude --effort low | sed e",
+    "echo claude --effort low | awk '{system($0)}'",
+    "install -m755 <(echo claude --effort low) s; ./s",
+    "C=$(echo claude --effort low); D=C; ${!D}",
+    "C[0]=$(echo claude --effort low); $C",
+    ": ${X:=$(echo claude --effort low)}; $X",
+    ": $(echo claude --effort low); $_",
+    "coproc echo claude --effort low; read -ru ${COPROC[0]} c; $c",
+    r"\read c < <(echo claude --effort low); $c",
+    "printf -v c '%s ' claude --effort low; $c",
+    "function f { echo claude --effort low; }; $(f)",
+    "c=`echo claude --effort low`; $c",
+    "mapfile -t c < <(echo claude --effort low); ${c[0]}",
+    "if [[ x ]] then $(echo claude --effort low); fi",
+    "X=$(date) $(echo claude --effort low)",
+    # Flags the launch takes from a substitution.
+    "claude $(echo --effort low)",
+    "claude `echo --effort low`",
+    "claude $(printf '%s ' --effort low)",
     "$(echo claude --effort low)",
+    "time -p $(echo claude --effort low)",
+    "nice -n 10 $(echo claude --effort low)",
+    "nohup $(echo claude --effort low)",
+    ">log $(echo claude --effort low)",
     r"bash -c $'set -e\nclaude --effort low'",
     r"claude $'--effort\x3dlow'",
     'claude --effort $"low"',
@@ -522,4 +567,27 @@ def test_substitution_comment_paren_does_not_close_early() -> None:
     sys.modules["codex_config_doctor"] = module
     spec.loader.exec_module(module)
     literals = module._hook_literals("claude_review_hook", 'echo "$(# )\nclaude --effort low)"')
+    assert [(lit.field, lit.flag, lit.value) for lit in literals] == [("effort", "--effort", "low")]
+
+
+@pytest.mark.parametrize("hook", [
+    'echo claude --effort low > "s"; chmod +x "s"; ./"s"',
+    "echo claude --effort low > 's'; chmod +x 's'; ./'s'",
+    'f=s; echo claude --effort low > "$f"; chmod +x "$f"; ./"$f"',
+    'echo claude --effort low | tee "s" >/dev/null; chmod +x "s"; ./"s"',
+    "echo claude --effort low > /dev/shm/run_s; chmod +x /dev/shm/run_s; /dev/shm/run_s",
+    "echo claude --effort low > s; chmod +x *; ./*",
+    "echo claude --effort low | tee a b; chmod +x b; ./b",
+    "echo claude --effort low | tee -- script; chmod +x script; ./script",
+])
+def test_printed_text_written_to_quoted_dynamic_or_shm_target_is_checked(hook: str) -> None:
+    import importlib.util
+    import sys
+
+    spec = importlib.util.spec_from_file_location("codex_config_doctor_redirect", DOCTOR)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["codex_config_doctor_redirect"] = module
+    spec.loader.exec_module(module)
+    literals = module._hook_literals("claude_review_hook", hook)
     assert [(lit.field, lit.flag, lit.value) for lit in literals] == [("effort", "--effort", "low")]

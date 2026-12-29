@@ -1850,6 +1850,172 @@ def test_setup_combines_tier_and_reuses_unchanged_cross_engine_roster(
         )
 
 
+@pytest.fixture
+def start_run_harness(harness: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Record what the runner passes to `start-run`; `realized` is the controller's order."""
+    harness.starts, harness.rosters, harness.realized = [], [], None
+    original = harness.runner.helper
+
+    def helper(self: Any, name: str, *parts: str) -> dict[str, Any]:
+        if parts[0] == "start-run":
+            harness.starts.append(list(parts))
+            return {"run_id": "d" * 64, "verified": True, "sequence": harness.realized}
+        if parts[0] == "post-roster":
+            harness.rosters.append(parts[parts.index("--reviewers") + 1])
+        return dict(original(self, name, *parts))
+
+    monkeypatch.setattr(harness.runner, "helper", helper)
+    return harness
+
+
+def test_the_users_scope_decision_reaches_start_run(start_run_harness: Any) -> None:
+    h = start_run_harness
+    h.args.scope_decision, h.args.scope_decided_by = "keep", "user"
+    assert h.runner(h.args, h.directory).run() == "converged"
+    [start] = h.starts
+    assert start[start.index("--scope-decision"):] == ["--scope-decision", "keep", "--scope-decided-by", "user"]
+    assert start[start.index("--order-source") + 1] == "explicit" and "--exclude" not in start
+
+
+@pytest.fixture
+def run_main(start_run_harness: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The real command line, up to `start-run`."""
+    h, common = start_run_harness, tmp_path / "git"
+    original = h.module.command
+    monkeypatch.setattr(h.module, "command", lambda argv: (
+        str(common) if argv == ["git", "rev-parse", "--git-common-dir"] else str(original(argv))
+    ))
+    monkeypatch.setattr(h.module, "Runner", h.runner)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state-home"))
+    h.checkpoint = common / "activeloom-review" / "example-repo-1" / "state.json"
+
+    def main(*flags: str) -> int:
+        return int(h.module.main([
+            "--repo", "example/repo", "--pr", "1", "--base", BASE, "--tier", "deep", "--trigger", "3",
+            "--author", "codex", "--authorization-file", h.args.authorization_file,
+            "--check", h.args.check[0], *flags,
+        ]))
+
+    h.main = main
+    return h
+
+
+def test_the_command_line_carries_the_users_scope_decision(run_main: Any) -> None:
+    run_main.main("--chain", "codex,claude,codex,claude", "--scope-decision", "keep", "--scope-decided-by", "user")
+    [start] = run_main.starts
+    assert start[start.index("--scope-decision"):] == ["--scope-decision", "keep", "--scope-decided-by", "user"]
+
+
+def test_the_command_line_carries_every_exclusion(run_main: Any, profile_start: Any) -> None:
+    run_main.realized = ["claude", "gemini"]
+    run_main.main("--cycle", "claude,gemini", "--until-converged", "--order-source", "profile",
+                  "--exclude", "codex:authorship-ineligible")
+    assert run_main.module.read(run_main.checkpoint)["config"]["exclude"] == ["codex:authorship-ineligible"]
+
+
+def test_a_refused_start_can_be_replaced(run_main: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    h = run_main
+    helper = h.runner.helper
+
+    def refuse(self: Any, name: str, *parts: str) -> dict[str, Any]:
+        if parts[0] == "start-run":
+            raise h.module.Blocked("reserved order")
+        return dict(helper(self, name, *parts))
+
+    monkeypatch.setattr(h.runner, "helper", refuse)
+    first = ["--chain", "claude,codex"]
+    assert h.main(*first) == 2
+    refused = h.module.read(h.checkpoint)
+    assert refused["run_id"] is None
+    # The same plan still needs --resume, and --resume never changes the plan.
+    assert h.main(*first) == 2 and h.main("--chain", "codex,claude", "--resume") == 2
+    assert h.module.read(h.checkpoint)["config"] == refused["config"]
+    monkeypatch.setattr(h.runner, "helper", helper)
+    assert h.main("--chain", "codex,claude,codex,claude", "--restart") == 0
+    assert "--restart" in h.starts[-1]
+    # Once a run exists, only its own arguments continue it.
+    state = h.module.read(h.checkpoint)
+    h.module.save(h.checkpoint, {**state, "status": "blocked"})
+    assert h.main("--chain", "claude,codex") == 2 and h.main("--chain", "claude,codex", "--restart") == 2
+    assert h.module.read(h.checkpoint)["config"] == state["config"]
+
+
+@pytest.mark.parametrize(("stderr", "shown"), [
+    ("local-review-handoff: scope checkpoint: re-run start-run with --scope-decision keep", True),
+    ("local-review-handoff: pending order; with restart authority, use --restart", True),
+    ("local-review-handoff: GitHub operation failed: secret detail --restart", False),
+    ("local-review-handoff: ledger helper command failed: secret detail --restart", False),
+    ("local-review-handoff: use --restart\nsecret detail", False),
+    ("secret detail --restart", False),
+])
+def test_only_the_controllers_own_reason_is_shown(stderr: str, shown: bool) -> None:
+    module = load("review-chain-runner")
+    with pytest.raises(module.Blocked) as error:
+        module.command([sys.executable, "-c", "import sys; sys.exit(sys.argv[1])", stderr])
+    assert (stderr in str(error.value)) is shown
+    assert shown or "secret" not in str(error.value)
+
+
+@pytest.fixture
+def profile_start(start_run_harness: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    monkeypatch.setenv("ACTIVELOOM_REVIEW_PROFILE", str(tmp_path / "review-profile.json"))
+    subprocess.run(
+        [sys.executable, "-I", str(SCRIPTS / "review-profile.py"), "init", "--accept-defaults",
+         "order.deep=codex,claude,gemini", "order_mode.deep=random"],
+        capture_output=True, check=True,
+    )
+    h = start_run_harness
+    h.args.chain, h.args.cycle = None, "claude,gemini"
+    h.args.order_source, h.args.exclude = "profile", ["codex:authorship-ineligible"]
+    return h
+
+
+@pytest.mark.parametrize("excluded", [[], ["codex:typo"], ["codex:unavailable", "codex:unavailable"]])
+def test_invalid_profile_start_leaves_no_checkpoint(profile_start: Any, excluded: list[str]) -> None:
+    h = profile_start
+    h.args.exclude = excluded
+    with pytest.raises(h.module.Blocked, match="exclude|reason"):
+        h.runner(h.args, h.directory).initialize()
+    assert not (h.directory / "state.json").exists()
+    h.args.exclude = ["codex:authorship-ineligible"]
+    h.runner(h.args, h.directory).initialize()
+    assert (h.directory / "state.json").is_file()
+
+
+def test_a_profile_plan_is_recorded_as_profile_and_follows_the_realized_order(profile_start: Any) -> None:
+    h = profile_start
+    h.realized = ["gemini", "claude"]
+    runner = h.runner(h.args, h.directory)
+    runner.initialize()
+    # The fake ledger replays `args.cycle`, so it must serve the drawn order.
+    h.args.cycle = "gemini,claude"
+    runner.initialize = lambda: None
+    runner.run()
+    [start] = h.starts
+    at = start.index("--order-source")
+    assert start[at : at + 6] == [
+        "--order-source", "profile", "--exclude", "codex:authorship-ineligible", "--cycle", "claude,gemini",
+    ]
+    assert h.rosters == ["gemini,claude"]
+    assert h.launches[:2] == ["gemini", "claude"]
+    assert runner.engines() == ["gemini", "claude"]
+    command = runner.recovery_command()
+    assert "--cycle claude,gemini" in command
+    assert "--order-source profile --exclude codex:authorship-ineligible" in command
+    h.args.cycle, h.args.resume = "claude,gemini", True
+    h.runner(h.args, h.directory).initialize()
+
+
+@pytest.mark.parametrize("flags", [
+    ["--chain", "claude,gemini", "--order-source", "profile"],
+    ["--chain", "claude,gemini", "--exclude", "codex:unavailable"],
+])
+def test_profile_flags_need_a_profile_cycle(harness: Any, flags: list[str]) -> None:
+    with pytest.raises(SystemExit):
+        harness.module.main(["--repo", "example/repo", "--pr", "1", "--base", BASE, "--tier", "lean", "--author",
+                             "codex", "--authorization-file", harness.args.authorization_file, *flags])
+
+
 def test_restart_authorization_reaches_start_run(harness: Any) -> None:
     harness.args.restart = True
     runner = harness.runner(harness.args, harness.directory)

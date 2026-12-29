@@ -88,18 +88,31 @@ def test_a_single_trailer_engine_wins_over_inference(world: dict[str, Any]) -> N
     assert not result["_builds_read"]
 
 
-@pytest.mark.parametrize("trailers", [(), ("claude", "codex")])
-def test_missing_or_conflicting_trailers_infer_under_full_auto(world: dict[str, Any],
-                                                                trailers: tuple[str, ...]) -> None:
-    result = resolve(trailers=trailers)
+@pytest.mark.parametrize(("trailers", "reviewers"), [((), ["codex", "gemini"]), (("claude", "codex"), ["gemini"]),
+                                                     (("codex", "gemini"), None)])
+def test_missing_or_conflicting_trailers_infer_under_full_auto(world: dict[str, Any], trailers: tuple[str, ...],
+                                                                reviewers: list[str] | None) -> None:
+    if reviewers is None:
+        with pytest.raises(herd.AuthorError, match=r"trailers name \(codex, gemini\); pass --author") as caught:
+            resolve(trailers=trailers, tier="deep")
+        assert caught.value.reason == "no-reviewer"
+        return
+    result = resolve(trailers=trailers, tier="deep")
     assert result["author"] == "claude"
     assert result["author_source"] == "inferred"
     assert result["independence"] == "unverified"
     assert result["inferred_from"] == "review-profile order --tier lean"
-    assert result["reviewers"] == ["codex"]
+    assert result["reviewers"] == reviewers
     assert result["policy_sha256"] == FULL["policy_sha256"]
     assert result["evidence"] == ("the commit trailers name 2 engines (claude, codex)" if trailers
                                   else "the commit trailers name no engine")
+
+
+def test_two_named_engines_never_review_each_other(world: dict[str, Any]) -> None:
+    with pytest.raises(herd.AuthorError) as caught:
+        resolve(trailers=("claude", "codex"))
+    assert caught.value.reason == "no-reviewer"
+    assert resolve(author="codex", trailers=("claude", "codex"))["reviewers"] == ["claude"]
 
 
 def test_a_single_trailer_engine_needs_no_policy(world: dict[str, Any]) -> None:
@@ -239,10 +252,11 @@ def test_cli_infers_from_builds_engines(world: dict[str, Any], monkeypatch: pyte
                                         capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setattr(herd, "read_repo", lambda *args: {"config": {"builds": {"engines": ["codex"]}}})
     assert herd.main(["resolve-author", "--repo", REPO, "--trailer-engine", "claude",
-                      "--trailer-engine", "codex", "--no-fetch"]) == 0
+                      "--trailer-engine", "codex", "--tier", "deep", "--no-fetch"]) == 0
     report = json.loads(capsys.readouterr().out)
     assert (report["author"], report["author_source"], report["inferred_from"]) == ("codex", "inferred",
                                                                                     "builds.engines")
+    assert report["reviewers"] == ["gemini"]
 
 
 def test_inference_uses_the_real_profile_helper(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -269,7 +283,8 @@ def test_hreview_resolves_and_reports_the_author_source(root: str) -> None:
                         "`--author` wins over the trailers",
                         "exactly one trailer engine wins over inference", "no `author` stop", "`builds.engines`",
                         "[needs-author]", "asking for `--author`", "[no-reviewer]", "author_source=inferred",
-                        "left out of the reviewers", "read-roster --repo $repo", "the roster's `author` stands",
+                        "left out of the reviewers", "the helper's `reviewers`", "keep only the reviewers the roster lists",
+                        "read-roster --repo $repo", "the roster's `author` stands",
                         "blocks this PR here, before any run", "a failed or incomplete read is a block"):
         assert requirement in step
     roster = body.split("11. Roster:", 1)[1].split("## Layout", 1)[0]
@@ -285,7 +300,7 @@ def test_auto_glance_resolves_and_reports_the_author_source(root: str) -> None:
     body = (ROOT / root / "skills/auto-glance/SKILL.md").read_text()
     pick = body.split("3. **Pick the reviewer.**", 1)[1].split("4. **Start the reviewer**", 1)[0]
     for requirement in ("resolve-author --repo <repo>", "--trailer-engine <engine>", "it wins over the trailers",
-                        "without the `author` stop", "[needs-author]", "[no-reviewer]",
+                        "without the `author` stop", "[needs-author]", "[no-reviewer]", "the helper's `reviewers`",
                         "a failed or incomplete read is a block"):
         assert requirement in pick
     decide = body.split("6. **Decide.**", 1)[1].split("7. **End the reviewer session**", 1)[0]

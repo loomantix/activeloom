@@ -10,6 +10,7 @@ import subprocess
 import sys
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -63,6 +64,15 @@ def _project(tmp_path: Path) -> Path:
         encoding="utf-8",
     )
     return project
+
+
+def _load_doctor() -> ModuleType:
+    spec = spec_from_file_location("agent_loop_config_doctor", DOCTOR)
+    assert spec and spec.loader
+    module = module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 def _run(
@@ -419,6 +429,111 @@ def test_doctor_refuses_a_conflicting_literal_in_a_command_substitution(
     assert f"{engine}_review_hook passes {flag} {value}" in result.stderr
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Process substitutions, redirect targets included.
+        "printf test > >(claude --effort low -p hello)",
+        "cat <(claude --effort low -p hello)",
+        "printf %s > >(printf %s <(claude --effort low -p hello))",
+        "cat <(case x in x) claude --effort low -p hello;; esac)",
+        "case a in a|echo) claude --effort low ;; esac",
+        "case echo in echo) claude --effort low ;; esac",
+        "printf %s > >(case x in x) claude --effort low -p hello;; esac)",
+        "printf %s > >(cat)#tag; claude --effort low -p hello",
+        "claude --mcp-config <(cat a; cat b) --effort low -p hello",
+        "cat <(# it's a note\nclaude --effort low -p hello)",
+        # Text printed for a shell to run.
+        "echo claude --effort low > s; bash s",
+        "echo claude --effort low > s; . ./s",
+        "echo claude --effort low > s; ./s",
+        "echo claude --effort low | tee s; sh s",
+        "{ :; echo claude --effort low; } | bash",
+        "for i in 1; do echo claude --effort low; done | bash",
+        "if true; then echo claude --effort low; fi | bash",
+        "case a in a) echo claude --effort low;; esac | bash",
+        "echo claude --effort low | if true; then bash; fi",
+        "echo claude --effort low | { read -r c; $c; }",
+        "while read -r c; do $c; done < <(echo claude --effort low)",
+        'c=$(echo claude --effort low); eval "$c"',
+        "c=$(echo claude --effort low); $c",
+        "f() { echo claude --effort low; }; $(f)",
+        "echo claude --effort low | xargs env",
+        ">| echo claude --effort low",
+        "<<< echo claude --effort low",
+        "echo `env claude --effort low -p hello`",
+        "$(echo claude --effort low)",
+        "FOO=1 $(echo claude --effort low)",
+        "env FOO=1 $(echo claude --effort low)",
+        "nice -n 10 $(echo claude --effort low)",
+        "time -p $(echo claude --effort low)",
+        "nohup $(echo claude --effort low)",
+        ">log $(echo claude --effort low)",
+        "exec $(echo claude --effort low)",
+        "if true; then $(echo claude --effort low); fi",
+        "{ $(echo claude --effort low); }",
+        "source <(echo claude --effort low)",
+        "FOO=1 source <(echo claude --effort low)",
+        "builtin . <(echo claude --effort low)",
+        "bash <(echo claude --effort low)",
+        "echo claude --effort low > >(builtin source /dev/stdin)",
+        "echo claude --effort low | FOO=1 source /dev/stdin",
+        "echo claude --effort low |& tee log | bash",
+        "echo claude --effort low | $BASH",
+        "X=bash; echo claude --effort low | $X",
+        "echo claude --effort low | dd of=s; chmod 755 s; ./s",
+        "echo claude --effort low | sort -o s; chmod 755 s; ./s",
+        "echo claude --effort low | sed e",
+        "echo claude --effort low | awk '{system($0)}'",
+        "install -m755 <(echo claude --effort low) s; ./s",
+        "C=$(echo claude --effort low); D=C; ${!D}",
+        "C[0]=$(echo claude --effort low); $C",
+        ": ${X:=$(echo claude --effort low)}; $X",
+        ": $(echo claude --effort low); $_",
+        "coproc echo claude --effort low; read -ru ${COPROC[0]} c; $c",
+        r"\read c < <(echo claude --effort low); $c",
+        "printf -v c '%s ' claude --effort low; $c",
+        "function f { echo claude --effort low; }; $(f)",
+        "c=`echo claude --effort low`; $c",
+        "mapfile -t c < <(echo claude --effort low); ${c[0]}",
+        "if [[ x ]] then $(echo claude --effort low); fi",
+        "X=$(date) $(echo claude --effort low)",
+        # Flags the launch takes from a substitution.
+        "claude $(echo --effort low)",
+        "claude `echo --effort low`",
+        "claude $(printf '%s ' --effort low)",
+        # Shell syntax ahead of the launch.
+        "if [[ x ]] then claude --effort low; fi",
+        ">& echo claude --effort low",
+        "{fd}> echo claude --effort low",
+        r"echo $'it\'s'; claude --effort low",
+        r"r=$(echo $'don\'t'; claude --effort low -p hello)",
+        r'''echo "$(echo $'it\'s'; eval "$(echo claude --effort low)")"''',
+        r"echo \>| claude --effort low",
+        # An option's operand named like a printing command.
+        "exec -a printf claude --effort low -p hello",
+        "env -a printf claude --effort low -p hello",
+        "env --argv0 printf claude --effort low -p hello",
+        "env --unknown printf claude --effort low -p hello",
+        "env -u $NAMES printf claude --effort low -p hello",
+        "env -iu $NAMES printf claude --effort low",
+        "env -C $DIR printf claude --effort low",
+        "exec -a $NAME printf claude --effort low",
+        "sudo -u $NAME printf claude --effort low",
+        'env -S "env -u" printf claude --effort low',
+    ],
+)
+def test_doctor_refuses_a_literal_the_shell_runs_indirectly(tmp_path: Path, command: str) -> None:
+    project = _project(tmp_path)
+    module = _load_doctor()
+    assert [(item.flag, item.value) for item in module._hook_literals("claude_review_hook", command)] == [("--effort", "low")]
+    if "\n" not in command:  # A config value is one line.
+        _set_hooks(project, claude=f"true; {command} /deepcritique")
+        result = _run(project, path_stubs=("deepcritique", "true"), args=("--settings-from-env",), extra_env=PINNED)
+        assert result.returncode == 1
+        assert "claude_review_hook passes --effort low" in result.stderr
+
+
 @pytest.mark.parametrize("quote", ["", '"'])
 def test_doctor_accepts_a_matching_literal_in_a_command_substitution(tmp_path: Path, quote: str) -> None:
     project = _project(tmp_path)
@@ -437,6 +552,11 @@ def test_doctor_accepts_a_matching_literal_in_a_command_substitution(tmp_path: P
         'claude -p "review $(date) --effort low" /deepcritique',
         'claude -p "$(echo "--effort low")" /deepcritique',
         'echo "$(export CLAUDE_CODE_EFFORT_LEVEL=low)"; claude -p /deepcritique',
+        'echo "<(claude --effort low)" ">(claude --effort low)"; claude -p /deepcritique',
+        "echo '>(claude --effort low)'; claude -p /deepcritique",
+        "echo hi > >(printf %s claude --effort low); claude -p /deepcritique",
+        "echo $(echo claude --effort low); claude -p /deepcritique",
+        "echo claude --effort low | cat; claude -p /deepcritique",
         'CLAUDE_CODE_EFFORT_LEVEL="$(cat level)" claude -p /deepcritique',
     ],
 )
@@ -876,3 +996,36 @@ def test_doctor_ignores_engine_text_behind_a_wrapper_that_is_not_a_launch(
     # No profile exists, so any literal the doctor found would fail resolution.
     result = _run(project, path_stubs=WRAPPER_STUBS)
     assert result.returncode == 0, result.stderr
+
+
+def test_an_unclosed_substitution_body_is_scanned_from_its_first_separator() -> None:
+    doctor = _load_doctor()
+    literals = doctor._hook_literals("claude_review_hook", "echo $(\nx=$(claude --effort low) y")
+    assert [literal.value for literal in literals] == ["low"]
+
+
+@pytest.mark.parametrize("hook", [
+    "bash -c true; echo claude --effort low; claude -p /deepcritique",
+    "echo claude --effort low > /dev/stderr; claude -p /deepcritique",
+    "echo claude --effort low; $AGENT_LOOP_REVIEW_PUSH_HELPER",
+    "echo claude --effort low 2>&1 | grep -c low >&2; claude -p /deepcritique",
+    'claude -p "$(echo --effort low)" /deepcritique',
+    "claude $(printf -- --effort=%s \"$AGENT_LOOP_CLAUDE_EFFORT\") -p /deepcritique",
+])
+def test_printed_text_that_nothing_runs_stays_inert(hook: str) -> None:
+    assert not _load_doctor()._hook_literals("claude_review_hook", hook)
+
+
+@pytest.mark.parametrize("hook", [
+    'echo claude --effort low > "s"; chmod +x "s"; ./"s"',
+    "echo claude --effort low > 's'; chmod +x 's'; ./'s'",
+    'f=s; echo claude --effort low > "$f"; chmod +x "$f"; ./"$f"',
+    'echo claude --effort low | tee "s" >/dev/null; chmod +x "s"; ./"s"',
+    "echo claude --effort low > /dev/shm/run_s; chmod +x /dev/shm/run_s; /dev/shm/run_s",
+    "echo claude --effort low > s; chmod +x *; ./*",
+    "echo claude --effort low | tee a b; chmod +x b; ./b",
+    "echo claude --effort low | tee -- script; chmod +x script; ./script",
+])
+def test_printed_text_written_to_quoted_dynamic_or_shm_target_is_checked(hook: str) -> None:
+    literals = _load_doctor()._hook_literals("claude_review_hook", hook)
+    assert [literal.value for literal in literals] == ["low"]
