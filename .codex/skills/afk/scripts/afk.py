@@ -1277,6 +1277,8 @@ def allowed_run(args: argparse.Namespace) -> Run:
 def cmd_act(args: argparse.Namespace) -> dict[str, Any]:
     if args.ref:
         matches(args.ref, REF_RE, "--ref")
+        if args.action == "review-pr" and not args.ref.startswith("pr:"):
+            raise Invalid("review-pr expects --ref pr:<n>")
     extra: dict[str, str] = {}
     if args.action == "ship-integration":
         with locked(state_dir()):
@@ -1305,10 +1307,12 @@ def cmd_done(args: argparse.Namespace) -> dict[str, Any]:
             raise Refused("no-such-action", f"action {args.action} is not waiting for a result")
         item = waiting[args.action]["item"]
         facts = {key: value for key, value in (("ref", args.ref), ("head", args.head)) if value}
-        if waiting[args.action]["action"] == "review-pr" and args.outcome == "done" and not (
-            args.head and (args.ref or "").startswith("pr:")
-        ):
-            raise Invalid("a completed review needs --ref pr:<n> and --head <the reviewed commit>")
+        action = waiting[args.action]
+        if action["action"] == "review-pr" and args.outcome == "done":
+            if not args.head or not (args.ref or "").startswith("pr:"):
+                raise Invalid("a completed review needs --ref pr:<n> and --head <the reviewed commit>")
+            if action.get("ref") and action["ref"] != args.ref:
+                raise Invalid(f"review action {args.action} started for {action['ref']}")
         run.append("action-done", action=args.action, outcome=args.outcome, **facts)
         return {"action": args.action, "outcome": args.outcome, "item": item, "state": run.items()[item]["state"]}
 

@@ -287,7 +287,9 @@ def test_ship_requires_successful_review_of_same_item(world: World, monkeypatch:
 def test_ship_is_bound_to_the_reviewed_pr_and_head(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(afk, "check_ship_integration", lambda: dict(SHIP))
     run = _ship_run(world, ["review-pr", "ship-integration"])
-    action = world.ok("act", run, "1", "review-pr")["action"]
+    world.no("act", run, "1", "review-pr", "--ref", "issue:10", code=2)
+    action = world.ok("act", run, "1", "review-pr", "--ref", "pr:10")["action"]
+    assert "started for pr:10" in world.no("done", run, action, "done", "--ref", "pr:11", "--head", HEAD, code=2)
     for given in ([], ["--ref", "pr:10"], ["--head", HEAD], ["--ref", "issue:10", "--head", HEAD]):
         assert "completed review needs" in world.no("done", run, action, "done", *given, code=2)
     world.no("done", run, action, "done", "--ref", "pr:10", "--head", "abc123", code=2)
