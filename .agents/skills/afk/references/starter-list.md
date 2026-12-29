@@ -16,6 +16,7 @@ What commonly stops unattended work. During `plan`, go through every row for eve
 - **Facts the plan rests on:** dates, counts, limits, files or keys that must exist, and how an outside service behaves. Look each one up today, because an issue or note may be out of date.
 - **Prompts:** anything that opens a browser, asks for a password or waits for a key touch. Settle it now or leave that work out.
 - **Tool permissions:** the session can do each kind of step the list needs without asking.
+- **Review and shipping,** when the plan approves them: go through what the installed `hreview` requires of this session, including a complete review profile; shipping also needs a `ship` section and the `status: on-staging` label, and works only into `staging`.
 - **Quotas:** API calls, build minutes and model usage, shared with anything else running.
 - **The machine:** sleep setting, power, disk space, and other work that will compete with it.
 - **The starting point:** the main branch is green and the checks pass here before any change.
