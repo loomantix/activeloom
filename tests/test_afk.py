@@ -239,7 +239,7 @@ def test_no_plan_can_approve_a_merge_or_release(world: World, action: str) -> No
 def test_review_pr_requires_explicit_owner_approval(world: World) -> None:
     run = world.started()
     world.ok("item", run, "1", "started")
-    assert "not-approved" in world.no("act", run, "1", "review-pr")
+    assert "not-approved" in world.no("act", run, "1", "review-pr", "--ref", "pr:10")
     world.finish(run)
 
     approvals = [{"quote": "review 1", "items": ["1"], "actions": ["review-pr"]}]
@@ -247,9 +247,10 @@ def test_review_pr_requires_explicit_owner_approval(world: World) -> None:
     world.ok("item", run, "1", "started")
     world.ok("item", run, "2", "started")
     _review(world, run)
-    assert "not-approved" in world.no("act", run, "2", "review-pr")
+    assert "not-approved" in world.no("act", run, "2", "review-pr", "--ref", "pr:10")
 
 
+RUN_COMMAND = afk.run_command
 HEAD = "a" * 40
 SHIP = {"integration_branch": "staging", "ship_staging": "/skills/ship-staging/SKILL.md"}
 
@@ -261,7 +262,7 @@ def _ship_run(world: World, actions: list[str], **changes: Any) -> str:
 
 
 def _review(world: World, run: str, item: str = "1", outcome: str = "done") -> None:
-    action = world.ok("act", run, item, "review-pr")["action"]
+    action = world.ok("act", run, item, "review-pr", "--ref", "pr:10")["action"]
     world.ok("done", run, action, outcome, "--ref", "pr:10", "--head", HEAD)
 
 
@@ -279,6 +280,8 @@ def test_ship_requires_successful_review_of_same_item(world: World, monkeypatch:
         assert "review-required" in world.no("act", run, "1", "ship-integration")
     for change in later:
         _review(world, run)
+        shipped = world.ok("act", run, "1", "ship-integration")["action"]
+        world.ok("done", run, shipped, "failed")
         action = world.ok("act", run, "1", change)["action"]
         world.ok("done", run, action, "done")
         assert "review-required" in world.no("act", run, "1", "ship-integration")
@@ -287,7 +290,8 @@ def test_ship_requires_successful_review_of_same_item(world: World, monkeypatch:
 def test_ship_is_bound_to_the_reviewed_pr_and_head(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(afk, "check_ship_integration", lambda: dict(SHIP))
     run = _ship_run(world, ["review-pr", "ship-integration"])
-    world.no("act", run, "1", "review-pr", "--ref", "issue:10", code=2)
+    for given in ([], ["--ref", "issue:10"]):
+        assert "needs --ref pr" in world.no("act", run, "1", "review-pr", *given, code=2)
     action = world.ok("act", run, "1", "review-pr", "--ref", "pr:10")["action"]
     assert "started for pr:10" in world.no("done", run, action, "done", "--ref", "pr:11", "--head", HEAD, code=2)
     for given in ([], ["--ref", "pr:10"], ["--head", HEAD], ["--ref", "issue:10", "--head", HEAD]):
@@ -297,15 +301,23 @@ def test_ship_is_bound_to_the_reviewed_pr_and_head(world: World, monkeypatch: py
     assert "another PR" in world.no("act", run, "1", "ship-integration", "--ref", "pr:11")
     shipped = world.ok("act", run, "1", "ship-integration", "--ref", "pr:10")
     assert {key: shipped[key] for key in ("ref", "head", *SHIP)} == {"ref": "pr:10", "head": HEAD, **SHIP}
+    waiting = world.ok("report", run)["unfinished_actions"][0]
+    assert (waiting["ref"], waiting["head"]) == ("pr:10", HEAD)
+    world.ok("done", run, shipped["action"], "unclear")
+    assert world.ok("report", run)["actions"][-1] == {
+        "item": "1", "action": "ship-integration", "ref": "pr:10", "head": HEAD, "outcome": "unclear",
+    }
 
 
 def test_an_open_review_holds_back_only_its_own_item(world: World) -> None:
     run = _ship_run(world, ["review-pr", "push-branch"])
     world.ok("item", run, "2", "started")
-    world.ok("act", run, "1", "review-pr")
+    review = world.ok("act", run, "1", "review-pr", "--ref", "pr:10")["action"]
     assert "unfinished-action" in world.no("act", run, "1", "push-branch")
     world.ok("act", run, "2", "push-branch")
-    assert "unfinished-action" in world.no("act", run, "2", "review-pr")
+    assert "unfinished-action" in world.no("act", run, "2", "review-pr", "--ref", "pr:11")
+    world.ok("done", run, review, "failed")
+    assert "unfinished-action" in world.no("act", run, "1", "push-branch")  # item 2's push is still open
 
 
 def test_the_ship_check_runs_unlocked_and_cannot_outlast_the_end_time(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -343,6 +355,14 @@ def test_a_failed_ship_check_is_told_apart_from_a_rejected_setting(
         afk.check_ship_integration()
 
 
+def test_the_ship_check_needs_hreview_beside_afk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(afk, "default_branch", lambda: "main")
+    monkeypatch.setattr(afk, "run_command", RUN_COMMAND)
+    monkeypatch.setattr(afk, "__file__", str(tmp_path / "skills/afk/scripts/afk.py"))
+    with pytest.raises(afk.Refused, match="ship-not-configured"):
+        afk.check_ship_integration()
+
+
 @pytest.mark.parametrize(("default", "target"), [("develop", "master"), ("main", "develop")])
 def test_only_the_staging_branch_can_be_shipped_to(monkeypatch: pytest.MonkeyPatch, default: str, target: str) -> None:
     answer = json.dumps({"config": {"integration_branch": target, "ship": {"enabled": True}}})
@@ -355,9 +375,6 @@ def test_only_the_staging_branch_can_be_shipped_to(monkeypatch: pytest.MonkeyPat
 def test_ship_integration_refused_without_owner_approval(world: World) -> None:
     run = _ship_run(world, ["review-pr"])
     assert "not-approved" in world.no("act", run, "1", "ship-integration")
-
-
-RUN_COMMAND = afk.run_command
 
 
 @pytest.mark.parametrize(
@@ -415,8 +432,13 @@ def test_ship_uses_live_herd_config(
     git("-C", str(remote), "symbolic-ref", "HEAD", "refs/heads/staging")
     assert "ship-production-forbidden" in world.no("act", run, "1", "ship-integration")
     git("-C", str(remote), "symbolic-ref", "HEAD", "refs/heads/main")
+    # The cached main still allows shipping; the new default's own settings do not.
+    git("-C", str(remote), "checkout", "-q", "--orphan", "trunk")
+    commit({"schema_version": 1})
+    assert "ship-production-forbidden" in world.no("act", run, "1", "ship-integration")
+    git("-C", str(remote), "checkout", "-q", "main")
     result = world.ok("act", run, "1", "ship-integration")
-    assert result["integration_branch"] == "staging"
+    assert (result["integration_branch"], result["ship_staging"]) == ("staging", "/skill")
     world.ok("done", run, result["action"], "failed")
     git("-C", str(remote), "symbolic-ref", "HEAD", "refs/heads/staging")
     del config["ship"]

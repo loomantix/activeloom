@@ -1277,8 +1277,8 @@ def allowed_run(args: argparse.Namespace) -> Run:
 def cmd_act(args: argparse.Namespace) -> dict[str, Any]:
     if args.ref:
         matches(args.ref, REF_RE, "--ref")
-        if args.action == "review-pr" and not args.ref.startswith("pr:"):
-            raise Invalid("review-pr expects --ref pr:<n>")
+    if args.action == "review-pr" and not (args.ref or "").startswith("pr:"):
+        raise Invalid("review-pr needs --ref pr:<n>")
     extra: dict[str, str] = {}
     if args.action == "ship-integration":
         with locked(state_dir()):
@@ -1311,8 +1311,8 @@ def cmd_done(args: argparse.Namespace) -> dict[str, Any]:
         if action["action"] == "review-pr" and args.outcome == "done":
             if not args.head or not (args.ref or "").startswith("pr:"):
                 raise Invalid("a completed review needs --ref pr:<n> and --head <the reviewed commit>")
-            if action.get("ref") and action["ref"] != args.ref:
-                raise Invalid(f"review action {args.action} started for {action['ref']}")
+            if action.get("ref") != args.ref:
+                raise Invalid(f"review action {args.action} started for {action.get('ref')}")
         run.append("action-done", action=args.action, outcome=args.outcome, **facts)
         return {"action": args.action, "outcome": args.outcome, "item": item, "state": run.items()[item]["state"]}
 
@@ -1385,7 +1385,7 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
             "in_progress": [item for item in items if item["state"] == "started"],
             "not_reached": [item for item in items if item["state"] == "not-started"],
             "actions": [
-                {**{k: a[k] for k in ("item", "action", "ref") if k in a}, "outcome": d["outcome"], **({"ref": d["ref"]} if "ref" in d else {})}
+                {**{k: a[k] for k in ("item", "action", "ref", "head") if k in a}, "outcome": d["outcome"], **({"ref": d["ref"]} if "ref" in d else {})}
                 for a in run.all("action") for d in run.all("action-done") if d["action"] == a["n"]
             ],
             "unfinished_actions": run.open_actions(),
