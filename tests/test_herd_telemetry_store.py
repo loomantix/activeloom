@@ -233,31 +233,77 @@ def test_unreadable_review_telemetry_json_is_not_read_as_absent(work: Path) -> N
     assert next(iter(files)) in result.stderr
 
 
-@pytest.mark.parametrize(
-    ("command", "output"),
-    [("snapshot", "snapshotFile"), ("delta", "tokenSource")],
-)
-def test_codex_relay_usage_commands_carry_required_arguments(
-    tmp_path: Path, command: str, output: str
-) -> None:
-    text = (ROOT / ".codex/skills/pr-critique/SKILL.md").read_text()
-    prefix = f"`node .codex/skills/critique/scripts/usage-snapshot.js {command}"
-    arguments = text.split(prefix, 1)[1].split("`", 1)[0]
-    result = subprocess.run(
-        [
-            "node",
-            str(ROOT / ".codex/skills/critique/scripts/usage-snapshot.js"),
-            command,
-            *shlex.split(arguments.replace("<telemetry-dir>", str(tmp_path))),
-        ],
-        env={**os.environ, "CODEX_HOME": str(tmp_path / "codex")},
-        capture_output=True,
-        text=True,
-        check=True,
+def rollout_event(kind: str, payload: dict[str, Any]) -> str:
+    stamp = "2026-08-20T12:00:00.000Z"
+    return json.dumps({"type": kind, "timestamp": stamp, "payload": payload}) + "\n"
+
+
+def token_count(input_tokens: int, output_tokens: int) -> str:
+    usage = {
+        "input_tokens": input_tokens,
+        "cached_input_tokens": 0,
+        "cache_write_input_tokens": 0,
+        "output_tokens": output_tokens,
+        "reasoning_output_tokens": 0,
+    }
+    return rollout_event(
+        "event_msg", {"type": "token_count", "info": {"total_token_usage": usage}}
     )
-    payload = json.loads(result.stdout)
-    assert output in payload
-    assert "requires" not in (payload["error"] or "")
+
+
+def test_codex_relay_usage_commands_measure_the_pass(tmp_path: Path) -> None:
+    text = (ROOT / ".codex/skills/pr-critique/SKILL.md").read_text()
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    session_log = sessions / "rollout-relay.jsonl"
+    session_log.write_text(
+        rollout_event("session_meta", {"id": "relay", "cwd": str(tmp_path)})
+        + rollout_event("turn_context", {"model": "test-model", "effort": "low"})
+        + token_count(10, 2)
+    )
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("CODEX_", "LOOM_REVIEW_TELEMETRY"))
+    }
+    env.update(CODEX_SESSIONS_DIR=str(sessions), CODEX_THREAD_ID="relay")
+
+    def run_documented(command: str) -> dict[str, Any]:
+        prefix = f"`node .codex/skills/critique/scripts/usage-snapshot.js {command}"
+        arguments = text.split(prefix, 1)[1].split("`", 1)[0]
+        result = subprocess.run(
+            [
+                "node",
+                str(ROOT / ".codex/skills/critique/scripts/usage-snapshot.js"),
+                command,
+                *shlex.split(
+                    arguments.replace("<telemetry-dir>", str(tmp_path / "telemetry"))
+                ),
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        payload: dict[str, Any] = json.loads(result.stdout)
+        assert payload["error"] is None
+        return payload
+
+    assert run_documented("snapshot")["scoped"] is True
+    with session_log.open("a") as stream:
+        stream.write(token_count(35, 7))
+    delta = run_documented("delta")
+    assert delta["tokenSource"] == "session-log-delta"
+    (tokens,) = json.loads(Path(delta["tokensFile"]).read_text())
+    assert (tokens["input"], tokens["output"]) == (25, 5)
+
+
+@pytest.mark.parametrize("root", [".agents", ".codex"])
+def test_relay_prior_pass_pointer_resolves(root: str) -> None:
+    skill = " ".join((ROOT / root / "skills/pr-critique/SKILL.md").read_text().split())
+    title = "Read the prior pass before every review"
+    assert f'`{root}/REVIEW_WORKFLOW.md` "{title}"' in skill
+    assert f"\n### {title}\n" in (ROOT / root / "REVIEW_WORKFLOW.md").read_text()
 
 
 @pytest.mark.parametrize("bundle", [".agents", ".codex"])
@@ -300,6 +346,16 @@ def test_pr_head_review_telemetry_json_cannot_choose_store(work: Path) -> None:
         },
     )
     assert pane_env(work) == []
+
+
+def test_agreeing_review_telemetry_files_name_one_store(work: Path) -> None:
+    files = {
+        **gate_file(".claude", {STORE: "issue"}),
+        **gate_file(".codex", {STORE: " Issue "}),
+        **gate_file(".agents", {STORE: "issue"}),
+    }
+    commit_config(work, "main", None, files)
+    assert pane_env(work) == [f"{STORE}=issue"]
 
 
 def test_conflicting_review_telemetry_json_fails_closed(work: Path) -> None:

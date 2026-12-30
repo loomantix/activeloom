@@ -686,6 +686,16 @@ to `critique`; typing the deep skill does not select the deep path. `reviewit`'s
 iteration cap matches the tier's round cap numerically — two at Lean, four at
 Deep.
 
+### Read the prior pass before every review
+
+Before running any lane, read what earlier reviewers left on the PR, as
+"Rebuild context from GitHub" in `.agents/references/local-review-ledger.md`
+lists. This does not depend on the session mode or on the user asking to
+continue. The attestations are the authority: a `local-review-handoff:v1`
+comment only adds to them, and a missing one never stops a pass. Where one
+exists, `local-review-handoff.py show-handoff` verifies it. A handoff that
+targets another engine is a stop.
+
 ## Recover a blocked pass
 
 Before interrupting a running reviewer for an apparent posting-order violation,
