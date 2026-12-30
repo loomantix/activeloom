@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import shlex
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -735,6 +736,8 @@ def test_user_pass_status_recognizes_blocked_result_across_head_movement(
     "case",
     [
         "malformed-json",
+        "deep-json",
+        "long-integer",
         "non-utf8",
         "not-an-object",
         "unknown-field",
@@ -775,6 +778,10 @@ def test_user_pass_status_ignores_malformed_mismatched_and_earlier_attempt_files
 
     if case == "malformed-json":
         result_file.write_text("{not json", encoding="utf-8")
+    elif case == "deep-json":
+        result_file.write_text("[" * 100_000 + "]" * 100_000, encoding="utf-8")
+    elif case == "long-integer":
+        result_file.write_text("9" * 5000, encoding="utf-8")
     elif case == "non-utf8":
         result_file.write_bytes(b"\xff\xfe\xfd")
     elif case == "not-an-object":
@@ -842,6 +849,29 @@ def test_user_pass_status_ignores_malformed_mismatched_and_earlier_attempt_files
     out = _poll(
         controller, capsys, _status_args(engine="claude", result_file=str(result_file))
     )
+    assert out["status"] == "waiting"
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="requires POSIX FIFOs")
+def test_user_pass_status_ignores_fifo_without_waiting_for_writer(
+    controller: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    wire(controller, monkeypatch, [])
+    path = _owner_only_dir(tmp_path) / "result.json"
+    os.mkfifo(path)
+    real_open = os.open
+
+    def guarded_open(file: Path, flags: int) -> int:
+        # Fail before the system call if a regression would hang the test.
+        assert flags & os.O_NONBLOCK
+        return real_open(file, flags)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "open", guarded_open)
+        out = _poll(controller, capsys, _status_args(result_file=str(path)))
     assert out["status"] == "waiting"
 
 

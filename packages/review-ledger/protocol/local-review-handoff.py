@@ -3206,6 +3206,8 @@ def _read_matching_blocked_result(
     ):
         return None
     open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    # A FIFO can block before fstat gets a chance to reject it.
+    open_flags |= getattr(os, "O_NONBLOCK", 0)
     fd: int | None = None
     try:
         fd = os.open(path, open_flags)
@@ -3239,7 +3241,8 @@ def _read_matching_blocked_result(
                 pass
     try:
         data = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except (ValueError, RecursionError):
+        # Includes UTF-8, JSON syntax, integer length and nesting failures.
         return None
     if not isinstance(data, dict) or set(data.keys()) != BLOCKED_RESULT_KEYS:
         return None
