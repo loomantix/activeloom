@@ -3410,6 +3410,20 @@ def _user_handoff(args: argparse.Namespace) -> None:
     )
     context = _read_context(args.context_file).strip() if args.context_file else ""
     target = f"{args.pr}{' silent' if silent else ''}"
+    # A session whose helper or entry command failed may never have read the schema.
+    blocked_template = json.dumps({
+        "version": 3,
+        "status": "blocked",
+        "engine": engine,
+        "round": number,
+        "baseSha": run["base"],
+        "beforeSha": args.head,
+        "afterSha": "<current full HEAD SHA>",
+        "classification": None,
+        "findingFingerprints": [],
+        "finalLaneComplete": False,
+        "blocker": "<reason>",
+    })
     stop_instruction = (
         " If a preflight check or a helper refuses, report the command and its exact "
         "error, post nothing, and stop."
@@ -3419,8 +3433,9 @@ def _user_handoff(args: argparse.Namespace) -> None:
             "including a preflight check or helper refusal — report the command and its "
             "exact error locally, post nothing new to the PR, and when safe and possible "
             f"write a valid v3 blocked result to {shlex.quote(str(result_path))} "
-            "(use write-blocked-result with an owner-only blocker file, or write the v3 "
-            "blocked JSON with mode 0600 if the helper cannot run; "
+            "(use write-blocked-result with an owner-only blocker file, or, if the helper "
+            "cannot run, write exactly this JSON with mode 0600, replacing only the two "
+            f"<...> values: {blocked_template}; "
             f"base {run['base']}, before {args.head}, current head as afterSha, "
             f"engine {engine}, round {number}; keep command and error details private "
             "under existing content checks and free of local-review markers), then stop."

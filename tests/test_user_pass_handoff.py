@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import shlex
+import subprocess
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -560,6 +561,56 @@ def test_handoff_with_result_file_instructs_blocked_write_and_stays_read_only(
     assert f"base {BASE}, before {HEAD}, current head as afterSha, engine {engine}, round 1" in block
     assert "valid blocked result" in block
 
+    # The printed JSON alone must satisfy the reader when no helper can run.
+    start = block.index('{"version": 3')
+    template, _ = json.JSONDecoder().raw_decode(block[start:])
+    template.update(afterSha=HEAD, blocker="entry command refused")
+    _write_blocked_file(result_file, template)
+    status = _poll(controller, capsys, _status_args(engine=engine, result_file=str(result_file)))
+    assert status["status"] == "blocked"
+    assert status["reason"] == "entry command refused"
+
+
+@pytest.mark.parametrize(
+    ("rows", "engine"),
+    [
+        ([], "claude"),
+        ([clean_pass(0, "claude")], "codex"),
+        ([clean_pass(0, "claude"), clean_pass(1, "codex")], "gemini"),
+    ],
+)
+def test_user_pass_status_reads_the_real_helpers_blocked_result(
+    controller: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    rows: list[dict[str, Any]],
+    engine: str,
+) -> None:
+    wire(controller, monkeypatch, rows)
+    attempt_dir = _owner_only_dir(tmp_path)
+    result_file = attempt_dir / "result.json"
+    blocker = attempt_dir / "blocker.txt"
+    blocker.write_text("ledger helper refused\n", encoding="utf-8")
+    blocker.chmod(0o600)
+    pushed_head = "e" * 40
+    subprocess.run(
+        [
+            "node", str(ROOT / ".claude/skills/critique/scripts/review-ledger.js"),
+            "write-blocked-result", "--head", pushed_head, "--engine", engine,
+            "--round", "1", "--base", BASE, "--before", HEAD,
+            "--result-file", str(result_file), "--blocker-file", str(blocker),
+        ],
+        check=True, capture_output=True, text=True, timeout=30,
+    )
+    status = _poll(
+        controller, capsys,
+        _status_args(head=pushed_head, engine=engine, result_file=str(result_file)),
+    )
+    assert status["status"] == "blocked"
+    assert status["after_sha"] == pushed_head
+    assert status["reason"] == "ledger helper refused"
+
 
 @pytest.mark.parametrize(
     ("case", "message"),
@@ -979,5 +1030,7 @@ def test_hreview_and_herdr_docs_wire_blocked_user_pass_wait() -> None:
     assert "user-pass-status" in hreview
     assert "calling `user-pass-status` without `--result-file`" in hreview
     assert "4-hour timeout" in hreview
+    assert "user pass blocked (reason in the herder tab)" in hreview
+    assert "start the same wait again without `--result-file`" in hreview
     assert "user-pass-status" in herdr
     assert "--result-file" in herdr
