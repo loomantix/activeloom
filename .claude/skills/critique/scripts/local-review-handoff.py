@@ -14,6 +14,7 @@ import os
 import re
 import secrets
 import shlex
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -3114,6 +3115,194 @@ USER_LAUNCH = {
 }
 INHERIT_MODEL = "inherit"
 
+BLOCKED_RESULT_KEYS = frozenset({
+    "version",
+    "status",
+    "engine",
+    "round",
+    "baseSha",
+    "beforeSha",
+    "afterSha",
+    "classification",
+    "findingFingerprints",
+    "finalLaneComplete",
+    "blocker",
+})
+SHA_HEX_RE = re.compile(r"^[0-9a-f]{40}$")
+PROTOCOL_TOKEN_RE = re.compile(r"^[A-Za-z0-9._:/-]+$")
+ANSI_ESCAPE_RE = re.compile(
+    r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])"
+)
+CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+MAX_BLOCKED_RESULT_BYTES = 256 * 1024
+MAX_BLOCKED_REASON_CHARS = 400
+
+
+def _validate_user_result_file(result_file: str, worktree: Path) -> Path:
+    """Read-only validation for a fresh, owner-only per-attempt result path."""
+    if any(ch in result_file for ch in ("\r", "\n", "\x00")):
+        _fail("--result-file must not contain control characters")
+    path = Path(result_file)
+    if not path.is_absolute():
+        _fail("--result-file must be an absolute path")
+    lexical_path = Path(os.path.normpath(str(path)))
+    lexical_worktree = Path(os.path.normpath(str(worktree)))
+    resolved_worktree = worktree.resolve(strict=False)
+    resolved_path = path.resolve(strict=False)
+    if (
+        lexical_path == lexical_worktree
+        or lexical_worktree in lexical_path.parents
+        or resolved_path == resolved_worktree
+        or resolved_worktree in resolved_path.parents
+    ):
+        _fail("--result-file must be outside the review worktree")
+    parent = path.parent
+    try:
+        parent_stat = parent.lstat()
+    except OSError:
+        _fail("--result-file parent directory must exist and be owner-only")
+    if stat.S_ISLNK(parent_stat.st_mode) or not stat.S_ISDIR(parent_stat.st_mode):
+        _fail("--result-file parent must be a real directory")
+    if os.name == "posix" and (
+        parent_stat.st_uid != os.getuid() or (parent_stat.st_mode & 0o077) != 0
+    ):
+        _fail("--result-file parent directory must be owner-only (mode 0700)")
+    if path.is_symlink() or path.exists():
+        _fail("--result-file must be a fresh, unused path")
+    return path
+
+
+def _sanitize_blocked_reason(raw_blocker: str) -> str:
+    """Return a single-line terminal-safe local summary of a blocker string."""
+    stripped = ANSI_ESCAPE_RE.sub(" ", raw_blocker)
+    cleaned = CONTROL_CHAR_RE.sub(" ", stripped)
+    collapsed = " ".join(cleaned.split())
+    if len(collapsed) > MAX_BLOCKED_REASON_CHARS:
+        return collapsed[: MAX_BLOCKED_REASON_CHARS - 3].rstrip() + "..."
+    return collapsed
+
+
+def _read_matching_blocked_result(
+    result_file: str,
+    *,
+    engine: str,
+    round_number: int,
+    base_sha: str,
+    before_sha: str,
+) -> dict[str, Any] | None:
+    """Read and validate a v3 blocked result file; ignore malformed or mismatched files."""
+    path = Path(result_file)
+    if not path.is_absolute():
+        _fail("--result-file must be an absolute path")
+    parent = path.parent
+    try:
+        parent_stat = parent.lstat()
+    except OSError:
+        return None
+    if stat.S_ISLNK(parent_stat.st_mode) or not stat.S_ISDIR(parent_stat.st_mode):
+        return None
+    if os.name == "posix" and (
+        parent_stat.st_uid != os.getuid() or (parent_stat.st_mode & 0o077) != 0
+    ):
+        return None
+    open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd: int | None = None
+    try:
+        fd = os.open(path, open_flags)
+        file_stat = os.fstat(fd)
+        if not stat.S_ISREG(file_stat.st_mode):
+            return None
+        if os.name == "posix" and (
+            file_stat.st_uid != os.getuid() or (file_stat.st_mode & 0o022) != 0
+        ):
+            return None
+        if file_stat.st_size > MAX_BLOCKED_RESULT_BYTES:
+            return None
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_BLOCKED_RESULT_BYTES:
+                return None
+            chunks.append(chunk)
+        raw = b"".join(chunks)
+    except OSError:
+        return None
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict) or set(data.keys()) != BLOCKED_RESULT_KEYS:
+        return None
+    version = data.get("version")
+    round_value = data.get("round")
+    if (
+        type(version) is not int
+        or version != 3
+        or type(round_value) is not int
+        or round_value != round_number
+        or round_value < 1
+    ):
+        return None
+    if data.get("status") != "blocked":
+        return None
+    if data.get("engine") != engine or engine not in ENGINES:
+        return None
+    file_base = data.get("baseSha")
+    file_before = data.get("beforeSha")
+    file_after = data.get("afterSha")
+    if (
+        not isinstance(file_base, str)
+        or not SHA_HEX_RE.fullmatch(file_base)
+        or file_base != base_sha
+        or not isinstance(file_before, str)
+        or not SHA_HEX_RE.fullmatch(file_before)
+        or file_before != before_sha
+        or not isinstance(file_after, str)
+        or not SHA_HEX_RE.fullmatch(file_after)
+    ):
+        return None
+    if data.get("classification") is not None:
+        return None
+    if data.get("finalLaneComplete") is not False:
+        return None
+    fingerprints = data.get("findingFingerprints")
+    if (
+        not isinstance(fingerprints, list)
+        or any(
+            not isinstance(item, str) or not PROTOCOL_TOKEN_RE.fullmatch(item)
+            for item in fingerprints
+        )
+        or len(set(fingerprints)) != len(fingerprints)
+    ):
+        return None
+    blocker = data.get("blocker")
+    if (
+        not isinstance(blocker, str)
+        or not blocker.strip()
+        or "\x00" in blocker
+        or "<!-- local-review" in blocker
+    ):
+        return None
+    reason = _sanitize_blocked_reason(blocker)
+    if not reason:
+        return None
+    return {
+        "after_sha": file_after,
+        "reason": reason,
+        "result_file": str(path),
+        "result_sha256": hashlib.sha256(raw).hexdigest(),
+    }
+
 
 ENV_ENTRY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=[^\r\n]*")
 
@@ -3205,6 +3394,11 @@ def _user_handoff(args: argparse.Namespace) -> None:
     worktree = Path(args.worktree)
     if not worktree.is_absolute():
         _fail("--worktree must be an absolute path")
+    result_path = (
+        _validate_user_result_file(args.result_file, worktree)
+        if getattr(args, "result_file", None) is not None
+        else None
+    )
     silent = SILENT_SCOPE is not None
     skills = (
         ["deepcritique"]
@@ -3213,6 +3407,22 @@ def _user_handoff(args: argparse.Namespace) -> None:
     )
     context = _read_context(args.context_file).strip() if args.context_file else ""
     target = f"{args.pr}{' silent' if silent else ''}"
+    stop_instruction = (
+        " If a preflight check or a helper refuses, report the command and its exact "
+        "error, post nothing, and stop."
+        if result_path is None
+        else (
+            " If you stop for any reason without publishing the normal review result — "
+            "including a preflight check or helper refusal — report the command and its "
+            "exact error locally, post nothing new to the PR, and when safe and possible "
+            f"write a valid v3 blocked result to {shlex.quote(str(result_path))} "
+            "(use write-blocked-result with an owner-only blocker file, or write the v3 "
+            "blocked JSON with mode 0600 if the helper cannot run; "
+            f"base {run['base']}, before {args.head}, current head as afterSha, "
+            f"engine {engine}, round {number}; keep command and error details private "
+            "under existing content checks and free of local-review markers), then stop."
+        )
+    )
     prompt = (
         f"Review pass for {args.repo} PR #{args.pr}, run {run['run_id']}, round "
         f"{number}, pinned base {run['base']}, exact head {args.head}. Post verified "
@@ -3229,9 +3439,8 @@ def _user_handoff(args: argparse.Namespace) -> None:
         )
         + (f" {context}" if context else "")
         + " This session owns exactly this one pass: do not launch another engine, "
-        "start or finish the run, mark the PR ready, merge, or force-push. If a "
-        "preflight check or a helper refuses, report the command and its exact "
-        "error, post nothing, and stop."
+        "start or finish the run, mark the PR ready, merge, or force-push."
+        + stop_instruction
     )
     lines = [
         f"USER PASS: {args.repo}#{args.pr} {engine} r{number} at {args.head[:12]}",
@@ -3252,12 +3461,107 @@ def _user_handoff(args: argparse.Namespace) -> None:
             _fail("bound entry instructions must be present")
         lines.extend(["2. Give the session this plain prompt:", "", entry])
     lines.append("   " + prompt)
+    wait_target = (
+        f"the {engine} round {number} pass record at this head"
+        if result_path is None
+        else (
+            f"the {engine} round {number} pass record (or a valid blocked result at "
+            f"{result_path})"
+        )
+    )
     lines += [
         "",
-        f"The herder waits for the {engine} round {number} pass record at this head and "
+        f"The herder waits for {wait_target} and "
         "continues on its own. It posts, attests and edits nothing for this pass.",
     ]
     print("\n".join(lines))
+
+
+def _user_pass_status(args: argparse.Namespace) -> None:
+    """Read-only: poll authoritative run state first, then a per-attempt blocked result."""
+    rows = _issue_comments(args.repo, args.pr)
+    records = _run_records(rows)
+    if not records:
+        _fail("no authenticated local-review run exists")
+    run = records[-1]
+    if _run_end(rows, cast(str, run["run_id"])) is not None:
+        _fail("the current local-review run has ended")
+    decision = _sequence_decision(rows, run, args.head)
+    _verify_head(args.repo, args.pr, args.head)
+    landed = next(
+        (
+            item
+            for item in decision["passes"]
+            if item["engine"] == args.engine and item["round"] == args.round
+        ),
+        None,
+    )
+    if landed is not None:
+        print(
+            json.dumps(
+                {
+                    "status": "landed",
+                    "run_id": run["run_id"],
+                    "head": args.head,
+                    "engine": args.engine,
+                    "round": args.round,
+                    "pass": landed,
+                    "next_pass": decision,
+                },
+                sort_keys=True,
+            )
+        )
+        return
+    if (
+        decision["status"] != "next"
+        or decision.get("engine") != args.engine
+        or decision.get("round") != args.round
+    ):
+        _fail(
+            f"pass {args.engine} round {args.round} is no longer due: "
+            f"the run reports {decision['status']}"
+        )
+    if args.result_file is not None:
+        blocked = _read_matching_blocked_result(
+            args.result_file,
+            engine=args.engine,
+            round_number=args.round,
+            base_sha=cast(str, run["base"]),
+            before_sha=args.before,
+        )
+        if blocked is not None:
+            print(
+                json.dumps(
+                    {
+                        "status": "blocked",
+                        "run_id": run["run_id"],
+                        "head": args.head,
+                        "before": args.before,
+                        "after_sha": blocked["after_sha"],
+                        "engine": args.engine,
+                        "round": args.round,
+                        "reason": blocked["reason"],
+                        "result_file": blocked["result_file"],
+                        "result_sha256": blocked["result_sha256"],
+                    },
+                    sort_keys=True,
+                )
+            )
+            return
+    print(
+        json.dumps(
+            {
+                "status": "waiting",
+                "run_id": run["run_id"],
+                "head": args.head,
+                "before": args.before,
+                "head_moved": args.head != args.before,
+                "engine": args.engine,
+                "round": args.round,
+            },
+            sort_keys=True,
+        )
+    )
 
 
 def _recover_pass(args: argparse.Namespace) -> None:
@@ -3482,7 +3786,27 @@ def _parser() -> argparse.ArgumentParser:
     )
     user.add_argument("--context-file", help="extra prompt text, such as carried findings")
     user.add_argument("--bound-entry-file", help="verified entry commands and instructions for the assigned lanes")
+    user.add_argument(
+        "--result-file",
+        help="fresh, never-reused owner-only path outside the worktree for a blocked result",
+    )
     user.set_defaults(handler=_user_handoff)
+
+    user_status = commands.add_parser(
+        "user-pass-status",
+        help="read-only: check authoritative run state first, then a per-attempt blocked result file",
+    )
+    user_status.add_argument("--repo", required=True)
+    user_status.add_argument("--pr", required=True, type=int)
+    user_status.add_argument("--head", required=True, type=_sha)
+    user_status.add_argument("--before", required=True, type=_sha)
+    user_status.add_argument("--engine", required=True, choices=ENGINES)
+    user_status.add_argument("--round", required=True, type=int)
+    user_status.add_argument(
+        "--result-file",
+        help="per-attempt blocked result path to check when the pass has not landed",
+    )
+    user_status.set_defaults(handler=_user_pass_status)
 
     recover = commands.add_parser("recover-pass")
     recover.add_argument("--repo", required=True)
