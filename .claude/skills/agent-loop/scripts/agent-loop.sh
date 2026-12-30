@@ -2188,6 +2188,7 @@ verify_converged_review_outcomes() {
     fi
 }
 
+# Status 3: a declined lens; the stop is already recorded, so callers keep it.
 recover_v3_review_pass() {
     local engine="$1" slug="$2" round="$3" base_sha="$4"
     local outcome_file outcome_signature classification boundary_status=0 declined_lenses
@@ -2207,7 +2208,7 @@ recover_v3_review_pass() {
     declined_lenses="$(jq -r '(.declinedLenses // []) | map(.lens) | join(", ")' "$outcome_file")" || return 1
     if [ -n "$declined_lenses" ]; then
         recovery_message "$engine review declined lens(es) in round $round: $declined_lenses" review-blocked
-        return 1
+        return 3
     fi
     classification="$(jq -r 'if .status == "clean" then "clean" else .classification end' \
         "$outcome_file")" || return 1
@@ -2850,7 +2851,7 @@ run_review_convergence() {
         fi
         if [ "$resume_engine" = claude ]; then
             recover_v3_review_pass Codex codex "$round" "$round_base_sha" || {
-                recovery_message "Could not recover the completed Codex leg for final-round continuation." ledger-evidence
+                [ "$?" -eq 3 ] || recovery_message "Could not recover the completed Codex leg for final-round continuation." ledger-evidence
                 return 1
             }
             echo "   Recovered authenticated Codex evidence; resuming the interrupted Claude leg"

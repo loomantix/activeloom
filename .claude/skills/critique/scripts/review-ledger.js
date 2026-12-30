@@ -21503,6 +21503,14 @@ function collectRunLensPasses(rows, minimumCommentId = 0) {
   }
   return passes;
 }
+function hasEarlierV4Pass(rows, round) {
+  const floorId = reviewRuns(rows).at(-1)?.commentId ?? 0;
+  return rows.some((row) => {
+    if (Number(row["id"]) <= floorId) return false;
+    const parsed = parseAttestationRow(String(row["body"] ?? ""));
+    return parsed?.protocolVersion === 4 && parsed.round < round;
+  });
+}
 function coverageTier(count) {
   if (count === 0) return "solo";
   if (count === 1) return "cross";
@@ -22533,7 +22541,7 @@ function writeResult(params) {
   const runsForWrite = reviewRuns(issueCommentsForRun);
   const currentRun2 = runsForWrite.at(-1);
   const hasExplicitLenses = params.completedLenses !== void 0 && params.completedLenses.length > 0 || params.declinedLenses !== void 0 && params.declinedLenses.length > 0;
-  const targetVersion = currentRun2?.lensProtocolVersion === 4 || hasExplicitLenses ? PROTOCOL_VERSION : LEGACY_PROTOCOL_VERSION;
+  const targetVersion = currentRun2?.lensProtocolVersion === 4 || hasExplicitLenses || hasEarlierV4Pass(issueCommentsForRun, params.round) ? PROTOCOL_VERSION : LEGACY_PROTOCOL_VERSION;
   let value;
   if (targetVersion === PROTOCOL_VERSION) {
     const completedLenses = validateCompletedLenses(
@@ -23370,6 +23378,11 @@ function attest(params) {
   if (run?.lensProtocolVersion === 4 && data.version !== PROTOCOL_VERSION) {
     fail(
       "this run pins v4 structured lens recording; v3 result downgrade is rejected"
+    );
+  }
+  if (data.version !== PROTOCOL_VERSION && hasEarlierV4Pass(issueComments, params.round)) {
+    fail(
+      "an earlier pass recorded v4 structured lenses; v3 result downgrade is rejected"
     );
   }
   let marker;
@@ -28125,7 +28138,7 @@ function formatFindings(findings) {
 }
 
 // src/silent-summary.ts
-var RUN_END_RE = /^<!-- local-review-run-end:v1 id=[0-9a-f]{64} outcome=(converged|exhausted|aborted) /;
+var RUN_END_RE = /^<!-- local-review-run-end:v1 id=[0-9a-f]{64} outcome=(converged|exhausted|aborted) head=[0-9a-f]{40}(?: uncovered-lenses=([a-z0-9,-]+))? -->/;
 var INVARIANTS_RE = /^<!-- review-invariants:v1 head=([0-9a-f]{40}) merge-base=[0-9a-f]{40} contract=\S+ outcome=(pass|block) -->/;
 var MAX_FIX_TEXT = 140;
 function prose(body) {
@@ -28184,10 +28197,14 @@ function renderSummary(store, state) {
     }
   }
   let outcome = null;
+  let uncoveredLenses = [];
   let invariants = null;
   for (const row of state.issue_comments) {
     const match = RUN_END_RE.exec(row.body);
-    if (match) outcome = match[1];
+    if (match) {
+      outcome = match[1];
+      uncoveredLenses = match[2]?.split(",") ?? [];
+    }
     const check = INVARIANTS_RE.exec(row.body);
     if (check) invariants = { head: check[1], outcome: check[2] };
   }
@@ -28208,6 +28225,11 @@ function renderSummary(store, state) {
   parts.push(
     outcome === "converged" && open === 0 ? "Result: the review converged with no open findings." : `Result: the review ended ${outcome ?? "without a recorded outcome"}.`
   );
+  if (uncoveredLenses.length > 0)
+    parts.push(
+      "",
+      `Declined lenses no other reviewer covered: ${uncoveredLenses.join(", ")}.`
+    );
   const summary = `${parts.join("\n")}
 `;
   return {

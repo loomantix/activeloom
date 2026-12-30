@@ -282,6 +282,22 @@ def test_gemini_requires_an_explicit_model(
     assert not capsys.readouterr().out
 
 
+def test_owed_and_suppressed_lenses_reach_the_prompt(
+    controller: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    worktree: Path,
+) -> None:
+    wire(controller, monkeypatch, [])
+    decision = {"status": "next", "engine": "claude", "round": 1}
+    monkeypatch.setattr(controller, "_sequence_decision", lambda *_: decision)
+    assert "lenses for this pass" not in render(controller, capsys, args(worktree))
+    decision.update(owed_lenses=["security-reviewer"], suppressed_lenses=["comment-analyzer"])
+    block = render(controller, capsys, args(worktree))
+    assert "Owed lenses for this pass" in block and "rules still apply): security-reviewer." in block
+    assert "Suppressed lenses for this pass" in block and "re-request them): comment-analyzer." in block
+
+
 def test_silent_pr_and_context_reach_the_prompt(
     controller: ModuleType,
     monkeypatch: pytest.MonkeyPatch,

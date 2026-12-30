@@ -2447,6 +2447,12 @@ def _finish_run(args: argparse.Namespace) -> None:
         ):
             _fail("review sequence has not exhausted its cap")
         uncovered_lenses = list(decision.get("uncovered_lenses") or [])
+    elif args.outcome == "exhausted" and run.get("lens_protocol_version") == 4:
+        # No sequence to decide from, but the marker must still name the gap.
+        report = _ledger_json(
+            ["coverage", "--repo", args.repo, "--pr", str(args.pr), "--head", args.head]
+        )
+        uncovered_lenses = list(report.get("uncoveredLenses") or [])
     uncovered_attr = (
         f" uncovered-lenses={','.join(uncovered_lenses)}"
         if uncovered_lenses
@@ -3402,6 +3408,9 @@ def _sequence_decision(
     lens_eval: dict[str, Any] | None = None
     if has_v4:
         roster = _latest_roster_from_rows(rows)
+        if roster is None and len(set(sequence)) == 1:
+            # One engine cannot cover its own refusal, so no roster is needed.
+            roster = (sequence[0], [], True)
         if roster is None and any(item.get("declinedLenses") for item in lens_passes):
             # Without an author, that engine's own pass would count as cover.
             _fail("declined lenses need a declared roster; run post-roster first")

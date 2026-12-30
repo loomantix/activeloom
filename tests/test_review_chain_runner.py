@@ -3516,6 +3516,8 @@ else: pathlib.Path(os.environ["CAPTURE"]).write_text(json.dumps(args))
             "STALE": "1" if stale else "0",
             "ACTIVELOOM_REVIEW_MODEL": "inherit",
             "ACTIVELOOM_REVIEW_EFFORT": "high",
+            "ACTIVELOOM_OWED_LENSES": "security-reviewer",
+            "ACTIVELOOM_SUPPRESSED_LENSES": "comment-analyzer",
             **({"ACTIVELOOM_VALIDATION_FAILURE_LOG": "/private/check-0.log"} if repair else {}),
         },
         capture_output=True,
@@ -3544,6 +3546,8 @@ else: pathlib.Path(os.environ["CAPTURE"]).write_text(json.dumps(args))
         assert "absolute paths" not in argv[-1]
         assert "Do not launch another engine" in argv[-1]
         assert ("one bounded repair attempt" in argv[-1]) is repair
+        assert "rules still apply): security-reviewer." in argv[-1]
+        assert "re-request them): comment-analyzer." in argv[-1]
 
 
 def test_codex_launcher_records_execution_and_forwards_run_id(

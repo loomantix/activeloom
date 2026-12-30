@@ -741,6 +741,23 @@ export function collectRunLensPasses(
   return passes;
 }
 
+/**
+ * Whether a pass from an earlier round recorded v4 lenses. A pull request with
+ * no run comment has no version pin, so this stops a later v3 result from
+ * dropping an attested refusal.
+ */
+export function hasEarlierV4Pass(
+  rows: Array<Record<string, unknown>>,
+  round: number,
+): boolean {
+  const floorId = reviewRuns(rows).at(-1)?.commentId ?? 0;
+  return rows.some((row) => {
+    if (Number(row['id']) <= floorId) return false;
+    const parsed = parseAttestationRow(String(row['body'] ?? ''));
+    return parsed?.protocolVersion === 4 && parsed.round < round;
+  });
+}
+
 /** Classify how many distinct non-author engines reviewed the exact head. */
 export function coverageTier(count: number): CoverageTier {
   if (count === 0) return 'solo';

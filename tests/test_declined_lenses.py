@@ -319,3 +319,57 @@ def test_agent_loop_accepts_v4_and_blocks_on_declined_lens() -> None:
         assert "local-review-complete:v4" in script
         assert "review declined lens(es)" in script
         assert "review-blocked" in script
+
+
+def test_a_one_engine_plan_ends_exhausted_when_that_engine_declines() -> None:
+    handoff = _load_module("handoff_i846_solo", HANDOFF_PATH)
+    run_row, run = _make_run_row(handoff, sequence="claude", mode="chain")
+    declined = f"security-reviewer:policy-refusal:unknown:{REFUSAL_SHA}:original"
+    passed = _v4_pass_row(20, "claude", 1, HEAD1, "code-reviewer", declined)
+    decision = handoff._sequence_decision([run_row, passed], run, HEAD1)
+    assert decision["status"] == "exhausted"
+    assert decision["uncovered_lenses"] == ["security-reviewer"]
+
+
+def _shell_block(script: str, start: str, end: str) -> str:
+    begin = script.index(start)
+    return script[begin:script.index(end, begin) + len(end)]
+
+
+@pytest.mark.parametrize("root", [".claude", ".codex", ".agents"])
+@pytest.mark.parametrize("declined", [True, False])
+def test_agent_loop_recovery_keeps_the_declined_lens_stop(tmp_path: Path, root: str, declined: bool) -> None:
+    script = (REPO_ROOT / root / "skills/agent-loop/scripts/agent-loop.sh").read_text(encoding="utf-8")
+    recover = _shell_block(script, "recover_v3_review_pass() {", "\n}\n")
+    slug = "gemini" if root == ".agents" else "codex"
+    caller = _shell_block(script, f'recover_v3_review_pass {slug.title()} {slug} "$round" "$round_base_sha" || {{',
+                          "\n            }\n")
+    lenses = '[{"lens":"security-reviewer"}]' if declined else "[]"
+    (tmp_path / f"{slug}-review-round-1.result.json").write_text(
+        f'{{"status":"clean","afterSha":"{HEAD1}","declinedLenses":{lenses}}}'
+    )
+    program = f"""
+AGENT_LOOP_LOG_DIR={tmp_path}
+git() {{ echo {HEAD1}; }}
+review_outcome_signature() {{ echo file:x; }}
+require_review_outcome_signature() {{ :; }}
+verify_v3_result_attestation() {{ :; }}
+run_validation() {{ return 1; }}
+recovery_message() {{ echo "stop: $1"; }}
+{recover}
+resume() {{ local round=1 round_base_sha={BASE}
+{caller}
+}}
+resume || echo "status $?"
+"""
+    done = subprocess.run(["bash", "-c", program], capture_output=True, text=True, check=True)
+    assert "status 1" in done.stdout
+    assert ("review declined lens(es) in round 1: security-reviewer" in done.stdout) is declined
+    assert ("Could not recover the completed" in done.stdout) is not declined
+
+
+@pytest.mark.parametrize("harness", ["codex", "agents"])
+def test_convergence_sections_keep_owed_lenses(harness: str) -> None:
+    skill = (REPO_ROOT / f".{harness}/skills/critique/SKILL.md").read_text(encoding="utf-8")
+    section = skill.split("## Convergence Rounds", 1)[1].split("\n## ", 1)[0]
+    assert "plus any lens the pass brief names as owed" in " ".join(section.split())

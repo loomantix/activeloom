@@ -8,7 +8,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   attest,
   finalize,
@@ -30,9 +30,11 @@ import {
   postRoster,
   verifyCoverage,
 } from '../index.js';
+import { runCli } from '../cli.js';
 import { LENS_PROTOCOL_V4_MARKER } from '../constants.js';
 import {
   assertLiveActor,
+  DefaultGitHubRunner,
   readLifecycle,
   resetGitHubRunner,
   setGitHubRunner,
@@ -2342,6 +2344,83 @@ describe('v4 lens recording from result to coverage', () => {
         }),
       ),
     ).toThrow(/v3 result downgrade is rejected/);
+  });
+
+  it('rejects a later v3 result when no run pins the version', () => {
+    runner.issueComments = runner.issueComments.filter(
+      (row) => !String(row['body']).startsWith('<!-- local-review-run:v1'),
+    );
+    publish('codex', 1, decline());
+    expect(() => writeResult(params('codex', 2))).toThrow(
+      /completedLenses must be a non-empty array/,
+    );
+    const legacy = v4Result({
+      version: 3,
+      round: 2,
+      completedLenses: undefined,
+      declinedLenses: undefined,
+    });
+    expect(() => attest({ ...legacy, round: 2 })).toThrow(
+      /v3 result downgrade is rejected/,
+    );
+  });
+
+  it('reads back a changed pass and denies its material fixer as cover', () => {
+    publish('codex', 1, decline());
+    const historicalCommentIdsFile = join(dir, 'historical.json');
+    writeFileSync(historicalCommentIdsFile, '[]\n');
+    runner.threadNodes = [fixedThread('fp1', 'major', 1, 'gemini')];
+    runner.diffNameStatus = 'M\tsrc/app.ts\n';
+    const pass = {
+      ...params('gemini'),
+      before: BEFORE,
+      historicalCommentIdsFile,
+    };
+    writeResult({
+      ...pass,
+      classification: 'material',
+      completedLenses: ['code-reviewer', 'security-reviewer'],
+    });
+    const { comment_id } = attest({
+      ...pass,
+      expectedResultSha256: sha(readFileSync(pass.resultFile, 'utf8')),
+    } as Parameters<typeof attest>[0]);
+    const body = String(
+      runner.issueComments.find((row) => row['id'] === comment_id)!['body'],
+    );
+    expect(body).toMatch(
+      /^<!-- local-review-complete:v4 .*classification=material fingerprints=fp1 completed=code-reviewer,security-reviewer declined=none /,
+    );
+    runner.threadNodes = [];
+    publish('gemini', 2, {
+      completedLenses: ['code-reviewer', 'security-reviewer'],
+    });
+    expect(check).toThrow(/declined lenses lack independent clean coverage/);
+  });
+
+  it('forwards the lens and model flags from the command line', () => {
+    const pass = params('codex');
+    // The CLI installs its own runner, so route that one to the stub.
+    const real = DefaultGitHubRunner.prototype;
+    vi.spyOn(real, 'runGh').mockImplementation((...a) => runner.runGh(...a));
+    vi.spyOn(real, 'runGit').mockImplementation((...a) => runner.runGit(...a));
+    vi.spyOn(real, 'isAncestor').mockReturnValue(true);
+    vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    const code = runCli([
+      'write-result',
+      ...['--repo', REPO, '--pr', String(PR), '--head', HEAD],
+      ...['--engine', 'codex', '--round', '1', '--base', BASE],
+      ...['--before', HEAD, '--result-file', pass.resultFile],
+      ...['--completed-lens', 'code-reviewer,comment-analyzer'],
+      ...['--declined-lens', `security-reviewer=${refusalFile()}`],
+      ...['--model', 'model-x'],
+    ]);
+    vi.restoreAllMocks();
+    expect(code).toBe(0);
+    expect(JSON.parse(readFileSync(pass.resultFile, 'utf8'))).toMatchObject({
+      completedLenses: ['code-reviewer', 'comment-analyzer'],
+      declinedLenses: [{ lens: 'security-reviewer', model: 'model-x' }],
+    });
   });
 
   it('replays recovery of a result that carries a refusal', () => {

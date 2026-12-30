@@ -1796,6 +1796,7 @@ verify_converged_review_outcomes() {
     fi
 }
 
+# Status 3: a declined lens; the stop is already recorded, so callers keep it.
 recover_v3_review_pass() {
     local engine="$1" slug="$2" round="$3" base_sha="$4"
     local allow_descendant="${5:-false}"
@@ -1826,7 +1827,7 @@ recover_v3_review_pass() {
     declined_lenses="$(jq -r '(.declinedLenses // []) | map(.lens) | join(", ")' "$outcome_file")" || return 1
     if [ -n "$declined_lenses" ]; then
         recovery_message "$engine review declined lens(es) in round $round: $declined_lenses" review-blocked
-        return 1
+        return 3
     fi
     classification="$(jq -r 'if .status == "clean" then "clean" else .classification end' \
         "$outcome_file")" || return 1
@@ -2306,7 +2307,7 @@ run_review_convergence() {
         fi
         if [ "$resume_engine" = complete ]; then
             recover_v3_review_pass Gemini gemini "$round" "$round_base_sha" true || {
-                recovery_message "Could not recover the completed Gemini leg for final-round completion."
+                [ "$?" -eq 3 ] || recovery_message "Could not recover the completed Gemini leg for final-round completion."
                 return 1
             }
             gemini_classification="$REVIEW_PASS_CLASSIFICATION"
@@ -2314,7 +2315,7 @@ run_review_convergence() {
             gemini_outcome_signature="$REVIEW_PASS_OUTCOME_SIGNATURE"
             # claude-cli-invocations:start
             recover_v3_review_pass Claude claude "$round" "$round_base_sha" || {
-                recovery_message "Could not recover the completed Claude leg for final-round completion."
+                [ "$?" -eq 3 ] || recovery_message "Could not recover the completed Claude leg for final-round completion."
                 return 1
             }
             # claude-cli-invocations:end
@@ -2326,7 +2327,7 @@ run_review_convergence() {
             echo "   Recovered authenticated Gemini and Claude evidence for the interrupted final round"
         elif [ "$resume_engine" = claude ]; then
             recover_v3_review_pass Gemini gemini "$round" "$round_base_sha" || {
-                recovery_message "Could not recover the completed Gemini leg for final-round continuation."
+                [ "$?" -eq 3 ] || recovery_message "Could not recover the completed Gemini leg for final-round continuation."
                 return 1
             }
             echo "   Recovered authenticated Gemini evidence; resuming the interrupted Claude leg"

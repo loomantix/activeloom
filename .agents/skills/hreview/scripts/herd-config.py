@@ -3570,6 +3570,10 @@ def _split_charge(repo: str, pr: int, head: str, inventory: dict[str, Any], chos
     if latest is None or not isinstance(end, dict):
         raise SplitError(f"full auto cannot split {repo}#{pr}: it needs an authenticated ended run", "policy-denied")
     if end.get("outcome") == "exhausted":
+        if end.get("uncovered_lenses"):
+            lenses = ", ".join(end["uncovered_lenses"])
+            raise SplitError(f"full auto cannot split {repo}#{pr}: the ended run exhausted with uncovered declined"
+                             f" lenses ({lenses}); explicit user approval is required", "policy-denied")
         if end.get("head") == head:
             raise SplitError(f"full auto cannot split {repo}#{pr}: exhausted head is unchanged", "policy-denied")
         if "restart-after-exhausted" in stops:

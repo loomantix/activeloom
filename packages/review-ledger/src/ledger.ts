@@ -30,7 +30,7 @@ import {
   validateRefusalFile,
   validateRefusalOrigin,
 } from './lens-coverage.js';
-import { collectRunLensPasses } from './roster.js';
+import { collectRunLensPasses, hasEarlierV4Pass } from './roster.js';
 import { classifyRangeEffect } from './effect.js';
 import { fail, LedgerError } from './errors.js';
 import {
@@ -1116,7 +1116,9 @@ export function writeResult(params: WriteResultParams): LedgerResult {
       params.completedLenses.length > 0) ||
     (params.declinedLenses !== undefined && params.declinedLenses.length > 0);
   const targetVersion =
-    currentRun?.lensProtocolVersion === 4 || hasExplicitLenses
+    currentRun?.lensProtocolVersion === 4 ||
+    hasExplicitLenses ||
+    hasEarlierV4Pass(issueCommentsForRun, params.round)
       ? PROTOCOL_VERSION
       : LEGACY_PROTOCOL_VERSION;
 
@@ -2280,6 +2282,14 @@ export function attest(params: AttestParams): AttestResult {
   if (run?.lensProtocolVersion === 4 && data.version !== PROTOCOL_VERSION) {
     fail(
       'this run pins v4 structured lens recording; v3 result downgrade is rejected',
+    );
+  }
+  if (
+    data.version !== PROTOCOL_VERSION &&
+    hasEarlierV4Pass(issueComments, params.round)
+  ) {
+    fail(
+      'an earlier pass recorded v4 structured lenses; v3 result downgrade is rejected',
     );
   }
 

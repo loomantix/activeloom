@@ -290,8 +290,8 @@ bar.
 
 When the resolved stance is convergence, run only the lanes that can find a reason not to deploy:
 the code reviewer, the silent failure hunter, and the security reviewer when its
-signal is present. Drop the type/API design, comment/docs, PR test, and
-tenant-coupling lanes. The preceding adversarial passes covered them, and
+signal is present, plus any lens the pass brief names as owed. Drop the other
+type/API design, comment/docs, PR test, and tenant-coupling lanes. The preceding adversarial passes covered them, and
 they audit a surface that regenerates every time it is hardened — guaranteed to
 return work, guaranteed not to change what ships.
 
