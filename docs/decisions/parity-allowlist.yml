@@ -89,7 +89,7 @@ recorded:
 held:
   - skill: pr-critique
     issue: 172
-    ceiling: 16
+    ceiling: 14
     reason: >-
       Telemetry snapshot/emission, prior-pass read, and Phase 4 hand-back with
       non-recursion bound are reconciled; remaining residuals are `.codex`

@@ -78,8 +78,10 @@ pass owns the gate.
 
 Only measure passes that continue past Step 0. Resolve the pass identity per
 `.agents/REVIEW_WORKFLOW.md` "Pass Telemetry", then run
-`node .agents/skills/critique/scripts/usage-snapshot.js snapshot` before reviewing
-the diff. Reuse a runner-owned review boundary when present.
+`node .agents/skills/critique/scripts/usage-snapshot.js snapshot --out "<telemetry-dir>/usage-start.json"`
+before reviewing the diff. Reuse a runner-owned review boundary when present. This skill owns the
+pass's one `review` record: the `critique` run in Phase 1 reuses this boundary and
+key and emits nothing, and Phase 4 emits once, also when the pass stops blocked.
 
 ## Review profile preflight
 
@@ -267,8 +269,8 @@ commit or push. Report the clean result.
 ## Phase 4: Hand back
 
 Once the pass result is finalized and any fix commits are pushed, run
-`node .agents/skills/critique/scripts/usage-snapshot.js delta` and, when `emit`
-is true, invoke
+`node .agents/skills/critique/scripts/usage-snapshot.js delta --start "<telemetry-dir>/usage-start.json" --out-dir "<telemetry-dir>"`,
+and when `emit` is true invoke
 `node .agents/skills/critique/scripts/review-ledger.js emit-telemetry` per
 `.agents/REVIEW_WORKFLOW.md` "Pass Telemetry", with `--pass-type review` and the
 status this pass reached (omitting prompt hashes until this harness has a

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -172,6 +173,98 @@ def test_null_herd_store_falls_back_to_consumer_review_telemetry_json(
     entries = pane_env(work)
     assert entries == [f"{STORE}=issue"]
     assert resolved_store(bundle, entries) == "issue"
+
+
+def gate_file(bundle: str, gates: dict[str, str]) -> dict[str, str]:
+    return {
+        f"{bundle}/skills/critique/scripts/review-telemetry.json": json.dumps(gates)
+    }
+
+
+@pytest.mark.parametrize("config", [None, {"schema_version": 1}])
+def test_absent_herd_setting_falls_back_to_review_telemetry_json(
+    work: Path, config: dict[str, Any] | None
+) -> None:
+    commit_config(work, "main", config, gate_file(".agents", {STORE: "issue"}))
+    assert pane_env(work) == [f"{STORE}=issue"]
+
+
+def test_fallback_reads_the_integration_branch_not_the_default(work: Path) -> None:
+    config = {"schema_version": 1, "integration_branch": "staging"}
+    commit_config(work, "main", config, gate_file(".agents", {STORE: "pr"}))
+    commit_config(work, "staging", config, gate_file(".agents", {STORE: "issue"}))
+    git(work, "remote", "set-head", "origin", "main")
+    assert pane_env(work) == [f"{STORE}=issue"]
+
+
+def test_file_without_a_store_key_names_no_store(work: Path) -> None:
+    emit_only = gate_file(".claude", {"LOOM_REVIEW_TELEMETRY": "on"})
+    commit_config(work, "main", None, emit_only)
+    assert pane_env(work) == []
+    commit_config(
+        work, "main", None, {**emit_only, **gate_file(".agents", {STORE: "issue"})}
+    )
+    assert pane_env(work) == [f"{STORE}=issue"]
+
+
+def test_unreadable_review_telemetry_json_is_not_read_as_absent(work: Path) -> None:
+    files = gate_file(".agents", {STORE: "issue"})
+    commit_config(work, "main", None, files)
+    blob = git(work, "rev-parse", f"HEAD:{next(iter(files))}")
+    (work / ".git/objects" / blob[:2] / blob[2:]).unlink()
+    result = subprocess.run(
+        [
+            "python3",
+            "-I",
+            str(HELPER),
+            "pane-env",
+            "--repo-dir",
+            str(work),
+            "--default-branch",
+            "main",
+            "--no-fetch",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert next(iter(files)) in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("command", "output"),
+    [("snapshot", "snapshotFile"), ("delta", "tokenSource")],
+)
+def test_codex_relay_usage_commands_carry_required_arguments(
+    tmp_path: Path, command: str, output: str
+) -> None:
+    text = (ROOT / ".codex/skills/pr-critique/SKILL.md").read_text()
+    prefix = f"`node .codex/skills/critique/scripts/usage-snapshot.js {command}"
+    arguments = text.split(prefix, 1)[1].split("`", 1)[0]
+    result = subprocess.run(
+        [
+            "node",
+            str(ROOT / ".codex/skills/critique/scripts/usage-snapshot.js"),
+            command,
+            *shlex.split(arguments.replace("<telemetry-dir>", str(tmp_path))),
+        ],
+        env={**os.environ, "CODEX_HOME": str(tmp_path / "codex")},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    payload = json.loads(result.stdout)
+    assert output in payload
+    assert "requires" not in (payload["error"] or "")
+
+
+@pytest.mark.parametrize("bundle", [".agents", ".codex"])
+def test_relay_skill_owns_the_only_review_record(bundle: str) -> None:
+    text = (ROOT / bundle / "skills/pr-critique/SKILL.md").read_text()
+    owner = " ".join(text.split())
+    assert "Phase 1 reuses this boundary and key and emits nothing" in owner
 
 
 def test_store_schema_accepts_explicit_fallback() -> None:

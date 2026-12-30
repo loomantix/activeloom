@@ -495,9 +495,10 @@ def _read_telemetry_store(repo_dir: Path, commit: str, ref: str) -> str | None:
     """Resolve LOOM_REVIEW_TELEMETRY_STORE from synced review-telemetry.json on the integration commit."""
     found: list[tuple[str, str]] = []
     for rel_path in TELEMETRY_CONFIG_PATHS:
-        shown = _git(repo_dir, "show", f"{commit}:{rel_path}", check=False)
-        if shown.returncode != 0:
+        # `git show` fails alike for an absent path and an unreadable blob; only absence may be skipped.
+        if not _git(repo_dir, "ls-tree", "--full-tree", commit, "--", rel_path).stdout:
             continue
+        shown = _git(repo_dir, "show", f"{commit}:{rel_path}")
         where = f"{ref}:{rel_path}"
         parsed = parse_json(shown.stdout, where)
         if not isinstance(parsed, dict):
