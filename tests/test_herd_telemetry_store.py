@@ -326,15 +326,24 @@ def test_conflicting_review_telemetry_json_fails_closed(work: Path) -> None:
     assert "conflicting" in result.stderr
 
 
-def test_invalid_review_telemetry_json_fails_closed(work: Path) -> None:
+@pytest.mark.parametrize(
+    ("gates", "key"),
+    [
+        ({STORE: "bogus"}, STORE),
+        ({STORE: "issue", "LOOM_REVIEW_TELEMETRY": "of"}, "LOOM_REVIEW_TELEMETRY"),
+        ({"LOOM_REVIEW_TELEMETRY_EXTRACT": False}, "LOOM_REVIEW_TELEMETRY_EXTRACT"),
+        ({"UNKNOWN": "on"}, "UNKNOWN"),
+    ],
+)
+def test_invalid_review_telemetry_json_fails_closed(
+    work: Path, gates: dict[str, object], key: str
+) -> None:
     commit_config(
         work,
         "main",
         {"schema_version": 1, "telemetry": {"store": None}},
         telemetry_files={
-            ".agents/skills/critique/scripts/review-telemetry.json": json.dumps(
-                {STORE: "bogus"}
-            )
+            ".agents/skills/critique/scripts/review-telemetry.json": json.dumps(gates)
         },
     )
     result = subprocess.run(
@@ -344,7 +353,8 @@ def test_invalid_review_telemetry_json_fails_closed(work: Path) -> None:
         check=False,
     )
     assert result.returncode == 1
-    assert STORE in result.stderr
+    assert result.stdout == ""
+    assert key in result.stderr
 
 
 @pytest.mark.parametrize(

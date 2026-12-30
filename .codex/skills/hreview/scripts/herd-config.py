@@ -112,6 +112,11 @@ DEPLOY_TRIGGERS = ("merge", "manual")
 # The review ledger reads its metrics destination from this variable. Herd sets
 # it on every pane it opens, so the repository decides, not the engine harness.
 TELEMETRY_STORE_ENV = "LOOM_REVIEW_TELEMETRY_STORE"
+TELEMETRY_FILE_VALUES = {
+    TELEMETRY_STORE_ENV: TELEMETRY_STORES,
+    "LOOM_REVIEW_TELEMETRY": ("on", "off"),
+    "LOOM_REVIEW_TELEMETRY_EXTRACT": ("on", "off"),
+}
 TELEMETRY_CONFIG_PATHS = (
     ".claude/skills/critique/scripts/review-telemetry.json",
     ".codex/skills/critique/scripts/review-telemetry.json",
@@ -503,14 +508,15 @@ def _read_telemetry_store(repo_dir: Path, commit: str, ref: str) -> str | None:
         parsed = parse_json(shown.stdout, where)
         if not isinstance(parsed, dict):
             raise ConfigError([f"{where}: must be a JSON object"])
-        if TELEMETRY_STORE_ENV not in parsed:
-            continue
-        raw = parsed[TELEMETRY_STORE_ENV]
-        if not isinstance(raw, str) or raw.strip().lower() not in TELEMETRY_STORES:
-            raise ConfigError(
-                [f"{where}: {TELEMETRY_STORE_ENV}: must be one of {', '.join(TELEMETRY_STORES)}"]
-            )
-        found.append((rel_path, raw.strip().lower()))
+        # Like review-telemetry-gates.js, reject the whole file if any gate is invalid.
+        for key, raw in parsed.items():
+            allowed = TELEMETRY_FILE_VALUES.get(key)
+            if allowed is None:
+                raise ConfigError([f"{where}: unknown telemetry key {key!r}"])
+            if not isinstance(raw, str) or raw.strip().lower() not in allowed:
+                raise ConfigError([f"{where}: {key}: must be one of {', '.join(allowed)}"])
+            if key == TELEMETRY_STORE_ENV:
+                found.append((rel_path, raw.strip().lower()))
     if not found:
         return None
     stores = {value for _, value in found}
