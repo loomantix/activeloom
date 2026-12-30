@@ -981,4 +981,3 @@ def test_hreview_and_herdr_docs_wire_blocked_user_pass_wait() -> None:
     assert "4-hour timeout" in hreview
     assert "user-pass-status" in herdr
     assert "--result-file" in herdr
-
