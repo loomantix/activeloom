@@ -96,7 +96,33 @@ RUN_END_V1_RE = re.compile(
     r"^<!-- local-review-run-end:v1 "
     r"id=(?P<run_id>[0-9a-f]{64}) "
     r"outcome=(?P<outcome>converged|exhausted|aborted) "
-    r"head=(?P<head>[0-9a-f]{40}) -->$",
+    r"head=(?P<head>[0-9a-f]{40})"
+    r"(?: uncovered-lenses=(?P<uncovered>[a-z0-9,-]+))? -->$",
+    re.MULTILINE,
+)
+LENS_PROTOCOL_V4_MARKER = "<!-- local-review-lenses:v4 -->"
+SUPPORTED_LENSES = (
+    "code-reviewer",
+    "silent-failure-hunter",
+    "type-design-analyzer",
+    "comment-analyzer",
+    "pr-test-analyzer",
+    "security-reviewer",
+    "tenant-coupling",
+)
+ROSTER_V1_RE = re.compile(
+    r"^<!-- local-review-roster:v1 "
+    r"author=(?P<author>codex|claude|gemini|antigravity) "
+    r"reviewers=(?P<reviewers>none|(?:codex|claude|gemini|antigravity)(?:,(?:codex|claude|gemini|antigravity))?) "
+    r"content-sha256=[0-9a-f]{64} -->$",
+    re.MULTILINE,
+)
+ROSTER_V2_RE = re.compile(
+    r"^<!-- local-review-roster:v2 "
+    r"author=(?P<author>codex|claude|gemini|antigravity) "
+    r"reviewers=(?P<reviewers>none|(?:codex|claude|gemini|antigravity)(?:,(?:codex|claude|gemini|antigravity))?) "
+    r"head=[0-9a-f]{40} supersedes=(?:none|[1-9][0-9]*) "
+    r"declaration-sha256=[0-9a-f]{64} -->$",
     re.MULTILINE,
 )
 # Reviewer order provenance (ADR 0023), bound beside the sequence or plan
@@ -167,6 +193,26 @@ COMPLETE_V3_RE = re.compile(
     r"round=(?P<round>[1-9][0-9]*) base=(?P<base>[0-9a-f]{40}) "
     r"before=[0-9a-f]{40} head=(?P<head>[0-9a-f]{40}) "
     r"classification=(?P<classification>minor|material) fingerprints=[A-Za-z0-9._:/,-]* "
+    r"result-sha256=[0-9a-f]{64} -->$",
+    re.MULTILINE,
+)
+PASS_V4_RE = re.compile(
+    r"^<!-- local-review-pass:v4 "
+    r"engine=(?P<engine>codex|claude|gemini|antigravity) "
+    r"round=(?P<round>[1-9][0-9]*) base=(?P<base>[0-9a-f]{40}) "
+    r"head=(?P<head>[0-9a-f]{40}) completed=(?P<completed>[a-z0-9,-]+) "
+    r"declined=(?P<declined>none|[A-Za-z0-9._/@:,-]+) "
+    r"result-sha256=[0-9a-f]{64} -->$",
+    re.MULTILINE,
+)
+COMPLETE_V4_RE = re.compile(
+    r"^<!-- local-review-complete:v4 "
+    r"engine=(?P<engine>codex|claude|gemini|antigravity) "
+    r"round=(?P<round>[1-9][0-9]*) base=(?P<base>[0-9a-f]{40}) "
+    r"before=[0-9a-f]{40} head=(?P<head>[0-9a-f]{40}) "
+    r"classification=(?P<classification>minor|material) fingerprints=[A-Za-z0-9._:/,-]* "
+    r"completed=(?P<completed>[a-z0-9,-]+) "
+    r"declined=(?P<declined>none|[A-Za-z0-9._/@:,-]+) "
     r"result-sha256=[0-9a-f]{64} -->$",
     re.MULTILINE,
 )
@@ -1265,11 +1311,13 @@ def _run_record(row: dict[str, Any]) -> dict[str, Any] | None:
     sequence = _content_sequence(content)
     plan_mode = _content_mode(content)
     order = _content_order(content, sequence, plan_mode)
+    lens_protocol_version = _content_lens_protocol(content)
     return {
         "base": marker.group("base"),
         "body": body,
         "comment_id": comment_id,
         "content": content,
+        "lens_protocol_version": lens_protocol_version,
         "max_rounds": max_rounds,
         "run_id": marker.group("run_id"),
         "start_head": marker.group("start_head"),
@@ -1279,6 +1327,16 @@ def _run_record(row: dict[str, Any]) -> dict[str, Any] | None:
         "plan_mode": plan_mode,
         "order": order,
     }
+
+
+def _content_lens_protocol(content: str) -> int:
+    prefix = "<!-- local-review-lenses:"
+    if prefix not in content:
+        return 3
+    matches = re.findall(r"^<!-- local-review-lenses:v4 -->$", content, re.MULTILINE)
+    if len(matches) != 1 or content.count(prefix) != 1:
+        _fail("local-review lens protocol marker is malformed or duplicated")
+    return 4
 
 
 def _run_records(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1310,9 +1368,18 @@ def _run_records(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return records
 
 
-def _run_end_body(marker: str, outcome: str, head: str) -> str:
+def _run_end_body(
+    marker: str,
+    outcome: str,
+    head: str,
+    uncovered_lenses: list[str] | None = None,
+) -> str:
     suffix = "" if outcome == "converged" else " This run does not establish convergence."
-    return f"{marker}\n\nReview {outcome} at `{head[:12]}`.{suffix}"
+    uncovered = ""
+    if uncovered_lenses:
+        formatted = ", ".join(f"`{lens}`" for lens in uncovered_lenses)
+        uncovered = f" Uncovered declined lenses: {formatted}."
+    return f"{marker}\n\nReview {outcome} at `{head[:12]}`.{suffix}{uncovered}"
 
 
 def _run_end(rows: list[dict[str, Any]], run_id: str) -> dict[str, Any] | None:
@@ -1323,21 +1390,33 @@ def _run_end(rows: list[dict[str, Any]], run_id: str) -> dict[str, Any] | None:
         if not isinstance(body, str) or not isinstance(comment_id, int):
             continue
         marker = RUN_END_V1_RE.fullmatch(body.split("\n", 1)[0])
-        if (
-            marker is not None
-            and marker.group("run_id") == run_id
-            and body in (
-                marker.group(0),
-                _run_end_body(marker.group(0), marker["outcome"], marker["head"]),
-            )
-        ):
-            matches.append(
-                {
-                    "comment_id": comment_id,
-                    "head": marker.group("head"),
-                    "outcome": marker.group("outcome"),
-                }
-            )
+        if marker is None or marker.group("run_id") != run_id:
+            continue
+        raw_uncovered = marker.group("uncovered")
+        uncovered_lenses: list[str] = []
+        if raw_uncovered is not None:
+            if marker["outcome"] != "exhausted":
+                _fail("uncovered-lenses is only valid on exhausted run-end markers")
+            parts = raw_uncovered.split(",")
+            if (
+                not parts
+                or any(lens not in SUPPORTED_LENSES for lens in parts)
+                or len(set(parts)) != len(parts)
+            ):
+                _fail("terminal marker has invalid uncovered-lenses")
+            uncovered_lenses = parts
+        expected_body = _run_end_body(
+            marker.group(0), marker["outcome"], marker["head"], uncovered_lenses
+        )
+        if body in (marker.group(0), expected_body):
+            entry: dict[str, Any] = {
+                "comment_id": comment_id,
+                "head": marker.group("head"),
+                "outcome": marker.group("outcome"),
+            }
+            if uncovered_lenses:
+                entry["uncovered_lenses"] = uncovered_lenses
+            matches.append(entry)
     if len(matches) > 1:
         _fail("local-review run has more than one terminal marker")
     return matches[0] if matches else None
@@ -1874,6 +1953,7 @@ def _build_run_content(
     mode: str,
     order_marker: str | None,
     transition_id: str | None,
+    pin_lenses: bool = True,
 ) -> str:
     content = base_content
     trigger = getattr(args, "trigger", None)
@@ -1888,6 +1968,9 @@ def _build_run_content(
             f"up to {TIER_CAPS[args.tier]} passes per engine.\n\n"
             f"<details>\n<summary>Scope and authorization</summary>\n\n{content}\n\n</details>"
         )
+    # Pin v4 structured lens recording at new run creation.
+    if pin_lenses:
+        content = f"{LENS_PROTOCOL_V4_MARKER}\n\n{content}"
     if sequence is not None:
         # Run v1 hashes arbitrary content, so this policy and its order
         # provenance are bound without changing the vendored ledger's marker or
@@ -1927,6 +2010,15 @@ def _start_run_checked(args: argparse.Namespace) -> None:
     requested: list[str] | None = None
     pending_profile: tuple[list[str], str, list[str]] | None = None
     declined = (getattr(args, "restart_record", None) or {}).get("declined_engine")
+    if (
+        (getattr(args, "restart_record", None) or {}).get("source") == "autonomy-policy"
+        and previous_end is not None
+        and previous_end.get("uncovered_lenses")
+    ):
+        lenses = ", ".join(previous_end["uncovered_lenses"])
+        _fail(
+            f"automatic restart denied: the ended run exhausted with uncovered declined lenses ({lenses}); explicit user approval is required"
+        )
     if declined is not None and not (pinned or {}).get("sequence"):
         _fail("the ended run's plan cannot be read, so no engine can be left out of it")
     if (
@@ -1997,8 +2089,10 @@ def _start_run_checked(args: argparse.Namespace) -> None:
         and previous["base"] == args.base
         and previous["start_head"] == args.head
     ):
+        # A run started before the lens pin existed must still replay unchanged.
         replay_content = _build_run_content(
-            base_content, args, sequence, mode, order_marker, transition_id
+            base_content, args, sequence, mode, order_marker, transition_id,
+            pin_lenses=previous["lens_protocol_version"] == 4,
         )
         scope_match = re.search(
             r"<!-- local-review-scope:v1 [^\n]*decision=(?P<decision>keep|split) -->\n\n",
@@ -2160,7 +2254,12 @@ def _start_run_checked(args: argparse.Namespace) -> None:
     )
 
 
-ATTESTATION_PREFIXES = ("<!-- local-review-pass:v3", "<!-- local-review-complete:v3")
+ATTESTATION_PREFIXES = (
+    "<!-- local-review-pass:v3",
+    "<!-- local-review-complete:v3",
+    "<!-- local-review-pass:v4",
+    "<!-- local-review-complete:v4",
+)
 
 
 def _reader_identity(engine: str) -> str:
@@ -2231,14 +2330,25 @@ def _pass_authorization(args: argparse.Namespace) -> dict[str, Any]:
         normalized_body = body.replace("\r\n", "\n")
         if normalized_body.startswith(ATTESTATION_PREFIXES):
             first_line = normalized_body.split("\n", 1)[0]
-            attestation = PASS_V3_RE.match(first_line) or COMPLETE_V3_RE.match(first_line)
+            attestation = (
+                PASS_V4_RE.match(first_line)
+                or COMPLETE_V4_RE.match(first_line)
+                or PASS_V3_RE.match(first_line)
+                or COMPLETE_V3_RE.match(first_line)
+            )
             if attestation is None:
                 unattributed_read = True
             else:
                 reader = _reader_identity(attestation.group("engine"))
                 read_round = int(attestation.group("round"))
                 read_rounds[reader] = min(read_rounds.get(reader, read_round), read_round)
-        for marker in (*PASS_V3_RE.finditer(normalized_body), *COMPLETE_V3_RE.finditer(normalized_body), *RECOVERY_V1_RE.finditer(normalized_body)):
+        for marker in (
+            *PASS_V4_RE.finditer(normalized_body),
+            *COMPLETE_V4_RE.finditer(normalized_body),
+            *PASS_V3_RE.finditer(normalized_body),
+            *COMPLETE_V3_RE.finditer(normalized_body),
+            *RECOVERY_V1_RE.finditer(normalized_body),
+        ):
             engine = marker.group("engine")
             if engine == "antigravity":
                 engine = "gemini"
@@ -2322,13 +2432,7 @@ def _finish_run(args: argparse.Namespace) -> None:
         _fail("active review run changed during finalization")
     verify = _verify_reviewable_head if args.outcome == "converged" else _verify_head
     existing = _run_end(rows, cast(str, run["run_id"]))
-    marker = (
-        f"<!-- local-review-run-end:v1 id={run['run_id']} "
-        f"outcome={args.outcome} head={args.head} -->"
-    )
-    if existing is not None:
-        if existing["head"] != args.head or existing["outcome"] != args.outcome:
-            _fail("local-review run already ended with a different result")
+    uncovered_lenses: list[str] = []
     if args.outcome == "converged":
         if run.get("sequence"):
             decision = _sequence_decision(rows, run, args.head)
@@ -2336,11 +2440,35 @@ def _finish_run(args: argparse.Namespace) -> None:
                 _fail("review sequence has not converged; inspect next-pass")
         _verify_convergence_ledger(args)
     elif args.outcome == "exhausted" and run.get("sequence"):
-        if _sequence_decision(rows, run, args.head)["status"] not in (
+        decision = _sequence_decision(rows, run, args.head)
+        if decision["status"] not in (
             "exhausted",
             "plan-complete",
         ):
             _fail("review sequence has not exhausted its cap")
+        uncovered_lenses = list(decision.get("uncovered_lenses") or [])
+    elif args.outcome == "exhausted" and run.get("lens_protocol_version") == 4:
+        # No sequence to decide from, but the marker must still name the gap.
+        report = _ledger_json(
+            ["coverage", "--repo", args.repo, "--pr", str(args.pr), "--head", args.head]
+        )
+        uncovered_lenses = list(report.get("uncoveredLenses") or [])
+    uncovered_attr = (
+        f" uncovered-lenses={','.join(uncovered_lenses)}"
+        if uncovered_lenses
+        else ""
+    )
+    marker = (
+        f"<!-- local-review-run-end:v1 id={run['run_id']} "
+        f"outcome={args.outcome} head={args.head}{uncovered_attr} -->"
+    )
+    if existing is not None:
+        if (
+            existing["head"] != args.head
+            or existing["outcome"] != args.outcome
+            or list(existing.get("uncovered_lenses") or []) != uncovered_lenses
+        ):
+            _fail("local-review run already ended with a different result")
     verify(args.repo, args.pr, args.head)
     if existing is not None:
         print(
@@ -2349,22 +2477,20 @@ def _finish_run(args: argparse.Namespace) -> None:
             )
         )
         return
-    body = _run_end_body(marker, args.outcome, args.head)
+    body = _run_end_body(marker, args.outcome, args.head, uncovered_lenses)
     comment_id, replayed = _post_issue_comment(args.repo, args.pr, marker, body)
     verify(args.repo, args.pr, args.head)
-    print(
-        json.dumps(
-            {
-                "comment_id": comment_id,
-                "head": args.head,
-                "outcome": args.outcome,
-                "replayed": replayed,
-                "run_id": run["run_id"],
-                "verified": True,
-            },
-            sort_keys=True,
-        )
-    )
+    output: dict[str, Any] = {
+        "comment_id": comment_id,
+        "head": args.head,
+        "outcome": args.outcome,
+        "replayed": replayed,
+        "run_id": run["run_id"],
+        "verified": True,
+    }
+    if uncovered_lenses:
+        output["uncovered_lenses"] = uncovered_lenses
+    print(json.dumps(output, sort_keys=True))
 
 
 def _handoff_content(args: argparse.Namespace, context: str) -> str:
@@ -3074,6 +3200,64 @@ def _declined_pass(rows: list[dict[str, Any]], run: dict[str, Any]) -> dict[str,
     return found
 
 
+def _latest_roster_from_rows(
+    rows: list[dict[str, Any]],
+) -> tuple[str | None, list[str], bool] | None:
+    """Extract (author, reviewers, soloDeclared) from the latest roster marker."""
+    latest: tuple[str | None, list[str], bool] | None = None
+    for row in sorted(rows, key=lambda item: cast(int, item.get("id", 0))):
+        body = row.get("body")
+        if not isinstance(body, str):
+            continue
+        first_line = body.split("\n", 1)[0]
+        match = ROSTER_V2_RE.fullmatch(first_line) or ROSTER_V1_RE.fullmatch(first_line)
+        if match is None:
+            continue
+        author = match.group("author").replace("antigravity", "gemini")
+        raw_rev = match.group("reviewers")
+        if raw_rev == "none":
+            latest = (author, [], True)
+        else:
+            revs = [
+                item.replace("antigravity", "gemini")
+                for item in raw_rev.split(",")
+            ]
+            latest = (author, revs, False)
+    return latest
+
+
+def _parse_declined_marker_entries(raw: str) -> list[dict[str, Any]]:
+    if raw == "none":
+        return []
+    entries: list[dict[str, Any]] = []
+    for token in raw.split(","):
+        parts = token.split(":")
+        if len(parts) != 5 or parts[4] not in ("original", "carried"):
+            _fail(f"malformed declined lens token in v4 marker: {token}")
+        lens, reason, model, refusal_sha, status = parts
+        entries.append(
+            {
+                "lens": lens,
+                "reason": reason,
+                "model": model,
+                "refusalSha256": refusal_sha,
+                "carried": status == "carried",
+            }
+        )
+    return entries
+
+
+def _evaluate_lenses_shared(payload: dict[str, Any]) -> dict[str, Any]:
+    """Invoke the single shared TypeScript evaluator in review-ledger.js."""
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json") as tmp:
+        json.dump(payload, tmp)
+        tmp.flush()
+        return cast(
+            dict[str, Any],
+            _ledger_json(["evaluate-lenses", "--json-file", tmp.name]),
+        )
+
+
 def _sequence_decision(
     rows: list[dict[str, Any]], run: dict[str, Any], head: str
 ) -> dict[str, Any]:
@@ -3083,9 +3267,12 @@ def _sequence_decision(
             "run has no engine sequence; preserve it or explicitly authorize a restart"
         )
     events: list[dict[str, Any]] = []
+    lens_passes: list[dict[str, Any]] = []
     fixed = run.get("plan_mode") == "chain"
+    run_lens_version = int(run.get("lens_protocol_version", 3))
     seen: dict[tuple[str, int], str] = {}
     latest: dict[str, dict[str, Any]] = {}
+    has_v4 = False
     for row in sorted(rows, key=lambda row: cast(int, row.get("id", 0))):
         comment_id = cast(int, row.get("id", 0))
         if comment_id <= run["comment_id"]:
@@ -3094,7 +3281,11 @@ def _sequence_decision(
         if not isinstance(body, str):
             continue
         recoveries = list(RECOVERY_V1_RE.finditer(body))
-        markers = [*PASS_V3_RE.finditer(body), *COMPLETE_V3_RE.finditer(body), *recoveries]
+        v4_pass = list(PASS_V4_RE.finditer(body))
+        v4_complete = list(COMPLETE_V4_RE.finditer(body))
+        v3_pass = list(PASS_V3_RE.finditer(body))
+        v3_complete = list(COMPLETE_V3_RE.finditer(body))
+        markers = [*v4_pass, *v4_complete, *v3_pass, *v3_complete, *recoveries]
         if not markers:
             if (
                 "<!-- local-review-pass:" in body
@@ -3113,6 +3304,12 @@ def _sequence_decision(
             )
         marker = markers[0]
         recovered = bool(recoveries)
+        is_v4 = bool(v4_pass or v4_complete)
+        if not recovered and run_lens_version == 4 and not is_v4:
+            _fail(
+                "v4 review run rejects downgraded v3 attestation marker "
+                f"in comment {comment_id}"
+            )
         if recovered:
             content = body[marker.end() + 1:]
             expected = _recovery_body(
@@ -3158,15 +3355,35 @@ def _sequence_decision(
                 "sequence attestation exceeds its cap or names a different base "
                 f"in comment {comment_id}"
             )
+        classification = "blocked" if recovered else marker.groupdict().get("classification", "clean")
         event = {
             "engine": engine,
             "round": number,
             "head": marker.group("head"),
-            "classification": "blocked" if recovered else marker.groupdict().get("classification", "clean"),
+            "classification": classification,
         }
         seen[identity] = marker.group(0)
         events.append(event)
         latest[engine] = event
+        pass_record: dict[str, Any] = {
+            "engine": engine,
+            "round": number,
+            "head": marker.group("head"),
+            "status": (
+                "blocked"
+                if recovered
+                else ("clean" if classification == "clean" else "changed")
+            ),
+            "classification": classification,
+            "protocolVersion": 4 if is_v4 else 3,
+        }
+        if is_v4:
+            has_v4 = True
+            pass_record["completedLenses"] = marker.group("completed").split(",")
+            pass_record["declinedLenses"] = _parse_declined_marker_entries(
+                marker.group("declined")
+            )
+        lens_passes.append(pass_record)
     result: dict[str, Any] = {
         "run_id": run["run_id"],
         "head": head,
@@ -3174,6 +3391,7 @@ def _sequence_decision(
         "passes": events,
         "max_rounds": run["max_rounds"],
         "mode": "chain" if fixed else "cycle",
+        "lens_protocol_version": run_lens_version,
     }
     declined = _declined_pass(rows, run)
     if declined is not None:
@@ -3186,6 +3404,51 @@ def _sequence_decision(
             _fail("a declined-pass record conflicts with this run's attestations")
         return {**result, "status": "declined", "engine": declined["engine"], "round": declined["round"],
                 "declined_head": declined["head"], "reason": "policy-refusal"}
+
+    lens_eval: dict[str, Any] | None = None
+    if has_v4:
+        roster = _latest_roster_from_rows(rows)
+        if roster is None and len(set(sequence)) == 1:
+            # One engine cannot cover its own refusal, so no roster is needed.
+            roster = (sequence[0], [], True)
+        if roster is None and any(item.get("declinedLenses") for item in lens_passes):
+            # Without an author, that engine's own pass would count as cover.
+            _fail("declined lenses need a declared roster; run post-roster first")
+        author, reviewers, solo_declared = roster or (None, [], False)
+        lens_eval = _evaluate_lenses_shared(
+            {
+                "head": head,
+                "author": author,
+                "reviewers": reviewers,
+                "soloDeclared": solo_declared,
+                "passes": lens_passes,
+                "sequence": sequence,
+                "planMode": "chain" if fixed else "cycle",
+                "maxRounds": run["max_rounds"],
+            }
+        )
+    all_declined_covered = (
+        True if lens_eval is None else bool(lens_eval["allDeclinedCovered"])
+    )
+    uncovered_lenses: list[str] = (
+        [] if lens_eval is None else list(lens_eval.get("uncoveredLenses") or [])
+    )
+    declined_lenses_summary: list[dict[str, Any]] = (
+        [] if lens_eval is None else list(lens_eval.get("declinedLenses") or [])
+    )
+    owed_by_engine: dict[str, list[str]] = (
+        {} if lens_eval is None else dict(lens_eval.get("owedByEngine") or {})
+    )
+    suppressed_by_engine: dict[str, list[str]] = (
+        {} if lens_eval is None else dict(lens_eval.get("suppressedByEngine") or {})
+    )
+    eligible_cover_reachable = (
+        True if lens_eval is None else bool(lens_eval["eligibleCoverReachable"])
+    )
+    if declined_lenses_summary:
+        result["declined_lenses"] = declined_lenses_summary
+        result["uncovered_lenses"] = uncovered_lenses
+
     # The fixing engine's final-lane attestation covers its post-fix head, but a
     # different engine must finish a non-material pass after the last material fix.
     last_material = next(
@@ -3206,20 +3469,38 @@ def _sequence_decision(
         and independently_reviewed
     )
     if fixed and len(events) == len(sequence):
+        if clean and len(latest) > 1 and all_declined_covered:
+            return {**result, "status": "converged"}
         return {
             **result,
-            "status": "converged" if clean and len(latest) > 1 else "plan-complete",
+            "status": "exhausted" if uncovered_lenses else "plan-complete",
         }
-    if not fixed and clean:
+    if not fixed and clean and all_declined_covered:
         return {**result, "status": "converged"}
+    if not fixed and clean and not all_declined_covered and not eligible_cover_reachable:
+        return {**result, "status": "exhausted"}
     engine = sequence[len(events) if fixed else len(events) % len(sequence)]
     number = 1 + sum(event["engine"] == engine for event in events)
-    return {
+    if number > run["max_rounds"]:
+        return {
+            **result,
+            "status": "exhausted",
+            "engine": engine,
+            "round": number,
+        }
+    next_result: dict[str, Any] = {
         **result,
-        "status": "exhausted" if number > run["max_rounds"] else "next",
+        "status": "next",
         "engine": engine,
         "round": number,
     }
+    owed = owed_by_engine.get(engine, [])
+    suppressed = suppressed_by_engine.get(engine, [])
+    if owed:
+        next_result["owed_lenses"] = owed
+    if suppressed:
+        next_result["suppressed_lenses"] = suppressed
+    return next_result
 
 
 def _next_pass(args: argparse.Namespace) -> None:
@@ -3380,7 +3661,7 @@ def _read_matching_blocked_result(
     round_value = data.get("round")
     if (
         type(version) is not int
-        or version != 3
+        or version not in (3, 4)
         or type(round_value) is not int
         or round_value != round_number
         or round_value < 1
@@ -3571,6 +3852,19 @@ def _user_handoff(args: argparse.Namespace) -> None:
             "under existing content checks and free of local-review markers), then stop."
         )
     )
+    owed_lenses = list(decision.get("owed_lenses") or [])
+    suppressed_lenses = list(decision.get("suppressed_lenses") or [])
+    lens_directives = ""
+    if owed_lenses:
+        lens_directives += (
+            f" Owed lenses for this pass (must run even in Lean or convergence rounds; "
+            f"convergence fix rules still apply): {', '.join(owed_lenses)}."
+        )
+    if suppressed_lenses:
+        lens_directives += (
+            f" Suppressed lenses for this pass (previously declined by this engine in "
+            f"this run; do not run or re-request them): {', '.join(suppressed_lenses)}."
+        )
     prompt = (
         f"Review pass for {args.repo} PR #{args.pr}, run {run['run_id']}, round "
         f"{number}, pinned base {run['base']}, exact head {args.head}. Post verified "
@@ -3585,6 +3879,7 @@ def _user_handoff(args: argparse.Namespace) -> None:
             )
             if silent else ""
         )
+        + lens_directives
         + (f" {context}" if context else "")
         + " This session owns exactly this one pass: do not launch another engine, "
         "start or finish the run, mark the PR ready, merge, or force-push."

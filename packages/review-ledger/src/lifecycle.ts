@@ -1,12 +1,14 @@
 import { fail } from './errors.js';
 import { loginPattern } from './forges/config.js';
 import { sha256Text } from './hash.js';
+import { isSupportedLens } from './lens-coverage.js';
 import { reviewRuns, type ReviewRun } from './runs.js';
+import type { SupportedLens } from './types.js';
 
 const TRANSITION = '<!-- local-review-transition:v1 ';
 const OWNER = /^<!-- local-review-owner-transition:v1 id=([0-9a-f]{64}) -->\n/;
 const END =
-  /^<!-- local-review-run-end:v1 id=([0-9a-f]{64}) outcome=(converged|exhausted|aborted) head=([0-9a-f]{40}) -->/;
+  /^<!-- local-review-run-end:v1 id=([0-9a-f]{64}) outcome=(converged|exhausted|aborted) head=([0-9a-f]{40})(?: uncovered-lenses=([a-z0-9,-]+))? -->/;
 
 /**
  * The user's transition approval never authorizes a new review budget.
@@ -34,6 +36,7 @@ export interface LifecycleRun extends ReviewRun {
   startHead: string;
   outcome: string | null;
   ownerTransition: string | null;
+  uncoveredLenses?: SupportedLens[] | undefined;
 }
 
 /** One decision shared by controllers, runners and shipping evidence consumers. */
@@ -244,14 +247,34 @@ export function lifecycleState(
       const match = END.exec(entry.body);
       if (!match) fail('malformed terminal lifecycle marker');
       const marker = match[0];
+      const rawUncovered = match[4];
+      let uncoveredLenses: SupportedLens[] = [];
+      if (rawUncovered !== undefined) {
+        if (match[2] !== 'exhausted') {
+          fail('uncovered-lenses is only valid on exhausted run-end markers');
+        }
+        const parts = rawUncovered.split(',');
+        if (
+          parts.length === 0 ||
+          parts.some((lens) => !isSupportedLens(lens)) ||
+          new Set(parts).size !== parts.length
+        ) {
+          fail('terminal marker has invalid uncovered-lenses');
+        }
+        uncoveredLenses = parts as SupportedLens[];
+      }
       const suffix =
         match[2] === 'converged'
           ? ''
           : ' This run does not establish convergence.';
+      const uncoveredSuffix =
+        uncoveredLenses.length > 0
+          ? ` Uncovered declined lenses: ${uncoveredLenses.map((lens) => `\`${lens}\``).join(', ')}.`
+          : '';
       if (
         entry.body !== marker &&
         entry.body !==
-          `${marker}\n\nReview ${match[2]} at \`${match[3]!.slice(0, 12)}\`.${suffix}`
+          `${marker}\n\nReview ${match[2]} at \`${match[3]!.slice(0, 12)}\`.${suffix}${uncoveredSuffix}`
       )
         fail('terminal marker has unexpected content');
       const owned = [...runs.values()].filter(
@@ -266,6 +289,9 @@ export function lifecycleState(
       if (ends.has(key)) fail('duplicate terminal lifecycle marker');
       ends.add(key);
       owned[0]!.outcome = match[2]!;
+      if (uncoveredLenses.length > 0) {
+        owned[0]!.uncoveredLenses = uncoveredLenses;
+      }
       continue;
     }
     if (!entry.body.startsWith(TRANSITION))

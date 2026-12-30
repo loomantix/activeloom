@@ -1,7 +1,14 @@
 export {
   PACKAGE_VERSION,
   PROTOCOL_VERSION,
+  LEGACY_PROTOCOL_VERSION,
   SUPPORTED_ENGINES,
+  SUPPORTED_LENSES,
+  DECLINED_LENS_REASONS,
+  MODEL_ID_RE,
+  REFUSAL_TEXT_RE,
+  OUTAGE_TEXT_RE,
+  LENS_PROTOCOL_V4_MARKER,
   SUPPORTED_SEVERITIES,
   SUPPORTED_OUTCOMES,
   SUPPORTED_STATUSES,
@@ -29,6 +36,8 @@ export {
   ROSTER_ANY_MARKER,
   PASS_V3_RE,
   COMPLETE_V3_RE,
+  PASS_V4_RE,
+  COMPLETE_V4_RE,
   EXPECTED_ACTOR_ENV,
   EXPECTED_THREADS_SHA256_ENV,
   HISTORICAL_COMMENT_IDS_ENV,
@@ -56,6 +65,17 @@ export type {
 } from './revalidation.js';
 
 export { sha256Text, sha256Bytes, requireToken, requireSha } from './hash.js';
+export {
+  isSupportedLens,
+  validateCompletedLenses,
+  validateDeclinedLensEntry,
+  validateDeclinedLenses,
+  validateRefusalFile,
+  formatDeclinedLensesMarker,
+  parseCompletedLensesMarker,
+  parseDeclinedLensesMarker,
+  evaluateLensCoverage,
+} from './lens-coverage.js';
 
 export { parseDiffLines, validateAnchor, type DiffLines } from './diff.js';
 export { classifyRangeEffect, type RangeEffect } from './effect.js';

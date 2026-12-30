@@ -1029,11 +1029,15 @@ def test_nominated_surface_prompt_reaches_argv_with_the_turn_instruction(
             "AGY_ARGV_FILE": str(argv_file),
             "AGY_REVIEW_CLI": str(fake_agy),
             "ACTIVELOOM_REVIEW_SURFACE": str(surface),
+            "ACTIVELOOM_OWED_LENSES": "security-reviewer",
+            "ACTIVELOOM_SUPPRESSED_LENSES": "comment-analyzer",
         },
     )
     assert result.returncode == 0, result.stderr
     prompt = json.loads(argv_file.read_text(encoding="utf-8"))["argv"][-1]
     assert prompt.startswith(f"Read {surface}/skills/deepcritique/SKILL.md and follow it")
+    assert "rules still apply): security-reviewer." in prompt
+    assert "re-request them): comment-analyzer." in prompt
     assert FOREGROUND_INSTRUCTION in prompt
 
 

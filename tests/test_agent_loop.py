@@ -2131,6 +2131,37 @@ def test_v3_final_round_clean_interruption_resumes_without_exhausting_cap(
     assert json.loads(state_file.read_text(encoding="utf-8"))["phase"] == "finalized"
 
 
+@pytest.mark.parametrize("max_rounds", [1, 4])
+def test_declined_lens_is_attested_and_still_stops_a_resumed_run(
+    consumer: tuple[Path, Path, Path, Path], tmp_path: Path, max_rounds: int
+) -> None:
+    declined = (
+        'completedLenses:["code-reviewer"],declinedLenses:[{lens:"security-reviewer",'
+        'reason:"policy-refusal",model:"unknown",refusalSha256:("a"*64),carried:false}]}'
+    )
+    hook = _clean_v3_hook("claude").replace("version:3", "version:4").replace(
+        "finalLaneComplete:true}", "finalLaneComplete:true," + declined
+    )
+    config = _config_v3(tmp_path, claude_review_hook=hook, review_max_rounds=max_rounds)
+    first = _run(consumer, ["--issues", "98"], issues=[_issue(98)], config=config)
+    assert first.returncode != 0
+    assert "declined lens(es) in round 1: security-reviewer" in first.stdout + first.stderr
+    comments = (consumer[3] / "pr-comments.log").read_text(encoding="utf-8")
+    assert "local-review-pass:v4 engine=claude round=1" in comments
+    assert "declined=security-reviewer:policy-refusal:unknown:" in comments
+
+    state_file = next((tmp_path / "logs").glob("*/run-state.json"))
+    resumed = _run(
+        consumer,
+        ["--resume-run", str(state_file)],
+        issues=[_issue(98, assigned=True)],
+        config=config,
+    )
+    assert resumed.returncode != 0
+    assert "declined lens(es)" in resumed.stdout + resumed.stderr
+    assert not (consumer[3] / "pr-ready").exists()
+
+
 def test_interrupted_claude_leg_below_the_cap_resumes_in_the_same_round(
     consumer: tuple[Path, Path, Path, Path], tmp_path: Path
 ) -> None:

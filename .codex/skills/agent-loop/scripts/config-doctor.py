@@ -677,7 +677,7 @@ def _verify_claude_ledger_protocol(
             _version(
                 ["node", str(ledger), "--protocol-version"], "Claude review ledger"
             )
-            != "3"
+            not in ("3", "4")
         ):
             raise DoctorError(
                 "Claude review-ledger protocol is incompatible with contract v4"
@@ -685,7 +685,7 @@ def _verify_claude_ledger_protocol(
 
 
 def _verify_protocols(ledger: Path, state: Path, review_push: Path) -> None:
-    if _version(["node", str(ledger), "--protocol-version"], "review ledger") != "3":
+    if _version(["node", str(ledger), "--protocol-version"], "review ledger") not in ("3", "4"):
         raise DoctorError("review-ledger protocol is incompatible with contract v3")
     if (
         _version([sys.executable, "-I", str(state), "--state-version"], "run state")

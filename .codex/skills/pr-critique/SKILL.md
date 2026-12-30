@@ -19,7 +19,7 @@ into a lane prompt or packet.
 
 Read the prior pass before running any lane, per
 `.codex/REVIEW_WORKFLOW.md` "Read the prior pass before every
-review". Read existing `local-review-pass:v3` / `local-review-complete:v3`
+review". Read existing `local-review-pass` / `local-review-complete` (v3 or v4)
 attestations, their bodies, and the inline threads they name. Their absence is
 normal before the first reviewer and does not itself block a pass. Follow the
 current run and any authenticated handoff; do not re-litigate a fingerprint

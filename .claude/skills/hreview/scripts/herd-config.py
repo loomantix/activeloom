@@ -2629,6 +2629,11 @@ def _automatic_restart_gate(repo: str, pr: int, head: str, record: dict[str, Any
     if declined_engine is not None and end["outcome"] != "aborted":
         raise ApprovalError("automatic restart denied: the declined run did not end as aborted")
     if end["outcome"] == "exhausted":
+        if end.get("uncovered_lenses"):
+            lenses = ", ".join(end["uncovered_lenses"])
+            raise ApprovalError(
+                f"automatic restart denied: the ended run exhausted with uncovered declined lenses ({lenses}); explicit user approval is required"
+            )
         if end["head"] == head:
             raise ApprovalError("exhausted head is unchanged")
         if "restart-after-exhausted" in policy["stops"]:
@@ -3565,6 +3570,10 @@ def _split_charge(repo: str, pr: int, head: str, inventory: dict[str, Any], chos
     if latest is None or not isinstance(end, dict):
         raise SplitError(f"full auto cannot split {repo}#{pr}: it needs an authenticated ended run", "policy-denied")
     if end.get("outcome") == "exhausted":
+        if end.get("uncovered_lenses"):
+            lenses = ", ".join(end["uncovered_lenses"])
+            raise SplitError(f"full auto cannot split {repo}#{pr}: the ended run exhausted with uncovered declined"
+                             f" lenses ({lenses}); explicit user approval is required", "policy-denied")
         if end.get("head") == head:
             raise SplitError(f"full auto cannot split {repo}#{pr}: exhausted head is unchanged", "policy-denied")
         if "restart-after-exhausted" in stops:

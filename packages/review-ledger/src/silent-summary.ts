@@ -27,7 +27,7 @@ export interface SilentSummary {
 }
 
 const RUN_END_RE =
-  /^<!-- local-review-run-end:v1 id=[0-9a-f]{64} outcome=(converged|exhausted|aborted) /;
+  /^<!-- local-review-run-end:v1 id=[0-9a-f]{64} outcome=(converged|exhausted|aborted) head=[0-9a-f]{40}(?: uncovered-lenses=([a-z0-9,-]+))? -->/;
 const INVARIANTS_RE =
   /^<!-- review-invariants:v1 head=([0-9a-f]{40}) merge-base=[0-9a-f]{40} contract=\S+ outcome=(pass|block) -->/;
 const MAX_FIX_TEXT = 140;
@@ -119,10 +119,14 @@ export function renderSummary(
     }
   }
   let outcome: string | null = null;
+  let uncoveredLenses: string[] = [];
   let invariants: { head: string; outcome: string } | null = null;
   for (const row of state.issue_comments) {
     const match = RUN_END_RE.exec(row.body);
-    if (match) outcome = match[1]!;
+    if (match) {
+      outcome = match[1]!;
+      uncoveredLenses = match[2]?.split(',') ?? [];
+    }
     const check = INVARIANTS_RE.exec(row.body);
     if (check) invariants = { head: check[1]!, outcome: check[2]! };
   }
@@ -146,6 +150,11 @@ export function renderSummary(
       ? 'Result: the review converged with no open findings.'
       : `Result: the review ended ${outcome ?? 'without a recorded outcome'}.`,
   );
+  if (uncoveredLenses.length > 0)
+    parts.push(
+      '',
+      `Declined lenses no other reviewer covered: ${uncoveredLenses.join(', ')}.`,
+    );
   const summary = `${parts.join('\n')}\n`;
   return {
     summary,

@@ -328,8 +328,8 @@ if [ "$REVIEW_CONTRACT_VERSION" -ge 3 ]; then
             echo "node could not execute $REVIEW_LEDGER: $ledger_protocol" >&2
             exit 1
         fi
-        [ "$ledger_protocol" = 3 ] || {
-            echo "review-ledger.js reports protocol '$ledger_protocol'; review contract v$REVIEW_CONTRACT_VERSION requires 3" >&2
+        [ "$ledger_protocol" = 3 ] || [ "$ledger_protocol" = 4 ] || {
+            echo "review-ledger.js reports protocol '$ledger_protocol'; review contract v$REVIEW_CONTRACT_VERSION requires 3 or 4" >&2
             exit 1
         }
     fi
@@ -2297,7 +2297,18 @@ verify_v3_result_attestation() {
         recovery_message "$engine converged review result no longer has matching ledger evidence."
         return 1
     }
-    if [ "$result_status" = clean ]; then
+    result_version="$(jq -r '.version' "$outcome_file")" || return 1
+    if [ "$result_version" = 4 ]; then
+        completed_lenses="$(jq -r '(.completedLenses // []) | join(",")' "$outcome_file")" || return 1
+        declined_marker="$(jq -r 'if ((.declinedLenses // []) | length) == 0 then "none" else (.declinedLenses | sort_by(.lens) | map("\(.lens):\(.reason):\(.model):\(.refusalSha256):\(if .carried then "carried" else "original" end)") | join(",")) end' "$outcome_file")" || return 1
+        if [ "$result_status" = clean ]; then
+            marker="<!-- local-review-pass:v4 engine=$slug round=$REVIEW_ROUNDS_USED base=$REVIEWED_BASE_SHA head=$after_sha completed=$completed_lenses declined=$declined_marker result-sha256=$result_hash -->"
+        else
+            classification="$(jq -r '.classification' "$outcome_file")" || return 1
+            fingerprints="$(jq -r '.findingFingerprints | join(",")' "$outcome_file")" || return 1
+            marker="<!-- local-review-complete:v4 engine=$slug round=$REVIEW_ROUNDS_USED base=$REVIEWED_BASE_SHA before=$before_sha head=$after_sha classification=$classification fingerprints=$fingerprints completed=$completed_lenses declined=$declined_marker result-sha256=$result_hash -->"
+        fi
+    elif [ "$result_status" = clean ]; then
         marker="<!-- local-review-pass:v3 engine=$slug round=$REVIEW_ROUNDS_USED base=$REVIEWED_BASE_SHA head=$after_sha result-sha256=$result_hash -->"
     else
         classification="$(jq -r '.classification' "$outcome_file")" || return 1
@@ -2332,11 +2343,12 @@ verify_converged_review_outcomes() {
     fi
 }
 
+# Status 3: a declined lens; the stop is already recorded, so callers keep it.
 recover_v3_review_pass() {
     local engine="$1" slug="$2" round="$3" base_sha="$4"
     local allow_descendant="${5:-false}"
     local outcome_file outcome_signature classification result_head current_head
-    local boundary_status=0
+    local boundary_status=0 declined_lenses
     outcome_file="$AGENT_LOOP_LOG_DIR/$slug-review-round-$round.result.json"
     [ -f "$outcome_file" ] || return 2
     outcome_signature="$(review_outcome_signature "$outcome_file")" || return 1
@@ -2359,6 +2371,11 @@ recover_v3_review_pass() {
         "$outcome_signature" "during interrupted-pass recovery" || return 1
     verify_v3_result_attestation "$engine" "$slug" "$outcome_file" \
         "$outcome_signature" || return 1
+    declined_lenses="$(jq -r '(.declinedLenses // []) | map(.lens) | join(", ")' "$outcome_file")" || return 1
+    if [ -n "$declined_lenses" ]; then
+        recovery_message "$engine review declined lens(es) in round $round: $declined_lenses" review-blocked
+        return 3
+    fi
     classification="$(jq -r 'if .status == "clean" then "clean" else .classification end' \
         "$outcome_file")" || return 1
     run_validation "$slug-review-round-$round" true || {
@@ -2741,6 +2758,12 @@ run_review_pass() {
             recovery_message "$engine review result attestation failed in round $round."
             return 1
         }
+        # Attest before stopping: the marker keeps the refusal across a resume.
+        declined_lenses="$(jq -r '(.declinedLenses // []) | map(.lens) | join(", ")' <<<"$result_json")"
+        if [ -n "$declined_lenses" ]; then
+            recovery_message "$engine review declined lens(es) in round $round: $declined_lenses" review-blocked
+            return 1
+        fi
         outcome_file="$result_file"
     else
         classify_review_result "$engine" "$before_sha" "$after_sha" "$outcome_file" || return 1
@@ -2976,7 +2999,7 @@ run_review_convergence() {
         fi
         if [ "$resume_engine" = complete ]; then
             recover_v3_review_pass Codex codex "$round" "$round_base_sha" true || {
-                recovery_message "Could not recover the completed Codex leg for final-round completion."
+                [ "$?" -eq 3 ] || recovery_message "Could not recover the completed Codex leg for final-round completion."
                 return 1
             }
             codex_classification="$REVIEW_PASS_CLASSIFICATION"
@@ -2984,7 +3007,7 @@ run_review_convergence() {
             codex_outcome_signature="$REVIEW_PASS_OUTCOME_SIGNATURE"
             # claude-cli-invocations:start
             recover_v3_review_pass Claude claude "$round" "$round_base_sha" || {
-                recovery_message "Could not recover the completed Claude leg for final-round completion."
+                [ "$?" -eq 3 ] || recovery_message "Could not recover the completed Claude leg for final-round completion."
                 return 1
             }
             # claude-cli-invocations:end
@@ -2996,7 +3019,7 @@ run_review_convergence() {
             echo "   Recovered authenticated Codex and Claude evidence for the interrupted final round"
         elif [ "$resume_engine" = claude ]; then
             recover_v3_review_pass Codex codex "$round" "$round_base_sha" || {
-                recovery_message "Could not recover the completed Codex leg for final-round continuation."
+                [ "$?" -eq 3 ] || recovery_message "Could not recover the completed Codex leg for final-round continuation."
                 return 1
             }
             echo "   Recovered authenticated Codex evidence; resuming the interrupted Claude leg"
@@ -3334,7 +3357,7 @@ review_pass_identity_is_attested() {
     local engine="$1" round="$2" base_sha="$3" head_sha="$4"
     local bodies_file="$AGENT_LOOP_LOG_DIR/$engine-review-round-$round-resume-attestations.txt"
     local marker_pattern
-    marker_pattern="^<!-- local-review-pass:v3 engine=$engine round=$round base=$base_sha head=$head_sha result-sha256=[0-9a-f]{64} -->$"
+    marker_pattern="^<!-- local-review-pass:v[34] engine=$engine round=$round base=$base_sha head=$head_sha (completed=[a-z0-9,-]+ declined=(none|[A-Za-z0-9._/@:,-]+) )?result-sha256=[0-9a-f]{64} -->$"
     fetch_review_attestation_bodies "$bodies_file" || return 2
     grep -Eq -- "$marker_pattern" "$bodies_file"
 }

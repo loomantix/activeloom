@@ -5,6 +5,7 @@ import { fail } from './errors.js';
 import { sha256Bytes } from './hash.js';
 import { parseJsonOrFail } from './io.js';
 import {
+  canonicalResultText,
   readResultBytes,
   validateResultData,
   writeBlockedResult,
@@ -150,8 +151,7 @@ export function readResultRecovery(
       ? { ...savedCandidate, classification: 'material' as const }
       : null;
   const canonicalPromotion = promotedCandidate
-    ? JSON.stringify(promotedCandidate, Object.keys(promotedCandidate).sort()) +
-      '\n'
+    ? canonicalResultText(promotedCandidate)
     : null;
   if (
     promotedCandidate !== null &&
@@ -162,8 +162,7 @@ export function readResultRecovery(
   }
   // Exact candidate replay supports a crash after the atomic result write but
   // before the controller records completion. Do not adopt a different result.
-  const canonicalCandidate =
-    JSON.stringify(candidate, Object.keys(candidate).sort()) + '\n';
+  const canonicalCandidate = canonicalResultText(candidate);
   if (current !== value['blockedResult'] && current !== canonicalCandidate) {
     fail('result recovery no longer matches the saved result');
   }

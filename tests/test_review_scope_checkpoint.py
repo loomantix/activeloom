@@ -112,7 +112,8 @@ def test_below_the_checkpoint_the_run_content_is_unchanged(
 ) -> None:
     posted = start(controller, monkeypatch, tmp_path, signals(commits=5))
     record = controller._run_records(posted)[0]
-    assert record["content"] == "Review the scoped change."
+    assert "local-review-scope:" not in record["content"]
+    assert record["content"] == f"{controller.LENS_PROTOCOL_V4_MARKER}\n\nReview the scoped change."
 
 
 def test_a_decision_is_bound_after_the_engine_plan(

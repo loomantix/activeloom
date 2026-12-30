@@ -233,7 +233,7 @@ Then read the prior pass, per
 `.codex/REVIEW_WORKFLOW.md` "Read the prior pass before every
 review". This read is unconditional — it does not depend on the
 session mode or on the user having said "continue" or "resume". Read every
-`local-review-pass:v3` and `local-review-complete:v3` attestation on the PR,
+`local-review-pass` and `local-review-complete` attestation (v3 or v4) on the PR,
 their bodies, and the inline v3 threads their fingerprints name; that record,
 not a handoff comment, is the authority on what another engine already found
 here. A current-run `local-review-handoff:v1` comment addressed to Codex is a richer read
@@ -249,7 +249,7 @@ round is a scheduling choice, not a protocol rule.
 Use the controller-authorized `$AGENT_LOOP_REVIEW_ROUND` when supplied. The controller that sets `$AGENT_LOOP_REVIEW_ROUND` has already authorized that round, so when it is set, skip both `authorize-pass` and run initialization. Otherwise,
 within the latest authenticated `local-review-run:v1`, select one past this
 engine's highest completed round (1 when it has none), considering only its
-`local-review-pass:v3` and `local-review-complete:v3` comments after that run's
+`local-review-pass` and `local-review-complete` comments (v3 or v4) after that run's
 marker. Validate the selection with `local-review-handoff.py authorize-pass`
 before a lane. An ended run, including an aborted one, requires fresh restart
 authorization: this controller has no budget-preserving resume command. Never

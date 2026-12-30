@@ -290,8 +290,8 @@ bar.
 
 When the resolved stance is convergence, run only the lanes that can find a reason not to deploy:
 the code reviewer, the silent failure hunter, and the security reviewer when its
-signal is present. Drop the type/API design, comment/docs, PR test, and
-tenant-coupling lanes. The preceding adversarial passes covered them, and
+signal is present, plus any lens the pass brief names as owed. Drop the other
+type/API design, comment/docs, PR test, and tenant-coupling lanes. The preceding adversarial passes covered them, and
 they audit a surface that regenerates every time it is hardened — guaranteed to
 return work, guaranteed not to change what ships.
 
@@ -403,15 +403,20 @@ Run these lanes as independently as the active runtime permits:
 
 ## Deep Review Matrix
 
-Deep mode must cover six core independent lanes, plus the conditional tenant-coupling lane when its signal is present:
+Deep mode must cover six core independent lanes, plus the conditional tenant-coupling lane when its signal is present, using the canonical lens IDs:
 
-1. **Code reviewer** — correctness bugs, regressions, edge cases, and broken contracts.
-2. **Silent failure hunter** — swallowed errors, partial failures, async races, retries, timeouts, idempotency, and observability gaps.
-3. **Type/API design analyzer** — public API shape, type soundness, compatibility, dependency boundaries, and versioning drift.
-4. **Comment/docs analyzer** — misleading comments, stale docs, migration instructions, public/private information leaks, and docs that overpromise behavior.
-5. **PR test analyzer** — missing tests, weak assertions, CI gaps, fixture realism, and whether validation actually exercises the risk.
-6. **Security reviewer** — auth, secrets, injection, supply-chain, workflow permissions, sensitive-data exposure, and fail-closed behavior.
-7. **Tenant-coupling reviewer (conditional)** — literals or branches that encode one customer's data, configuration, or vocabulary into shared logic. For every suspicious value ask: _would this still be correct for a second customer with different values?_ If not, move the value to configuration/data with a safe default. Ignore genuinely universal protocol constants, standard enums, and framework keys.
+1. **`code-reviewer` (Code reviewer)** — correctness bugs, regressions, edge cases, and broken contracts. Required whenever source code changed; never declinable.
+2. **`silent-failure-hunter` (Silent failure hunter)** — swallowed errors, partial failures, async races, retries, timeouts, idempotency, and observability gaps.
+3. **`type-design-analyzer` (Type/API design analyzer)** — public API shape, type soundness, compatibility, dependency boundaries, and versioning drift.
+4. **`comment-analyzer` (Comment/docs analyzer)** — misleading comments, stale docs, migration instructions, public/private information leaks, and docs that overpromise behavior.
+5. **`pr-test-analyzer` (PR test analyzer)** — missing tests, weak assertions, CI gaps, fixture realism, and whether validation actually exercises the risk.
+6. **`security-reviewer` (Security reviewer)** — auth, secrets, injection, supply-chain, workflow permissions, sensitive-data exposure, and fail-closed behavior.
+7. **`tenant-coupling` (Tenant-coupling reviewer, conditional)** — literals or branches that encode one customer's data, configuration, or vocabulary into shared logic. For every suspicious value ask: _would this still be correct for a second customer with different values?_ If not, move the value to configuration/data with a safe default. Ignore genuinely universal protocol constants, standard enums, and framework keys.
+
+If the pass brief names owed lenses, run them even when Lean or convergence
+would omit them (convergence fix rules still apply). Skip any lens the brief
+names as suppressed for this engine in this run; never reword a prompt to evade
+a refusal.
 
 Run these lanes as independently as the active runtime permits:
 
@@ -493,18 +498,25 @@ Run these lanes as independently as the active runtime permits:
     pass, and its result stops the pass when red. Run targeted validation for
     your fixes only, and write the result only after every command you started
     has finished.
-12. Always use the ledger helper's `write-result` command to create the v3
-    structured result at `$AGENT_LOOP_REVIEW_RESULT_FILE` when set. The outer
-    wrapper validates it and owns the pass/completion attestation. Inside
-    agent-loop, omit thread and transition files so the helper fetches and
-    derives them. If finalization preserves `<result-file>.recovery.json`, keep
-    it and the helper-written blocked result for the outer controller; report
-    the failure without overwriting either file. For unfinished review work,
-    call `write-blocked-result` with an
-    owner-only blocker file. Outside agent-loop, publish the result with
-    `write-result`, `validate-result`, `export-threads` and `attest`, in that
-    order, exactly as [Ledger commands](#ledger-commands) writes them, so
-    manual and automated passes share one protocol.
+12. Always use the ledger helper's `write-result` command to create the v4
+    structured result at `$AGENT_LOOP_REVIEW_RESULT_FILE` when set, passing
+    `--completed-lens <id>` for every completed canonical lens (and
+    `--declined-lens <id>=<private-refusal-file>` plus `--model <id>` for any
+    non-`code-reviewer` lens first refused on policy grounds in this pass; the
+    helper adds earlier refusals itself and rejects a repeat). At least one lens
+    must complete, and `code-reviewer` is required whenever source code changed and
+    cannot be declined; if `code-reviewer` is refused or zero lenses complete,
+    stop via whole-pass refusal or block. The outer wrapper validates it and
+    owns the pass/completion attestation. Inside agent-loop, omit thread and
+    transition files so the helper fetches and derives them. If finalization
+    preserves `<result-file>.recovery.json`, keep it and the helper-written
+    blocked result for the outer controller; report the failure without
+    overwriting either file. For unfinished review work, call
+    `write-blocked-result` with an owner-only blocker file. Outside agent-loop,
+    publish the result with `write-result`, `validate-result`,
+    `export-threads` and `attest`, in that order, exactly as
+    [Ledger commands](#ledger-commands) writes them, so manual and automated
+    passes share one protocol.
 13. Once the v3 result is finalized and any fix commits are pushed, run
     `node .agents/skills/critique/scripts/usage-snapshot.js delta` and, when
     `emit` is true, invoke
@@ -587,7 +599,10 @@ node .agents/skills/critique/scripts/review-ledger.js \
 
 Record the result. `<before>` is the PR head this pass started from and
 `<head>` the PR head it ends on. Add `--classification <minor|material>` to
-`write-result` only when `<head>` differs from `<before>`. With
+`write-result` only when `<head>` differs from `<before>`. Repeat
+`--completed-lens` for each finished lens, and add
+`--declined-lens <lens-id>=<refusal-file> --model <id>` for a lens first refused
+in this pass. With
 `$AGENT_LOOP_REVIEW_RESULT_FILE` set, write the result to that file and stop
 there: the wrapper attests. Otherwise write it to `<dir>/result.json` and publish it with the three
 commands that follow `write-result`:
@@ -596,7 +611,7 @@ commands that follow `write-result`:
 node .agents/skills/critique/scripts/review-ledger.js \
   write-result --repo <owner/repo> --pr <number> --head <head> \
   --engine gemini --round <n> --base <review-base-sha> --before <before> \
-  --result-file <dir>/result.json
+  --completed-lens <lens-id> --result-file <dir>/result.json
 
 node .agents/skills/critique/scripts/review-ledger.js \
   validate-result --head <head> --engine gemini --round <n> \

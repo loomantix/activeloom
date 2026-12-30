@@ -1,7 +1,10 @@
 import {
   COMPLETE_V3_RE,
+  COMPLETE_V4_RE,
   engineIdentity,
   PASS_V3_RE,
+  PASS_V4_RE,
+  RECOVERY_V1_RE,
   ROSTER_ANY_MARKER,
   ROSTER_V1_MARKER,
   ROSTER_V1_RE,
@@ -22,6 +25,11 @@ import {
   verifyIssueComment,
 } from './github.js';
 import { requireSha, sha256Text } from './hash.js';
+import {
+  evaluateLensCoverage,
+  parseCompletedLensesMarker,
+  parseDeclinedLensesMarker,
+} from './lens-coverage.js';
 import { reviewRunForComment, reviewRuns } from './runs.js';
 import {
   matchMarkerLine,
@@ -34,11 +42,14 @@ import type {
   CoverageParams,
   CoverageResult,
   CoverageTier,
+  DeclinedLensEntry,
+  LensCoveragePass,
   PostRosterParams,
   PostRosterResult,
   RosterMatch,
   RosterReport,
   SupportedEngine,
+  SupportedLens,
 } from './types.js';
 
 /** Parse the `reviewers=` field into a validated engine list. */
@@ -567,6 +578,67 @@ function matchAttestationMarker(
   return match;
 }
 
+/** Parse one v3 or v4 pass/complete attestation marker at line 1. */
+function parseAttestationRow(
+  body: string,
+): {
+  rawMarker: string;
+  engine: SupportedEngine;
+  round: number;
+  head: string;
+  status: 'clean' | 'changed';
+  classification: 'clean' | 'minor' | 'material';
+  protocolVersion: 3 | 4;
+  completedLenses?: SupportedLens[] | undefined;
+  declinedLenses?: DeclinedLensEntry[] | undefined;
+} | null {
+  const passV4 = matchAttestationMarker(body, PASS_V4_RE);
+  const completeV4 = matchAttestationMarker(body, COMPLETE_V4_RE);
+  const passV3 = matchAttestationMarker(body, PASS_V3_RE);
+  const completeV3 = matchAttestationMarker(body, COMPLETE_V3_RE);
+  const match = passV4 ?? completeV4 ?? passV3 ?? completeV3;
+  if (!match?.groups) {
+    return null;
+  }
+  const engine = match.groups['engine'] as SupportedEngine;
+  const round = parseInt(match.groups['round']!, 10);
+  const head = match.groups['head']!;
+  const isV4 = match === passV4 || match === completeV4;
+  const isClean = match === passV4 || match === passV3;
+  const classification = isClean
+    ? 'clean'
+    : (match.groups['classification'] as 'minor' | 'material');
+  if (isV4) {
+    const completedLenses = parseCompletedLensesMarker(
+      match.groups['completed']!,
+    );
+    const declinedLenses = parseDeclinedLensesMarker(
+      match.groups['declined']!,
+      completedLenses,
+    );
+    return {
+      rawMarker: match[0],
+      engine,
+      round,
+      head,
+      status: isClean ? 'clean' : 'changed',
+      classification,
+      protocolVersion: 4,
+      completedLenses,
+      declinedLenses,
+    };
+  }
+  return {
+    rawMarker: match[0],
+    engine,
+    round,
+    head,
+    status: isClean ? 'clean' : 'changed',
+    classification,
+    protocolVersion: 3,
+  };
+}
+
 /** Collect actor-owned pass and completion attestations naming an exact head. */
 export function attestationsAtHead(
   rows: Array<Record<string, unknown>>,
@@ -579,31 +651,111 @@ export function attestationsAtHead(
   for (const row of rows) {
     if (Number(row['id']) <= minimumCommentId) continue;
     const body = String(row['body'] ?? '');
-    const pass = matchAttestationMarker(body, PASS_V3_RE);
-    const complete = matchAttestationMarker(body, COMPLETE_V3_RE);
-    const match = pass ?? complete;
-    if (!match?.groups) {
+    const parsed = parseAttestationRow(body);
+    if (!parsed) {
       continue;
     }
-    const engine = match.groups['engine'] as SupportedEngine;
-    const round = parseInt(match.groups['round']!, 10);
     const run = reviewRunForComment(runs, row['id']);
-    const identity = `${run?.id ?? 'legacy'}|${engineIdentity(engine)}|${round}`;
+    if (run?.lensProtocolVersion === 4 && parsed.protocolVersion !== 4) {
+      fail(
+        'v4 review run rejects downgraded v3 attestation marker; all passes in a v4 run must record structured lenses',
+      );
+    }
+    const identity = `${run?.id ?? 'legacy'}|${engineIdentity(parsed.engine)}|${parsed.round}`;
     const prior = identities.get(identity);
-    if (prior !== undefined && prior !== match[0]) {
+    if (prior !== undefined && prior !== parsed.rawMarker) {
       fail('local-review attestation identity is duplicated');
     }
     if (prior !== undefined) continue;
-    identities.set(identity, match[0]);
-    if (match.groups['head'] === head) {
+    identities.set(identity, parsed.rawMarker);
+    if (parsed.head === head) {
       found.push({
-        engine,
-        round,
-        status: pass === match ? 'clean' : 'changed',
+        engine: parsed.engine,
+        round: parsed.round,
+        status: parsed.status,
+        protocolVersion: parsed.protocolVersion,
+        ...(parsed.completedLenses
+          ? { completedLenses: parsed.completedLenses }
+          : {}),
+        ...(parsed.declinedLenses
+          ? { declinedLenses: parsed.declinedLenses }
+          : {}),
       });
     }
   }
   return found;
+}
+
+/** Collect all passes in the active run (or PR if legacy) for lens evaluation. */
+export function collectRunLensPasses(
+  rows: Array<Record<string, unknown>>,
+  minimumCommentId = 0,
+): LensCoveragePass[] {
+  const runs = reviewRuns(rows);
+  const latestRun = runs.at(-1);
+  const floorId = Math.max(minimumCommentId, latestRun?.commentId ?? 0);
+  const ordered = [...rows].sort((a, b) => Number(a['id']) - Number(b['id']));
+  const identities = new Map<string, string>();
+  const passes: LensCoveragePass[] = [];
+  for (const row of ordered) {
+    if (Number(row['id']) <= floorId) continue;
+    const body = String(row['body'] ?? '');
+    const recovery = RECOVERY_V1_RE.exec(body)?.groups;
+    if (recovery && latestRun && recovery['run'] === latestRun.id) {
+      // A recovered pass covers nothing and supersedes the engine's earlier pass.
+      passes.push({
+        engine: recovery['engine'] as SupportedEngine,
+        round: Number(recovery['round']),
+        head: recovery['head']!,
+        status: 'blocked',
+        classification: 'blocked',
+        protocolVersion: latestRun.lensProtocolVersion,
+      });
+      continue;
+    }
+    const parsed = parseAttestationRow(body);
+    if (!parsed) continue;
+    if (latestRun?.lensProtocolVersion === 4 && parsed.protocolVersion !== 4) {
+      fail(
+        'v4 review run rejects downgraded v3 attestation marker; all passes in a v4 run must record structured lenses',
+      );
+    }
+    const identity = `${latestRun?.id ?? 'legacy'}|${engineIdentity(parsed.engine)}|${parsed.round}`;
+    const prior = identities.get(identity);
+    if (prior !== undefined && prior !== parsed.rawMarker) {
+      fail('local-review attestation identity is duplicated');
+    }
+    if (prior !== undefined) continue;
+    identities.set(identity, parsed.rawMarker);
+    passes.push({
+      engine: parsed.engine,
+      round: parsed.round,
+      head: parsed.head,
+      status: parsed.status,
+      classification: parsed.classification,
+      protocolVersion: parsed.protocolVersion,
+      completedLenses: parsed.completedLenses,
+      declinedLenses: parsed.declinedLenses,
+    });
+  }
+  return passes;
+}
+
+/**
+ * Whether a pass from an earlier round recorded v4 lenses. A pull request with
+ * no run comment has no version pin, so this stops a later v3 result from
+ * dropping an attested refusal.
+ */
+export function hasEarlierV4Pass(
+  rows: Array<Record<string, unknown>>,
+  round: number,
+): boolean {
+  const floorId = reviewRuns(rows).at(-1)?.commentId ?? 0;
+  return rows.some((row) => {
+    if (Number(row['id']) <= floorId) return false;
+    const parsed = parseAttestationRow(String(row['body'] ?? ''));
+    return parsed?.protocolVersion === 4 && parsed.round < round;
+  });
 }
 
 /** Classify how many distinct non-author engines reviewed the exact head. */
@@ -629,6 +781,7 @@ export function coverage(params: CoverageParams): CoverageResult {
       : resolvedRoster;
   requireDistinctEngines(roster);
   const attested = attestationsAtHead(rows, params.head, minimumCommentId);
+  const runPasses = collectRunLensPasses(rows, minimumCommentId);
 
   const attestedEngines = [
     ...new Set(attested.map((row) => row.engine)),
@@ -647,6 +800,13 @@ export function coverage(params: CoverageParams): CoverageResult {
   const rosterStale = roster.present && roster.head !== params.head;
   const soloDeclared = roster.present && roster.reviewers.length === 0;
   const soloAcknowledged = soloDeclared && roster.version === 2 && !rosterStale;
+  const lensEval = evaluateLensCoverage({
+    head: params.head,
+    author: roster.author,
+    reviewers: roster.reviewers,
+    soloDeclared,
+    passes: runPasses,
+  });
   const report: CoverageResult = {
     head: params.head,
     rosterPresent: roster.present,
@@ -663,10 +823,18 @@ export function coverage(params: CoverageParams): CoverageResult {
     tier: coverageTier(nonAuthorAttested.length),
     soloDeclared,
     soloAcknowledged,
+    ...(lensEval.declinedLenses.length > 0
+      ? {
+          declinedLenses: lensEval.declinedLenses,
+          uncoveredLenses: lensEval.uncoveredLenses,
+          allDeclinedCovered: lensEval.allDeclinedCovered,
+        }
+      : {}),
     roundComplete:
       roster.present &&
       missingReviewers.length === 0 &&
-      (!soloDeclared || (soloAcknowledged && authorAttested)),
+      (!soloDeclared || (soloAcknowledged && authorAttested)) &&
+      lensEval.allDeclinedCovered,
     verified: true,
   };
   verifyHead(params.repo, params.pr, params.head);
@@ -702,6 +870,11 @@ export function verifyCoverage(params: CoverageParams): CoverageResult {
   if (report.soloAcknowledged && !report.authorAttested) {
     fail(
       'a declared solo relay still requires the author engine to attest this head',
+    );
+  }
+  if (report.uncoveredLenses && report.uncoveredLenses.length > 0) {
+    fail(
+      `declined lenses lack independent clean coverage at ${report.head}: ${report.uncoveredLenses.join(', ')}`,
     );
   }
   return report;

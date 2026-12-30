@@ -573,9 +573,9 @@ Resolve this engine's round number before selecting lanes. Use
 run controller's `status` command for `next_round`: it counts only the
 attestations inside the current authorized run, so a restarted run never
 inherits historical rounds. `reason=no_run` alone is not a legacy signal: on a
-PR that holds no v3 attestation it means `start-run`, and no pass runs before
+PR that holds no attestation it means `start-run`, and no pass runs before
 that authorized run marker exists. Only a legacy PR — one that already carries
-`local-review-pass:v3` or `local-review-complete:v3` markers but no run
+`local-review-pass` or `local-review-complete` markers (v3 or v4) but no run
 boundary — counts the markers naming this engine; that pass is one past the
 count.
 
@@ -617,7 +617,7 @@ current head and any material fix has a later independent non-material pass.
 A clean first cycle is enough — the cap is a ceiling, not a target.
 
 A reviewer joining a run late is the exception at both tiers. When this engine
-holds no `local-review-pass:v3` or `local-review-complete:v3` attestation from
+holds no `local-review-pass` or `local-review-complete` attestation (v3 or v4) from
 an earlier round of the current run, posted by the authenticated actor, its pass
 is adversarial whatever the round number. `authorize-pass` reports that stance,
 and the ledger's fix preflights, result writing and result verification apply
@@ -1215,14 +1215,16 @@ Every pass writes `$AGENT_LOOP_REVIEW_RESULT_FILE` when that variable is set.
 For a clean or changed pass, call the ledger helper's `write-result` command so
 it fetches the complete thread ledger, derives the forward transition, and
 atomically writes the canonical result. Supply `--classification
-minor|material` only when the head moved:
+minor|material` only when the head moved, and repeat `--completed-lens` for each
+finished lens ([v4 runs](#structured-lens-recording-and-declined-lenses-v4)
+require it):
 
 ```bash
 node <ledger-helper> write-result \
   --repo "$GH_REPO" --pr "$AGENT_LOOP_PR_NUMBER" \
   --head "$(git rev-parse HEAD)" --engine "$AGENT_LOOP_REVIEW_ENGINE" \
   --round "$AGENT_LOOP_REVIEW_ROUND" --base "$AGENT_LOOP_REVIEW_BASE_SHA" \
-  --before "$AGENT_LOOP_PR_HEAD_SHA" \
+  --before "$AGENT_LOOP_PR_HEAD_SHA" --completed-lens <lens-id> \
   --result-file "$AGENT_LOOP_REVIEW_RESULT_FILE"
 ```
 
@@ -1271,7 +1273,7 @@ exactly this contract:
 
 ```json
 {
-  "version": 3,
+  "version": 4,
   "status": "clean|changed|blocked",
   "engine": "<engine>",
   "round": 1,
@@ -1280,9 +1282,14 @@ exactly this contract:
   "afterSha": "<sha>",
   "classification": null,
   "findingFingerprints": [],
-  "finalLaneComplete": true
+  "finalLaneComplete": true,
+  "completedLenses": ["code-reviewer"],
+  "declinedLenses": []
 }
 ```
+
+A `blocked` result omits both lens arrays. A legacy run's result has version 3
+and neither array.
 
 For `changed`, classification is `minor` or `material`, fingerprints is the
 complete same-round disposition set, at least one disposition is `fixed`, and
@@ -1293,8 +1300,8 @@ complete same-round disposition set, at least one disposition is `fixed`, and
 The deterministic helper validates this file against the observed before/after
 Git state, verifies that its fingerprint set exactly matches the actor-owned
 fixed findings, and requires structured dispositions on every actor-owned v3
-thread before it posts the canonical `local-review-pass:v3` or
-`local-review-complete:v3` attestation. The automated wrapper invokes that
+thread before it posts the canonical `local-review-pass` or
+`local-review-complete` attestation. The automated wrapper invokes that
 attestation after its draft-PR boundary checks; standalone reviewers receive the
 same evidence validation from the helper. Review hooks never post their own
 pass/completion markers. A missing or invalid result and a valid `blocked`
@@ -1325,7 +1332,8 @@ Result ownership depends on the caller:
   node <ledger-helper> write-result \
     --repo <owner/repo> --pr <number> --head <head> \
     --engine <engine> --round <n> --base <review-base-sha> --before <before> \
-    --classification <minor|material> --result-file <dir>/result.json
+    --classification <minor|material> --completed-lens <lens-id> \
+    --result-file <dir>/result.json
 
   node <ledger-helper> validate-result \
     --head <head> --engine <engine> --round <n> \
@@ -1389,6 +1397,50 @@ Two rules bind readers:
 - **Unavailable is not zero.** A pass with no usable usage data records
   `tokenSource: "unavailable"` and no buckets. A zero would make that engine
   look free and skew every average in its favour.
+
+## Structured lens recording and declined lenses (v4)
+
+New runs pin `<!-- local-review-lenses:v4 -->` at run creation. Every
+completed v4 pass records its canonical `completedLenses` and `declinedLenses` post-pass via
+`write-result --completed-lens <id>...` (and `--declined-lens <id>=<refusal-file>`
+plus `--model <id>` when a lens was refused on policy grounds). Legacy v3 runs
+and markers remain valid for participation ("lenses unknown") and never count
+as lens cover; v4 runs reject downgraded v3 results and markers.
+
+Canonical lens IDs: `code-reviewer`, `silent-failure-hunter`,
+`type-design-analyzer`, `comment-analyzer`, `pr-test-analyzer`,
+`security-reviewer`, `tenant-coupling`.
+
+- **Minimum completion:** At least one canonical lens must complete.
+  `code-reviewer` is required whenever source code changed and is never
+  declinable; refactor-only work cannot satisfy `code-reviewer`. If
+  `code-reviewer` is refused or zero lenses complete, route through whole-pass
+  `decline-pass` when permitted, else block.
+- **Private refusal evidence:** Save the refusal text privately and pass its
+  path to `--declined-lens <lens>=<file>`, only for a refusal first made in this
+  pass: the helper adds carried refusals itself and rejects a repeat. The helper checks that the text
+  states a policy refusal and names no outage, usage limit, crash, or
+  unexplained omission, then publishes only structured metadata
+  (`lens`, `policy-refusal`, `model` or `unknown`, `refusal-sha256`,
+  `original|carried`) in v4 pass/complete markers. Raw text stays private.
+- **Carried suppression:** Each `(engine, lens)` refusal carries across any
+  model change for the remainder of the run. Later passes by that engine
+  suppress repeat asks and reject completion claims for that lens. Never reword
+  prompts to evade a refusal.
+- **Final-head cover:** One shared evaluator (`evaluate-lenses`) governs
+  `next-pass`, `verify-coverage`, and `finish-run`. A declined lens is covered
+  only by a v4 `clean` pass at the final head from another non-author roster
+  reviewer (excluding the author and the last material fixer), read strictly
+  from each eligible engine's latest pass at that head. Solo acknowledgement,
+  blocked, recovery-only, `changed`, and v3 records cannot cover.
+- **Owed lenses and exhaustion:** `next-pass` reports `owed_lenses` and
+  `suppressed_lenses` for the due engine; briefs include them, overriding Lean
+  and convergence lens omissions while keeping convergence fix rules. When
+  lenses remain uncovered at the cap — or once ordinary obligations finish and
+  no eligible engine opportunity remains — the run ends `exhausted` with
+  `uncovered-lenses=...`, leaves the PR draft, and refuses automatic/policy
+  restart even after head movement (explicit user approval required; no waiver
+  flag). A new authorized run may ask again.
 
 ## Converge
 

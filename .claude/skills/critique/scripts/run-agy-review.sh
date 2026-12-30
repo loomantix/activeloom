@@ -345,6 +345,12 @@ Write every scratch artifact under your own agent artifact directory rather than
 a path outside it. Do not invoke Claude Code or Codex; return control to the
 calling session when the Gemini pass is complete.
 Do not spawn subagents or background review lanes in this Agy print-mode pass. Run each review lane sequentially in series within the primary session. In each lane pass, post verified findings inline, apply fixes, and validate before proceeding to the next lane so subsequent lanes review the updated code and prior findings. Run all commands and tests synchronously in the foreground; never leave background tasks running. Write the canonical result and end the turn only after all lanes and validation are complete."
+if [ -n "${ACTIVELOOM_OWED_LENSES:-}" ]; then
+    prompt+=$'\n'"Owed lenses for this pass (must run even in Lean or convergence rounds; convergence fix rules still apply): ${ACTIVELOOM_OWED_LENSES}."
+fi
+if [ -n "${ACTIVELOOM_SUPPRESSED_LENSES:-}" ]; then
+    prompt+=$'\n'"Suppressed lenses for this pass (previously declined by this engine in this run; do not run or re-request them): ${ACTIVELOOM_SUPPRESSED_LENSES}."
+fi
 
 
 export AGENT_LOOP_REVIEW_BASE_SHA="$base"

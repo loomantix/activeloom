@@ -110,8 +110,8 @@ class Chain:
                         "--authorization-file", str(self.authorization), *flags)
 
     def attest(self, engine: str, number: int = 1) -> None:
-        self.add(f"<!-- local-review-pass:v3 engine={engine} round={number} base={BASE} head={HEAD} "
-                 f"result-sha256={'c' * 64} -->\nCompleted review result.")
+        self.add(f"<!-- local-review-pass:v4 engine={engine} round={number} base={BASE} head={HEAD} "
+                 f"completed=code-reviewer declined=none result-sha256={'c' * 64} -->\nCompleted review result.")
 
     def decline(self, engine: str, text: str = REFUSAL, number: int = 1) -> dict[str, Any]:
         refusal = self.tmp / "refusal.txt"
@@ -343,3 +343,55 @@ def test_skills_keep_the_refusal_and_the_restart_with_the_herder() -> None:
         assert "Only this herder uses `--declined-engine`" in section
         assert "The final report names the engine left out" in section
         assert "never with `--declined-engine`" in (ROOT / root / "skills/horch/SKILL.md").read_text()
+
+
+def test_exhausted_run_records_uncovered_lenses_and_refuses_a_policy_restart(chain: Chain) -> None:
+    chain.add(f"<!-- local-review-roster:v2 author=claude reviewers=gemini,codex head={HEAD} "
+              f"supersedes=none declaration-sha256={'f' * 64} -->\nauthor=claude author_source=flag\n")
+    for number in (1, 2):
+        carried = "original" if number == 1 else "carried"
+        for engine in ("gemini", "claude", "codex"):
+            declined = "none" if engine == "claude" else (
+                f"security-reviewer:policy-refusal:unknown:{'e' * 64}:{carried}")
+            chain.add(f"<!-- local-review-pass:v4 engine={engine} round={number} base={BASE} head={HEAD} "
+                      f"completed=code-reviewer declined={declined} result-sha256={'c' * 64} -->\nReviewed.")
+        if chain.run("next-pass")["status"] == "exhausted":
+            break
+    ended = chain.run("finish-run", "--outcome", "exhausted")
+    assert ended["uncovered_lenses"] == ["security-reviewer"]
+    assert "uncovered-lenses=security-reviewer -->" in chain.remote.rows[-1]["body"]
+    with pytest.raises(chain.herd.ApprovalError, match="uncovered declined lenses"):
+        chain.restart(None)
+
+
+def test_a_run_started_before_the_lens_pin_still_replays(chain: Chain, monkeypatch: pytest.MonkeyPatch) -> None:
+    build = chain.controller._build_run_content
+    chain.remote.rows.clear()
+    with monkeypatch.context() as old:
+        old.setattr(chain.controller, "_build_run_content",
+                    lambda *args, **_: build(*args, pin_lenses=False))
+        first = chain.start("--order-source", "explicit", "--cycle", "gemini,claude,codex")
+    assert chain.latest()["lens_protocol_version"] == 3
+    replay = chain.start("--order-source", "explicit", "--cycle", "gemini,claude,codex")
+    assert replay["replayed"] is True and replay["run_id"] == first["run_id"]
+
+
+def test_an_unsequenced_exhausted_run_still_names_its_uncovered_lenses(
+    chain: Chain, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chain.remote.rows.clear()
+    chain.start()
+    assert not chain.latest().get("sequence")
+    ledger, asked = chain.controller._ledger_json, []
+
+    def coverage(args: list[str], **kwargs: Any) -> Any:
+        if args[0] != "coverage":
+            return ledger(args, **kwargs)
+        asked.append(args[args.index("--head") + 1])
+        return {"uncoveredLenses": ["security-reviewer"]}
+
+    monkeypatch.setattr(chain.controller, "_ledger_json", coverage)
+    ended = chain.run("finish-run", "--outcome", "exhausted")
+    assert ended["uncovered_lenses"] == ["security-reviewer"] and asked == [HEAD]
+    with pytest.raises(chain.herd.ApprovalError, match="uncovered declined lenses"):
+        chain.restart(None)

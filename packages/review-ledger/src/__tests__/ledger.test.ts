@@ -1397,6 +1397,33 @@ describe('ledger operations and workflow verification', () => {
     ).toThrowError(/does not belong to the requested PR/);
   });
 
+  it('rejects duplicate declines while deriving a result', () => {
+    const refusalFile = join(tmpdir(), `duplicate-refusal-${process.pid}.txt`);
+    const resultFile = `${refusalFile}.json`;
+    const decline = { lens: 'comment-analyzer', refusalFile };
+    try {
+      writeFileSync(refusalFile, 'I must decline this review due to policy.');
+      expect(() =>
+        writeResult({
+          repo: 'example/project',
+          pr: 10,
+          head: headSha,
+          engine: 'codex',
+          round: 1,
+          base: mock.prBase,
+          before: headSha,
+          completedLenses: ['code-reviewer'],
+          declinedLenses: [decline, decline],
+          resultFile,
+        }),
+      ).toThrow(/duplicate declined lens/);
+      expect(existsSync(resultFile)).toBe(false);
+    } finally {
+      unlinkSync(refusalFile);
+      if (existsSync(resultFile)) unlinkSync(resultFile);
+    }
+  });
+
   it('asserts the actor before writing a result', () => {
     expect(() =>
       writeResult({
