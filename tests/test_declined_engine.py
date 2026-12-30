@@ -243,6 +243,20 @@ def test_one_remaining_engine_never_converges_alone(chain: Chain) -> None:
     assert chain.run("next-pass")["status"] == "plan-complete"
 
 
+def test_repeated_steps_for_one_surviving_engine_run_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    chain = Chain(tmp_path, monkeypatch, capsys)
+    chain.start("--order-source", "explicit", "--chain", "gemini,codex,gemini,codex")
+    chain.decline("gemini")
+    record = chain.restart()
+    started = chain.start("--restart", "--restart-approval-id", record["id"])
+    assert started["sequence"] == ["codex"]
+    assert started["order"]["reason"] == "single"
+    chain.attest("codex")
+    assert chain.run("next-pass")["status"] == "plan-complete"
+
+
 def test_a_profile_order_keeps_its_relative_order_and_provenance(chain: Chain) -> None:
     order = {"mode": "random", "policy": "uniform-v1", "reason": "drawn", "excluded": []}
     pinned = {"sequence": ["codex", "gemini", "claude"], "plan_mode": "cycle", "order": {**order, "marker": "m"}}

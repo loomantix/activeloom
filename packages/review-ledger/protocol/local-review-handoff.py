@@ -1815,7 +1815,7 @@ def _plan_without(pinned: dict[str, Any], engine: str) -> tuple[str, str, str | 
     if not remaining:
         _fail(f"no engine remains of this PR's plan without {engine}; the user decides how to continue")
     excluded = [*(order or {}).get("excluded", []), f"{engine}:{DECLINED_REASON}"]
-    if len(remaining) == 1:
+    if len(set(remaining)) == 1:
         return remaining[0], "chain", _order_marker("fixed", "none", "single", excluded)
     if order is not None:
         marker = _order_marker(order["mode"], order["policy"], order["reason"], excluded)
