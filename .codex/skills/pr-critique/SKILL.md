@@ -17,14 +17,6 @@ resolved threads are required input to this pass, not optional background.
 Telemetry markers are not: exclude them by marker prefix and never carry them
 into a lane prompt or packet.
 
-Take the pass telemetry snapshot via
-`node .codex/skills/critique/scripts/usage-snapshot.js snapshot` before reading
-or classifying anything, per `.codex/REVIEW_WORKFLOW.md` "Pass Telemetry". A
-relay leg is a full review pass and costs like one; leaving it out would make
-cross-engine review look free. The helper is a no-op when extraction is not
-enabled for this repository, and it reports the separate emission gate that
-decides whether this pass may publish a record at all.
-
 Read the prior pass before running any lane, per
 `.codex/REVIEW_WORKFLOW.md` "Read the prior pass before every
 review". Read existing `local-review-pass:v3` / `local-review-complete:v3`
@@ -83,6 +75,11 @@ overrode a small-change recommendation, when a small change's open PR already
 carries a tier marker, or when
 `$AGENT_LOOP_REVIEW_RESULT_FILE` is set and the controller that scheduled this
 pass owns the gate.
+
+Only measure passes that continue past Step 0. Resolve the pass identity per
+`.codex/REVIEW_WORKFLOW.md` "Pass Telemetry", then run
+`node .codex/skills/critique/scripts/usage-snapshot.js snapshot` before reviewing
+the diff. Reuse a runner-owned review boundary when present.
 
 ## Review profile preflight
 

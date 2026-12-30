@@ -174,11 +174,11 @@ finding and disposition in the PR.
 
 ## Pass measurement
 
-Follow "Pass Telemetry" in `.agents/REVIEW_WORKFLOW.md`. After resolving the
-mandatory pass identity and before diff classification, run
+Only measure passes that continue past Step 0. Follow "Pass Telemetry" in
+`.agents/REVIEW_WORKFLOW.md`. Resolve the mandatory pass identity, then run
 `node .agents/skills/critique/scripts/usage-snapshot.js snapshot`, or reuse the
 runner's key and snapshot per "Runner-owned boundary" when it opened the
-boundary. On every terminal path, including skip and blocked, finalize the
+boundary. On every terminal path of that pass, including blocked, finalize the
 review result first, then run
 `node .agents/skills/critique/scripts/usage-snapshot.js delta` and, when `emit`
 is true, invoke
@@ -427,8 +427,8 @@ Run these lanes as independently as the active runtime permits:
 ## Process
 
 1. Load `.agents/references/local-review-ledger.md`.
-   1a. After resolving the mandatory pass identity and before reading or
-   classifying the diff, run
+   1a. After Step 0 and identity resolution, take the snapshot once before
+   reviewing the diff. If you have not already done so, run
    `node .agents/skills/critique/scripts/usage-snapshot.js snapshot`, per
    `.agents/REVIEW_WORKFLOW.md` "Pass Telemetry" (or reuse the runner's key and
    snapshot per "Runner-owned boundary" when `$AGENT_LOOP_TELEMETRY_DIR` is set).

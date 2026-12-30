@@ -21,8 +21,8 @@ when Codex is actually running the pass.
 
 ## Pass measurement
 
-Follow "Pass Telemetry" in `.agents/REVIEW_WORKFLOW.md`. After resolving the
-mandatory pass identity and before diff classification, run
+Only measure passes that continue past Step 0. Follow "Pass Telemetry" in
+`.agents/REVIEW_WORKFLOW.md`. Resolve the mandatory pass identity, then run
 `node .agents/skills/critique/scripts/usage-snapshot.js snapshot`. On every
 terminal path, including blocked and a spent latch, finalize the review result
 first, then run `node .agents/skills/critique/scripts/usage-snapshot.js delta`
@@ -68,8 +68,8 @@ Run these lanes as independently as the active runtime permits:
 ## Process
 
 1. Load `.agents/references/local-review-ledger.md`.
-   1a. After resolving the mandatory pass identity and before reading or
-   classifying the diff, run
+   1a. After Step 0 and identity resolution, take the snapshot once before
+   reviewing the diff. If you have not already done so, run
    `node .agents/skills/critique/scripts/usage-snapshot.js snapshot` per
    `.agents/REVIEW_WORKFLOW.md` "Pass Telemetry". The helper is a no-op when
    extraction is not enabled for this repository, and it reports the separate

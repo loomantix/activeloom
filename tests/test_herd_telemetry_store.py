@@ -174,6 +174,12 @@ def test_null_herd_store_falls_back_to_consumer_review_telemetry_json(
     assert resolved_store(bundle, entries) == "issue"
 
 
+def test_store_schema_accepts_explicit_fallback() -> None:
+    schema = json.loads(HELPER.with_suffix(".schema.json").read_text())
+    store = schema["properties"]["telemetry"]["properties"]["store"]
+    assert set(store["enum"]) == {"pr", "issue", None}
+
+
 def test_explicit_herd_store_overrides_review_telemetry_json(work: Path) -> None:
     commit_config(
         work,
@@ -256,3 +262,20 @@ def test_agents_review_skills_include_explicit_telemetry_steps(skill: str) -> No
     text = (ROOT / ".agents/skills" / skill / "SKILL.md").read_text(encoding="utf-8")
     assert "usage-snapshot.js" in text
     assert "emit-telemetry" in text
+
+
+@pytest.mark.parametrize(
+    ("bundle", "skill"),
+    [
+        (".agents", "critique"),
+        (".agents", "refactorpass"),
+        (".agents", "pr-critique"),
+        (".codex", "pr-critique"),
+    ],
+)
+def test_measurement_follows_human_glance_gate(bundle: str, skill: str) -> None:
+    text = (ROOT / bundle / "skills" / skill / "SKILL.md").read_text()
+    gate = text.index("## Step 0: Human-glance gate")
+    boundary = text.index("Only measure passes that continue past Step 0")
+    assert gate < boundary < text.index("usage-snapshot.js snapshot")
+    assert "before diff classification" not in text[boundary:]
