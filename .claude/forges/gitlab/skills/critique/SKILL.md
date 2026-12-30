@@ -349,17 +349,23 @@ alongside the round and stance.
 
 ## Phase 1: Select the review lenses
 
-Always include `pr-review-toolkit:code-reviewer` when source code changed.
-Add only lenses whose signal exists:
+Always include `code-reviewer` (`pr-review-toolkit:code-reviewer`) when source
+code changed. Add only lenses whose signal exists, using the canonical lens IDs:
 
-| Diff signal                                                    | Lens                                           |
-| -------------------------------------------------------------- | ---------------------------------------------- |
-| try/catch, fallback, async, error propagation                  | `silent-failure-hunter`                        |
-| new or changed public types/generics                           | `type-design-analyzer`                         |
-| substantial comments or docstrings                             | `comment-analyzer`                             |
-| new/changed tests                                              | `pr-test-analyzer`                             |
-| auth, crypto, secrets, sensitive data, input or SQL boundaries | `security-review`                              |
-| tenant/customer-variable behaviour or data normalization       | dedicated `code-reviewer` tenant-coupling pass |
+| Diff signal                                                    | Lens (`canonical ID`)                                    |
+| -------------------------------------------------------------- | -------------------------------------------------------- |
+| correctness, regressions, contracts, conventions               | `code-reviewer`                                          |
+| try/catch, fallback, async, error propagation                  | `silent-failure-hunter`                                  |
+| new or changed public types/generics                           | `type-design-analyzer`                                   |
+| substantial comments or docstrings                             | `comment-analyzer`                                       |
+| new/changed tests                                              | `pr-test-analyzer`                                       |
+| auth, crypto, secrets, sensitive data, input or SQL boundaries | `security-reviewer`                                      |
+| tenant/customer-variable behaviour or data normalization       | `tenant-coupling` (dedicated `code-reviewer` scope pass) |
+
+If the pass brief names owed lenses, run them even when Lean or convergence
+would omit them (convergence fix rules still apply). Skip any lens the brief
+names as suppressed for this engine in this run; never reword a prompt to evade
+a refusal.
 
 Every finder prompt must identify the exact head and diff, ask the agent to
 read the source, request every plausible finding with severity and `file:line`,
@@ -553,8 +559,14 @@ For confirmed fixes, including cleanup inherited from refactorpass:
    head after the pass, and its result stops the pass when red. Run focused
    validation for your fixes only, and write the result only after every
    command you started has finished;
-7. after the final lane, write the v3 structured result. Under agent-loop the
-   wrapper owns the committed-pass marker.
+7. after the final lane, write the v4 structured result with `write-result`,
+   passing `--completed-lens <id>` for every completed canonical lens (and
+   `--declined-lens <id>=<private-refusal-file>` plus `--model <id>` for any
+   non-`code-reviewer` lens refused on policy grounds). At least one lens must
+   complete, and `code-reviewer` is required whenever source code changed and
+   cannot be declined; if `code-reviewer` is refused or zero lenses complete,
+   stop via whole-pass refusal or block. Under agent-loop the wrapper owns the
+   committed-pass marker.
 
 Never resolve a finding merely because code changed. A marked thread requires
 both a response and an explicit resolution. Never batch unrelated findings

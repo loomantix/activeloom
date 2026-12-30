@@ -332,8 +332,8 @@ if [ "$REVIEW_CONTRACT_VERSION" = 3 ]; then
         echo "node could not execute $REVIEW_LEDGER: $ledger_protocol" >&2
         exit 1
     fi
-    [ "$ledger_protocol" = 3 ] || {
-        echo "review-ledger.js reports protocol '$ledger_protocol'; review contract v3 requires 3" >&2
+    [ "$ledger_protocol" = 3 ] || [ "$ledger_protocol" = 4 ] || {
+        echo "review-ledger.js reports protocol '$ledger_protocol'; review contract v3 requires 3 or 4" >&2
         exit 1
     }
     expected_gemini_hook="\"\$AGENT_LOOP_AGY_REVIEW_LAUNCHER\" --engine gemini"
@@ -1750,7 +1750,18 @@ verify_v3_result_attestation() {
         recovery_message "$engine converged review result no longer has matching ledger evidence."
         return 1
     }
-    if [ "$result_status" = clean ]; then
+    result_version="$(jq -r '.version' "$outcome_file")" || return 1
+    if [ "$result_version" = 4 ]; then
+        completed_lenses="$(jq -r '(.completedLenses // []) | join(",")' "$outcome_file")" || return 1
+        declined_marker="$(jq -r 'if ((.declinedLenses // []) | length) == 0 then "none" else (.declinedLenses | sort_by(.lens) | map("\(.lens):\(.reason):\(.model):\(.refusalSha256):\(if .carried then "carried" else "original" end)") | join(",")) end' "$outcome_file")" || return 1
+        if [ "$result_status" = clean ]; then
+            marker="<!-- local-review-pass:v4 engine=$slug round=$REVIEW_ROUNDS_USED base=$REVIEWED_BASE_SHA head=$after_sha completed=$completed_lenses declined=$declined_marker result-sha256=$result_hash -->"
+        else
+            classification="$(jq -r '.classification' "$outcome_file")" || return 1
+            fingerprints="$(jq -r '.findingFingerprints | join(",")' "$outcome_file")" || return 1
+            marker="<!-- local-review-complete:v4 engine=$slug round=$REVIEW_ROUNDS_USED base=$REVIEWED_BASE_SHA before=$before_sha head=$after_sha classification=$classification fingerprints=$fingerprints completed=$completed_lenses declined=$declined_marker result-sha256=$result_hash -->"
+        fi
+    elif [ "$result_status" = clean ]; then
         marker="<!-- local-review-pass:v3 engine=$slug round=$REVIEW_ROUNDS_USED base=$REVIEWED_BASE_SHA head=$after_sha result-sha256=$result_hash -->"
     else
         classification="$(jq -r '.classification' "$outcome_file")" || return 1
@@ -2030,6 +2041,11 @@ run_review_pass() {
         fi
         if [ "$result_status" = blocked ]; then
             recovery_message "$engine review blocked in round $round: $blocker"
+            return 1
+        fi
+        declined_lenses="$(jq -r '(.declinedLenses // []) | map(.lens) | join(", ")' <<<"$result_json")"
+        if [ -n "$declined_lenses" ]; then
+            recovery_message "$engine review declined lens(es) in round $round: $declined_lenses" review-blocked
             return 1
         fi
         if [ -n "${recovered_result_json:-}" ]; then
@@ -2640,7 +2656,7 @@ review_pass_identity_is_attested() {
     local engine="$1" round="$2" base_sha="$3" head_sha="$4"
     local bodies_file="$AGENT_LOOP_LOG_DIR/$engine-review-round-$round-resume-attestations.txt"
     local marker_pattern
-    marker_pattern="^<!-- local-review-pass:v3 engine=$engine round=$round base=$base_sha head=$head_sha result-sha256=[0-9a-f]{64} -->$"
+    marker_pattern="^<!-- local-review-pass:v[34] engine=$engine round=$round base=$base_sha head=$head_sha (completed=[a-z0-9,-]+ declined=(none|[A-Za-z0-9._/@:,-]+) )?result-sha256=[0-9a-f]{64} -->$"
     fetch_review_attestation_bodies "$bodies_file" || return 2
     grep -Eq -- "$marker_pattern" "$bodies_file"
 }

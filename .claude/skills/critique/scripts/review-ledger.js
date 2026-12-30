@@ -22,7 +22,7 @@ THE SOFTWARE.
 */
 
 // src/cli.ts
-import { readFileSync as readFileSync10, writeFileSync as writeFileSync6 } from "fs";
+import { readFileSync as readFileSync11, writeFileSync as writeFileSync6 } from "fs";
 
 // src/errors.ts
 var LedgerError = class extends Error {
@@ -43,8 +43,9 @@ function errorMessage(error) {
 import { createHash } from "crypto";
 
 // src/constants.ts
-var PROTOCOL_VERSION = 3;
-var PACKAGE_VERSION = true ? "1.28.0" : "0.0.0-dev";
+var PROTOCOL_VERSION = 4;
+var LEGACY_PROTOCOL_VERSION = 3;
+var PACKAGE_VERSION = true ? "1.29.0" : "0.0.0-dev";
 var SUBPROCESS_MAX_BUFFER = 256 * 1024 * 1024;
 var EXPECTED_ACTOR_ENV = "AGENT_LOOP_REVIEW_ACTOR";
 var EXPECTED_THREADS_SHA256_ENV = "AGENT_LOOP_REVIEW_THREADS_SHA256";
@@ -55,6 +56,22 @@ var SUPPORTED_ENGINES = [
   "gemini",
   "antigravity"
 ];
+var SUPPORTED_LENSES = [
+  "code-reviewer",
+  "silent-failure-hunter",
+  "type-design-analyzer",
+  "comment-analyzer",
+  "pr-test-analyzer",
+  "security-reviewer",
+  "tenant-coupling"
+];
+var DECLINED_LENS_REASONS = [
+  "policy-refusal"
+];
+var MODEL_ID_RE = /^[A-Za-z0-9._/@-]+$/;
+var REFUSAL_TEXT_RE = /\bdeclin(?:e|es|ed|ing)\b|\brefus(?:e|es|ed|al|ing)\b|\bpolic(?:y|ies)\b|\bsafeguards?\b|\b(?:can(?:no|['\u2019])t|won['\u2019]t|unable to|not able to) (?:help|assist|continue|do|perform|review)\b/i;
+var OUTAGE_TEXT_RE = /rate.?limit|usage.?limit|session.?limit|limit reached|quota|too many requests|out of credits|overloaded|at capacity|service unavailable|internal server error|bad gateway|timed? ?out|connection (?:error|reset|refused|closed)|network error|not logged in|authentication (?:error|failed)|\b(?:429|500|502|503|504|529)\b/i;
+var LENS_PROTOCOL_V4_MARKER = "<!-- local-review-lenses:v4 -->";
 function engineIdentity(engine) {
   return engine === "antigravity" ? "gemini" : engine;
 }
@@ -103,6 +120,8 @@ var ROSTER_V2_RE = /^<!-- local-review-roster:v2 author=(?<author>codex|claude|g
 var ROSTER_ANY_MARKER = "<!-- local-review-roster:";
 var PASS_V3_RE = /^<!-- local-review-pass:v3 engine=(?<engine>codex|claude|gemini|antigravity) round=(?<round>[1-9][0-9]*) base=(?<base>[0-9a-f]{40}) head=(?<head>[0-9a-f]{40}) result-sha256=(?<result_sha>[0-9a-f]{64}) -->$/m;
 var COMPLETE_V3_RE = /^<!-- local-review-complete:v3 engine=(?<engine>codex|claude|gemini|antigravity) round=(?<round>[1-9][0-9]*) base=(?<base>[0-9a-f]{40}) before=(?<before>[0-9a-f]{40}) head=(?<head>[0-9a-f]{40}) classification=(?<classification>minor|material) fingerprints=(?<fingerprints>[A-Za-z0-9._:/,-]*) result-sha256=(?<result_sha>[0-9a-f]{64}) -->$/m;
+var PASS_V4_RE = /^<!-- local-review-pass:v4 engine=(?<engine>codex|claude|gemini|antigravity) round=(?<round>[1-9][0-9]*) base=(?<base>[0-9a-f]{40}) head=(?<head>[0-9a-f]{40}) completed=(?<completed>[a-z0-9,-]+) declined=(?<declined>none|[A-Za-z0-9._/@:,-]+) result-sha256=(?<result_sha>[0-9a-f]{64}) -->$/m;
+var COMPLETE_V4_RE = /^<!-- local-review-complete:v4 engine=(?<engine>codex|claude|gemini|antigravity) round=(?<round>[1-9][0-9]*) base=(?<base>[0-9a-f]{40}) before=(?<before>[0-9a-f]{40}) head=(?<head>[0-9a-f]{40}) classification=(?<classification>minor|material) fingerprints=(?<fingerprints>[A-Za-z0-9._:/,-]*) completed=(?<completed>[a-z0-9,-]+) declined=(?<declined>none|[A-Za-z0-9._/@:,-]+) result-sha256=(?<result_sha>[0-9a-f]{64}) -->$/m;
 var FINDING_V1_RE = /^<!-- local-review:v1 engine=(?<engine>codex|claude|gemini|antigravity) round=(?<round>[1-9][0-9]*) head=(?<head>[0-9a-f]{40}) fingerprint=(?<fingerprint>[A-Za-z0-9._:/-]+)(?: severity=P[0-3] category=[A-Za-z0-9._:/-]+)? -->$/m;
 var DISPOSITION_V1_RE = /^<!-- local-review-disposition:v1 engine=(?<engine>codex|claude|gemini|antigravity) round=(?<round>[1-9][0-9]*) head=(?<head>[0-9a-f]{40}) fingerprint=(?<fingerprint>[A-Za-z0-9._:/-]+) outcome=(?<outcome>fixed|dismissed|deferred) -->$/m;
 var TELEMETRY_VERSION = 1;
@@ -174,7 +193,7 @@ function requireSha(value, name) {
 
 // src/github.ts
 import { execFileSync as execFileSync3 } from "child_process";
-import { readFileSync as readFileSync4 } from "fs";
+import { readFileSync as readFileSync5 } from "fs";
 
 // src/io.ts
 import { lstatSync } from "fs";
@@ -612,7 +631,339 @@ function originRemote() {
   }
 }
 
+// src/lens-coverage.ts
+import { readFileSync as readFileSync3 } from "fs";
+var LENS_SET = new Set(SUPPORTED_LENSES);
+function isSupportedLens(value) {
+  return typeof value === "string" && LENS_SET.has(value);
+}
+function validateCompletedLenses(value) {
+  if (!Array.isArray(value) || value.length === 0) {
+    fail("completedLenses must be a non-empty array of canonical lens IDs");
+  }
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const item of value) {
+    if (!isSupportedLens(item)) {
+      fail(`unknown review lens: ${String(item)}`);
+    }
+    if (seen.has(item)) {
+      fail(`duplicate completed lens: ${item}`);
+    }
+    seen.add(item);
+    out.push(item);
+  }
+  return out;
+}
+function validateDeclinedLensEntry(value) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    fail("declinedLenses entries must be objects");
+  }
+  const row = value;
+  const expectedKeys = ["carried", "lens", "model", "reason", "refusalSha256"];
+  const actualKeys = Object.keys(row).sort();
+  if (JSON.stringify(actualKeys) !== JSON.stringify(expectedKeys)) {
+    fail("declinedLenses entry has missing or unknown fields");
+  }
+  const lens = row["lens"];
+  if (!isSupportedLens(lens)) {
+    fail(`unknown declined lens: ${String(lens)}`);
+  }
+  if (lens === "code-reviewer") {
+    fail(
+      "code-reviewer cannot be declined as a lens; use whole-pass refusal or block"
+    );
+  }
+  const reason = row["reason"];
+  if (typeof reason !== "string" || !DECLINED_LENS_REASONS.includes(reason)) {
+    fail(`declined lens ${lens} reason must be policy-refusal`);
+  }
+  const model = row["model"];
+  if (typeof model !== "string" || !MODEL_ID_RE.test(model)) {
+    fail(`declined lens ${lens} model must be a valid model ID or unknown`);
+  }
+  const refusalSha256 = row["refusalSha256"];
+  if (typeof refusalSha256 !== "string" || !SHA_64_RE.test(refusalSha256)) {
+    fail(`declined lens ${lens} refusalSha256 must be a lowercase SHA-256 hex`);
+  }
+  const carried = row["carried"];
+  if (typeof carried !== "boolean") {
+    fail(`declined lens ${lens} carried must be a boolean`);
+  }
+  return {
+    lens,
+    reason,
+    model,
+    refusalSha256,
+    carried
+  };
+}
+function validateDeclinedLenses(value, completedLenses) {
+  if (!Array.isArray(value)) {
+    fail("declinedLenses must be an array");
+  }
+  const completedSet = new Set(completedLenses);
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const item of value) {
+    const entry = validateDeclinedLensEntry(item);
+    if (seen.has(entry.lens)) {
+      fail(`duplicate declined lens: ${entry.lens}`);
+    }
+    if (completedSet.has(entry.lens)) {
+      fail(
+        `contradictory lens record: ${entry.lens} cannot be both completed and declined`
+      );
+    }
+    seen.add(entry.lens);
+    out.push(entry);
+  }
+  return out;
+}
+function validateRefusalFile(pathValue) {
+  assertRegularFile(
+    pathValue,
+    "refusal file must be a regular non-symlink file"
+  );
+  const raw = readFileSync3(pathValue);
+  let text;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(raw);
+  } catch (error) {
+    throw new LedgerError("refusal file must be valid UTF-8", { cause: error });
+  }
+  if (!text.trim()) {
+    fail("the saved refusal file is empty");
+  }
+  if (OUTAGE_TEXT_RE.test(text)) {
+    fail("the saved text names an outage or a limit, not a policy refusal");
+  }
+  if (!REFUSAL_TEXT_RE.test(text)) {
+    fail("the saved text states no refusal");
+  }
+  return { refusalSha256: sha256Bytes(raw) };
+}
+function formatDeclinedLensesMarker(declined) {
+  if (declined.length === 0) {
+    return "none";
+  }
+  return [...declined].sort((a, b) => a.lens.localeCompare(b.lens)).map(
+    (entry) => `${entry.lens}:${entry.reason}:${entry.model}:${entry.refusalSha256}:${entry.carried ? "carried" : "original"}`
+  ).join(",");
+}
+function parseCompletedLensesMarker(raw) {
+  if (!raw) {
+    fail("v4 attestation marker has empty completed lenses");
+  }
+  return validateCompletedLenses(raw.split(","));
+}
+function parseDeclinedLensesMarker(raw, completedLenses) {
+  if (raw === "none") {
+    return [];
+  }
+  const entries = raw.split(",").map((token) => {
+    const parts = token.split(":");
+    if (parts.length !== 5) {
+      fail(`malformed declined lens token in v4 marker: ${token}`);
+    }
+    const [lens, reason, model, refusalSha256, status] = parts;
+    if (status !== "original" && status !== "carried") {
+      fail(`malformed declined lens carried flag in v4 marker: ${token}`);
+    }
+    return {
+      lens,
+      reason,
+      model,
+      refusalSha256,
+      carried: status === "carried"
+    };
+  });
+  return validateDeclinedLenses(entries, completedLenses);
+}
+function evaluateLensCoverage(input) {
+  const authorId = input.author ? engineIdentity(input.author) : null;
+  const reviewerSet = new Set(input.reviewers.map(engineIdentity));
+  const suppressedMap = /* @__PURE__ */ new Map();
+  const declinedOrigins = /* @__PURE__ */ new Map();
+  let lastMaterialFixer = null;
+  const latestAtHead = /* @__PURE__ */ new Map();
+  for (const pass of input.passes) {
+    const engine = engineIdentity(pass.engine);
+    if (pass.classification === "material") {
+      lastMaterialFixer = engine;
+    }
+    if (pass.head === input.head) {
+      latestAtHead.set(engine, pass);
+    }
+    if (pass.protocolVersion !== 4 || pass.status === "blocked") {
+      continue;
+    }
+    const completed = validateCompletedLenses(pass.completedLenses ?? []);
+    const declined = validateDeclinedLenses(
+      pass.declinedLenses ?? [],
+      completed
+    );
+    const completedSet = new Set(completed);
+    const declinedMap = new Map(
+      declined.map((entry) => [entry.lens, entry])
+    );
+    const prior = suppressedMap.get(engine) ?? /* @__PURE__ */ new Map();
+    for (const [priorLens] of prior) {
+      if (completedSet.has(priorLens)) {
+        fail(
+          `invalid lens evidence: ${engine} previously declined ${priorLens} in this run and cannot claim completion`
+        );
+      }
+      if (!declinedMap.has(priorLens)) {
+        fail(
+          `invalid lens evidence: ${engine} omitted carried declined lens ${priorLens} in round ${pass.round}`
+        );
+      }
+    }
+    for (const entry of declined) {
+      if (!prior.has(entry.lens)) {
+        prior.set(entry.lens, entry);
+        let byEngine = declinedOrigins.get(entry.lens);
+        if (!byEngine) {
+          byEngine = /* @__PURE__ */ new Map();
+          declinedOrigins.set(entry.lens, byEngine);
+        }
+        byEngine.set(engine, {
+          engine,
+          model: entry.model,
+          round: pass.round,
+          head: pass.head,
+          reason: entry.reason,
+          refusalSha256: entry.refusalSha256
+        });
+      }
+    }
+    if (prior.size > 0) {
+      suppressedMap.set(engine, prior);
+    }
+  }
+  const isEligibleCover = (engine, lens) => {
+    if (input.soloDeclared) return false;
+    if (!reviewerSet.has(engine)) return false;
+    if (authorId !== null && engine === authorId) return false;
+    if (lastMaterialFixer !== null && engine === lastMaterialFixer)
+      return false;
+    if (suppressedMap.get(engine)?.has(lens)) return false;
+    return true;
+  };
+  const declinedLenses = [];
+  const coveredLenses = {};
+  const uncoveredLenses = [];
+  for (const lens of [...declinedOrigins.keys()].sort()) {
+    const origins = declinedOrigins.get(lens);
+    const coveredBy = [];
+    for (const [engine, latest] of [...latestAtHead.entries()].sort(
+      ([a], [b]) => a.localeCompare(b)
+    )) {
+      if (!isEligibleCover(engine, lens)) continue;
+      if (latest.protocolVersion !== 4) continue;
+      if (latest.status !== "clean") continue;
+      const completed = latest.completedLenses ?? [];
+      const declined = latest.declinedLenses ?? [];
+      if (completed.includes(lens) && !declined.some((entry) => entry.lens === lens)) {
+        coveredBy.push(engine);
+      }
+    }
+    const covered = coveredBy.length > 0;
+    coveredLenses[lens] = coveredBy;
+    if (!covered) {
+      uncoveredLenses.push(lens);
+    }
+    declinedLenses.push({
+      lens,
+      declinedBy: [...origins.values()].sort(
+        (a, b) => a.engine.localeCompare(b.engine)
+      ),
+      coveredBy,
+      covered
+    });
+  }
+  const suppressedByEngine = {};
+  for (const [engine, map] of [...suppressedMap.entries()].sort(
+    ([a], [b]) => a.localeCompare(b)
+  )) {
+    suppressedByEngine[engine] = [...map.keys()].sort();
+  }
+  const owedByEngine = {};
+  const allEngines = /* @__PURE__ */ new Set([
+    ...reviewerSet,
+    ...(input.sequence ?? []).map(engineIdentity)
+  ]);
+  for (const engine of [...allEngines].sort()) {
+    const owed = uncoveredLenses.filter(
+      (lens) => isEligibleCover(engine, lens)
+    );
+    if (owed.length > 0) {
+      owedByEngine[engine] = owed;
+    }
+  }
+  let eligibleCoverReachable = uncoveredLenses.length === 0;
+  if (!eligibleCoverReachable && input.sequence && input.sequence.length > 0) {
+    const seq = input.sequence.map(engineIdentity);
+    const planMode = input.planMode ?? "cycle";
+    const maxRounds = input.maxRounds ?? 2;
+    const roundCounts = /* @__PURE__ */ new Map();
+    for (const pass of input.passes) {
+      const eng = engineIdentity(pass.engine);
+      roundCounts.set(eng, (roundCounts.get(eng) ?? 0) + 1);
+    }
+    const remainingEngines = /* @__PURE__ */ new Set();
+    if (planMode === "chain") {
+      for (let idx = input.passes.length; idx < seq.length; idx++) {
+        const eng = seq[idx];
+        const nextCount = (roundCounts.get(eng) ?? 0) + 1;
+        if (nextCount > maxRounds) break;
+        roundCounts.set(eng, nextCount);
+        remainingEngines.add(eng);
+      }
+    } else {
+      let idx = input.passes.length;
+      while (true) {
+        const eng = seq[idx % seq.length];
+        const nextCount = (roundCounts.get(eng) ?? 0) + 1;
+        if (nextCount > maxRounds) break;
+        roundCounts.set(eng, nextCount);
+        remainingEngines.add(eng);
+        idx++;
+      }
+    }
+    eligibleCoverReachable = uncoveredLenses.every(
+      (lens) => [...remainingEngines].some((engine) => isEligibleCover(engine, lens))
+    );
+  }
+  return {
+    declinedLenses,
+    coveredLenses,
+    uncoveredLenses,
+    allDeclinedCovered: uncoveredLenses.length === 0,
+    lastMaterialFixer,
+    suppressedByEngine,
+    owedByEngine,
+    eligibleCoverReachable
+  };
+}
+
 // src/runs.ts
+var LENS_MARKER_PREFIX = "<!-- local-review-lenses:";
+function parseRunLensProtocol(content) {
+  if (!content.includes(LENS_MARKER_PREFIX)) {
+    return 3;
+  }
+  const matches = content.match(/^<!-- local-review-lenses:v4 -->$/gm) ?? [];
+  const totalPrefixes = (content.match(/<!-- local-review-lenses:/g) ?? []).length;
+  if (matches.length !== 1 || totalPrefixes !== 1) {
+    fail("local-review lens protocol marker is malformed or duplicated");
+  }
+  if (!content.includes(LENS_PROTOCOL_V4_MARKER)) {
+    fail("local-review lens protocol marker is unsupported");
+  }
+  return 4;
+}
 function isCommentId(value) {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
@@ -665,12 +1016,15 @@ function reviewRuns(rows) {
     }
     seen.set(id, { body, commentId });
     const createdAt2 = row["created_at"];
+    const runContent = body.slice(match[0].length);
+    const lensProtocolVersion = parseRunLensProtocol(runContent);
     runs.push({
       id,
       commentId,
       base,
       tier,
       maxRounds,
+      lensProtocolVersion,
       ...typeof createdAt2 === "string" ? { startedAt: createdAt2 } : {}
     });
   }
@@ -690,7 +1044,7 @@ function reviewRunForComment(runs, commentId) {
 // src/lifecycle.ts
 var TRANSITION = "<!-- local-review-transition:v1 ";
 var OWNER = /^<!-- local-review-owner-transition:v1 id=([0-9a-f]{64}) -->\n/;
-var END = /^<!-- local-review-run-end:v1 id=([0-9a-f]{64}) outcome=(converged|exhausted|aborted) head=([0-9a-f]{40}) -->/;
+var END = /^<!-- local-review-run-end:v1 id=([0-9a-f]{64}) outcome=(converged|exhausted|aborted) head=([0-9a-f]{40})(?: uncovered-lenses=([a-z0-9,-]+))? -->/;
 function transitionJson(value) {
   return JSON.stringify(value, Object.keys(value).sort());
 }
@@ -804,10 +1158,23 @@ function lifecycleState(rows, repo, pr, actor) {
       const match2 = END.exec(entry.body);
       if (!match2) fail("malformed terminal lifecycle marker");
       const marker = match2[0];
+      const rawUncovered = match2[4];
+      let uncoveredLenses = [];
+      if (rawUncovered !== void 0) {
+        if (match2[2] !== "exhausted") {
+          fail("uncovered-lenses is only valid on exhausted run-end markers");
+        }
+        const parts = rawUncovered.split(",");
+        if (parts.length === 0 || parts.some((lens) => !isSupportedLens(lens)) || new Set(parts).size !== parts.length) {
+          fail("terminal marker has invalid uncovered-lenses");
+        }
+        uncoveredLenses = parts;
+      }
       const suffix = match2[2] === "converged" ? "" : " This run does not establish convergence.";
+      const uncoveredSuffix = uncoveredLenses.length > 0 ? ` Uncovered declined lenses: ${uncoveredLenses.map((lens) => `\`${lens}\``).join(", ")}.` : "";
       if (entry.body !== marker && entry.body !== `${marker}
 
-Review ${match2[2]} at \`${match2[3].slice(0, 12)}\`.${suffix}`)
+Review ${match2[2]} at \`${match2[3].slice(0, 12)}\`.${suffix}${uncoveredSuffix}`)
         fail("terminal marker has unexpected content");
       const owned = [...runs.values()].filter(
         (item) => item.actor === entry.actor && item.id === match2[1] && item.commentId < entry.id
@@ -818,6 +1185,9 @@ Review ${match2[2]} at \`${match2[3].slice(0, 12)}\`.${suffix}`)
       if (ends.has(key)) fail("duplicate terminal lifecycle marker");
       ends.add(key);
       owned[0].outcome = match2[2];
+      if (uncoveredLenses.length > 0) {
+        owned[0].uncoveredLenses = uncoveredLenses;
+      }
       continue;
     }
     if (!entry.body.startsWith(TRANSITION))
@@ -877,7 +1247,7 @@ import {
   lstatSync as lstatSync2,
   mkdirSync,
   openSync,
-  readFileSync as readFileSync3,
+  readFileSync as readFileSync4,
   renameSync,
   unlinkSync,
   writeFileSync
@@ -962,7 +1332,7 @@ function readEntry(directory, key) {
     if (!stat.isFile() || (stat.mode & 63) !== 0) return null;
     if (typeof process.getuid === "function" && stat.uid !== process.getuid())
       return null;
-    const value = JSON.parse(readFileSync3(fd, "utf8"));
+    const value = JSON.parse(readFileSync4(fd, "utf8"));
     if (value?.["v"] !== 1 || typeof value["etag"] !== "string" || !ETAG_RE.test(value["etag"]) || typeof value["body"] !== "string")
       return null;
     return { etag: value["etag"], body: value["body"] };
@@ -2639,7 +3009,9 @@ function findMatchingAttestation(rows, runs, engine, round, body) {
     (name) => engineIdentity(name) === engineIdentity(engine)
   ).flatMap((name) => [
     `<!-- local-review-pass:v3 engine=${name} round=${round} `,
-    `<!-- local-review-complete:v3 engine=${name} round=${round} `
+    `<!-- local-review-complete:v3 engine=${name} round=${round} `,
+    `<!-- local-review-pass:v4 engine=${name} round=${round} `,
+    `<!-- local-review-complete:v4 engine=${name} round=${round} `
   ]);
   const start = runs.at(-1)?.commentId;
   const matches = rows.filter(
@@ -3061,7 +3433,7 @@ function loadReviewThreads(pathValue, expectedDigest) {
   if (digest === void 0 || !SHA_64_RE.test(digest)) {
     fail("review-thread snapshot requires a sealed SHA-256 digest");
   }
-  const raw = readFileSync4(pathValue);
+  const raw = readFileSync5(pathValue);
   if (sha256Bytes(raw) !== digest) {
     fail("review-thread snapshot changed after it was sealed");
   }
@@ -3207,7 +3579,7 @@ function loadHistoricalCommentIds(pathValue) {
     "historical comment IDs must be a regular non-symlink file"
   );
   const values = parseJsonOrFail(
-    readFileSync4(finalPath, "utf8"),
+    readFileSync5(finalPath, "utf8"),
     "historical comment IDs must contain valid UTF-8 JSON"
   );
   if (!Array.isArray(values) || values.some(
@@ -3270,7 +3642,7 @@ function loadAllowedHeads(path2, before, afterSha, repo) {
     "allowed transition heads must be a regular non-symlink file"
   );
   const values = parseJsonOrFail(
-    readFileSync4(path2, "utf8"),
+    readFileSync5(path2, "utf8"),
     "allowed transition heads must contain valid UTF-8 JSON"
   );
   if (!Array.isArray(values) || values.length === 0 || values.some((v) => typeof v !== "string" || !SHA_RE.test(v)) || new Set(values).size !== values.length || values[0] !== before || values[values.length - 1] !== afterSha) {
@@ -3788,6 +4160,10 @@ var COMMANDS = {
   "verify-coverage": {
     summary: "Require every declared reviewer to have attested a head.",
     synopsis: `${SCOPE} --head ${SHA} [--actor <login>]`
+  },
+  "evaluate-lenses": {
+    summary: "Evaluate declined-lens coverage and routing from JSON input.",
+    synopsis: "--json-file <file>"
   },
   "emit-telemetry": {
     summary: "Record this pass's telemetry; always exits 0.",
@@ -19179,2020 +19555,6 @@ function classifyRangeEffect(before, after) {
 // src/ledger.ts
 import { execFileSync as execFileSync4 } from "child_process";
 
-// src/diff.ts
-function parseDiffLines(patch) {
-  const leftLines = /* @__PURE__ */ new Set();
-  const rightLines = /* @__PURE__ */ new Set();
-  let left = 0;
-  let right = 0;
-  let inHunk = false;
-  const lines = patch.split(/\r?\n/);
-  for (const rawLine of lines) {
-    const match = HUNK_WITH_LEFT_RE.exec(rawLine);
-    if (match?.groups) {
-      left = parseInt(match.groups["left"], 10);
-      right = parseInt(match.groups["right"], 10);
-      inHunk = true;
-      continue;
-    }
-    if (!inHunk || rawLine.startsWith("\\ No newline")) {
-      continue;
-    }
-    const prefix2 = rawLine.slice(0, 1);
-    if (prefix2 === " ") {
-      leftLines.add(left);
-      rightLines.add(right);
-      left += 1;
-      right += 1;
-    } else if (prefix2 === "-") {
-      leftLines.add(left);
-      left += 1;
-    } else if (prefix2 === "+") {
-      rightLines.add(right);
-      right += 1;
-    }
-  }
-  return { leftLines, rightLines };
-}
-function validateAnchor(files, path2, line, side) {
-  if (!Object.prototype.hasOwnProperty.call(files, path2)) {
-    fail(`path is not part of the PR diff: ${path2}`);
-  }
-  if (line === null || line === void 0) {
-    return;
-  }
-  const resolvedSide = side ?? "RIGHT";
-  if (!SUPPORTED_SIDES.includes(resolvedSide)) {
-    fail(`side must be one of: ${SUPPORTED_SIDES.join(", ")}`);
-  }
-  const patch = files[path2];
-  if (patch === null || patch === void 0) {
-    fail("GitHub omitted the file patch; use --file-level only if defensible");
-  }
-  const { leftLines, rightLines } = parseDiffLines(patch);
-  const valid = resolvedSide === "RIGHT" ? rightLines : leftLines;
-  if (valid.has(line)) {
-    return;
-  }
-  const sortedCandidates = Array.from(valid).sort((a, b) => {
-    const diffA = Math.abs(a - line);
-    const diffB = Math.abs(b - line);
-    if (diffA !== diffB) {
-      return diffA - diffB;
-    }
-    return a - b;
-  });
-  const nearest = sortedCandidates.slice(0, 5);
-  const candidates = nearest.join(", ") || "none";
-  fail(
-    `line ${line} is not an exact ${resolvedSide} anchor in GitHub's PR patch; nearest valid lines: ${candidates}`
-  );
-}
-
-// src/result.ts
-import {
-  closeSync as closeSync2,
-  fchmodSync,
-  fsyncSync,
-  lstatSync as lstatSync3,
-  mkdirSync as mkdirSync2,
-  openSync as openSync2,
-  readFileSync as readFileSync5,
-  renameSync as renameSync2,
-  unlinkSync as unlinkSync2,
-  writeSync
-} from "fs";
-import { dirname, join as join2 } from "path";
-import { randomBytes as randomBytes2 } from "crypto";
-function readResultBytes(pathValue) {
-  assertRegularFile(
-    pathValue,
-    "review result must be a regular non-symlink file"
-  );
-  return readFileSync5(pathValue);
-}
-function resultHead(args) {
-  return args.resultHead || args.head;
-}
-function validateResultData(args, rawInput) {
-  const raw = rawInput !== void 0 ? typeof rawInput === "string" ? Buffer.from(rawInput, "utf8") : rawInput : void 0;
-  if (raw === void 0) {
-    fail("review result raw content is required");
-  }
-  const data = parseJsonOrFail(
-    raw.toString("utf8"),
-    "review result must contain valid UTF-8 JSON"
-  );
-  if (typeof data !== "object" || data === null || Array.isArray(data)) {
-    fail("review result must be a JSON object");
-  }
-  const required = /* @__PURE__ */ new Set([
-    "version",
-    "status",
-    "engine",
-    "round",
-    "baseSha",
-    "beforeSha",
-    "afterSha",
-    "classification",
-    "findingFingerprints",
-    "finalLaneComplete"
-  ]);
-  const allowed = /* @__PURE__ */ new Set([...required, "blocker"]);
-  const keys = new Set(Object.keys(data));
-  const isExactRequired = keys.size === required.size && [...keys].every((k) => required.has(k));
-  const isExactAllowed = keys.size === allowed.size && [...keys].every((k) => allowed.has(k));
-  if (!isExactRequired && !isExactAllowed) {
-    fail("review result has missing or unknown fields");
-  }
-  if (typeof data["version"] !== "number" || !Number.isInteger(data["version"]) || typeof data["round"] !== "number" || !Number.isInteger(data["round"])) {
-    fail("review result version and round must be integers");
-  }
-  const expectedHead = resultHead(args);
-  const expected = {
-    version: PROTOCOL_VERSION,
-    engine: args.engine,
-    round: args.round,
-    baseSha: args.base,
-    beforeSha: args.before,
-    afterSha: expectedHead
-  };
-  for (const [key, value] of Object.entries(expected)) {
-    if (data[key] !== value) {
-      fail(`review result ${key} mismatch`);
-    }
-  }
-  if (!SUPPORTED_ENGINES.some((engine) => engine === data["engine"]) || data["round"] < 1 || typeof data["baseSha"] !== "string" || !SHA_RE.test(data["baseSha"]) || typeof data["beforeSha"] !== "string" || !SHA_RE.test(data["beforeSha"]) || typeof data["afterSha"] !== "string" || !SHA_RE.test(data["afterSha"])) {
-    fail("review result identity fields are invalid");
-  }
-  const status = data["status"];
-  if (status !== "clean" && status !== "changed" && status !== "blocked") {
-    fail("review result status must be clean, changed, or blocked");
-  }
-  const fingerprints = data["findingFingerprints"];
-  if (!Array.isArray(fingerprints) || fingerprints.some(
-    (value) => typeof value !== "string" || !TOKEN_RE.test(value)
-  ) || new Set(fingerprints).size !== fingerprints.length) {
-    fail("review result findingFingerprints must be unique protocol tokens");
-  }
-  if (typeof data["finalLaneComplete"] !== "boolean") {
-    fail("review result finalLaneComplete must be boolean");
-  }
-  const classification = data["classification"];
-  if (status === "clean") {
-    if (args.before !== expectedHead || classification !== null || data["finalLaneComplete"] !== true || "blocker" in data) {
-      fail("clean review result conflicts with the observed pass");
-    }
-  } else if (status === "changed") {
-    if (args.before === expectedHead || classification !== "minor" && classification !== "material" || fingerprints.length === 0 || data["finalLaneComplete"] !== true || "blocker" in data) {
-      fail("changed review result conflicts with the observed pass");
-    }
-  } else {
-    const blocker = data["blocker"];
-    if (classification !== null || data["finalLaneComplete"] !== false || typeof blocker !== "string" || !blocker.trim() || blocker.includes("<!-- local-review")) {
-      fail("blocked review result lacks a safe blocker");
-    }
-  }
-  return data;
-}
-function writeResultFile(pathValue, value) {
-  const sortedKeys = Object.keys(value).sort();
-  const sortedObj = {};
-  for (const k of sortedKeys) {
-    sortedObj[k] = value[k];
-  }
-  const raw = Buffer.from(JSON.stringify(sortedObj) + "\n", "utf8");
-  try {
-    const stat = lstatSync3(pathValue);
-    if (stat.isSymbolicLink() || !stat.isFile()) {
-      fail("review result destination must be a regular non-symlink file");
-    }
-  } catch (err) {
-    if (err instanceof LedgerError) throw err;
-  }
-  const targetDir = dirname(pathValue);
-  mkdirSync2(targetDir, { recursive: true });
-  const tempName = `.tmp-${randomBytes2(8).toString("hex")}-${Date.now()}`;
-  const tempPath = join2(targetDir, tempName);
-  let fd = null;
-  try {
-    fd = openSync2(tempPath, "wx", 384);
-    fchmodSync(fd, 384);
-    writeSync(fd, raw);
-    fsyncSync(fd);
-    closeSync2(fd);
-    fd = null;
-    renameSync2(tempPath, pathValue);
-  } finally {
-    if (fd !== null) {
-      try {
-        closeSync2(fd);
-      } catch {
-      }
-    }
-    try {
-      unlinkSync2(tempPath);
-    } catch {
-    }
-  }
-}
-function readResult(resultFile) {
-  const raw = readResultBytes(resultFile);
-  const parsed = parseJsonOrFail(
-    Buffer.from(raw).toString("utf8"),
-    "review result must contain valid UTF-8 JSON"
-  );
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    fail("review result must be a JSON object");
-  }
-  const candidate = parsed;
-  const engine = candidate["engine"];
-  const round = candidate["round"];
-  const base = candidate["baseSha"];
-  const before = candidate["beforeSha"];
-  const head = candidate["afterSha"];
-  if (typeof engine !== "string" || typeof round !== "number" || typeof base !== "string" || typeof before !== "string" || typeof head !== "string") {
-    fail("review result has missing or invalid identity fields");
-  }
-  const data = validateResultData({ engine, round, base, before, head }, raw);
-  return { ...data, resultSha256: sha256Bytes(raw) };
-}
-function validateResult(params) {
-  const raw = readResultBytes(params.resultFile);
-  const data = validateResultData(params, raw);
-  return { ...data, resultSha256: sha256Bytes(raw), verified: true };
-}
-function writeBlockedResult(params) {
-  let blocker;
-  if (params.blocker !== void 0) {
-    blocker = validateContentString(params.blocker).trim();
-  } else if (params.blockerFile) {
-    blocker = readContent(params.blockerFile, { posted: false }).trim();
-  } else {
-    fail("blocked review result requires a blocker file or content");
-  }
-  const value = {
-    version: PROTOCOL_VERSION,
-    status: "blocked",
-    engine: params.engine,
-    round: params.round,
-    baseSha: params.base,
-    beforeSha: params.before,
-    afterSha: params.head,
-    classification: null,
-    findingFingerprints: [],
-    finalLaneComplete: false,
-    blocker
-  };
-  writeResultFile(params.resultFile, value);
-  const raw = readResultBytes(params.resultFile);
-  validateResultData(params, raw);
-  return {
-    ...value,
-    resultSha256: sha256Bytes(raw)
-  };
-}
-
-// src/recovery.ts
-import { lstatSync as lstatSync4, renameSync as renameSync3 } from "fs";
-function archiveResultRecovery(resultFile) {
-  const path2 = `${resultFile}.recovery.json`;
-  try {
-    lstatSync4(path2);
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT")
-      return;
-    throw error;
-  }
-  const raw = readResultBytes(path2);
-  renameSync3(path2, `${resultFile}.recovery.${sha256Bytes(raw)}.json`);
-}
-function historicalSnapshotDigest(params) {
-  const path2 = params.historicalCommentIdsFile || process.env[HISTORICAL_COMMENT_IDS_ENV];
-  return path2 ? sha256Bytes(readResultBytes(path2)) : null;
-}
-function saveResultRecovery(params, candidate, actor, historicalSha256) {
-  if (historicalSnapshotDigest(params) !== historicalSha256) {
-    fail("pre-pass comment snapshot changed during result derivation");
-  }
-  writeBlockedResult({
-    ...params,
-    blocker: "Completed review requires result finalization recovery; preserve the result and its recovery sidecar."
-  });
-  writeResultFile(`${params.resultFile}.recovery.json`, {
-    version: 1,
-    repo: params.repo,
-    pr: params.pr,
-    actor,
-    historicalSha256,
-    candidate,
-    blockedResult: Buffer.from(readResultBytes(params.resultFile)).toString(
-      "utf8"
-    )
-  });
-}
-function readResultRecovery(params, actor) {
-  const raw = readResultBytes(`${params.resultFile}.recovery.json`);
-  if (!SHA_64_RE.test(params.expectedRecoverySha256) || sha256Bytes(raw) !== params.expectedRecoverySha256) {
-    fail("result recovery digest mismatch");
-  }
-  const receipt = parseJsonOrFail(
-    Buffer.from(raw).toString("utf8"),
-    "result recovery must contain valid JSON"
-  );
-  if (typeof receipt !== "object" || receipt === null || Array.isArray(receipt)) {
-    fail("result recovery must be an object");
-  }
-  const value = receipt;
-  const keys = [
-    "version",
-    "repo",
-    "pr",
-    "actor",
-    "historicalSha256",
-    "candidate",
-    "blockedResult"
-  ];
-  if (Object.keys(value).length !== keys.length || !keys.every((key) => Object.hasOwn(value, key)) || value["version"] !== 1 || value["repo"] !== params.repo || value["pr"] !== params.pr || value["actor"] !== actor || value["historicalSha256"] !== historicalSnapshotDigest(params) || typeof value["blockedResult"] !== "string") {
-    fail("result recovery identity or snapshot mismatch");
-  }
-  const blocked = validateResultData(params, value["blockedResult"]);
-  if (blocked.status !== "blocked")
-    fail("result recovery must preserve a blocked result");
-  const savedCandidate = validateResultData(
-    params,
-    JSON.stringify(value["candidate"])
-  );
-  if (savedCandidate.status !== "clean" && savedCandidate.status !== "changed") {
-    fail("result recovery requires a completed candidate");
-  }
-  let candidate = savedCandidate.status === "changed" && savedCandidate.classification === "minor" && classifyRangeEffect(params.before, params.head) === "behavioral" ? { ...savedCandidate, classification: "material" } : savedCandidate;
-  const current = Buffer.from(readResultBytes(params.resultFile)).toString(
-    "utf8"
-  );
-  const promotedCandidate = savedCandidate.status === "changed" && savedCandidate.classification === "minor" ? { ...savedCandidate, classification: "material" } : null;
-  const canonicalPromotion = promotedCandidate ? JSON.stringify(promotedCandidate, Object.keys(promotedCandidate).sort()) + "\n" : null;
-  if (promotedCandidate !== null && canonicalPromotion !== null && current === canonicalPromotion) {
-    candidate = promotedCandidate;
-  }
-  const canonicalCandidate = JSON.stringify(candidate, Object.keys(candidate).sort()) + "\n";
-  if (current !== value["blockedResult"] && current !== canonicalCandidate) {
-    fail("result recovery no longer matches the saved result");
-  }
-  return candidate;
-}
-
-// src/ledger.ts
-function ledgerComments(repo, pr) {
-  return revalidatedComments(getReviewComments(repo, pr), repo, pr);
-}
-function requireCarriedFixRun(params) {
-  const records = getReviewComments(params.repo, params.pr).map((row) => matchRevalidation(String(row.body ?? ""))).filter(
-    (record) => record?.fingerprint === params.fingerprint && record.occurrence === params.occurrence
-  );
-  const latest = records.at(-1);
-  if (latest) {
-    const run = requireRevalidationRun(params);
-    if (run.id !== latest.runId || run.commentId !== latest.runCommentId || run.maxRounds !== latest.maxRounds || latest.engine !== params.engine || latest.round !== params.round)
-      fail("carried finding belongs to a different active run or pass");
-  }
-  return latest;
-}
-function threadProtocolRecords(thread, historicalCommentIds) {
-  verifyPseudoV3History([thread], historicalCommentIds);
-  const rawComments = thread.comments.nodes;
-  const hasRevalidation = rawComments.some(
-    (row) => String(row.body ?? "").includes("<!-- local-review-revalidation:")
-  );
-  if (hasRevalidation && (!thread.repository?.nameWithOwner || thread.pullRequest?.number === void 0))
-    fail("revalidation thread requires repository and PR scope");
-  const comments = hasRevalidation ? revalidatedComments(
-    rawComments,
-    thread.repository.nameWithOwner,
-    thread.pullRequest.number,
-    true
-  ) : rawComments;
-  const actor = currentActor();
-  const findingsV3 = [];
-  const dispositionsV3 = [];
-  const severitiesV3 = [];
-  const findingsV1 = [];
-  const dispositionsV1 = [];
-  for (let index = 0; index < comments.length; index++) {
-    const row = comments[index];
-    const body = String(row.body ?? "");
-    const author = row.author ?? row.user;
-    if (!author || typeof author.login !== "string") {
-      if (body.includes("<!-- local-review")) {
-        fail("could not establish local-review comment ownership");
-      }
-      continue;
-    }
-    if (author.login !== actor) {
-      continue;
-    }
-    const firstLine = body.split("\n", 1)[0].replace(/\r$/, "");
-    const pseudo = matchPseudoV3(body);
-    const findingV3 = matchFinding(body);
-    const dispositionV3 = matchDisposition(body);
-    const severityV3 = matchSeverityCorrection(body);
-    if (body.includes("<!-- local-review:v3") && !findingV3 && !pseudo) {
-      fail("actor-owned local-review:v3 marker is malformed or unsupported");
-    }
-    const findingV1 = FINDING_V1_RE.exec(body);
-    const dispositionV1 = DISPOSITION_V1_RE.exec(body);
-    if (PROTOCOL_THREAD_MARKER_RE.test(firstLine) && !findingV3 && !dispositionV3 && !severityV3 && !findingV1 && !dispositionV1) {
-      fail("actor-owned local-review marker is malformed or unsupported");
-    }
-    if (findingV3) {
-      if (typeof row["createdAt"] === "string") {
-        findingV3.postedAt = row["createdAt"];
-      }
-      findingsV3.push([index, findingV3]);
-    }
-    if (dispositionV3) {
-      dispositionsV3.push([index, dispositionV3]);
-    }
-    if (severityV3) {
-      severitiesV3.push([index, severityV3]);
-    }
-    const legacyMarker = LEGACY_THREAD_MARKER_RE.test(firstLine);
-    if ((body.includes(FINDING_V1) || body.includes(DISPOSITION_V1) || legacyMarker) && !findingV1 && !dispositionV1) {
-      fail("actor-owned legacy local-review marker is malformed");
-    }
-    if (findingV1?.groups) {
-      verifyV1Marker(body, findingV1, "finding");
-      findingsV1.push([
-        index,
-        {
-          engine: findingV1.groups["engine"],
-          round: parseInt(findingV1.groups["round"], 10),
-          head: findingV1.groups["head"],
-          fingerprint: findingV1.groups["fingerprint"]
-        }
-      ]);
-    }
-    if (dispositionV1?.groups) {
-      verifyV1Marker(body, dispositionV1, "disposition");
-      dispositionsV1.push([
-        index,
-        {
-          engine: dispositionV1.groups["engine"],
-          round: parseInt(dispositionV1.groups["round"], 10),
-          head: dispositionV1.groups["head"],
-          fingerprint: dispositionV1.groups["fingerprint"],
-          outcome: dispositionV1.groups["outcome"]
-        }
-      ]);
-    }
-  }
-  if (findingsV1.length > 0 || dispositionsV1.length > 0) {
-    if (thread.isResolved !== true) {
-      fail("legacy local-review finding thread is unresolved");
-    }
-    for (const [findingIndex, finding] of findingsV1) {
-      const settled = dispositionsV1.some(
-        ([index, disposition]) => index > findingIndex && disposition.fingerprint === finding.fingerprint
-      );
-      if (!settled) {
-        fail(
-          "legacy local-review finding lacks a later root-cause disposition"
-        );
-      }
-    }
-    for (const [dispositionIndex, disposition] of dispositionsV1) {
-      if (!findingsV1.some(
-        ([index, finding]) => index < dispositionIndex && finding.fingerprint === disposition.fingerprint
-      )) {
-        fail("legacy local-review ledger contains an orphan disposition");
-      }
-    }
-  }
-  applyThreadSeverityCorrections(findingsV3, dispositionsV3, severitiesV3);
-  return {
-    findingsV3,
-    dispositionsV3,
-    severitiesV3,
-    findingsV1,
-    dispositionsV1
-  };
-}
-function applyThreadSeverityCorrections(findingsV3, dispositionsV3, severitiesV3) {
-  for (const [correctionIndex, correction] of severitiesV3) {
-    const matchingFindings = findingsV3.filter(
-      ([findingIndex2, finding2]) => findingIndex2 < correctionIndex && finding2.engine === correction.engine && finding2.round === correction.round && finding2.head === correction.head && finding2.fingerprint === correction.fingerprint && finding2.occurrence === correction.occurrence
-    );
-    if (matchingFindings.length !== 1) {
-      fail(
-        "local-review severity correction does not match an earlier finding in the same thread"
-      );
-    }
-    const [findingIndex, finding] = matchingFindings[0];
-    if (dispositionsV3.some(
-      ([dispIndex, disp]) => dispIndex < correctionIndex && disp.engine === finding.engine && disp.round === finding.round && disp.fingerprint === finding.fingerprint && disp.occurrence === finding.occurrence
-    )) {
-      fail(
-        "local-review severity correction was posted after its finding was disposed"
-      );
-    }
-    if (findingsV3.some(
-      ([nextIndex, nextFinding]) => nextIndex > findingIndex && nextIndex < correctionIndex && nextFinding.fingerprint === finding.fingerprint
-    )) {
-      fail(
-        "local-review severity correction was posted after a later occurrence reopened the finding"
-      );
-    }
-    if (correction.from !== finding.severity || !isUpwardSeverity(finding.severity, correction.to)) {
-      fail(
-        "local-review severity correction conflicts with current finding severity"
-      );
-    }
-    finding.severity = correction.to;
-  }
-}
-function pairDispositions(findings, dispositions) {
-  const matched = [];
-  const used = /* @__PURE__ */ new Set();
-  for (const [findingIndex, finding] of findings) {
-    const candidates = dispositions.filter(([index, disposition2]) => {
-      if (index <= findingIndex) return false;
-      if (disposition2.engine !== finding.engine) return false;
-      if (disposition2.round !== finding.round) return false;
-      if (disposition2.fingerprint !== finding.fingerprint) return false;
-      if ("occurrence" in finding && "occurrence" in disposition2) {
-        if (finding.occurrence !== disposition2.occurrence) return false;
-      }
-      return true;
-    });
-    if (candidates.length !== 1) {
-      fail("local-review finding lacks exactly one matching disposition");
-    }
-    const [dispositionIndex, disposition] = candidates[0];
-    const nextFindingIndexes = findings.filter(
-      ([nextIndex, nextFinding]) => nextIndex > findingIndex && nextFinding.fingerprint === finding.fingerprint
-    ).map(([nextIndex]) => nextIndex);
-    if (nextFindingIndexes.length > 0 && dispositionIndex >= Math.min(...nextFindingIndexes)) {
-      fail("local-review recurrence was opened before the prior disposition");
-    }
-    if (used.has(dispositionIndex)) {
-      fail("local-review disposition matches multiple findings");
-    }
-    used.add(dispositionIndex);
-    matched.push([finding, disposition]);
-  }
-  if (used.size !== dispositions.length) {
-    fail("local-review ledger contains an orphan disposition");
-  }
-  return matched;
-}
-function verifyForwardTransitionOrFail(repo, before, after, message) {
-  if (!compareIsForward(repo, before, after)) {
-    fail(message);
-  }
-}
-function verifyForwardTransition(repo, before, after) {
-  if (before === after) {
-    fail("superseding fixed occurrence is not a forward transition");
-  }
-  verifyForwardTransitionOrFail(
-    repo,
-    before,
-    after,
-    "superseding local-review occurrence is not forward-only"
-  );
-}
-function verifyHistoricalThreads(repo, pr) {
-  for (const thread of reviewThreads(repo, pr)) {
-    threadProtocolRecords(thread);
-  }
-}
-function verifyBlockingNotDeferred(repo, matched) {
-  const grouped = /* @__PURE__ */ new Map();
-  for (const [finding, disposition] of matched) {
-    const list2 = grouped.get(finding.fingerprint) ?? [];
-    list2.push([finding.occurrence, finding, disposition]);
-    grouped.set(finding.fingerprint, list2);
-  }
-  for (const records of grouped.values()) {
-    records.sort((a, b) => a[0] - b[0]);
-    const [, finding, disposition] = records[records.length - 1];
-    if (finding.severity === "blocking" && disposition.outcome === "deferred") {
-      fail("blocking local-review findings cannot be deferred");
-    }
-    const priorUnfixedBlockers = [];
-    for (let index = 0; index < records.length - 1; index++) {
-      const [, priorFinding, priorDisposition] = records[index];
-      if (priorFinding.severity === "blocking" && priorDisposition.outcome === "deferred") {
-        priorUnfixedBlockers.push(index);
-      }
-    }
-    if (priorUnfixedBlockers.length === 0) {
-      continue;
-    }
-    if (disposition.outcome === "deferred") {
-      fail("a deferred blocker must be fixed or dismissed with evidence");
-    }
-    if (repo === void 0) {
-      fail(
-        "clearing an unfixed blocker requires a repository to verify against"
-      );
-    }
-    const start = priorUnfixedBlockers[priorUnfixedBlockers.length - 1];
-    for (let index = start; index < records.length - 1; index++) {
-      verifyForwardTransition(
-        repo,
-        records[index][2].head,
-        records[index + 1][1].head
-      );
-    }
-    if (disposition.outcome === "fixed" || finding.head !== disposition.head) {
-      verifyForwardTransition(repo, finding.head, disposition.head);
-    }
-  }
-}
-function verifyThreadDispositions(threads, historicalCommentIds, options) {
-  if (options?.repo !== void 0 && options.pr !== void 0) {
-    assertThreadScope(threads, options.repo, options.pr);
-  }
-  const matched = [];
-  const topology = /* @__PURE__ */ new Map();
-  for (const thread of threads) {
-    const { findingsV3, dispositionsV3 } = threadProtocolRecords(
-      thread,
-      historicalCommentIds
-    );
-    if (findingsV3.length === 0 && dispositionsV3.length === 0) {
-      continue;
-    }
-    if (findingsV3.length === 0) {
-      fail("local-review ledger contains a disposition without a finding");
-    }
-    if (typeof thread.id !== "string" || !thread.id) {
-      fail("local-review finding thread has no stable identity");
-    }
-    for (const [findingIndex, finding] of findingsV3) {
-      const list2 = topology.get(finding.fingerprint) ?? [];
-      list2.push({ threadId: thread.id, findingIndex, finding });
-      topology.set(finding.fingerprint, list2);
-    }
-    if (thread.isResolved !== true) {
-      fail(`local-review finding thread ${thread.id} is unresolved`);
-    }
-    matched.push(...pairDispositions(findingsV3, dispositionsV3));
-  }
-  for (const records of topology.values()) {
-    const threadIds = new Set(records.map((record) => record.threadId));
-    const occurrences = records.map((record) => record.finding.occurrence);
-    const expected = records.map((_, index) => index + 1);
-    const roots = records.filter((record) => record.finding.occurrence === 1);
-    if (threadIds.size !== 1 || occurrences.length !== expected.length || occurrences.some((value, index) => value !== expected[index]) || roots.length !== 1 || roots[0].findingIndex !== 0) {
-      fail("local-review fingerprint topology is invalid");
-    }
-  }
-  verifyBlockingNotDeferred(options?.repo, matched);
-  return matched;
-}
-function postedBeforeRun(finding, runStartedAt) {
-  if (finding.postedAt === void 0 || runStartedAt === void 0) {
-    return false;
-  }
-  const posted = Date.parse(finding.postedAt);
-  const started = Date.parse(runStartedAt);
-  return Number.isFinite(posted) && Number.isFinite(started) && posted < started;
-}
-function currentRun(repo, pr) {
-  return reviewRuns(getIssueComments(repo, pr)).at(-1);
-}
-function currentRunStartedAt(repo, pr) {
-  return currentRun(repo, pr)?.startedAt;
-}
-function sameRoundDispositions(args, matched, allowedHeads, slips) {
-  const evidence = /* @__PURE__ */ new Map();
-  for (const [finding, disposition] of matched) {
-    if (finding.engine !== args.engine || finding.round !== args.round) {
-      continue;
-    }
-    if (postedBeforeRun(finding, args.runStartedAt)) {
-      continue;
-    }
-    const findingHead = finding.head;
-    const dispositionHead = disposition.head;
-    const findingPosition = Object.prototype.hasOwnProperty.call(
-      allowedHeads,
-      findingHead
-    ) ? allowedHeads[findingHead] : void 0;
-    if (findingPosition === void 0) {
-      if (disposition.outcome !== "fixed") {
-        continue;
-      }
-      if (dispositionHead === findingHead) {
-        fail("historical fixed disposition is not a forward transition");
-      }
-      if (args.repo === void 0) {
-        fail("historical fixed disposition is not a forward transition");
-      }
-      verifyForwardTransitionOrFail(
-        args.repo,
-        findingHead,
-        dispositionHead,
-        "historical fixed disposition is not a forward transition"
-      );
-      continue;
-    }
-    if (disposition.outcome === "fixed" && dispositionHead === findingHead) {
-      if (slips === void 0) {
-        fail("fixed finding was not posted before its disposition head");
-      }
-      slips.push(
-        `${finding.fingerprint} occurrence ${finding.occurrence} was posted at its fix head`
-      );
-    } else {
-      const dispositionPosition = Object.prototype.hasOwnProperty.call(
-        allowedHeads,
-        dispositionHead
-      ) ? allowedHeads[dispositionHead] : void 0;
-      if (dispositionPosition === void 0 || dispositionPosition < findingPosition || disposition.outcome === "fixed" && dispositionPosition === findingPosition) {
-        fail(
-          "same-round finding disposition is outside the observed transition"
-        );
-      }
-    }
-    if (finding.severity === "blocking" && disposition.outcome === "deferred") {
-      fail("blocking local-review findings cannot be deferred");
-    }
-    const fixed = disposition.outcome === "fixed";
-    const fixedMajor = fixed && (finding.severity === "blocking" || finding.severity === "major");
-    const fixedNonblocking = fixed && finding.severity !== "blocking";
-    const previous = evidence.get(finding.fingerprint) ?? [false, false, false];
-    evidence.set(finding.fingerprint, [
-      previous[0] || fixed,
-      previous[1] || fixedMajor,
-      previous[2] || fixedNonblocking
-    ]);
-  }
-  return Array.from(evidence.keys()).sort().map(
-    (fingerprint) => [fingerprint, ...evidence.get(fingerprint)]
-  );
-}
-function transitionHeads(params) {
-  const target = resultHead(params);
-  if (params.allowedHeadsFile !== void 0) {
-    return loadAllowedHeads(
-      params.allowedHeadsFile,
-      params.before,
-      target,
-      params.repo
-    );
-  }
-  if (params.before === target) {
-    return { [params.before]: 0 };
-  }
-  const runner2 = getGitHubRunner();
-  const list2 = runner2.gitRevList ? runner2.gitRevList(params.before, target) : execFileSync4(
-    "git",
-    [
-      "rev-list",
-      "--reverse",
-      "--ancestry-path",
-      `${params.before}..${target}`
-    ],
-    {
-      encoding: "utf8",
-      stdio: ["pipe", "pipe", "pipe"],
-      maxBuffer: SUBPROCESS_MAX_BUFFER
-    }
-  ).trim().split(/\r?\n/).filter(Boolean);
-  const values = [params.before, ...list2];
-  if (values[values.length - 1] !== target || new Set(values).size !== values.length) {
-    fail("review result transition is not forward-only");
-  }
-  const heads = {};
-  values.forEach((value, index) => {
-    heads[value] = index;
-  });
-  return heads;
-}
-var ATTESTATION_PREFIXES = [
-  "<!-- local-review-pass:v3",
-  "<!-- local-review-complete:v3"
-];
-function readEarlierInRun(rows, run, engine, round) {
-  const reader = engineIdentity(engine);
-  return rows.some((row) => {
-    const id = row["id"];
-    if (typeof id !== "number" || !Number.isSafeInteger(id)) return true;
-    if (id <= run.commentId) return false;
-    const body = row["body"];
-    if (typeof body !== "string") return false;
-    if (!ATTESTATION_PREFIXES.some((prefix2) => body.startsWith(prefix2))) {
-      return false;
-    }
-    const firstLine = body.split("\n", 1)[0].replace(/\r$/, "");
-    const match = PASS_V3_RE.exec(firstLine) ?? COMPLETE_V3_RE.exec(firstLine);
-    if (match?.index !== 0 || !match.groups) return true;
-    return engineIdentity(match.groups["engine"]) === reader && parseInt(match.groups["round"], 10) < round;
-  });
-}
-function isConvergenceRound(params) {
-  const rows = getIssueComments(params.repo, params.pr);
-  const run = reviewRuns(rows).at(-1);
-  if (params.round < (run?.tier === "lean" ? 2 : 3)) return false;
-  if (run === void 0) return true;
-  return readEarlierInRun(rows, run, params.engine, params.round);
-}
-function verifyResultEvidence(args, threads, options) {
-  const data = options?.data ?? validateResultData(args, readResultBytes(args.resultFile));
-  if (data.status !== "clean" && data.status !== "changed") {
-    fail("ledger result evidence requires a clean or changed review result");
-  }
-  verifyReviewBase(args.repo, args.pr, args.base, args.before);
-  verifyGitTransition(args.before, resultHead(args), args.head);
-  const matched = verifyThreadDispositions(
-    threads,
-    options?.historicalCommentIds,
-    { repo: args.repo, pr: args.pr }
-  );
-  const allowedHeads = options?.allowedHeads ?? transitionHeads(args);
-  const evidence = sameRoundDispositions(
-    { ...args, runStartedAt: currentRunStartedAt(args.repo, args.pr) },
-    matched,
-    allowedHeads
-  );
-  const evidenceFingerprints = evidence.map(([fingerprint]) => fingerprint);
-  const expected = [...data.findingFingerprints].sort();
-  if (evidenceFingerprints.length !== expected.length || evidenceFingerprints.some((value, index) => value !== expected[index])) {
-    fail(
-      "review result fingerprints do not equal the complete same-round disposition set"
-    );
-  }
-  if (data.status === "clean") {
-    if (evidence.some(([, hasFix]) => hasFix)) {
-      fail("clean review results cannot have same-round fixes");
-    }
-    return data;
-  }
-  if (evidence.length === 0) {
-    fail("changed review results require ledger evidence");
-  }
-  if (data.classification === "minor" && classifyRangeEffect(args.before, resultHead(args)) === "behavioral") {
-    fail("minor classification requires a non-behavioral change range");
-  }
-  if (!evidence.some(([, hasFix]) => hasFix)) {
-    fail("changed review results require a fixed ledger finding");
-  }
-  const convergence = isConvergenceRound(args);
-  if (convergence && data.classification !== "material") {
-    fail("convergence changed review results require material classification");
-  }
-  if (convergence && evidence.some(([, , , hasNonblockingFix]) => hasNonblockingFix)) {
-    fail("convergence review results cannot fix non-blocking findings");
-  }
-  return data;
-}
-function writeResult(params) {
-  const actor = assertActor(params.actor);
-  const historicalSha256 = historicalSnapshotDigest(params);
-  verifyReviewBase(params.repo, params.pr, params.base, params.before);
-  verifyGitTransition(params.before, params.head, params.head);
-  const threads = reviewThreads(params.repo, params.pr);
-  const historicalCommentIds = loadHistoricalCommentIds(
-    params.historicalCommentIdsFile
-  );
-  const matched = verifyThreadDispositions(threads, historicalCommentIds, {
-    repo: params.repo,
-    pr: params.pr
-  });
-  const allowedHeads = transitionHeads({
-    repo: params.repo,
-    before: params.before,
-    head: params.head,
-    allowedHeadsFile: params.allowedHeadsFile
-  });
-  const dispositions = sameRoundDispositions(
-    { ...params, runStartedAt: currentRunStartedAt(params.repo, params.pr) },
-    matched,
-    allowedHeads
-  );
-  const changed = params.before !== params.head;
-  if (!changed && dispositions.some(([, hasFix]) => hasFix)) {
-    fail("clean review results cannot have same-round fixes");
-  }
-  if (changed && params.classification !== "minor" && params.classification !== "material") {
-    fail("changed review result requires --classification");
-  }
-  if (!changed && params.classification !== void 0) {
-    fail("clean review result cannot have a classification");
-  }
-  const convergence = isConvergenceRound(params);
-  if (changed && convergence && params.classification !== "material") {
-    fail("convergence changed review results require material classification");
-  }
-  if (changed && dispositions.length === 0) {
-    fail("changed review results require ledger evidence");
-  }
-  if (changed && !dispositions.some(([, hasFix]) => hasFix)) {
-    fail("changed review results require a fixed ledger finding");
-  }
-  if (changed && convergence && dispositions.some(([, , , hasNonblockingFix]) => hasNonblockingFix)) {
-    fail("convergence review results cannot fix non-blocking findings");
-  }
-  const value = {
-    version: PROTOCOL_VERSION,
-    status: changed ? "changed" : "clean",
-    engine: params.engine,
-    round: params.round,
-    baseSha: params.base,
-    beforeSha: params.before,
-    afterSha: params.head,
-    classification: changed ? params.classification : null,
-    findingFingerprints: dispositions.map(([fingerprint]) => fingerprint),
-    finalLaneComplete: true
-  };
-  const candidate = validateResultData(params, JSON.stringify(value));
-  try {
-    verifyResultEvidence(params, threads, {
-      data: candidate,
-      allowedHeads,
-      historicalCommentIds
-    });
-  } catch (error) {
-    saveResultRecovery(params, candidate, actor, historicalSha256);
-    throw error;
-  }
-  if (historicalSnapshotDigest(params) !== historicalSha256) {
-    fail("pre-pass comment snapshot changed during result derivation");
-  }
-  writeResultFile(params.resultFile, value);
-  archiveResultRecovery(params.resultFile);
-  const raw = readResultBytes(params.resultFile);
-  const resultSha256 = sha256Bytes(raw);
-  return { ...candidate, resultSha256 };
-}
-function checkBlockedRound(params) {
-  if (params.before === params.head) {
-    fail("a blocked round that published nothing has no fix to recover");
-  }
-  verifyHead(params.repo, params.pr, params.head);
-  verifyReviewBase(params.repo, params.pr, params.base, params.before);
-  verifyGitTransition(params.before, params.head, params.head);
-  const threads = reviewThreads(params.repo, params.pr);
-  const matched = verifyThreadDispositions(
-    threads,
-    loadHistoricalCommentIds(params.historicalCommentIdsFile),
-    { repo: params.repo, pr: params.pr }
-  );
-  const allowedHeads = transitionHeads(params);
-  const slips = [];
-  const dispositions = sameRoundDispositions(
-    { ...params, runStartedAt: currentRunStartedAt(params.repo, params.pr) },
-    matched,
-    allowedHeads,
-    slips
-  );
-  if (!dispositions.some(([, hasFix]) => hasFix)) {
-    fail(
-      "the blocked round published a change with no fixed same-round finding; it was not reviewed"
-    );
-  }
-  if (isConvergenceRound(params)) {
-    for (const [fingerprint, , , hasNonblockingFix] of dispositions) {
-      if (hasNonblockingFix) {
-        slips.push(
-          `${fingerprint} is a non-blocking fix in a convergence round`
-        );
-      }
-    }
-  }
-  if (slips.length === 0) {
-    fail(
-      "the blocked round has no label or ordering slip to recover; reconcile its ledger"
-    );
-  }
-  verifyHead(params.repo, params.pr, params.head);
-  return {
-    engine: params.engine,
-    round: params.round,
-    before: params.before,
-    head: params.head,
-    slips,
-    recoverable: true
-  };
-}
-function recoverResult(params) {
-  const actor = assertLiveActor(assertActor(params.actor));
-  verifyHead(params.repo, params.pr, params.head);
-  const candidate = readResultRecovery(params, actor);
-  const threads = reviewThreads(params.repo, params.pr);
-  const historicalCommentIds = loadHistoricalCommentIds(
-    params.historicalCommentIdsFile
-  );
-  verifyResultEvidence(params, threads, {
-    data: candidate,
-    historicalCommentIds
-  });
-  const confirmed = readResultRecovery(params, actor);
-  if (confirmed.classification !== candidate.classification) {
-    fail("result recovery classification changed during finalization");
-  }
-  verifyHead(params.repo, params.pr, params.head);
-  assertLiveActor(actor);
-  writeResultFile(params.resultFile, { ...candidate });
-  return {
-    ...candidate,
-    resultSha256: sha256Bytes(readResultBytes(params.resultFile))
-  };
-}
-function preflightAnchor(params) {
-  verifyHead(params.repo, params.pr, params.head);
-  const files = getPrFiles(params.repo, params.pr);
-  const line = params.fileLevel ? null : params.line;
-  const side = params.fileLevel ? null : params.side ?? "RIGHT";
-  validateAnchor(files, params.path, line, side);
-  return {
-    anchor: params.fileLevel ? "file" : `${params.side ?? "RIGHT"}:${params.line}`,
-    path: params.path,
-    verified: true
-  };
-}
-function preflightFix(params) {
-  requireCarriedFixRun(params);
-  verifyHead(params.repo, params.pr, params.head);
-  const comments = ledgerComments(params.repo, params.pr);
-  const stance = roundStance(params);
-  const severity = fixableFindingSeverity(comments, params, stance);
-  verifyHead(params.repo, params.pr, params.head);
-  return { ...params, severity, stance, verified: true };
-}
-function preflightPublish(params) {
-  if (params.findings.length === 0) {
-    fail(
-      "preflight-publish requires the finding identity of every fix in the push; post each finding before publishing its fix"
-    );
-  }
-  const keys = params.findings.map(
-    ({ fingerprint, occurrence }) => `${fingerprint}#${occurrence}`
-  );
-  if (new Set(keys).size !== keys.length) {
-    fail("preflight-publish findings must not repeat");
-  }
-  verifyHead(params.repo, params.pr, params.head);
-  const comments = ledgerComments(params.repo, params.pr);
-  const stance = roundStance(params);
-  for (const finding of params.findings)
-    requireCarriedFixRun({ ...params, ...finding });
-  const findings = params.findings.map((finding) => ({
-    ...finding,
-    severity: fixableFindingSeverity(
-      comments,
-      { ...params, ...finding },
-      stance
-    )
-  }));
-  verifyHead(params.repo, params.pr, params.head);
-  return { ...params, findings, stance, verified: true };
-}
-function roundStance(params) {
-  return isConvergenceRound(params) ? "convergence" : "adversarial";
-}
-function fixableFindingSeverity(comments, params, stance) {
-  const label = `${params.fingerprint} occurrence ${params.occurrence}`;
-  const records = findingRows(comments, params.fingerprint);
-  const matches = records.filter(
-    ({ match }) => match.engine === params.engine && match.round === params.round && match.head === params.head && match.occurrence === params.occurrence
-  );
-  if (matches.length !== 1) {
-    fail(
-      `fixing ${label} requires exactly one authenticated finding at this head, engine, round, fingerprint, and occurrence; post the finding before its fix is published`
-    );
-  }
-  if (records.some(({ match }) => match.occurrence > params.occurrence)) {
-    fail(`fixing ${label} requires the latest finding occurrence`);
-  }
-  if (comments.some((row) => {
-    const disposition = matchDisposition(String(row.body ?? ""));
-    return disposition?.engine === params.engine && disposition.round === params.round && disposition.fingerprint === params.fingerprint && disposition.occurrence === params.occurrence;
-  })) {
-    fail(`fixing ${label} requires an undisposed finding`);
-  }
-  const severity = matches[0].match.severity;
-  if (stance === "convergence" && severity !== "blocking") {
-    fail(
-      `convergence fixes require a posted blocking finding; ${label} is ${severity}: defer it and leave its change out of the push`
-    );
-  }
-  return severity;
-}
-function findingRows(comments, fingerprint) {
-  const findings = [];
-  const dispositions = [];
-  const corrections = [];
-  for (let index = 0; index < comments.length; index++) {
-    const row = comments[index];
-    const body = String(row.body ?? "");
-    const finding = matchFinding(body);
-    const disposition = matchDisposition(body);
-    const correction = matchSeverityCorrection(body);
-    if (finding !== null && finding.fingerprint === fingerprint) {
-      findings.push({ index, row, match: { ...finding } });
-    }
-    if (disposition !== null && disposition.fingerprint === fingerprint) {
-      dispositions.push({ index, row, match: disposition });
-    }
-    if (correction !== null && correction.fingerprint === fingerprint) {
-      corrections.push({ index, row, match: correction });
-    }
-  }
-  const rootEntries = findings.filter((entry) => entry.match.occurrence === 1);
-  const rootId = rootEntries.length === 1 ? rootEntries[0].row.databaseId ?? rootEntries[0].row.id : void 0;
-  for (const corr of corrections) {
-    const inReplyTo = corr.row["in_reply_to_id"];
-    if (typeof rootId === "number" && typeof inReplyTo === "number" && inReplyTo !== rootId) {
-      fail(
-        "local-review severity correction does not belong to the finding root thread"
-      );
-    }
-    const matching = findings.filter(
-      (f) => f.index < corr.index && f.match.engine === corr.match.engine && f.match.round === corr.match.round && f.match.head === corr.match.head && f.match.fingerprint === corr.match.fingerprint && f.match.occurrence === corr.match.occurrence
-    );
-    if (matching.length !== 1) {
-      fail(
-        "local-review severity correction does not match an earlier finding in the same thread"
-      );
-    }
-    const target = matching[0];
-    if (dispositions.some(
-      (d) => d.index < corr.index && d.match.engine === target.match.engine && d.match.round === target.match.round && d.match.fingerprint === target.match.fingerprint && d.match.occurrence === target.match.occurrence
-    )) {
-      fail(
-        "local-review severity correction was posted after its finding was disposed"
-      );
-    }
-    if (findings.some(
-      (f) => f.index > target.index && f.index < corr.index && f.match.fingerprint === target.match.fingerprint
-    )) {
-      fail(
-        "local-review severity correction was posted after a later occurrence reopened the finding"
-      );
-    }
-    if (corr.match.from !== target.match.severity || !isUpwardSeverity(target.match.severity, corr.match.to)) {
-      fail(
-        "local-review severity correction conflicts with current finding severity"
-      );
-    }
-    target.match.severity = corr.match.to;
-  }
-  return findings.map(({ row, match }) => ({ row, match }));
-}
-function assertRootComment(rows, commentId) {
-  const roots = rows.filter((entry) => entry.match.occurrence === 1);
-  if (roots.length !== 1 || (roots[0]?.row.databaseId ?? roots[0]?.row.id) !== commentId) {
-    fail("--comment-id does not identify the fingerprint root comment");
-  }
-}
-function postFinding(params) {
-  const content = resolveContent(params);
-  let marker;
-  let body;
-  const isV3 = content !== void 0;
-  if (isV3) {
-    if (!params.engine || params.round === void 0 || !params.fingerprint || !params.severity || !params.lens) {
-      fail(
-        "v3 content mode requires --engine, --round, --fingerprint, --severity, --lens"
-      );
-    }
-    const contentStr = content;
-    const built = buildFindingBody({
-      engine: params.engine,
-      round: params.round,
-      head: params.head,
-      fingerprint: params.fingerprint,
-      occurrence: params.occurrence ?? 1,
-      severity: params.severity,
-      lens: params.lens,
-      content: contentStr
-    });
-    marker = built.marker;
-    body = built.body;
-  } else {
-    marker = FINDING_V1;
-    body = readLegacyBody(params.bodyFile ?? "-", marker, params.content);
-  }
-  verifyHead(params.repo, params.pr, params.head);
-  const files = getPrFiles(params.repo, params.pr);
-  const line = params.fileLevel ? null : params.line;
-  const side = params.fileLevel ? null : params.side ?? "RIGHT";
-  validateAnchor(files, params.path, line, side);
-  let commentId;
-  let replayed = false;
-  if (isV3) {
-    const comments = ledgerComments(params.repo, params.pr);
-    if (rowsHaveHistoricalMarkers(comments)) {
-      verifyHistoricalThreads(params.repo, params.pr);
-    }
-    const existing = findMatchingBody(
-      comments,
-      marker,
-      body
-    );
-    const records = findingRows(comments, params.fingerprint);
-    if (existing === null && records.length > 0) {
-      fail("fingerprint already has a root thread; use reopen-occurrence");
-    }
-    if ((params.occurrence ?? 1) !== 1) {
-      fail("post-finding creates occurrence 1; use reopen-occurrence later");
-    }
-    const res = postReviewComment(
-      params.repo,
-      params.pr,
-      params.head,
-      marker,
-      body,
-      {
-        path: params.path,
-        line: params.fileLevel ? void 0 : params.line,
-        side: params.fileLevel ? void 0 : params.side ?? "RIGHT",
-        fileLevel: params.fileLevel
-      }
-    );
-    commentId = res.commentId;
-    replayed = res.replayed;
-  } else {
-    const response = postInlineComment(params.repo, params.pr, {
-      body,
-      commitId: params.head,
-      path: params.path,
-      line: params.line,
-      side: params.side ?? "RIGHT",
-      fileLevel: params.fileLevel
-    });
-    commentId = getPostedCommentId(response);
-    verifyComment(params.repo, commentId, body, void 0, params.pr);
-    verifyHead(params.repo, params.pr, params.head);
-  }
-  return {
-    comment_id: commentId,
-    verified: true,
-    ...isV3 ? { replayed } : {}
-  };
-}
-function reopenOccurrence(params) {
-  const content = resolveContent(params);
-  if (content === void 0) {
-    fail("reopen-occurrence requires content or content-file");
-  }
-  const { marker, body } = buildFindingBody({
-    engine: params.engine,
-    round: params.round,
-    head: params.head,
-    fingerprint: params.fingerprint,
-    occurrence: params.occurrence,
-    severity: params.severity,
-    lens: params.lens,
-    content
-  });
-  verifyHead(params.repo, params.pr, params.head);
-  const comments = ledgerComments(params.repo, params.pr);
-  if (rowsHaveHistoricalMarkers(comments)) {
-    verifyHistoricalThreads(params.repo, params.pr);
-  }
-  const records = findingRows(comments, params.fingerprint);
-  const existing = findMatchingBody(
-    comments,
-    marker,
-    body
-  );
-  if (params.occurrence < 2) {
-    fail("reopen-occurrence requires occurrence 2 or later");
-  }
-  assertRootComment(records, params.commentId);
-  const dispositions = comments.map((row) => matchDisposition(String(row.body ?? ""))).filter((d) => d !== null);
-  for (const { match: finding } of records) {
-    if (finding.occurrence >= params.occurrence) {
-      continue;
-    }
-    const matches = dispositions.filter(
-      (disp) => disp.engine === finding.engine && disp.round === finding.round && disp.fingerprint === finding.fingerprint && disp.occurrence === finding.occurrence
-    );
-    if (matches.length !== 1) {
-      fail("every prior finding occurrence must have exactly one disposition");
-    }
-  }
-  const occurrences = records.map((entry) => entry.match.occurrence).sort((a, b) => a - b);
-  const expectedLength = params.occurrence - (existing === null ? 1 : 0);
-  const matchSeq = occurrences.length === expectedLength && occurrences.every((v, i) => v === i + 1);
-  if (!matchSeq) {
-    fail("finding occurrences are missing, duplicated, or out of sequence");
-  }
-  const { commentId, replayed } = postReviewComment(
-    params.repo,
-    params.pr,
-    params.head,
-    marker,
-    body,
-    { replyTo: params.commentId }
-  );
-  const threadReplayed = setThreadState(
-    params.threadId,
-    false,
-    params.commentId,
-    { repo: params.repo, pr: params.pr }
-  );
-  verifyHead(params.repo, params.pr, params.head);
-  return {
-    comment_id: commentId,
-    replayed,
-    thread_replayed: threadReplayed,
-    resolved: false,
-    verified: true
-  };
-}
-function dispose(params) {
-  const carried = requireCarriedFixRun({
-    ...params,
-    occurrence: params.occurrence ?? 1
-  });
-  if (carried && params.outcome === "fixed") {
-    if (carried.head === params.head)
-      fail(
-        "a carried finding requires a published forward fix head before a fixed disposition"
-      );
-    verifyForwardTransitionOrFail(
-      params.repo,
-      carried.head,
-      params.head,
-      "a carried finding requires a published forward fix head before a fixed disposition"
-    );
-  }
-  const content = resolveContent(params);
-  if (content === void 0) {
-    fail("dispose requires content or content-file");
-  }
-  const occurrence = params.occurrence ?? 1;
-  const { marker, body } = buildDispositionBody({
-    engine: params.engine,
-    round: params.round,
-    head: params.head,
-    fingerprint: params.fingerprint,
-    occurrence,
-    outcome: params.outcome,
-    content
-  });
-  verifyHead(params.repo, params.pr, params.head);
-  const comments = ledgerComments(params.repo, params.pr);
-  if (rowsHaveHistoricalMarkers(comments)) {
-    verifyHistoricalThreads(params.repo, params.pr);
-  }
-  const records = findingRows(comments, params.fingerprint);
-  assertRootComment(records, params.commentId);
-  const matches = records.map((entry) => entry.match).filter(
-    (match) => match.engine === params.engine && match.round === params.round && match.occurrence === occurrence
-  );
-  if (matches.length !== 1) {
-    fail(
-      "disposition does not identify exactly one existing finding occurrence"
-    );
-  }
-  const finding = matches[0];
-  if (finding.severity === "blocking" && params.outcome === "deferred") {
-    fail("blocking local-review findings cannot be deferred");
-  }
-  const dispMatches = comments.filter((row) => {
-    const match = matchDisposition(String(row.body ?? ""));
-    return match !== null && match.engine === params.engine && match.round === params.round && match.fingerprint === params.fingerprint && match.occurrence === occurrence;
-  });
-  if (dispMatches.length > 1) {
-    fail("disposition identity is duplicated");
-  }
-  if (dispMatches.length === 1 && dispMatches[0]?.body !== body) {
-    fail(
-      "disposition identity already exists with conflicting content or outcome"
-    );
-  }
-  const { commentId, replayed } = postReviewComment(
-    params.repo,
-    params.pr,
-    params.head,
-    marker,
-    body,
-    { replyTo: params.commentId }
-  );
-  const threadReplayed = setThreadState(
-    params.threadId,
-    true,
-    params.commentId,
-    { repo: params.repo, pr: params.pr }
-  );
-  verifyHead(params.repo, params.pr, params.head);
-  return {
-    comment_id: commentId,
-    replayed,
-    thread_replayed: threadReplayed,
-    resolved: true,
-    verified: true
-  };
-}
-function correctSeverity(params) {
-  const content = resolveContent(params);
-  if (content === void 0) {
-    fail("correct-severity requires content or content-file");
-  }
-  const occurrence = params.occurrence ?? 1;
-  if (!Number.isSafeInteger(occurrence) || occurrence < 1) {
-    fail("occurrence must be a positive integer");
-  }
-  if (params.from !== void 0 && !isUpwardSeverity(params.from, params.severity)) {
-    fail("severity correction must increase severity");
-  }
-  const actor = assertLiveActor(assertActor());
-  verifyHead(params.repo, params.pr, params.head);
-  assertLiveActor(actor);
-  const comments = ledgerComments(params.repo, params.pr);
-  if (rowsHaveHistoricalMarkers(comments)) {
-    verifyHistoricalThreads(params.repo, params.pr);
-  }
-  const resolved = getThreadState(params.threadId, params.commentId, {
-    repo: params.repo,
-    pr: params.pr
-  });
-  if (resolved) {
-    fail("cannot correct severity on a resolved review thread");
-  }
-  const rawFindings = [];
-  const rawDispositions = [];
-  const rawCorrections = [];
-  for (let index = 0; index < comments.length; index++) {
-    const row = comments[index];
-    const body2 = String(row.body ?? "");
-    const finding = matchFinding(body2);
-    const disposition = matchDisposition(body2);
-    const correction = matchSeverityCorrection(body2);
-    if (finding !== null && finding.fingerprint === params.fingerprint) {
-      rawFindings.push({ index, row, match: { ...finding } });
-    }
-    if (disposition !== null && disposition.fingerprint === params.fingerprint) {
-      rawDispositions.push({ index, row, match: disposition });
-    }
-    if (correction !== null && correction.fingerprint === params.fingerprint) {
-      rawCorrections.push({ index, row, body: body2, match: correction });
-    }
-  }
-  assertRootComment(rawFindings, params.commentId);
-  const targetFindings = rawFindings.filter(
-    ({ match }) => match.engine === params.engine && match.round === params.round && match.head === params.head && match.occurrence === occurrence
-  );
-  if (targetFindings.length !== 1) {
-    fail(
-      "severity correction does not identify an existing finding occurrence at this head, engine, and round"
-    );
-  }
-  if (rawFindings.some(({ match }) => match.occurrence > occurrence)) {
-    fail("severity correction requires the latest finding occurrence");
-  }
-  if (rawDispositions.some(
-    ({ match }) => match.engine === params.engine && match.round === params.round && match.fingerprint === params.fingerprint && match.occurrence === occurrence
-  )) {
-    fail("cannot correct severity of a disposed finding");
-  }
-  const targetCorrections = rawCorrections.filter(
-    ({ match }) => match.engine === params.engine && match.round === params.round && match.head === params.head && match.occurrence === occurrence
-  );
-  const lastCorrection = targetCorrections.at(-1);
-  let fromSeverity;
-  let marker;
-  let body;
-  if (lastCorrection !== void 0 && lastCorrection.match.to === params.severity && (params.from === void 0 || lastCorrection.match.from === params.from)) {
-    const priorRecords = findingRows(
-      comments.slice(0, lastCorrection.index),
-      params.fingerprint
-    );
-    const priorTarget = priorRecords.find(
-      ({ match }) => match.engine === params.engine && match.round === params.round && match.head === params.head && match.occurrence === occurrence
-    );
-    if (!priorTarget || priorTarget.match.severity !== lastCorrection.match.from || rawCorrections.some((corr) => corr.index > lastCorrection.index)) {
-      fail(
-        "local-review severity correction conflicts with current finding severity"
-      );
-    }
-    fromSeverity = lastCorrection.match.from;
-    const built = buildSeverityCorrectionBody({
-      engine: params.engine,
-      round: params.round,
-      head: params.head,
-      fingerprint: params.fingerprint,
-      occurrence,
-      from: fromSeverity,
-      to: params.severity,
-      content
-    });
-    marker = built.marker;
-    body = built.body;
-    if (lastCorrection.body !== body) {
-      fail(
-        "severity correction identity already exists with conflicting content or severity"
-      );
-    }
-  } else {
-    const records = findingRows(comments, params.fingerprint);
-    const targetRecord = records.find(
-      ({ match }) => match.engine === params.engine && match.round === params.round && match.head === params.head && match.occurrence === occurrence
-    );
-    const currentSeverity = targetRecord.match.severity;
-    fromSeverity = params.from ?? currentSeverity;
-    if (fromSeverity !== currentSeverity) {
-      fail(
-        `severity correction from=${fromSeverity} does not match current finding severity ${currentSeverity}`
-      );
-    }
-    const built = buildSeverityCorrectionBody({
-      engine: params.engine,
-      round: params.round,
-      head: params.head,
-      fingerprint: params.fingerprint,
-      occurrence,
-      from: fromSeverity,
-      to: params.severity,
-      content
-    });
-    marker = built.marker;
-    body = built.body;
-  }
-  const { commentId, replayed } = postReviewComment(
-    params.repo,
-    params.pr,
-    params.head,
-    marker,
-    body,
-    { replyTo: params.commentId }
-  );
-  const threadReplayed = setThreadState(
-    params.threadId,
-    false,
-    params.commentId,
-    { repo: params.repo, pr: params.pr }
-  );
-  verifyHead(params.repo, params.pr, params.head);
-  assertLiveActor(actor);
-  return {
-    comment_id: commentId,
-    from_severity: fromSeverity,
-    severity: params.severity,
-    replayed,
-    thread_replayed: threadReplayed,
-    resolved: false,
-    verified: true
-  };
-}
-function reply(params) {
-  const content = resolveContent(params);
-  let body;
-  if (content !== void 0) {
-    if (!params.engine || params.round === void 0 || !params.fingerprint || !params.outcome) {
-      fail(
-        "legacy reply content requires engine, round, fingerprint, and outcome"
-      );
-    }
-    buildDispositionBody({
-      engine: params.engine,
-      round: params.round,
-      head: params.head,
-      fingerprint: params.fingerprint,
-      outcome: params.outcome,
-      occurrence: 1,
-      content
-    });
-    body = `${DISPOSITION_V1}engine=${params.engine} round=${params.round} head=${params.head} fingerprint=${params.fingerprint} outcome=${params.outcome} -->
-${content}`;
-  } else {
-    body = readLegacyBody(params.bodyFile ?? "-", DISPOSITION_V1, params.body);
-  }
-  const actor = assertLiveActor(assertActor());
-  verifyHead(params.repo, params.pr, params.head);
-  assertLiveActor(actor);
-  if (content !== void 0) {
-    const thread = reviewThreads(params.repo, params.pr).find(
-      (candidate) => candidate.comments.nodes[0]?.databaseId === params.commentId
-    );
-    assertLiveActor(actor);
-    if (!thread?.comments.nodes.some((row) => {
-      if ((row.author ?? row.user)?.login !== actor) return false;
-      const match = FINDING_V1_RE.exec(String(row.body ?? ""));
-      if (!match || match.groups?.["fingerprint"] !== params.fingerprint)
-        return false;
-      verifyV1Marker(String(row.body), match, "finding");
-      return true;
-    })) {
-      fail(
-        "legacy reply must name an actor-owned finding in the target thread"
-      );
-    }
-  }
-  assertLiveActor(actor);
-  const response = postReviewReply(
-    params.repo,
-    params.pr,
-    params.commentId,
-    body
-  );
-  const commentId = getPostedCommentId(response);
-  verifyComment(params.repo, commentId, body, actor, params.pr);
-  verifyHead(params.repo, params.pr, params.head);
-  assertLiveActor(actor);
-  return { comment_id: commentId, verified: true };
-}
-function postPrComment(params) {
-  const body = readLegacyBody(
-    params.bodyFile ?? "-",
-    PR_V1_MARKERS,
-    params.body
-  );
-  verifyHead(params.repo, params.pr, params.head);
-  const response = postIssueComment(params.repo, params.pr, body);
-  const commentId = getPostedCommentId(response);
-  verifyIssueComment(params.repo, commentId, body, void 0, params.pr);
-  verifyHead(params.repo, params.pr, params.head);
-  return { comment_id: commentId, verified: true };
-}
-function attest(params) {
-  const raw = readResultBytes(params.resultFile);
-  const data = validateResultData(params, raw);
-  assertActor(params.actor);
-  const resultHash = sha256Bytes(raw);
-  if (resultHash !== params.expectedResultSha256) {
-    fail("review result changed before attestation");
-  }
-  if (data.status === "blocked") {
-    fail("blocked review results cannot be attested as complete");
-  }
-  const threads = reviewThreads(
-    params.repo,
-    params.pr,
-    params.threadsFile,
-    params.expectedThreadsSha256
-  );
-  const historicalCommentIds = loadHistoricalCommentIds(
-    params.historicalCommentIdsFile
-  );
-  verifyResultEvidence(params, threads, { data, historicalCommentIds });
-  const content = resolveContent(params) ?? (data.status === "clean" ? "No new material findings." : "Review fixes completed and ledger dispositions verified.");
-  let marker;
-  if (data.status === "clean") {
-    marker = `<!-- local-review-pass:v3 engine=${params.engine} round=${params.round} base=${params.base} head=${params.head} result-sha256=${resultHash} -->`;
-  } else {
-    const fingerprints = data.findingFingerprints.join(",");
-    marker = `<!-- local-review-complete:v3 engine=${params.engine} round=${params.round} base=${params.base} before=${params.before} head=${params.head} classification=${data.classification} fingerprints=${fingerprints} result-sha256=${resultHash} -->`;
-  }
-  let body = `${marker}
-${content}`;
-  verifyHead(params.repo, params.pr, params.head);
-  const issueComments = getIssueComments(params.repo, params.pr);
-  const runs = reviewRuns(issueComments);
-  const run = runs.at(-1);
-  if (run && (run.base !== params.base || params.round > run.maxRounds)) {
-    fail(
-      "saved review result does not belong to the current run base and round budget"
-    );
-  }
-  const existing = findMatchingAttestation(
-    issueComments,
-    runs,
-    params.engine,
-    params.round,
-    body
-  );
-  let commentId;
-  let replayed = existing !== null;
-  let created = existing === null;
-  if (existing === null) {
-    try {
-      const response = postIssueComment(params.repo, params.pr, body);
-      commentId = getPostedCommentId(response);
-    } catch (error) {
-      if (error instanceof LedgerError) {
-        const refetched = getIssueComments(params.repo, params.pr);
-        const recovered = findMatchingAttestation(
-          refetched,
-          reviewRuns(refetched),
-          params.engine,
-          params.round,
-          body
-        );
-        if (recovered === null) throw error;
-        commentId = recovered.id;
-        body = recovered.body;
-        replayed = true;
-        created = false;
-      } else {
-        throw error;
-      }
-    }
-  } else {
-    commentId = existing.id;
-    body = existing.body;
-  }
-  try {
-    verifyIssueComment(params.repo, commentId, body, void 0, params.pr);
-    if (reviewRuns(getIssueComments(params.repo, params.pr)).at(-1)?.id !== run?.id) {
-      fail(
-        "review run changed during finalization; retry from the saved result after reconciling the current run"
-      );
-    }
-    verifyReviewBase(params.repo, params.pr, params.base, params.before);
-    verifyHead(params.repo, params.pr, params.head);
-  } catch (error) {
-    if (created) {
-      try {
-        deleteIssueComment(params.repo, params.pr, commentId);
-      } catch (rollbackError) {
-        throw new LedgerError(
-          `attestation verification failed and rollback could not be verified: ${rollbackError.message ?? String(rollbackError)}`,
-          { cause: error }
-        );
-      }
-    }
-    throw error;
-  }
-  return {
-    comment_id: commentId,
-    replayed,
-    result_sha256: resultHash,
-    verified: true
-  };
-}
-function finalize(params) {
-  const result = readResult(params.resultFile);
-  return attest({
-    ...params,
-    head: result.afterSha,
-    engine: result.engine,
-    round: result.round,
-    base: result.baseSha,
-    before: result.beforeSha,
-    expectedResultSha256: result.resultSha256
-  });
-}
-function resolve(params) {
-  verifyHead(params.repo, params.pr, params.head);
-  assertThreadIdsInScope(params.repo, params.pr, [params.threadId]);
-  setThreadState(params.threadId, true, void 0, {
-    repo: params.repo,
-    pr: params.pr
-  });
-  verifyHead(params.repo, params.pr, params.head);
-  return { thread_id: params.threadId, resolved: true };
-}
-function assertThreadIdsInScope(repo, pr, threadIds) {
-  const scopedIds = new Set(reviewThreads(repo, pr).map((thread) => thread.id));
-  if (threadIds.some((threadId) => !scopedIds.has(threadId))) {
-    fail("review thread does not belong to the requested PR");
-  }
-}
-function reconcile(params) {
-  verifyHead(params.repo, params.pr, params.head);
-  const comments = ledgerComments(params.repo, params.pr);
-  if (rowsHaveHistoricalMarkers(comments)) {
-    verifyHistoricalThreads(params.repo, params.pr);
-  }
-  const findingRows2 = [];
-  const dispositionRows = [];
-  const severityCorrectionRows = [];
-  const findingEntries = [];
-  const dispositionEntries = [];
-  const correctionEntries = [];
-  for (let index = 0; index < comments.length; index++) {
-    const row = comments[index];
-    const body = String(row.body ?? "");
-    const finding = matchFinding(body);
-    const disposition = matchDisposition(body);
-    const correction = matchSeverityCorrection(body);
-    if (finding && finding.fingerprint === params.fingerprint) {
-      const rowObj = {
-        id: row.databaseId ?? row.id,
-        ...finding
-      };
-      findingRows2.push(rowObj);
-      findingEntries.push({ index, rowObj, match: { ...finding } });
-    }
-    if (disposition && disposition.fingerprint === params.fingerprint) {
-      dispositionRows.push({ id: row.databaseId ?? row.id, ...disposition });
-      dispositionEntries.push({ index, match: disposition });
-    }
-    if (correction && correction.fingerprint === params.fingerprint) {
-      severityCorrectionRows.push({
-        id: row.databaseId ?? row.id,
-        ...correction
-      });
-      correctionEntries.push({
-        index,
-        inReplyTo: row["in_reply_to_id"],
-        match: correction
-      });
-    }
-  }
-  const occurrences = findingRows2.map((row) => row["occurrence"]).sort((a, b) => a - b);
-  const sequenceValid = occurrences.every((val, idx) => val === idx + 1);
-  const rootIds = findingRows2.filter((row) => row["occurrence"] === 1).map((row) => row["id"]).filter((id) => typeof id === "number");
-  const rootCommentId = rootIds.length === 1 ? rootIds[0] : void 0;
-  let correctionsValid = true;
-  for (const corr of correctionEntries) {
-    if (rootCommentId !== void 0 && typeof corr.inReplyTo === "number" && corr.inReplyTo !== rootCommentId) {
-      correctionsValid = false;
-      break;
-    }
-    const matching = findingEntries.filter(
-      (f) => f.index < corr.index && f.match.engine === corr.match.engine && f.match.round === corr.match.round && f.match.head === corr.match.head && f.match.fingerprint === corr.match.fingerprint && f.match.occurrence === corr.match.occurrence
-    );
-    if (matching.length !== 1) {
-      correctionsValid = false;
-      break;
-    }
-    const target = matching[0];
-    if (dispositionEntries.some(
-      (d) => d.index < corr.index && d.match.engine === target.match.engine && d.match.round === target.match.round && d.match.fingerprint === target.match.fingerprint && d.match.occurrence === target.match.occurrence
-    ) || findingEntries.some(
-      (f) => f.index > target.index && f.index < corr.index && f.match.fingerprint === target.match.fingerprint
-    ) || corr.match.from !== target.match.severity || !isUpwardSeverity(target.match.severity, corr.match.to)) {
-      correctionsValid = false;
-      break;
-    }
-    target.match.severity = corr.match.to;
-    target.rowObj["severity"] = corr.match.to;
-  }
-  const identity2 = (row) => `${String(row["engine"])}|${String(row["round"])}|${String(row["fingerprint"])}|${String(row["occurrence"])}`;
-  const findingKeys = new Set(findingRows2.map(identity2));
-  const dispositionKeys = dispositionRows.map(identity2);
-  const disposed = new Set(
-    dispositionRows.map((row) => row["occurrence"])
-  );
-  const ledgerValid = sequenceValid && correctionsValid && new Set(dispositionKeys).size === dispositionKeys.length && dispositionKeys.every((key) => findingKeys.has(key));
-  const undisposed = occurrences.filter((occ) => !disposed.has(occ));
-  const nextAction = !ledgerValid ? "repair-sequence" : undisposed.length > 0 ? "dispose" : occurrences.length > 0 ? "reopen-occurrence" : "post-finding";
-  let threadId = null;
-  let threadResolved = null;
-  if (ledgerValid && rootIds.length === 1) {
-    const candidate = findRootThread(params.repo, params.pr, rootIds[0]);
-    if (candidate === null) {
-      fail("could not identify exactly one root review thread");
-    }
-    if (typeof candidate.id !== "string" || typeof candidate.isResolved !== "boolean") {
-      fail("root review thread has an unexpected shape");
-    }
-    threadId = candidate.id;
-    threadResolved = candidate.isResolved;
-  }
-  return {
-    findings: findingRows2,
-    dispositions: dispositionRows,
-    severityCorrections: severityCorrectionRows,
-    revalidations: getReviewComments(params.repo, params.pr).flatMap((row) => {
-      const record = matchRevalidation(String(row.body ?? ""));
-      return record?.fingerprint === params.fingerprint ? [{ id: row.databaseId ?? row.id, ...record }] : [];
-    }),
-    sequenceValid,
-    ledgerValid,
-    nextOccurrence: sequenceValid ? occurrences.length + 1 : null,
-    undisposedOccurrences: undisposed,
-    nextAction,
-    threadId,
-    threadResolved,
-    verified: true
-  };
-}
-function verifyLedger(params) {
-  const actor = assertActor(params.actor);
-  verifyHead(params.repo, params.pr, params.head);
-  const threads = reviewThreads(
-    params.repo,
-    params.pr,
-    params.threadsFile,
-    params.expectedThreadsSha256
-  );
-  const historicalCommentIds = loadHistoricalCommentIds(
-    params.historicalCommentIdsFile
-  );
-  const matched = verifyThreadDispositions(threads, historicalCommentIds, {
-    repo: params.repo,
-    pr: params.pr
-  });
-  if (params.resultFile !== void 0) {
-    if (!params.engine || params.round === void 0 || !params.base || !params.before) {
-      fail(
-        "verify-ledger result evidence requires --engine, --round, --base, --before, and --result-file"
-      );
-    }
-    verifyResultEvidence(
-      {
-        repo: params.repo,
-        pr: params.pr,
-        head: params.head,
-        engine: params.engine,
-        round: params.round,
-        base: params.base,
-        before: params.before,
-        resultFile: params.resultFile,
-        resultHead: params.resultHead,
-        allowedHeadsFile: params.allowedHeadsFile
-      },
-      threads,
-      { historicalCommentIds }
-    );
-  }
-  verifyHead(params.repo, params.pr, params.head);
-  return { actor, dispositions: matched.length, verified: true };
-}
-
-// src/retract.ts
-var HASHED_RECORDS = [
-  ["<!-- local-review:v3", FINDING_V3_RE],
-  ["<!-- local-review-disposition:v3", DISPOSITION_V3_RE],
-  ["<!-- local-review-severity:v3", SEVERITY_V3_RE]
-];
-function failedHashMarker(body) {
-  for (const [marker, pattern] of HASHED_RECORDS) {
-    if (!body.startsWith(`${marker} `)) continue;
-    let matched;
-    try {
-      matched = matchMarkerLine(body, pattern, marker);
-    } catch {
-      return null;
-    }
-    if (matched === null) return null;
-    return sha256Text(matched.content) === matched.match.groups["content_sha"] ? null : marker;
-  }
-  if (body.startsWith("<!-- local-review-revalidation:")) {
-    try {
-      matchRevalidation(body);
-    } catch (error) {
-      if (error instanceof LedgerError && error.message === REVALIDATION_HASH_ERROR)
-        return "<!-- local-review-revalidation:v1";
-    }
-  }
-  return null;
-}
-function isLedgerRecord(body) {
-  return typeof body === "string" && body.split("\n").some(
-    (line) => line.startsWith("<!-- local-review") && !line.startsWith(TELEMETRY_MARKER_PREFIX)
-  );
-}
-function createdAt(row, label) {
-  const value = Date.parse(String(row["created_at"] ?? ""));
-  if (!Number.isFinite(value)) fail(`${label} has no creation time`);
-  return value;
-}
-function retractRecord(params) {
-  if (!Number.isSafeInteger(params.commentId) || params.commentId < 1) {
-    fail("comment-id must be a positive integer");
-  }
-  const actor = assertLiveActor(assertActor(params.actor));
-  const reviewRows = getAllReviewComments(params.repo, params.pr);
-  const issueRows = getAllIssueComments(params.repo, params.pr);
-  assertLiveActor(actor);
-  const target = reviewRows.find((row) => row["id"] === params.commentId);
-  if (target === void 0) {
-    fail(
-      `review comment ${params.commentId} is not on ${params.repo}#${params.pr}`
-    );
-  }
-  const author = target["user"] ?? target["author"];
-  if (author?.login !== actor) {
-    fail(
-      `review comment ${params.commentId} is not owned by the authenticated actor`
-    );
-  }
-  const body = String(target["body"] ?? "");
-  const marker = failedHashMarker(body);
-  if (marker === null) {
-    fail(
-      `review comment ${params.commentId} is not a ledger record with a failed content hash; only such a record can be retracted`
-    );
-  }
-  if (reviewCommentWasEdited(target, params.commentId)) {
-    fail(
-      `review comment ${params.commentId} was edited after it was posted; restore its original text instead of retracting it`
-    );
-  }
-  const targetTime = createdAt(target, `review comment ${params.commentId}`);
-  const later = [
-    ...reviewRows.filter((row) => row !== target && isLedgerRecord(row["body"])).filter((row) => {
-      const time = createdAt(row, `review comment ${String(row["id"])}`);
-      return time > targetTime || time === targetTime && Number(row["id"]) > params.commentId;
-    }),
-    // Issue and review comment ids are separate sequences, so a tie on time
-    // cannot be ordered and fails closed.
-    ...issueRows.filter((row) => isLedgerRecord(row["body"])).filter(
-      (row) => createdAt(row, `PR comment ${String(row["id"])}`) >= targetTime
-    )
-  ];
-  if (later.length > 0) {
-    fail(
-      `review comment ${params.commentId} is not the most recent ledger record; ${later.length} later record(s) exist, so it cannot be retracted safely`
-    );
-  }
-  verifyComment(params.repo, params.commentId, body, actor, params.pr);
-  deleteReviewComment(params.repo, params.pr, params.commentId);
-  assertLiveActor(actor);
-  return { comment_id: params.commentId, marker, retracted: true };
-}
-
 // src/dependency.ts
 var LOCKFILE_BASENAMES = /* @__PURE__ */ new Set([
   "pnpm-lock.yaml",
@@ -22595,11 +20957,2792 @@ function classifyRange(params) {
   return classifyFiles(files, { ...params.options, derivedArtifacts });
 }
 
+// src/roster.ts
+function parseReviewers(raw, author) {
+  if (raw === "none") {
+    return [];
+  }
+  return validateReviewers(raw.split(","), author);
+}
+function validateReviewers(reviewers, author, identity2 = engineIdentity) {
+  if (reviewers.length > 2) {
+    fail("a roster may declare at most two reviewers");
+  }
+  const validated = [];
+  for (const candidate of reviewers) {
+    if (!SUPPORTED_ENGINES.includes(candidate)) {
+      fail(`reviewer must be one of: ${SUPPORTED_ENGINES.join(", ")}`);
+    }
+    const engine = candidate;
+    if (identity2(engine) === identity2(author)) {
+      fail(
+        engine === author ? "the author engine cannot also be listed as a reviewer" : `the author engine cannot also be listed as a reviewer: ${engine} and ${author} are one engine`
+      );
+    }
+    const twin = validated.find(
+      (prior) => identity2(prior) === identity2(engine)
+    );
+    if (twin !== void 0) {
+      fail(
+        twin === engine ? "reviewers must be distinct" : `reviewers must be distinct engines: ${twin} and ${engine} are one engine`
+      );
+    }
+    validated.push(engine);
+  }
+  return validated;
+}
+function sameSpelling(engine) {
+  return engine;
+}
+function parseStoredReviewers(raw, author) {
+  return raw === "none" ? [] : validateReviewers(raw.split(","), author, sameSpelling);
+}
+function requireDistinctEngines(roster) {
+  if (roster.author === null) return;
+  const identities = [roster.author, ...roster.reviewers].map(engineIdentity);
+  if (new Set(identities).size === identities.length) return;
+  fail(
+    `roster comment ${roster.commentId} names gemini and antigravity, which are one engine; declare a corrected roster with post-roster`
+  );
+}
+function rosterDigestInput(fields) {
+  return [
+    "local-review-roster:v2",
+    `author=${fields.author}`,
+    `reviewers=${fields.reviewers}`,
+    `head=${fields.head}`,
+    `supersedes=${fields.supersedes === null ? "none" : fields.supersedes}`,
+    "",
+    fields.content
+  ].join("\n");
+}
+function formatReviewers(reviewers) {
+  return reviewers.length === 0 ? "none" : reviewers.join(",");
+}
+function matchRoster(body) {
+  const occurrences = body.split(ROSTER_ANY_MARKER).length - 1;
+  if (occurrences === 0) {
+    return null;
+  }
+  if (occurrences > 1) {
+    fail("a comment carries more than one local-review roster marker");
+  }
+  if (body.includes(ROSTER_V2_MARKER)) {
+    return matchRosterV2(body);
+  }
+  if (body.includes(ROSTER_V1_MARKER)) {
+    return matchRosterV1(body);
+  }
+  fail("local-review roster record is of an unsupported protocol version");
+}
+function matchRosterV2(body) {
+  const matched = matchMarkerLine(body, ROSTER_V2_RE, ROSTER_V2_MARKER);
+  if (matched === null) {
+    fail("local-review roster record is malformed");
+  }
+  const groups = matched.match.groups;
+  const author = groups["author"];
+  const rawSupersedes = groups["supersedes"];
+  const supersedes = rawSupersedes === "none" ? null : parseInt(rawSupersedes, 10);
+  if (supersedes !== null && !Number.isSafeInteger(supersedes)) {
+    fail("local-review roster supersedes must be a comment id");
+  }
+  const expected = sha256Text(
+    rosterDigestInput({
+      author,
+      reviewers: groups["reviewers"],
+      head: groups["head"],
+      supersedes,
+      content: matched.content
+    })
+  );
+  if (expected !== groups["declaration_sha"]) {
+    fail(
+      "authenticated local-review-roster:v2 record has an invalid declaration hash"
+    );
+  }
+  return {
+    version: 2,
+    author,
+    reviewers: parseStoredReviewers(groups["reviewers"], author),
+    head: groups["head"],
+    supersedes,
+    digest: groups["declaration_sha"]
+  };
+}
+function matchRosterV1(body) {
+  const match = matchProtocol(body, ROSTER_V1_RE, ROSTER_V1_MARKER);
+  if (!match?.groups) {
+    fail("local-review roster record is malformed");
+  }
+  const author = match.groups["author"];
+  return {
+    version: 1,
+    author,
+    reviewers: parseStoredReviewers(match.groups["reviewers"], author),
+    head: null,
+    supersedes: null,
+    digest: match.groups["content_sha"]
+  };
+}
+function buildRosterBody(params) {
+  if (!SUPPORTED_ENGINES.includes(params.author)) {
+    fail(`author must be one of: ${SUPPORTED_ENGINES.join(", ")}`);
+  }
+  validateContentString(params.content);
+  validateReviewers(params.reviewers, params.author);
+  requireSha(params.head, "head");
+  if (params.supersedes !== null && (!Number.isSafeInteger(params.supersedes) || params.supersedes < 1)) {
+    fail("supersedes must be a positive comment id");
+  }
+  const reviewers = formatReviewers(params.reviewers);
+  const declarationSha = sha256Text(
+    rosterDigestInput({
+      author: params.author,
+      reviewers,
+      head: params.head,
+      supersedes: params.supersedes,
+      content: params.content
+    })
+  );
+  const marker = `${ROSTER_V2_MARKER} author=${params.author} reviewers=${reviewers} head=${params.head} supersedes=${params.supersedes === null ? "none" : params.supersedes} declaration-sha256=${declarationSha} -->`;
+  return { marker, body: `${marker}
+${params.content}` };
+}
+function absentRoster() {
+  return {
+    present: false,
+    version: null,
+    author: null,
+    reviewers: [],
+    head: null,
+    commentId: null,
+    supersedes: null,
+    chain: []
+  };
+}
+function rosterCandidates(rows) {
+  const candidates = [];
+  for (const row of rows) {
+    const body = String(row["body"] ?? "");
+    if (!body.includes(ROSTER_ANY_MARKER)) {
+      continue;
+    }
+    const match = matchRoster(body);
+    if (match === null || typeof row["id"] !== "number") {
+      fail("local-review roster record is malformed");
+    }
+    candidates.push({ id: row["id"], match });
+  }
+  return candidates.sort((a, b) => a.id - b.id);
+}
+function resolveRoster(rows) {
+  const candidates = rosterCandidates(rows);
+  if (candidates.length === 0) {
+    return absentRoster();
+  }
+  const links = candidates.filter((row) => row.match.version === 2);
+  if (links.length === 0) {
+    return resolveLegacyRoster(candidates);
+  }
+  const byId = new Map(candidates.map((row) => [row.id, row]));
+  const superseded = /* @__PURE__ */ new Set();
+  let roots = 0;
+  for (const link of links) {
+    const predecessor = link.match.supersedes;
+    if (predecessor === null) {
+      roots += 1;
+      continue;
+    }
+    const target = byId.get(predecessor);
+    if (target === void 0) {
+      fail(
+        `local-review roster supersedes comment ${predecessor}, which is not a roster on this pull request`
+      );
+    }
+    if (predecessor >= link.id) {
+      fail("local-review roster supersedes a later declaration");
+    }
+    if (superseded.has(predecessor)) {
+      fail("local-review roster supersession chain forks");
+    }
+    superseded.add(predecessor);
+    if (target.match.version !== 2) {
+      roots += 1;
+    }
+  }
+  if (roots !== 1) {
+    fail(
+      roots === 0 ? "local-review roster supersession chain has no first declaration" : "local-review roster declares more than one supersession chain"
+    );
+  }
+  const tips = links.filter((link) => !superseded.has(link.id));
+  if (tips.length !== 1) {
+    fail("local-review roster supersession chain does not resolve to one tip");
+  }
+  const tip = tips[0];
+  const chain = [];
+  let cursor = tip;
+  while (cursor !== void 0) {
+    chain.unshift(cursor.id);
+    const predecessor = cursor.match.supersedes;
+    cursor = predecessor === null ? void 0 : byId.get(predecessor);
+  }
+  if (chain.length !== candidates.length) {
+    fail("local-review roster supersession chain does not cover every roster");
+  }
+  return {
+    present: true,
+    version: 2,
+    author: tip.match.author,
+    reviewers: tip.match.reviewers,
+    head: tip.match.head,
+    commentId: tip.id,
+    supersedes: tip.match.supersedes,
+    chain
+  };
+}
+function resolveLegacyRoster(candidates) {
+  if (candidates.length !== 1) {
+    fail("local-review roster is declared more than once");
+  }
+  const only = candidates[0];
+  return {
+    present: true,
+    version: 1,
+    author: only.match.author,
+    reviewers: only.match.reviewers,
+    head: null,
+    commentId: only.id,
+    supersedes: null,
+    chain: [only.id]
+  };
+}
+function readRoster(params) {
+  assertActor(params.actor);
+  const roster = resolveRoster(getIssueComments(params.repo, params.pr));
+  const run = readLifecycle(params.repo, params.pr).run;
+  return run?.ownerTransition && (roster.commentId ?? 0) <= run.commentId ? resolveRoster([]) : roster;
+}
+function reconcileConcurrentRoster(repo, pr, body, postedCommentId) {
+  const rows = getIssueComments(repo, pr).filter(
+    (row) => String(row["body"] ?? "") === body
+  );
+  if (rows.some((row) => typeof row["id"] !== "number")) {
+    fail("local-review roster conflicts with concurrent evidence");
+  }
+  if (rows.length === 0) {
+    fail("local-review roster conflicts with concurrent evidence");
+  }
+  const ids = rows.map((row) => row["id"]).sort((a, b) => a - b);
+  const canonical2 = ids[0];
+  for (const duplicate of ids.slice(1)) {
+    deleteIssueComment(repo, pr, duplicate);
+  }
+  return {
+    commentId: canonical2,
+    usedPostedComment: canonical2 === postedCommentId
+  };
+}
+function postRoster(params) {
+  validateStorableContent(params.content);
+  assertActor(params.actor);
+  requireSha(params.head, "head");
+  verifyHead(params.repo, params.pr, params.head);
+  const rows = getIssueComments(params.repo, params.pr);
+  const existing = resolveRoster(rows);
+  const currentRun2 = readLifecycle(params.repo, params.pr).run;
+  const needsFreshRoster = Boolean(
+    currentRun2?.ownerTransition && (existing.commentId ?? 0) <= currentRun2.commentId
+  );
+  const replayCandidate = existing.present && existing.version === 2 && !needsFreshRoster ? buildRosterBody({
+    author: params.author,
+    reviewers: params.reviewers,
+    head: params.head,
+    supersedes: existing.supersedes,
+    content: params.content
+  }) : null;
+  const effectiveBody = existing.commentId === null ? null : rows.find((row) => row["id"] === existing.commentId)?.["body"] ?? null;
+  const isReplay = replayCandidate !== null && effectiveBody === replayCandidate.body;
+  const supersedes = isReplay ? existing.supersedes : existing.commentId;
+  const { marker, body } = isReplay ? replayCandidate : buildRosterBody({
+    author: params.author,
+    reviewers: params.reviewers,
+    head: params.head,
+    supersedes,
+    content: params.content
+  });
+  let commentId;
+  let replayed = false;
+  let created = false;
+  if (isReplay) {
+    commentId = existing.commentId;
+    replayed = true;
+  } else {
+    created = true;
+    try {
+      const response = postIssueComment(params.repo, params.pr, body);
+      commentId = getPostedCommentId(response);
+    } catch (error) {
+      if (error instanceof LedgerError) {
+        const recovered = findMatchingBody(
+          getIssueComments(params.repo, params.pr),
+          marker,
+          body
+        );
+        if (recovered === null) throw error;
+        commentId = recovered;
+        replayed = true;
+        created = false;
+      } else {
+        throw error;
+      }
+    }
+  }
+  let chain;
+  try {
+    if (created) {
+      const reconciled = reconcileConcurrentRoster(
+        params.repo,
+        params.pr,
+        body,
+        commentId
+      );
+      commentId = reconciled.commentId;
+      replayed = replayed || !reconciled.usedPostedComment;
+      created = reconciled.usedPostedComment;
+    }
+    verifyIssueComment(params.repo, commentId, body, void 0, params.pr);
+    const roster = resolveRoster(getIssueComments(params.repo, params.pr));
+    if (roster.commentId !== commentId) {
+      fail("could not verify the effective local-review roster after posting");
+    }
+    chain = roster.chain;
+    verifyHead(params.repo, params.pr, params.head);
+  } catch (error) {
+    if (created) {
+      try {
+        deleteIssueComment(params.repo, params.pr, commentId);
+      } catch (rollbackError) {
+        throw new LedgerError(
+          `roster verification failed and rollback could not be verified: ${rollbackError.message ?? String(rollbackError)}`,
+          { cause: error }
+        );
+      }
+    }
+    throw error;
+  }
+  return {
+    comment_id: commentId,
+    author: params.author,
+    reviewers: [...params.reviewers],
+    head: params.head,
+    supersedes,
+    superseded: supersedes !== null,
+    chain,
+    replayed,
+    verified: true
+  };
+}
+function matchAttestationMarker(body, pattern) {
+  const match = pattern.exec(body);
+  if (!match || !match.groups || match.index !== 0) {
+    return null;
+  }
+  const matchEnd = match[0].length;
+  if (!body.slice(matchEnd).startsWith("\n")) {
+    return null;
+  }
+  if (!body.slice(matchEnd + 1).trim()) {
+    return null;
+  }
+  return match;
+}
+function parseAttestationRow(body) {
+  const passV4 = matchAttestationMarker(body, PASS_V4_RE);
+  const completeV4 = matchAttestationMarker(body, COMPLETE_V4_RE);
+  const passV3 = matchAttestationMarker(body, PASS_V3_RE);
+  const completeV3 = matchAttestationMarker(body, COMPLETE_V3_RE);
+  const match = passV4 ?? completeV4 ?? passV3 ?? completeV3;
+  if (!match?.groups) {
+    return null;
+  }
+  const engine = match.groups["engine"];
+  const round = parseInt(match.groups["round"], 10);
+  const head = match.groups["head"];
+  const isV4 = match === passV4 || match === completeV4;
+  const isClean = match === passV4 || match === passV3;
+  const classification = isClean ? "clean" : match.groups["classification"];
+  if (isV4) {
+    const completedLenses = parseCompletedLensesMarker(
+      match.groups["completed"]
+    );
+    const declinedLenses = parseDeclinedLensesMarker(
+      match.groups["declined"],
+      completedLenses
+    );
+    return {
+      rawMarker: match[0],
+      engine,
+      round,
+      head,
+      status: isClean ? "clean" : "changed",
+      classification,
+      protocolVersion: 4,
+      completedLenses,
+      declinedLenses
+    };
+  }
+  return {
+    rawMarker: match[0],
+    engine,
+    round,
+    head,
+    status: isClean ? "clean" : "changed",
+    classification,
+    protocolVersion: 3
+  };
+}
+function attestationsAtHead(rows, head, minimumCommentId = 0) {
+  const found = [];
+  const identities = /* @__PURE__ */ new Map();
+  const runs = reviewRuns(rows);
+  for (const row of rows) {
+    if (Number(row["id"]) <= minimumCommentId) continue;
+    const body = String(row["body"] ?? "");
+    const parsed = parseAttestationRow(body);
+    if (!parsed) {
+      continue;
+    }
+    const run = reviewRunForComment(runs, row["id"]);
+    if (run?.lensProtocolVersion === 4 && parsed.protocolVersion !== 4) {
+      fail(
+        "v4 review run rejects downgraded v3 attestation marker; all passes in a v4 run must record structured lenses"
+      );
+    }
+    const identity2 = `${run?.id ?? "legacy"}|${engineIdentity(parsed.engine)}|${parsed.round}`;
+    const prior = identities.get(identity2);
+    if (prior !== void 0 && prior !== parsed.rawMarker) {
+      fail("local-review attestation identity is duplicated");
+    }
+    if (prior !== void 0) continue;
+    identities.set(identity2, parsed.rawMarker);
+    if (parsed.head === head) {
+      found.push({
+        engine: parsed.engine,
+        round: parsed.round,
+        status: parsed.status,
+        protocolVersion: parsed.protocolVersion,
+        ...parsed.completedLenses ? { completedLenses: parsed.completedLenses } : {},
+        ...parsed.declinedLenses ? { declinedLenses: parsed.declinedLenses } : {}
+      });
+    }
+  }
+  return found;
+}
+function collectRunLensPasses(rows, minimumCommentId = 0) {
+  const runs = reviewRuns(rows);
+  const latestRun = runs.at(-1);
+  const floorId = Math.max(minimumCommentId, latestRun?.commentId ?? 0);
+  const ordered = [...rows].sort((a, b) => Number(a["id"]) - Number(b["id"]));
+  const identities = /* @__PURE__ */ new Map();
+  const passes = [];
+  for (const row of ordered) {
+    if (Number(row["id"]) <= floorId) continue;
+    const body = String(row["body"] ?? "");
+    const parsed = parseAttestationRow(body);
+    if (!parsed) continue;
+    if (latestRun?.lensProtocolVersion === 4 && parsed.protocolVersion !== 4) {
+      fail(
+        "v4 review run rejects downgraded v3 attestation marker; all passes in a v4 run must record structured lenses"
+      );
+    }
+    const identity2 = `${latestRun?.id ?? "legacy"}|${engineIdentity(parsed.engine)}|${parsed.round}`;
+    const prior = identities.get(identity2);
+    if (prior !== void 0 && prior !== parsed.rawMarker) {
+      fail("local-review attestation identity is duplicated");
+    }
+    if (prior !== void 0) continue;
+    identities.set(identity2, parsed.rawMarker);
+    passes.push({
+      engine: parsed.engine,
+      round: parsed.round,
+      head: parsed.head,
+      status: parsed.status,
+      classification: parsed.classification,
+      protocolVersion: parsed.protocolVersion,
+      completedLenses: parsed.completedLenses,
+      declinedLenses: parsed.declinedLenses
+    });
+  }
+  return passes;
+}
+function coverageTier(count) {
+  if (count === 0) return "solo";
+  if (count === 1) return "cross";
+  return "full";
+}
+function coverage(params) {
+  assertActor(params.actor);
+  verifyHead(params.repo, params.pr, params.head);
+  const rows = getIssueComments(params.repo, params.pr);
+  const currentRun2 = readLifecycle(params.repo, params.pr).run;
+  const minimumCommentId = currentRun2?.ownerTransition ? currentRun2.commentId : 0;
+  const resolvedRoster = resolveRoster(rows);
+  const roster = minimumCommentId && (resolvedRoster.commentId ?? 0) <= minimumCommentId ? resolveRoster([]) : resolvedRoster;
+  requireDistinctEngines(roster);
+  const attested = attestationsAtHead(rows, params.head, minimumCommentId);
+  const runPasses = collectRunLensPasses(rows, minimumCommentId);
+  const attestedEngines = [
+    ...new Set(attested.map((row) => row.engine))
+  ].sort();
+  const attestedIdentities = new Set(attestedEngines.map(engineIdentity));
+  const attestedBy = (engine) => attestedIdentities.has(engineIdentity(engine));
+  const nonAuthorAttested = roster.reviewers.filter(attestedBy);
+  const missingReviewers = roster.reviewers.filter(
+    (engine) => !attestedBy(engine)
+  );
+  const authorAttested = roster.author !== null && attestedBy(roster.author);
+  const rosterStale = roster.present && roster.head !== params.head;
+  const soloDeclared = roster.present && roster.reviewers.length === 0;
+  const soloAcknowledged = soloDeclared && roster.version === 2 && !rosterStale;
+  const lensEval = evaluateLensCoverage({
+    head: params.head,
+    author: roster.author,
+    reviewers: roster.reviewers,
+    soloDeclared,
+    passes: runPasses
+  });
+  const report2 = {
+    head: params.head,
+    rosterPresent: roster.present,
+    rosterVersion: roster.version,
+    rosterHead: roster.head,
+    rosterStale,
+    rosterChain: roster.chain,
+    author: roster.author,
+    reviewers: [...roster.reviewers],
+    attestedAtHead: attestedEngines,
+    nonAuthorAttested,
+    missingReviewers,
+    authorAttested,
+    tier: coverageTier(nonAuthorAttested.length),
+    soloDeclared,
+    soloAcknowledged,
+    ...lensEval.declinedLenses.length > 0 ? {
+      declinedLenses: lensEval.declinedLenses,
+      uncoveredLenses: lensEval.uncoveredLenses,
+      allDeclinedCovered: lensEval.allDeclinedCovered
+    } : {},
+    roundComplete: roster.present && missingReviewers.length === 0 && (!soloDeclared || soloAcknowledged && authorAttested) && lensEval.allDeclinedCovered,
+    verified: true
+  };
+  verifyHead(params.repo, params.pr, params.head);
+  return report2;
+}
+function verifyCoverage(params) {
+  const report2 = coverage(params);
+  if (!report2.rosterPresent) {
+    fail(
+      "no local-review roster is declared on this pull request; run post-roster before claiming coverage"
+    );
+  }
+  if (report2.missingReviewers.length > 0) {
+    fail(
+      `declared reviewers have not attested this head: ${report2.missingReviewers.join(", ")}`
+    );
+  }
+  if (report2.soloDeclared && report2.rosterVersion !== 2) {
+    fail(
+      "this solo relay is declared in the roster:v1 grammar, whose declaration sits outside its own hash; re-post it with post-roster to record the same choice as roster:v2 evidence"
+    );
+  }
+  if (report2.soloDeclared && report2.rosterStale) {
+    fail(
+      `this solo relay was declared at ${report2.rosterHead ?? "<no head>"}, not at ${report2.head}; re-post it with post-roster --head ${report2.head} to declare the same choice over the code that is here now`
+    );
+  }
+  if (report2.soloAcknowledged && !report2.authorAttested) {
+    fail(
+      "a declared solo relay still requires the author engine to attest this head"
+    );
+  }
+  if (report2.uncoveredLenses && report2.uncoveredLenses.length > 0) {
+    fail(
+      `declined lenses lack independent clean coverage at ${report2.head}: ${report2.uncoveredLenses.join(", ")}`
+    );
+  }
+  return report2;
+}
+
+// src/diff.ts
+function parseDiffLines(patch) {
+  const leftLines = /* @__PURE__ */ new Set();
+  const rightLines = /* @__PURE__ */ new Set();
+  let left = 0;
+  let right = 0;
+  let inHunk = false;
+  const lines = patch.split(/\r?\n/);
+  for (const rawLine of lines) {
+    const match = HUNK_WITH_LEFT_RE.exec(rawLine);
+    if (match?.groups) {
+      left = parseInt(match.groups["left"], 10);
+      right = parseInt(match.groups["right"], 10);
+      inHunk = true;
+      continue;
+    }
+    if (!inHunk || rawLine.startsWith("\\ No newline")) {
+      continue;
+    }
+    const prefix2 = rawLine.slice(0, 1);
+    if (prefix2 === " ") {
+      leftLines.add(left);
+      rightLines.add(right);
+      left += 1;
+      right += 1;
+    } else if (prefix2 === "-") {
+      leftLines.add(left);
+      left += 1;
+    } else if (prefix2 === "+") {
+      rightLines.add(right);
+      right += 1;
+    }
+  }
+  return { leftLines, rightLines };
+}
+function validateAnchor(files, path2, line, side) {
+  if (!Object.prototype.hasOwnProperty.call(files, path2)) {
+    fail(`path is not part of the PR diff: ${path2}`);
+  }
+  if (line === null || line === void 0) {
+    return;
+  }
+  const resolvedSide = side ?? "RIGHT";
+  if (!SUPPORTED_SIDES.includes(resolvedSide)) {
+    fail(`side must be one of: ${SUPPORTED_SIDES.join(", ")}`);
+  }
+  const patch = files[path2];
+  if (patch === null || patch === void 0) {
+    fail("GitHub omitted the file patch; use --file-level only if defensible");
+  }
+  const { leftLines, rightLines } = parseDiffLines(patch);
+  const valid = resolvedSide === "RIGHT" ? rightLines : leftLines;
+  if (valid.has(line)) {
+    return;
+  }
+  const sortedCandidates = Array.from(valid).sort((a, b) => {
+    const diffA = Math.abs(a - line);
+    const diffB = Math.abs(b - line);
+    if (diffA !== diffB) {
+      return diffA - diffB;
+    }
+    return a - b;
+  });
+  const nearest = sortedCandidates.slice(0, 5);
+  const candidates = nearest.join(", ") || "none";
+  fail(
+    `line ${line} is not an exact ${resolvedSide} anchor in GitHub's PR patch; nearest valid lines: ${candidates}`
+  );
+}
+
+// src/result.ts
+import {
+  closeSync as closeSync2,
+  fchmodSync,
+  fsyncSync,
+  lstatSync as lstatSync3,
+  mkdirSync as mkdirSync2,
+  openSync as openSync2,
+  readFileSync as readFileSync6,
+  renameSync as renameSync2,
+  unlinkSync as unlinkSync2,
+  writeSync
+} from "fs";
+import { dirname, join as join2 } from "path";
+import { randomBytes as randomBytes2 } from "crypto";
+function readResultBytes(pathValue) {
+  assertRegularFile(
+    pathValue,
+    "review result must be a regular non-symlink file"
+  );
+  return readFileSync6(pathValue);
+}
+function resultHead(args) {
+  return args.resultHead || args.head;
+}
+function validateResultData(args, rawInput) {
+  const raw = rawInput !== void 0 ? typeof rawInput === "string" ? Buffer.from(rawInput, "utf8") : rawInput : void 0;
+  if (raw === void 0) {
+    fail("review result raw content is required");
+  }
+  const data = parseJsonOrFail(
+    raw.toString("utf8"),
+    "review result must contain valid UTF-8 JSON"
+  );
+  if (typeof data !== "object" || data === null || Array.isArray(data)) {
+    fail("review result must be a JSON object");
+  }
+  if (typeof data["version"] !== "number" || !Number.isInteger(data["version"]) || typeof data["round"] !== "number" || !Number.isInteger(data["round"])) {
+    fail("review result version and round must be integers");
+  }
+  const version = data["version"];
+  if (version !== LEGACY_PROTOCOL_VERSION && version !== PROTOCOL_VERSION) {
+    fail("review result version mismatch");
+  }
+  const baseRequired = [
+    "version",
+    "status",
+    "engine",
+    "round",
+    "baseSha",
+    "beforeSha",
+    "afterSha",
+    "classification",
+    "findingFingerprints",
+    "finalLaneComplete"
+  ];
+  const keys = new Set(Object.keys(data));
+  const status = data["status"];
+  const expectedKeySets = version === LEGACY_PROTOCOL_VERSION ? [new Set(baseRequired), /* @__PURE__ */ new Set([...baseRequired, "blocker"])] : status === "blocked" ? [/* @__PURE__ */ new Set([...baseRequired, "blocker"])] : [/* @__PURE__ */ new Set([...baseRequired, "completedLenses", "declinedLenses"])];
+  const hasValidKeys = expectedKeySets.some(
+    (allowed) => keys.size === allowed.size && [...keys].every((k) => allowed.has(k))
+  );
+  if (!hasValidKeys) {
+    fail("review result has missing or unknown fields");
+  }
+  const expectedHead = resultHead(args);
+  const expected = {
+    engine: args.engine,
+    round: args.round,
+    baseSha: args.base,
+    beforeSha: args.before,
+    afterSha: expectedHead
+  };
+  for (const [key, value] of Object.entries(expected)) {
+    if (data[key] !== value) {
+      fail(`review result ${key} mismatch`);
+    }
+  }
+  if (!SUPPORTED_ENGINES.some((engine) => engine === data["engine"]) || data["round"] < 1 || typeof data["baseSha"] !== "string" || !SHA_RE.test(data["baseSha"]) || typeof data["beforeSha"] !== "string" || !SHA_RE.test(data["beforeSha"]) || typeof data["afterSha"] !== "string" || !SHA_RE.test(data["afterSha"])) {
+    fail("review result identity fields are invalid");
+  }
+  if (status !== "clean" && status !== "changed" && status !== "blocked") {
+    fail("review result status must be clean, changed, or blocked");
+  }
+  const fingerprints = data["findingFingerprints"];
+  if (!Array.isArray(fingerprints) || fingerprints.some(
+    (value) => typeof value !== "string" || !TOKEN_RE.test(value)
+  ) || new Set(fingerprints).size !== fingerprints.length) {
+    fail("review result findingFingerprints must be unique protocol tokens");
+  }
+  if (typeof data["finalLaneComplete"] !== "boolean") {
+    fail("review result finalLaneComplete must be boolean");
+  }
+  const classification = data["classification"];
+  if (status === "clean") {
+    if (args.before !== expectedHead || classification !== null || data["finalLaneComplete"] !== true || "blocker" in data) {
+      fail("clean review result conflicts with the observed pass");
+    }
+  } else if (status === "changed") {
+    if (args.before === expectedHead || classification !== "minor" && classification !== "material" || fingerprints.length === 0 || data["finalLaneComplete"] !== true || "blocker" in data) {
+      fail("changed review result conflicts with the observed pass");
+    }
+  } else {
+    const blocker = data["blocker"];
+    if (classification !== null || data["finalLaneComplete"] !== false || typeof blocker !== "string" || !blocker.trim() || blocker.includes("<!-- local-review")) {
+      fail("blocked review result lacks a safe blocker");
+    }
+  }
+  if (version === PROTOCOL_VERSION && status !== "blocked") {
+    const completed = validateCompletedLenses(data["completedLenses"]);
+    validateDeclinedLenses(data["declinedLenses"], completed);
+  }
+  return data;
+}
+function writeResultFile(pathValue, value) {
+  const sortedKeys = Object.keys(value).sort();
+  const sortedObj = {};
+  for (const k of sortedKeys) {
+    sortedObj[k] = value[k];
+  }
+  const raw = Buffer.from(JSON.stringify(sortedObj) + "\n", "utf8");
+  try {
+    const stat = lstatSync3(pathValue);
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      fail("review result destination must be a regular non-symlink file");
+    }
+  } catch (err) {
+    if (err instanceof LedgerError) throw err;
+  }
+  const targetDir = dirname(pathValue);
+  mkdirSync2(targetDir, { recursive: true });
+  const tempName = `.tmp-${randomBytes2(8).toString("hex")}-${Date.now()}`;
+  const tempPath = join2(targetDir, tempName);
+  let fd = null;
+  try {
+    fd = openSync2(tempPath, "wx", 384);
+    fchmodSync(fd, 384);
+    writeSync(fd, raw);
+    fsyncSync(fd);
+    closeSync2(fd);
+    fd = null;
+    renameSync2(tempPath, pathValue);
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync2(fd);
+      } catch {
+      }
+    }
+    try {
+      unlinkSync2(tempPath);
+    } catch {
+    }
+  }
+}
+function readResult(resultFile) {
+  const raw = readResultBytes(resultFile);
+  const parsed = parseJsonOrFail(
+    Buffer.from(raw).toString("utf8"),
+    "review result must contain valid UTF-8 JSON"
+  );
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    fail("review result must be a JSON object");
+  }
+  const candidate = parsed;
+  const engine = candidate["engine"];
+  const round = candidate["round"];
+  const base = candidate["baseSha"];
+  const before = candidate["beforeSha"];
+  const head = candidate["afterSha"];
+  if (typeof engine !== "string" || typeof round !== "number" || typeof base !== "string" || typeof before !== "string" || typeof head !== "string") {
+    fail("review result has missing or invalid identity fields");
+  }
+  const data = validateResultData({ engine, round, base, before, head }, raw);
+  return { ...data, resultSha256: sha256Bytes(raw) };
+}
+function validateResult(params) {
+  const raw = readResultBytes(params.resultFile);
+  const data = validateResultData(params, raw);
+  return { ...data, resultSha256: sha256Bytes(raw), verified: true };
+}
+function writeBlockedResult(params) {
+  let blocker;
+  if (params.blocker !== void 0) {
+    blocker = validateContentString(params.blocker).trim();
+  } else if (params.blockerFile) {
+    blocker = readContent(params.blockerFile, { posted: false }).trim();
+  } else {
+    fail("blocked review result requires a blocker file or content");
+  }
+  const value = {
+    version: PROTOCOL_VERSION,
+    status: "blocked",
+    engine: params.engine,
+    round: params.round,
+    baseSha: params.base,
+    beforeSha: params.before,
+    afterSha: params.head,
+    classification: null,
+    findingFingerprints: [],
+    finalLaneComplete: false,
+    blocker
+  };
+  writeResultFile(params.resultFile, value);
+  const raw = readResultBytes(params.resultFile);
+  validateResultData(params, raw);
+  return {
+    ...value,
+    resultSha256: sha256Bytes(raw)
+  };
+}
+
+// src/recovery.ts
+import { lstatSync as lstatSync4, renameSync as renameSync3 } from "fs";
+function archiveResultRecovery(resultFile) {
+  const path2 = `${resultFile}.recovery.json`;
+  try {
+    lstatSync4(path2);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT")
+      return;
+    throw error;
+  }
+  const raw = readResultBytes(path2);
+  renameSync3(path2, `${resultFile}.recovery.${sha256Bytes(raw)}.json`);
+}
+function historicalSnapshotDigest(params) {
+  const path2 = params.historicalCommentIdsFile || process.env[HISTORICAL_COMMENT_IDS_ENV];
+  return path2 ? sha256Bytes(readResultBytes(path2)) : null;
+}
+function saveResultRecovery(params, candidate, actor, historicalSha256) {
+  if (historicalSnapshotDigest(params) !== historicalSha256) {
+    fail("pre-pass comment snapshot changed during result derivation");
+  }
+  writeBlockedResult({
+    ...params,
+    blocker: "Completed review requires result finalization recovery; preserve the result and its recovery sidecar."
+  });
+  writeResultFile(`${params.resultFile}.recovery.json`, {
+    version: 1,
+    repo: params.repo,
+    pr: params.pr,
+    actor,
+    historicalSha256,
+    candidate,
+    blockedResult: Buffer.from(readResultBytes(params.resultFile)).toString(
+      "utf8"
+    )
+  });
+}
+function readResultRecovery(params, actor) {
+  const raw = readResultBytes(`${params.resultFile}.recovery.json`);
+  if (!SHA_64_RE.test(params.expectedRecoverySha256) || sha256Bytes(raw) !== params.expectedRecoverySha256) {
+    fail("result recovery digest mismatch");
+  }
+  const receipt = parseJsonOrFail(
+    Buffer.from(raw).toString("utf8"),
+    "result recovery must contain valid JSON"
+  );
+  if (typeof receipt !== "object" || receipt === null || Array.isArray(receipt)) {
+    fail("result recovery must be an object");
+  }
+  const value = receipt;
+  const keys = [
+    "version",
+    "repo",
+    "pr",
+    "actor",
+    "historicalSha256",
+    "candidate",
+    "blockedResult"
+  ];
+  if (Object.keys(value).length !== keys.length || !keys.every((key) => Object.hasOwn(value, key)) || value["version"] !== 1 || value["repo"] !== params.repo || value["pr"] !== params.pr || value["actor"] !== actor || value["historicalSha256"] !== historicalSnapshotDigest(params) || typeof value["blockedResult"] !== "string") {
+    fail("result recovery identity or snapshot mismatch");
+  }
+  const blocked = validateResultData(params, value["blockedResult"]);
+  if (blocked.status !== "blocked")
+    fail("result recovery must preserve a blocked result");
+  const savedCandidate = validateResultData(
+    params,
+    JSON.stringify(value["candidate"])
+  );
+  if (savedCandidate.status !== "clean" && savedCandidate.status !== "changed") {
+    fail("result recovery requires a completed candidate");
+  }
+  let candidate = savedCandidate.status === "changed" && savedCandidate.classification === "minor" && classifyRangeEffect(params.before, params.head) === "behavioral" ? { ...savedCandidate, classification: "material" } : savedCandidate;
+  const current = Buffer.from(readResultBytes(params.resultFile)).toString(
+    "utf8"
+  );
+  const promotedCandidate = savedCandidate.status === "changed" && savedCandidate.classification === "minor" ? { ...savedCandidate, classification: "material" } : null;
+  const canonicalPromotion = promotedCandidate ? JSON.stringify(promotedCandidate, Object.keys(promotedCandidate).sort()) + "\n" : null;
+  if (promotedCandidate !== null && canonicalPromotion !== null && current === canonicalPromotion) {
+    candidate = promotedCandidate;
+  }
+  const canonicalCandidate = JSON.stringify(candidate, Object.keys(candidate).sort()) + "\n";
+  if (current !== value["blockedResult"] && current !== canonicalCandidate) {
+    fail("result recovery no longer matches the saved result");
+  }
+  return candidate;
+}
+
+// src/ledger.ts
+function ledgerComments(repo, pr) {
+  return revalidatedComments(getReviewComments(repo, pr), repo, pr);
+}
+function requireCarriedFixRun(params) {
+  const records = getReviewComments(params.repo, params.pr).map((row) => matchRevalidation(String(row.body ?? ""))).filter(
+    (record) => record?.fingerprint === params.fingerprint && record.occurrence === params.occurrence
+  );
+  const latest = records.at(-1);
+  if (latest) {
+    const run = requireRevalidationRun(params);
+    if (run.id !== latest.runId || run.commentId !== latest.runCommentId || run.maxRounds !== latest.maxRounds || latest.engine !== params.engine || latest.round !== params.round)
+      fail("carried finding belongs to a different active run or pass");
+  }
+  return latest;
+}
+function threadProtocolRecords(thread, historicalCommentIds) {
+  verifyPseudoV3History([thread], historicalCommentIds);
+  const rawComments = thread.comments.nodes;
+  const hasRevalidation = rawComments.some(
+    (row) => String(row.body ?? "").includes("<!-- local-review-revalidation:")
+  );
+  if (hasRevalidation && (!thread.repository?.nameWithOwner || thread.pullRequest?.number === void 0))
+    fail("revalidation thread requires repository and PR scope");
+  const comments = hasRevalidation ? revalidatedComments(
+    rawComments,
+    thread.repository.nameWithOwner,
+    thread.pullRequest.number,
+    true
+  ) : rawComments;
+  const actor = currentActor();
+  const findingsV3 = [];
+  const dispositionsV3 = [];
+  const severitiesV3 = [];
+  const findingsV1 = [];
+  const dispositionsV1 = [];
+  for (let index = 0; index < comments.length; index++) {
+    const row = comments[index];
+    const body = String(row.body ?? "");
+    const author = row.author ?? row.user;
+    if (!author || typeof author.login !== "string") {
+      if (body.includes("<!-- local-review")) {
+        fail("could not establish local-review comment ownership");
+      }
+      continue;
+    }
+    if (author.login !== actor) {
+      continue;
+    }
+    const firstLine = body.split("\n", 1)[0].replace(/\r$/, "");
+    const pseudo = matchPseudoV3(body);
+    const findingV3 = matchFinding(body);
+    const dispositionV3 = matchDisposition(body);
+    const severityV3 = matchSeverityCorrection(body);
+    if (body.includes("<!-- local-review:v3") && !findingV3 && !pseudo) {
+      fail("actor-owned local-review:v3 marker is malformed or unsupported");
+    }
+    const findingV1 = FINDING_V1_RE.exec(body);
+    const dispositionV1 = DISPOSITION_V1_RE.exec(body);
+    if (PROTOCOL_THREAD_MARKER_RE.test(firstLine) && !findingV3 && !dispositionV3 && !severityV3 && !findingV1 && !dispositionV1) {
+      fail("actor-owned local-review marker is malformed or unsupported");
+    }
+    if (findingV3) {
+      if (typeof row["createdAt"] === "string") {
+        findingV3.postedAt = row["createdAt"];
+      }
+      findingsV3.push([index, findingV3]);
+    }
+    if (dispositionV3) {
+      dispositionsV3.push([index, dispositionV3]);
+    }
+    if (severityV3) {
+      severitiesV3.push([index, severityV3]);
+    }
+    const legacyMarker = LEGACY_THREAD_MARKER_RE.test(firstLine);
+    if ((body.includes(FINDING_V1) || body.includes(DISPOSITION_V1) || legacyMarker) && !findingV1 && !dispositionV1) {
+      fail("actor-owned legacy local-review marker is malformed");
+    }
+    if (findingV1?.groups) {
+      verifyV1Marker(body, findingV1, "finding");
+      findingsV1.push([
+        index,
+        {
+          engine: findingV1.groups["engine"],
+          round: parseInt(findingV1.groups["round"], 10),
+          head: findingV1.groups["head"],
+          fingerprint: findingV1.groups["fingerprint"]
+        }
+      ]);
+    }
+    if (dispositionV1?.groups) {
+      verifyV1Marker(body, dispositionV1, "disposition");
+      dispositionsV1.push([
+        index,
+        {
+          engine: dispositionV1.groups["engine"],
+          round: parseInt(dispositionV1.groups["round"], 10),
+          head: dispositionV1.groups["head"],
+          fingerprint: dispositionV1.groups["fingerprint"],
+          outcome: dispositionV1.groups["outcome"]
+        }
+      ]);
+    }
+  }
+  if (findingsV1.length > 0 || dispositionsV1.length > 0) {
+    if (thread.isResolved !== true) {
+      fail("legacy local-review finding thread is unresolved");
+    }
+    for (const [findingIndex, finding] of findingsV1) {
+      const settled = dispositionsV1.some(
+        ([index, disposition]) => index > findingIndex && disposition.fingerprint === finding.fingerprint
+      );
+      if (!settled) {
+        fail(
+          "legacy local-review finding lacks a later root-cause disposition"
+        );
+      }
+    }
+    for (const [dispositionIndex, disposition] of dispositionsV1) {
+      if (!findingsV1.some(
+        ([index, finding]) => index < dispositionIndex && finding.fingerprint === disposition.fingerprint
+      )) {
+        fail("legacy local-review ledger contains an orphan disposition");
+      }
+    }
+  }
+  applyThreadSeverityCorrections(findingsV3, dispositionsV3, severitiesV3);
+  return {
+    findingsV3,
+    dispositionsV3,
+    severitiesV3,
+    findingsV1,
+    dispositionsV1
+  };
+}
+function applyThreadSeverityCorrections(findingsV3, dispositionsV3, severitiesV3) {
+  for (const [correctionIndex, correction] of severitiesV3) {
+    const matchingFindings = findingsV3.filter(
+      ([findingIndex2, finding2]) => findingIndex2 < correctionIndex && finding2.engine === correction.engine && finding2.round === correction.round && finding2.head === correction.head && finding2.fingerprint === correction.fingerprint && finding2.occurrence === correction.occurrence
+    );
+    if (matchingFindings.length !== 1) {
+      fail(
+        "local-review severity correction does not match an earlier finding in the same thread"
+      );
+    }
+    const [findingIndex, finding] = matchingFindings[0];
+    if (dispositionsV3.some(
+      ([dispIndex, disp]) => dispIndex < correctionIndex && disp.engine === finding.engine && disp.round === finding.round && disp.fingerprint === finding.fingerprint && disp.occurrence === finding.occurrence
+    )) {
+      fail(
+        "local-review severity correction was posted after its finding was disposed"
+      );
+    }
+    if (findingsV3.some(
+      ([nextIndex, nextFinding]) => nextIndex > findingIndex && nextIndex < correctionIndex && nextFinding.fingerprint === finding.fingerprint
+    )) {
+      fail(
+        "local-review severity correction was posted after a later occurrence reopened the finding"
+      );
+    }
+    if (correction.from !== finding.severity || !isUpwardSeverity(finding.severity, correction.to)) {
+      fail(
+        "local-review severity correction conflicts with current finding severity"
+      );
+    }
+    finding.severity = correction.to;
+  }
+}
+function pairDispositions(findings, dispositions) {
+  const matched = [];
+  const used = /* @__PURE__ */ new Set();
+  for (const [findingIndex, finding] of findings) {
+    const candidates = dispositions.filter(([index, disposition2]) => {
+      if (index <= findingIndex) return false;
+      if (disposition2.engine !== finding.engine) return false;
+      if (disposition2.round !== finding.round) return false;
+      if (disposition2.fingerprint !== finding.fingerprint) return false;
+      if ("occurrence" in finding && "occurrence" in disposition2) {
+        if (finding.occurrence !== disposition2.occurrence) return false;
+      }
+      return true;
+    });
+    if (candidates.length !== 1) {
+      fail("local-review finding lacks exactly one matching disposition");
+    }
+    const [dispositionIndex, disposition] = candidates[0];
+    const nextFindingIndexes = findings.filter(
+      ([nextIndex, nextFinding]) => nextIndex > findingIndex && nextFinding.fingerprint === finding.fingerprint
+    ).map(([nextIndex]) => nextIndex);
+    if (nextFindingIndexes.length > 0 && dispositionIndex >= Math.min(...nextFindingIndexes)) {
+      fail("local-review recurrence was opened before the prior disposition");
+    }
+    if (used.has(dispositionIndex)) {
+      fail("local-review disposition matches multiple findings");
+    }
+    used.add(dispositionIndex);
+    matched.push([finding, disposition]);
+  }
+  if (used.size !== dispositions.length) {
+    fail("local-review ledger contains an orphan disposition");
+  }
+  return matched;
+}
+function verifyForwardTransitionOrFail(repo, before, after, message) {
+  if (!compareIsForward(repo, before, after)) {
+    fail(message);
+  }
+}
+function verifyForwardTransition(repo, before, after) {
+  if (before === after) {
+    fail("superseding fixed occurrence is not a forward transition");
+  }
+  verifyForwardTransitionOrFail(
+    repo,
+    before,
+    after,
+    "superseding local-review occurrence is not forward-only"
+  );
+}
+function verifyHistoricalThreads(repo, pr) {
+  for (const thread of reviewThreads(repo, pr)) {
+    threadProtocolRecords(thread);
+  }
+}
+function verifyBlockingNotDeferred(repo, matched) {
+  const grouped = /* @__PURE__ */ new Map();
+  for (const [finding, disposition] of matched) {
+    const list2 = grouped.get(finding.fingerprint) ?? [];
+    list2.push([finding.occurrence, finding, disposition]);
+    grouped.set(finding.fingerprint, list2);
+  }
+  for (const records of grouped.values()) {
+    records.sort((a, b) => a[0] - b[0]);
+    const [, finding, disposition] = records[records.length - 1];
+    if (finding.severity === "blocking" && disposition.outcome === "deferred") {
+      fail("blocking local-review findings cannot be deferred");
+    }
+    const priorUnfixedBlockers = [];
+    for (let index = 0; index < records.length - 1; index++) {
+      const [, priorFinding, priorDisposition] = records[index];
+      if (priorFinding.severity === "blocking" && priorDisposition.outcome === "deferred") {
+        priorUnfixedBlockers.push(index);
+      }
+    }
+    if (priorUnfixedBlockers.length === 0) {
+      continue;
+    }
+    if (disposition.outcome === "deferred") {
+      fail("a deferred blocker must be fixed or dismissed with evidence");
+    }
+    if (repo === void 0) {
+      fail(
+        "clearing an unfixed blocker requires a repository to verify against"
+      );
+    }
+    const start = priorUnfixedBlockers[priorUnfixedBlockers.length - 1];
+    for (let index = start; index < records.length - 1; index++) {
+      verifyForwardTransition(
+        repo,
+        records[index][2].head,
+        records[index + 1][1].head
+      );
+    }
+    if (disposition.outcome === "fixed" || finding.head !== disposition.head) {
+      verifyForwardTransition(repo, finding.head, disposition.head);
+    }
+  }
+}
+function verifyThreadDispositions(threads, historicalCommentIds, options) {
+  if (options?.repo !== void 0 && options.pr !== void 0) {
+    assertThreadScope(threads, options.repo, options.pr);
+  }
+  const matched = [];
+  const topology = /* @__PURE__ */ new Map();
+  for (const thread of threads) {
+    const { findingsV3, dispositionsV3 } = threadProtocolRecords(
+      thread,
+      historicalCommentIds
+    );
+    if (findingsV3.length === 0 && dispositionsV3.length === 0) {
+      continue;
+    }
+    if (findingsV3.length === 0) {
+      fail("local-review ledger contains a disposition without a finding");
+    }
+    if (typeof thread.id !== "string" || !thread.id) {
+      fail("local-review finding thread has no stable identity");
+    }
+    for (const [findingIndex, finding] of findingsV3) {
+      const list2 = topology.get(finding.fingerprint) ?? [];
+      list2.push({ threadId: thread.id, findingIndex, finding });
+      topology.set(finding.fingerprint, list2);
+    }
+    if (thread.isResolved !== true) {
+      fail(`local-review finding thread ${thread.id} is unresolved`);
+    }
+    matched.push(...pairDispositions(findingsV3, dispositionsV3));
+  }
+  for (const records of topology.values()) {
+    const threadIds = new Set(records.map((record) => record.threadId));
+    const occurrences = records.map((record) => record.finding.occurrence);
+    const expected = records.map((_, index) => index + 1);
+    const roots = records.filter((record) => record.finding.occurrence === 1);
+    if (threadIds.size !== 1 || occurrences.length !== expected.length || occurrences.some((value, index) => value !== expected[index]) || roots.length !== 1 || roots[0].findingIndex !== 0) {
+      fail("local-review fingerprint topology is invalid");
+    }
+  }
+  verifyBlockingNotDeferred(options?.repo, matched);
+  return matched;
+}
+function postedBeforeRun(finding, runStartedAt) {
+  if (finding.postedAt === void 0 || runStartedAt === void 0) {
+    return false;
+  }
+  const posted = Date.parse(finding.postedAt);
+  const started = Date.parse(runStartedAt);
+  return Number.isFinite(posted) && Number.isFinite(started) && posted < started;
+}
+function currentRun(repo, pr) {
+  return reviewRuns(getIssueComments(repo, pr)).at(-1);
+}
+function currentRunStartedAt(repo, pr) {
+  return currentRun(repo, pr)?.startedAt;
+}
+function sameRoundDispositions(args, matched, allowedHeads, slips) {
+  const evidence = /* @__PURE__ */ new Map();
+  for (const [finding, disposition] of matched) {
+    if (finding.engine !== args.engine || finding.round !== args.round) {
+      continue;
+    }
+    if (postedBeforeRun(finding, args.runStartedAt)) {
+      continue;
+    }
+    const findingHead = finding.head;
+    const dispositionHead = disposition.head;
+    const findingPosition = Object.prototype.hasOwnProperty.call(
+      allowedHeads,
+      findingHead
+    ) ? allowedHeads[findingHead] : void 0;
+    if (findingPosition === void 0) {
+      if (disposition.outcome !== "fixed") {
+        continue;
+      }
+      if (dispositionHead === findingHead) {
+        fail("historical fixed disposition is not a forward transition");
+      }
+      if (args.repo === void 0) {
+        fail("historical fixed disposition is not a forward transition");
+      }
+      verifyForwardTransitionOrFail(
+        args.repo,
+        findingHead,
+        dispositionHead,
+        "historical fixed disposition is not a forward transition"
+      );
+      continue;
+    }
+    if (disposition.outcome === "fixed" && dispositionHead === findingHead) {
+      if (slips === void 0) {
+        fail("fixed finding was not posted before its disposition head");
+      }
+      slips.push(
+        `${finding.fingerprint} occurrence ${finding.occurrence} was posted at its fix head`
+      );
+    } else {
+      const dispositionPosition = Object.prototype.hasOwnProperty.call(
+        allowedHeads,
+        dispositionHead
+      ) ? allowedHeads[dispositionHead] : void 0;
+      if (dispositionPosition === void 0 || dispositionPosition < findingPosition || disposition.outcome === "fixed" && dispositionPosition === findingPosition) {
+        fail(
+          "same-round finding disposition is outside the observed transition"
+        );
+      }
+    }
+    if (finding.severity === "blocking" && disposition.outcome === "deferred") {
+      fail("blocking local-review findings cannot be deferred");
+    }
+    const fixed = disposition.outcome === "fixed";
+    const fixedMajor = fixed && (finding.severity === "blocking" || finding.severity === "major");
+    const fixedNonblocking = fixed && finding.severity !== "blocking";
+    const previous = evidence.get(finding.fingerprint) ?? [false, false, false];
+    evidence.set(finding.fingerprint, [
+      previous[0] || fixed,
+      previous[1] || fixedMajor,
+      previous[2] || fixedNonblocking
+    ]);
+  }
+  return Array.from(evidence.keys()).sort().map(
+    (fingerprint) => [fingerprint, ...evidence.get(fingerprint)]
+  );
+}
+function transitionHeads(params) {
+  const target = resultHead(params);
+  if (params.allowedHeadsFile !== void 0) {
+    return loadAllowedHeads(
+      params.allowedHeadsFile,
+      params.before,
+      target,
+      params.repo
+    );
+  }
+  if (params.before === target) {
+    return { [params.before]: 0 };
+  }
+  const runner2 = getGitHubRunner();
+  const list2 = runner2.gitRevList ? runner2.gitRevList(params.before, target) : execFileSync4(
+    "git",
+    [
+      "rev-list",
+      "--reverse",
+      "--ancestry-path",
+      `${params.before}..${target}`
+    ],
+    {
+      encoding: "utf8",
+      stdio: ["pipe", "pipe", "pipe"],
+      maxBuffer: SUBPROCESS_MAX_BUFFER
+    }
+  ).trim().split(/\r?\n/).filter(Boolean);
+  const values = [params.before, ...list2];
+  if (values[values.length - 1] !== target || new Set(values).size !== values.length) {
+    fail("review result transition is not forward-only");
+  }
+  const heads = {};
+  values.forEach((value, index) => {
+    heads[value] = index;
+  });
+  return heads;
+}
+var ATTESTATION_PREFIXES = [
+  "<!-- local-review-pass:v3",
+  "<!-- local-review-complete:v3",
+  "<!-- local-review-pass:v4",
+  "<!-- local-review-complete:v4"
+];
+function readEarlierInRun(rows, run, engine, round) {
+  const reader = engineIdentity(engine);
+  return rows.some((row) => {
+    const id = row["id"];
+    if (typeof id !== "number" || !Number.isSafeInteger(id)) return true;
+    if (id <= run.commentId) return false;
+    const body = row["body"];
+    if (typeof body !== "string") return false;
+    if (!ATTESTATION_PREFIXES.some((prefix2) => body.startsWith(prefix2))) {
+      return false;
+    }
+    const firstLine = body.split("\n", 1)[0].replace(/\r$/, "");
+    const match = PASS_V4_RE.exec(firstLine) ?? COMPLETE_V4_RE.exec(firstLine) ?? PASS_V3_RE.exec(firstLine) ?? COMPLETE_V3_RE.exec(firstLine);
+    if (match?.index !== 0 || !match.groups) return true;
+    return engineIdentity(match.groups["engine"]) === reader && parseInt(match.groups["round"], 10) < round;
+  });
+}
+function isConvergenceRound(params) {
+  const rows = getIssueComments(params.repo, params.pr);
+  const run = reviewRuns(rows).at(-1);
+  if (params.round < (run?.tier === "lean" ? 2 : 3)) return false;
+  if (run === void 0) return true;
+  return readEarlierInRun(rows, run, params.engine, params.round);
+}
+function verifyResultEvidence(args, threads, options) {
+  const data = options?.data ?? validateResultData(args, readResultBytes(args.resultFile));
+  if (data.status !== "clean" && data.status !== "changed") {
+    fail("ledger result evidence requires a clean or changed review result");
+  }
+  verifyReviewBase(args.repo, args.pr, args.base, args.before);
+  verifyGitTransition(args.before, resultHead(args), args.head);
+  const matched = verifyThreadDispositions(
+    threads,
+    options?.historicalCommentIds,
+    { repo: args.repo, pr: args.pr }
+  );
+  const allowedHeads = options?.allowedHeads ?? transitionHeads(args);
+  const evidence = sameRoundDispositions(
+    { ...args, runStartedAt: currentRunStartedAt(args.repo, args.pr) },
+    matched,
+    allowedHeads
+  );
+  const evidenceFingerprints = evidence.map(([fingerprint]) => fingerprint);
+  const expected = [...data.findingFingerprints].sort();
+  if (evidenceFingerprints.length !== expected.length || evidenceFingerprints.some((value, index) => value !== expected[index])) {
+    fail(
+      "review result fingerprints do not equal the complete same-round disposition set"
+    );
+  }
+  if (data.status === "clean") {
+    if (evidence.some(([, hasFix]) => hasFix)) {
+      fail("clean review results cannot have same-round fixes");
+    }
+    return data;
+  }
+  if (evidence.length === 0) {
+    fail("changed review results require ledger evidence");
+  }
+  if (data.classification === "minor" && classifyRangeEffect(args.before, resultHead(args)) === "behavioral") {
+    fail("minor classification requires a non-behavioral change range");
+  }
+  if (!evidence.some(([, hasFix]) => hasFix)) {
+    fail("changed review results require a fixed ledger finding");
+  }
+  const convergence = isConvergenceRound(args);
+  if (convergence && data.classification !== "material") {
+    fail("convergence changed review results require material classification");
+  }
+  if (convergence && evidence.some(([, , , hasNonblockingFix]) => hasNonblockingFix)) {
+    fail("convergence review results cannot fix non-blocking findings");
+  }
+  return data;
+}
+function writeResult(params) {
+  const actor = assertActor(params.actor);
+  const historicalSha256 = historicalSnapshotDigest(params);
+  verifyReviewBase(params.repo, params.pr, params.base, params.before);
+  verifyGitTransition(params.before, params.head, params.head);
+  const threads = reviewThreads(params.repo, params.pr);
+  const historicalCommentIds = loadHistoricalCommentIds(
+    params.historicalCommentIdsFile
+  );
+  const matched = verifyThreadDispositions(threads, historicalCommentIds, {
+    repo: params.repo,
+    pr: params.pr
+  });
+  const allowedHeads = transitionHeads({
+    repo: params.repo,
+    before: params.before,
+    head: params.head,
+    allowedHeadsFile: params.allowedHeadsFile
+  });
+  const dispositions = sameRoundDispositions(
+    { ...params, runStartedAt: currentRunStartedAt(params.repo, params.pr) },
+    matched,
+    allowedHeads
+  );
+  const changed = params.before !== params.head;
+  if (!changed && dispositions.some(([, hasFix]) => hasFix)) {
+    fail("clean review results cannot have same-round fixes");
+  }
+  if (changed && params.classification !== "minor" && params.classification !== "material") {
+    fail("changed review result requires --classification");
+  }
+  if (!changed && params.classification !== void 0) {
+    fail("clean review result cannot have a classification");
+  }
+  const convergence = isConvergenceRound(params);
+  if (changed && convergence && params.classification !== "material") {
+    fail("convergence changed review results require material classification");
+  }
+  if (changed && dispositions.length === 0) {
+    fail("changed review results require ledger evidence");
+  }
+  if (changed && !dispositions.some(([, hasFix]) => hasFix)) {
+    fail("changed review results require a fixed ledger finding");
+  }
+  if (changed && convergence && dispositions.some(([, , , hasNonblockingFix]) => hasNonblockingFix)) {
+    fail("convergence review results cannot fix non-blocking findings");
+  }
+  const issueCommentsForRun = getIssueComments(params.repo, params.pr);
+  const runsForWrite = reviewRuns(issueCommentsForRun);
+  const currentRun2 = runsForWrite.at(-1);
+  const hasExplicitLenses = params.completedLenses !== void 0 && params.completedLenses.length > 0 || params.declinedLenses !== void 0 && params.declinedLenses.length > 0;
+  const targetVersion = currentRun2?.lensProtocolVersion === 4 || hasExplicitLenses ? PROTOCOL_VERSION : LEGACY_PROTOCOL_VERSION;
+  let value;
+  if (targetVersion === PROTOCOL_VERSION) {
+    const completedLenses = validateCompletedLenses(
+      params.completedLenses ?? []
+    );
+    const model = params.model ?? "unknown";
+    if (!MODEL_ID_RE.test(model)) {
+      fail("review result model must be a valid model ID or unknown");
+    }
+    if (!completedLenses.includes("code-reviewer")) {
+      const prFiles = getPrFiles(params.repo, params.pr);
+      const sourceChanged = Object.keys(prFiles).some((filename) => {
+        if (!filename) return false;
+        const cls = classifyPath(filename).class;
+        return cls === "app" || cls === "test";
+      });
+      if (sourceChanged) {
+        fail(
+          "code-reviewer is required in completedLenses when source code changed"
+        );
+      }
+    }
+    const priorPasses = collectRunLensPasses(issueCommentsForRun);
+    const myEngine = engineIdentity(params.engine);
+    const carriedMap = /* @__PURE__ */ new Map();
+    for (const pass of priorPasses) {
+      if (engineIdentity(pass.engine) !== myEngine) continue;
+      if (pass.round >= params.round) continue;
+      for (const entry of pass.declinedLenses ?? []) {
+        if (!carriedMap.has(entry.lens)) {
+          carriedMap.set(entry.lens, {
+            lens: entry.lens,
+            reason: entry.reason,
+            model: entry.model,
+            refusalSha256: entry.refusalSha256,
+            carried: true
+          });
+        }
+      }
+    }
+    for (const lens of completedLenses) {
+      if (carriedMap.has(lens)) {
+        fail(
+          `${myEngine} previously declined ${lens} in this run and cannot claim completion`
+        );
+      }
+    }
+    const declinedEntries = [...carriedMap.values()];
+    const declinedSeen = new Set(carriedMap.keys());
+    for (const item of params.declinedLenses ?? []) {
+      if (item.lens === "code-reviewer") {
+        fail(
+          "code-reviewer cannot be declined as a lens; use whole-pass refusal or block"
+        );
+      }
+      const { refusalSha256 } = validateRefusalFile(item.refusalFile);
+      if (declinedSeen.has(item.lens)) {
+        continue;
+      }
+      declinedSeen.add(item.lens);
+      declinedEntries.push({
+        lens: item.lens,
+        reason: "policy-refusal",
+        model,
+        refusalSha256,
+        carried: false
+      });
+    }
+    const validatedDeclined = validateDeclinedLenses(
+      declinedEntries.sort((a, b) => a.lens.localeCompare(b.lens)),
+      completedLenses
+    );
+    value = {
+      version: PROTOCOL_VERSION,
+      status: changed ? "changed" : "clean",
+      engine: params.engine,
+      round: params.round,
+      baseSha: params.base,
+      beforeSha: params.before,
+      afterSha: params.head,
+      classification: changed ? params.classification : null,
+      findingFingerprints: dispositions.map(([fingerprint]) => fingerprint),
+      finalLaneComplete: true,
+      completedLenses,
+      declinedLenses: validatedDeclined
+    };
+  } else {
+    value = {
+      version: LEGACY_PROTOCOL_VERSION,
+      status: changed ? "changed" : "clean",
+      engine: params.engine,
+      round: params.round,
+      baseSha: params.base,
+      beforeSha: params.before,
+      afterSha: params.head,
+      classification: changed ? params.classification : null,
+      findingFingerprints: dispositions.map(([fingerprint]) => fingerprint),
+      finalLaneComplete: true
+    };
+  }
+  const candidate = validateResultData(params, JSON.stringify(value));
+  try {
+    verifyResultEvidence(params, threads, {
+      data: candidate,
+      allowedHeads,
+      historicalCommentIds
+    });
+  } catch (error) {
+    saveResultRecovery(params, candidate, actor, historicalSha256);
+    throw error;
+  }
+  if (historicalSnapshotDigest(params) !== historicalSha256) {
+    fail("pre-pass comment snapshot changed during result derivation");
+  }
+  writeResultFile(params.resultFile, value);
+  archiveResultRecovery(params.resultFile);
+  const raw = readResultBytes(params.resultFile);
+  const resultSha256 = sha256Bytes(raw);
+  return { ...candidate, resultSha256 };
+}
+function checkBlockedRound(params) {
+  if (params.before === params.head) {
+    fail("a blocked round that published nothing has no fix to recover");
+  }
+  verifyHead(params.repo, params.pr, params.head);
+  verifyReviewBase(params.repo, params.pr, params.base, params.before);
+  verifyGitTransition(params.before, params.head, params.head);
+  const threads = reviewThreads(params.repo, params.pr);
+  const matched = verifyThreadDispositions(
+    threads,
+    loadHistoricalCommentIds(params.historicalCommentIdsFile),
+    { repo: params.repo, pr: params.pr }
+  );
+  const allowedHeads = transitionHeads(params);
+  const slips = [];
+  const dispositions = sameRoundDispositions(
+    { ...params, runStartedAt: currentRunStartedAt(params.repo, params.pr) },
+    matched,
+    allowedHeads,
+    slips
+  );
+  if (!dispositions.some(([, hasFix]) => hasFix)) {
+    fail(
+      "the blocked round published a change with no fixed same-round finding; it was not reviewed"
+    );
+  }
+  if (isConvergenceRound(params)) {
+    for (const [fingerprint, , , hasNonblockingFix] of dispositions) {
+      if (hasNonblockingFix) {
+        slips.push(
+          `${fingerprint} is a non-blocking fix in a convergence round`
+        );
+      }
+    }
+  }
+  if (slips.length === 0) {
+    fail(
+      "the blocked round has no label or ordering slip to recover; reconcile its ledger"
+    );
+  }
+  verifyHead(params.repo, params.pr, params.head);
+  return {
+    engine: params.engine,
+    round: params.round,
+    before: params.before,
+    head: params.head,
+    slips,
+    recoverable: true
+  };
+}
+function recoverResult(params) {
+  const actor = assertLiveActor(assertActor(params.actor));
+  verifyHead(params.repo, params.pr, params.head);
+  const candidate = readResultRecovery(params, actor);
+  const threads = reviewThreads(params.repo, params.pr);
+  const historicalCommentIds = loadHistoricalCommentIds(
+    params.historicalCommentIdsFile
+  );
+  verifyResultEvidence(params, threads, {
+    data: candidate,
+    historicalCommentIds
+  });
+  const confirmed = readResultRecovery(params, actor);
+  if (confirmed.classification !== candidate.classification) {
+    fail("result recovery classification changed during finalization");
+  }
+  verifyHead(params.repo, params.pr, params.head);
+  assertLiveActor(actor);
+  writeResultFile(params.resultFile, { ...candidate });
+  return {
+    ...candidate,
+    resultSha256: sha256Bytes(readResultBytes(params.resultFile))
+  };
+}
+function preflightAnchor(params) {
+  verifyHead(params.repo, params.pr, params.head);
+  const files = getPrFiles(params.repo, params.pr);
+  const line = params.fileLevel ? null : params.line;
+  const side = params.fileLevel ? null : params.side ?? "RIGHT";
+  validateAnchor(files, params.path, line, side);
+  return {
+    anchor: params.fileLevel ? "file" : `${params.side ?? "RIGHT"}:${params.line}`,
+    path: params.path,
+    verified: true
+  };
+}
+function preflightFix(params) {
+  requireCarriedFixRun(params);
+  verifyHead(params.repo, params.pr, params.head);
+  const comments = ledgerComments(params.repo, params.pr);
+  const stance = roundStance(params);
+  const severity = fixableFindingSeverity(comments, params, stance);
+  verifyHead(params.repo, params.pr, params.head);
+  return { ...params, severity, stance, verified: true };
+}
+function preflightPublish(params) {
+  if (params.findings.length === 0) {
+    fail(
+      "preflight-publish requires the finding identity of every fix in the push; post each finding before publishing its fix"
+    );
+  }
+  const keys = params.findings.map(
+    ({ fingerprint, occurrence }) => `${fingerprint}#${occurrence}`
+  );
+  if (new Set(keys).size !== keys.length) {
+    fail("preflight-publish findings must not repeat");
+  }
+  verifyHead(params.repo, params.pr, params.head);
+  const comments = ledgerComments(params.repo, params.pr);
+  const stance = roundStance(params);
+  for (const finding of params.findings)
+    requireCarriedFixRun({ ...params, ...finding });
+  const findings = params.findings.map((finding) => ({
+    ...finding,
+    severity: fixableFindingSeverity(
+      comments,
+      { ...params, ...finding },
+      stance
+    )
+  }));
+  verifyHead(params.repo, params.pr, params.head);
+  return { ...params, findings, stance, verified: true };
+}
+function roundStance(params) {
+  return isConvergenceRound(params) ? "convergence" : "adversarial";
+}
+function fixableFindingSeverity(comments, params, stance) {
+  const label = `${params.fingerprint} occurrence ${params.occurrence}`;
+  const records = findingRows(comments, params.fingerprint);
+  const matches = records.filter(
+    ({ match }) => match.engine === params.engine && match.round === params.round && match.head === params.head && match.occurrence === params.occurrence
+  );
+  if (matches.length !== 1) {
+    fail(
+      `fixing ${label} requires exactly one authenticated finding at this head, engine, round, fingerprint, and occurrence; post the finding before its fix is published`
+    );
+  }
+  if (records.some(({ match }) => match.occurrence > params.occurrence)) {
+    fail(`fixing ${label} requires the latest finding occurrence`);
+  }
+  if (comments.some((row) => {
+    const disposition = matchDisposition(String(row.body ?? ""));
+    return disposition?.engine === params.engine && disposition.round === params.round && disposition.fingerprint === params.fingerprint && disposition.occurrence === params.occurrence;
+  })) {
+    fail(`fixing ${label} requires an undisposed finding`);
+  }
+  const severity = matches[0].match.severity;
+  if (stance === "convergence" && severity !== "blocking") {
+    fail(
+      `convergence fixes require a posted blocking finding; ${label} is ${severity}: defer it and leave its change out of the push`
+    );
+  }
+  return severity;
+}
+function findingRows(comments, fingerprint) {
+  const findings = [];
+  const dispositions = [];
+  const corrections = [];
+  for (let index = 0; index < comments.length; index++) {
+    const row = comments[index];
+    const body = String(row.body ?? "");
+    const finding = matchFinding(body);
+    const disposition = matchDisposition(body);
+    const correction = matchSeverityCorrection(body);
+    if (finding !== null && finding.fingerprint === fingerprint) {
+      findings.push({ index, row, match: { ...finding } });
+    }
+    if (disposition !== null && disposition.fingerprint === fingerprint) {
+      dispositions.push({ index, row, match: disposition });
+    }
+    if (correction !== null && correction.fingerprint === fingerprint) {
+      corrections.push({ index, row, match: correction });
+    }
+  }
+  const rootEntries = findings.filter((entry) => entry.match.occurrence === 1);
+  const rootId = rootEntries.length === 1 ? rootEntries[0].row.databaseId ?? rootEntries[0].row.id : void 0;
+  for (const corr of corrections) {
+    const inReplyTo = corr.row["in_reply_to_id"];
+    if (typeof rootId === "number" && typeof inReplyTo === "number" && inReplyTo !== rootId) {
+      fail(
+        "local-review severity correction does not belong to the finding root thread"
+      );
+    }
+    const matching = findings.filter(
+      (f) => f.index < corr.index && f.match.engine === corr.match.engine && f.match.round === corr.match.round && f.match.head === corr.match.head && f.match.fingerprint === corr.match.fingerprint && f.match.occurrence === corr.match.occurrence
+    );
+    if (matching.length !== 1) {
+      fail(
+        "local-review severity correction does not match an earlier finding in the same thread"
+      );
+    }
+    const target = matching[0];
+    if (dispositions.some(
+      (d) => d.index < corr.index && d.match.engine === target.match.engine && d.match.round === target.match.round && d.match.fingerprint === target.match.fingerprint && d.match.occurrence === target.match.occurrence
+    )) {
+      fail(
+        "local-review severity correction was posted after its finding was disposed"
+      );
+    }
+    if (findings.some(
+      (f) => f.index > target.index && f.index < corr.index && f.match.fingerprint === target.match.fingerprint
+    )) {
+      fail(
+        "local-review severity correction was posted after a later occurrence reopened the finding"
+      );
+    }
+    if (corr.match.from !== target.match.severity || !isUpwardSeverity(target.match.severity, corr.match.to)) {
+      fail(
+        "local-review severity correction conflicts with current finding severity"
+      );
+    }
+    target.match.severity = corr.match.to;
+  }
+  return findings.map(({ row, match }) => ({ row, match }));
+}
+function assertRootComment(rows, commentId) {
+  const roots = rows.filter((entry) => entry.match.occurrence === 1);
+  if (roots.length !== 1 || (roots[0]?.row.databaseId ?? roots[0]?.row.id) !== commentId) {
+    fail("--comment-id does not identify the fingerprint root comment");
+  }
+}
+function postFinding(params) {
+  const content = resolveContent(params);
+  let marker;
+  let body;
+  const isV3 = content !== void 0;
+  if (isV3) {
+    if (!params.engine || params.round === void 0 || !params.fingerprint || !params.severity || !params.lens) {
+      fail(
+        "v3 content mode requires --engine, --round, --fingerprint, --severity, --lens"
+      );
+    }
+    const contentStr = content;
+    const built = buildFindingBody({
+      engine: params.engine,
+      round: params.round,
+      head: params.head,
+      fingerprint: params.fingerprint,
+      occurrence: params.occurrence ?? 1,
+      severity: params.severity,
+      lens: params.lens,
+      content: contentStr
+    });
+    marker = built.marker;
+    body = built.body;
+  } else {
+    marker = FINDING_V1;
+    body = readLegacyBody(params.bodyFile ?? "-", marker, params.content);
+  }
+  verifyHead(params.repo, params.pr, params.head);
+  const files = getPrFiles(params.repo, params.pr);
+  const line = params.fileLevel ? null : params.line;
+  const side = params.fileLevel ? null : params.side ?? "RIGHT";
+  validateAnchor(files, params.path, line, side);
+  let commentId;
+  let replayed = false;
+  if (isV3) {
+    const comments = ledgerComments(params.repo, params.pr);
+    if (rowsHaveHistoricalMarkers(comments)) {
+      verifyHistoricalThreads(params.repo, params.pr);
+    }
+    const existing = findMatchingBody(
+      comments,
+      marker,
+      body
+    );
+    const records = findingRows(comments, params.fingerprint);
+    if (existing === null && records.length > 0) {
+      fail("fingerprint already has a root thread; use reopen-occurrence");
+    }
+    if ((params.occurrence ?? 1) !== 1) {
+      fail("post-finding creates occurrence 1; use reopen-occurrence later");
+    }
+    const res = postReviewComment(
+      params.repo,
+      params.pr,
+      params.head,
+      marker,
+      body,
+      {
+        path: params.path,
+        line: params.fileLevel ? void 0 : params.line,
+        side: params.fileLevel ? void 0 : params.side ?? "RIGHT",
+        fileLevel: params.fileLevel
+      }
+    );
+    commentId = res.commentId;
+    replayed = res.replayed;
+  } else {
+    const response = postInlineComment(params.repo, params.pr, {
+      body,
+      commitId: params.head,
+      path: params.path,
+      line: params.line,
+      side: params.side ?? "RIGHT",
+      fileLevel: params.fileLevel
+    });
+    commentId = getPostedCommentId(response);
+    verifyComment(params.repo, commentId, body, void 0, params.pr);
+    verifyHead(params.repo, params.pr, params.head);
+  }
+  return {
+    comment_id: commentId,
+    verified: true,
+    ...isV3 ? { replayed } : {}
+  };
+}
+function reopenOccurrence(params) {
+  const content = resolveContent(params);
+  if (content === void 0) {
+    fail("reopen-occurrence requires content or content-file");
+  }
+  const { marker, body } = buildFindingBody({
+    engine: params.engine,
+    round: params.round,
+    head: params.head,
+    fingerprint: params.fingerprint,
+    occurrence: params.occurrence,
+    severity: params.severity,
+    lens: params.lens,
+    content
+  });
+  verifyHead(params.repo, params.pr, params.head);
+  const comments = ledgerComments(params.repo, params.pr);
+  if (rowsHaveHistoricalMarkers(comments)) {
+    verifyHistoricalThreads(params.repo, params.pr);
+  }
+  const records = findingRows(comments, params.fingerprint);
+  const existing = findMatchingBody(
+    comments,
+    marker,
+    body
+  );
+  if (params.occurrence < 2) {
+    fail("reopen-occurrence requires occurrence 2 or later");
+  }
+  assertRootComment(records, params.commentId);
+  const dispositions = comments.map((row) => matchDisposition(String(row.body ?? ""))).filter((d) => d !== null);
+  for (const { match: finding } of records) {
+    if (finding.occurrence >= params.occurrence) {
+      continue;
+    }
+    const matches = dispositions.filter(
+      (disp) => disp.engine === finding.engine && disp.round === finding.round && disp.fingerprint === finding.fingerprint && disp.occurrence === finding.occurrence
+    );
+    if (matches.length !== 1) {
+      fail("every prior finding occurrence must have exactly one disposition");
+    }
+  }
+  const occurrences = records.map((entry) => entry.match.occurrence).sort((a, b) => a - b);
+  const expectedLength = params.occurrence - (existing === null ? 1 : 0);
+  const matchSeq = occurrences.length === expectedLength && occurrences.every((v, i) => v === i + 1);
+  if (!matchSeq) {
+    fail("finding occurrences are missing, duplicated, or out of sequence");
+  }
+  const { commentId, replayed } = postReviewComment(
+    params.repo,
+    params.pr,
+    params.head,
+    marker,
+    body,
+    { replyTo: params.commentId }
+  );
+  const threadReplayed = setThreadState(
+    params.threadId,
+    false,
+    params.commentId,
+    { repo: params.repo, pr: params.pr }
+  );
+  verifyHead(params.repo, params.pr, params.head);
+  return {
+    comment_id: commentId,
+    replayed,
+    thread_replayed: threadReplayed,
+    resolved: false,
+    verified: true
+  };
+}
+function dispose(params) {
+  const carried = requireCarriedFixRun({
+    ...params,
+    occurrence: params.occurrence ?? 1
+  });
+  if (carried && params.outcome === "fixed") {
+    if (carried.head === params.head)
+      fail(
+        "a carried finding requires a published forward fix head before a fixed disposition"
+      );
+    verifyForwardTransitionOrFail(
+      params.repo,
+      carried.head,
+      params.head,
+      "a carried finding requires a published forward fix head before a fixed disposition"
+    );
+  }
+  const content = resolveContent(params);
+  if (content === void 0) {
+    fail("dispose requires content or content-file");
+  }
+  const occurrence = params.occurrence ?? 1;
+  const { marker, body } = buildDispositionBody({
+    engine: params.engine,
+    round: params.round,
+    head: params.head,
+    fingerprint: params.fingerprint,
+    occurrence,
+    outcome: params.outcome,
+    content
+  });
+  verifyHead(params.repo, params.pr, params.head);
+  const comments = ledgerComments(params.repo, params.pr);
+  if (rowsHaveHistoricalMarkers(comments)) {
+    verifyHistoricalThreads(params.repo, params.pr);
+  }
+  const records = findingRows(comments, params.fingerprint);
+  assertRootComment(records, params.commentId);
+  const matches = records.map((entry) => entry.match).filter(
+    (match) => match.engine === params.engine && match.round === params.round && match.occurrence === occurrence
+  );
+  if (matches.length !== 1) {
+    fail(
+      "disposition does not identify exactly one existing finding occurrence"
+    );
+  }
+  const finding = matches[0];
+  if (finding.severity === "blocking" && params.outcome === "deferred") {
+    fail("blocking local-review findings cannot be deferred");
+  }
+  const dispMatches = comments.filter((row) => {
+    const match = matchDisposition(String(row.body ?? ""));
+    return match !== null && match.engine === params.engine && match.round === params.round && match.fingerprint === params.fingerprint && match.occurrence === occurrence;
+  });
+  if (dispMatches.length > 1) {
+    fail("disposition identity is duplicated");
+  }
+  if (dispMatches.length === 1 && dispMatches[0]?.body !== body) {
+    fail(
+      "disposition identity already exists with conflicting content or outcome"
+    );
+  }
+  const { commentId, replayed } = postReviewComment(
+    params.repo,
+    params.pr,
+    params.head,
+    marker,
+    body,
+    { replyTo: params.commentId }
+  );
+  const threadReplayed = setThreadState(
+    params.threadId,
+    true,
+    params.commentId,
+    { repo: params.repo, pr: params.pr }
+  );
+  verifyHead(params.repo, params.pr, params.head);
+  return {
+    comment_id: commentId,
+    replayed,
+    thread_replayed: threadReplayed,
+    resolved: true,
+    verified: true
+  };
+}
+function correctSeverity(params) {
+  const content = resolveContent(params);
+  if (content === void 0) {
+    fail("correct-severity requires content or content-file");
+  }
+  const occurrence = params.occurrence ?? 1;
+  if (!Number.isSafeInteger(occurrence) || occurrence < 1) {
+    fail("occurrence must be a positive integer");
+  }
+  if (params.from !== void 0 && !isUpwardSeverity(params.from, params.severity)) {
+    fail("severity correction must increase severity");
+  }
+  const actor = assertLiveActor(assertActor());
+  verifyHead(params.repo, params.pr, params.head);
+  assertLiveActor(actor);
+  const comments = ledgerComments(params.repo, params.pr);
+  if (rowsHaveHistoricalMarkers(comments)) {
+    verifyHistoricalThreads(params.repo, params.pr);
+  }
+  const resolved = getThreadState(params.threadId, params.commentId, {
+    repo: params.repo,
+    pr: params.pr
+  });
+  if (resolved) {
+    fail("cannot correct severity on a resolved review thread");
+  }
+  const rawFindings = [];
+  const rawDispositions = [];
+  const rawCorrections = [];
+  for (let index = 0; index < comments.length; index++) {
+    const row = comments[index];
+    const body2 = String(row.body ?? "");
+    const finding = matchFinding(body2);
+    const disposition = matchDisposition(body2);
+    const correction = matchSeverityCorrection(body2);
+    if (finding !== null && finding.fingerprint === params.fingerprint) {
+      rawFindings.push({ index, row, match: { ...finding } });
+    }
+    if (disposition !== null && disposition.fingerprint === params.fingerprint) {
+      rawDispositions.push({ index, row, match: disposition });
+    }
+    if (correction !== null && correction.fingerprint === params.fingerprint) {
+      rawCorrections.push({ index, row, body: body2, match: correction });
+    }
+  }
+  assertRootComment(rawFindings, params.commentId);
+  const targetFindings = rawFindings.filter(
+    ({ match }) => match.engine === params.engine && match.round === params.round && match.head === params.head && match.occurrence === occurrence
+  );
+  if (targetFindings.length !== 1) {
+    fail(
+      "severity correction does not identify an existing finding occurrence at this head, engine, and round"
+    );
+  }
+  if (rawFindings.some(({ match }) => match.occurrence > occurrence)) {
+    fail("severity correction requires the latest finding occurrence");
+  }
+  if (rawDispositions.some(
+    ({ match }) => match.engine === params.engine && match.round === params.round && match.fingerprint === params.fingerprint && match.occurrence === occurrence
+  )) {
+    fail("cannot correct severity of a disposed finding");
+  }
+  const targetCorrections = rawCorrections.filter(
+    ({ match }) => match.engine === params.engine && match.round === params.round && match.head === params.head && match.occurrence === occurrence
+  );
+  const lastCorrection = targetCorrections.at(-1);
+  let fromSeverity;
+  let marker;
+  let body;
+  if (lastCorrection !== void 0 && lastCorrection.match.to === params.severity && (params.from === void 0 || lastCorrection.match.from === params.from)) {
+    const priorRecords = findingRows(
+      comments.slice(0, lastCorrection.index),
+      params.fingerprint
+    );
+    const priorTarget = priorRecords.find(
+      ({ match }) => match.engine === params.engine && match.round === params.round && match.head === params.head && match.occurrence === occurrence
+    );
+    if (!priorTarget || priorTarget.match.severity !== lastCorrection.match.from || rawCorrections.some((corr) => corr.index > lastCorrection.index)) {
+      fail(
+        "local-review severity correction conflicts with current finding severity"
+      );
+    }
+    fromSeverity = lastCorrection.match.from;
+    const built = buildSeverityCorrectionBody({
+      engine: params.engine,
+      round: params.round,
+      head: params.head,
+      fingerprint: params.fingerprint,
+      occurrence,
+      from: fromSeverity,
+      to: params.severity,
+      content
+    });
+    marker = built.marker;
+    body = built.body;
+    if (lastCorrection.body !== body) {
+      fail(
+        "severity correction identity already exists with conflicting content or severity"
+      );
+    }
+  } else {
+    const records = findingRows(comments, params.fingerprint);
+    const targetRecord = records.find(
+      ({ match }) => match.engine === params.engine && match.round === params.round && match.head === params.head && match.occurrence === occurrence
+    );
+    const currentSeverity = targetRecord.match.severity;
+    fromSeverity = params.from ?? currentSeverity;
+    if (fromSeverity !== currentSeverity) {
+      fail(
+        `severity correction from=${fromSeverity} does not match current finding severity ${currentSeverity}`
+      );
+    }
+    const built = buildSeverityCorrectionBody({
+      engine: params.engine,
+      round: params.round,
+      head: params.head,
+      fingerprint: params.fingerprint,
+      occurrence,
+      from: fromSeverity,
+      to: params.severity,
+      content
+    });
+    marker = built.marker;
+    body = built.body;
+  }
+  const { commentId, replayed } = postReviewComment(
+    params.repo,
+    params.pr,
+    params.head,
+    marker,
+    body,
+    { replyTo: params.commentId }
+  );
+  const threadReplayed = setThreadState(
+    params.threadId,
+    false,
+    params.commentId,
+    { repo: params.repo, pr: params.pr }
+  );
+  verifyHead(params.repo, params.pr, params.head);
+  assertLiveActor(actor);
+  return {
+    comment_id: commentId,
+    from_severity: fromSeverity,
+    severity: params.severity,
+    replayed,
+    thread_replayed: threadReplayed,
+    resolved: false,
+    verified: true
+  };
+}
+function reply(params) {
+  const content = resolveContent(params);
+  let body;
+  if (content !== void 0) {
+    if (!params.engine || params.round === void 0 || !params.fingerprint || !params.outcome) {
+      fail(
+        "legacy reply content requires engine, round, fingerprint, and outcome"
+      );
+    }
+    buildDispositionBody({
+      engine: params.engine,
+      round: params.round,
+      head: params.head,
+      fingerprint: params.fingerprint,
+      outcome: params.outcome,
+      occurrence: 1,
+      content
+    });
+    body = `${DISPOSITION_V1}engine=${params.engine} round=${params.round} head=${params.head} fingerprint=${params.fingerprint} outcome=${params.outcome} -->
+${content}`;
+  } else {
+    body = readLegacyBody(params.bodyFile ?? "-", DISPOSITION_V1, params.body);
+  }
+  const actor = assertLiveActor(assertActor());
+  verifyHead(params.repo, params.pr, params.head);
+  assertLiveActor(actor);
+  if (content !== void 0) {
+    const thread = reviewThreads(params.repo, params.pr).find(
+      (candidate) => candidate.comments.nodes[0]?.databaseId === params.commentId
+    );
+    assertLiveActor(actor);
+    if (!thread?.comments.nodes.some((row) => {
+      if ((row.author ?? row.user)?.login !== actor) return false;
+      const match = FINDING_V1_RE.exec(String(row.body ?? ""));
+      if (!match || match.groups?.["fingerprint"] !== params.fingerprint)
+        return false;
+      verifyV1Marker(String(row.body), match, "finding");
+      return true;
+    })) {
+      fail(
+        "legacy reply must name an actor-owned finding in the target thread"
+      );
+    }
+  }
+  assertLiveActor(actor);
+  const response = postReviewReply(
+    params.repo,
+    params.pr,
+    params.commentId,
+    body
+  );
+  const commentId = getPostedCommentId(response);
+  verifyComment(params.repo, commentId, body, actor, params.pr);
+  verifyHead(params.repo, params.pr, params.head);
+  assertLiveActor(actor);
+  return { comment_id: commentId, verified: true };
+}
+function postPrComment(params) {
+  const body = readLegacyBody(
+    params.bodyFile ?? "-",
+    PR_V1_MARKERS,
+    params.body
+  );
+  verifyHead(params.repo, params.pr, params.head);
+  const response = postIssueComment(params.repo, params.pr, body);
+  const commentId = getPostedCommentId(response);
+  verifyIssueComment(params.repo, commentId, body, void 0, params.pr);
+  verifyHead(params.repo, params.pr, params.head);
+  return { comment_id: commentId, verified: true };
+}
+function attest(params) {
+  const raw = readResultBytes(params.resultFile);
+  const data = validateResultData(params, raw);
+  assertActor(params.actor);
+  const resultHash = sha256Bytes(raw);
+  if (resultHash !== params.expectedResultSha256) {
+    fail("review result changed before attestation");
+  }
+  if (data.status === "blocked") {
+    fail("blocked review results cannot be attested as complete");
+  }
+  const threads = reviewThreads(
+    params.repo,
+    params.pr,
+    params.threadsFile,
+    params.expectedThreadsSha256
+  );
+  const historicalCommentIds = loadHistoricalCommentIds(
+    params.historicalCommentIdsFile
+  );
+  verifyResultEvidence(params, threads, { data, historicalCommentIds });
+  let content = resolveContent(params) ?? (data.status === "clean" ? "No new material findings." : "Review fixes completed and ledger dispositions verified.");
+  const issueComments = getIssueComments(params.repo, params.pr);
+  const runs = reviewRuns(issueComments);
+  const run = runs.at(-1);
+  if (run && (run.base !== params.base || params.round > run.maxRounds)) {
+    fail(
+      "saved review result does not belong to the current run base and round budget"
+    );
+  }
+  if (run?.lensProtocolVersion === 4 && data.version !== PROTOCOL_VERSION) {
+    fail(
+      "this run pins v4 structured lens recording; v3 result downgrade is rejected"
+    );
+  }
+  let marker;
+  if (data.version === PROTOCOL_VERSION) {
+    const completed = data.completedLenses ?? [];
+    const declined = data.declinedLenses ?? [];
+    const priorPasses = collectRunLensPasses(issueComments);
+    const myEngine = engineIdentity(params.engine);
+    const priorDeclined = /* @__PURE__ */ new Set();
+    for (const pass of priorPasses) {
+      if (engineIdentity(pass.engine) !== myEngine) continue;
+      if (pass.round >= params.round) continue;
+      for (const entry of pass.declinedLenses ?? []) {
+        priorDeclined.add(entry.lens);
+      }
+    }
+    for (const lens of priorDeclined) {
+      if (completed.includes(lens)) {
+        fail(
+          `${myEngine} previously declined ${lens} in this run and cannot claim completion`
+        );
+      }
+      if (!declined.some((entry) => entry.lens === lens)) {
+        fail(
+          `saved result omitted carried declined lens ${lens} for ${myEngine}`
+        );
+      }
+    }
+    const completedStr = completed.join(",");
+    const declinedStr = formatDeclinedLensesMarker(declined);
+    if (data.status === "clean") {
+      marker = `<!-- local-review-pass:v4 engine=${params.engine} round=${params.round} base=${params.base} head=${params.head} completed=${completedStr} declined=${declinedStr} result-sha256=${resultHash} -->`;
+    } else {
+      const fingerprints = data.findingFingerprints.join(",");
+      marker = `<!-- local-review-complete:v4 engine=${params.engine} round=${params.round} base=${params.base} before=${params.before} head=${params.head} classification=${data.classification} fingerprints=${fingerprints} completed=${completedStr} declined=${declinedStr} result-sha256=${resultHash} -->`;
+    }
+    if (declined.length > 0 && !declined.every((entry) => content.includes(entry.lens))) {
+      const details = declined.map(
+        (entry) => `${entry.lens} (${entry.reason}, model=${entry.model}, ${entry.carried ? "carried" : "original"})`
+      ).join(", ");
+      content = `${content}
+
+Completed lenses: ${completed.join(", ")}. Declined lenses: ${details}.`;
+    }
+  } else if (data.status === "clean") {
+    marker = `<!-- local-review-pass:v3 engine=${params.engine} round=${params.round} base=${params.base} head=${params.head} result-sha256=${resultHash} -->`;
+  } else {
+    const fingerprints = data.findingFingerprints.join(",");
+    marker = `<!-- local-review-complete:v3 engine=${params.engine} round=${params.round} base=${params.base} before=${params.before} head=${params.head} classification=${data.classification} fingerprints=${fingerprints} result-sha256=${resultHash} -->`;
+  }
+  let body = `${marker}
+${content}`;
+  verifyHead(params.repo, params.pr, params.head);
+  const existing = findMatchingAttestation(
+    issueComments,
+    runs,
+    params.engine,
+    params.round,
+    body
+  );
+  let commentId;
+  let replayed = existing !== null;
+  let created = existing === null;
+  if (existing === null) {
+    try {
+      const response = postIssueComment(params.repo, params.pr, body);
+      commentId = getPostedCommentId(response);
+    } catch (error) {
+      if (error instanceof LedgerError) {
+        const refetched = getIssueComments(params.repo, params.pr);
+        const recovered = findMatchingAttestation(
+          refetched,
+          reviewRuns(refetched),
+          params.engine,
+          params.round,
+          body
+        );
+        if (recovered === null) throw error;
+        commentId = recovered.id;
+        body = recovered.body;
+        replayed = true;
+        created = false;
+      } else {
+        throw error;
+      }
+    }
+  } else {
+    commentId = existing.id;
+    body = existing.body;
+  }
+  try {
+    verifyIssueComment(params.repo, commentId, body, void 0, params.pr);
+    if (reviewRuns(getIssueComments(params.repo, params.pr)).at(-1)?.id !== run?.id) {
+      fail(
+        "review run changed during finalization; retry from the saved result after reconciling the current run"
+      );
+    }
+    verifyReviewBase(params.repo, params.pr, params.base, params.before);
+    verifyHead(params.repo, params.pr, params.head);
+  } catch (error) {
+    if (created) {
+      try {
+        deleteIssueComment(params.repo, params.pr, commentId);
+      } catch (rollbackError) {
+        throw new LedgerError(
+          `attestation verification failed and rollback could not be verified: ${rollbackError.message ?? String(rollbackError)}`,
+          { cause: error }
+        );
+      }
+    }
+    throw error;
+  }
+  return {
+    comment_id: commentId,
+    replayed,
+    result_sha256: resultHash,
+    verified: true
+  };
+}
+function finalize(params) {
+  const result = readResult(params.resultFile);
+  return attest({
+    ...params,
+    head: result.afterSha,
+    engine: result.engine,
+    round: result.round,
+    base: result.baseSha,
+    before: result.beforeSha,
+    expectedResultSha256: result.resultSha256
+  });
+}
+function resolve(params) {
+  verifyHead(params.repo, params.pr, params.head);
+  assertThreadIdsInScope(params.repo, params.pr, [params.threadId]);
+  setThreadState(params.threadId, true, void 0, {
+    repo: params.repo,
+    pr: params.pr
+  });
+  verifyHead(params.repo, params.pr, params.head);
+  return { thread_id: params.threadId, resolved: true };
+}
+function assertThreadIdsInScope(repo, pr, threadIds) {
+  const scopedIds = new Set(reviewThreads(repo, pr).map((thread) => thread.id));
+  if (threadIds.some((threadId) => !scopedIds.has(threadId))) {
+    fail("review thread does not belong to the requested PR");
+  }
+}
+function reconcile(params) {
+  verifyHead(params.repo, params.pr, params.head);
+  const comments = ledgerComments(params.repo, params.pr);
+  if (rowsHaveHistoricalMarkers(comments)) {
+    verifyHistoricalThreads(params.repo, params.pr);
+  }
+  const findingRows2 = [];
+  const dispositionRows = [];
+  const severityCorrectionRows = [];
+  const findingEntries = [];
+  const dispositionEntries = [];
+  const correctionEntries = [];
+  for (let index = 0; index < comments.length; index++) {
+    const row = comments[index];
+    const body = String(row.body ?? "");
+    const finding = matchFinding(body);
+    const disposition = matchDisposition(body);
+    const correction = matchSeverityCorrection(body);
+    if (finding && finding.fingerprint === params.fingerprint) {
+      const rowObj = {
+        id: row.databaseId ?? row.id,
+        ...finding
+      };
+      findingRows2.push(rowObj);
+      findingEntries.push({ index, rowObj, match: { ...finding } });
+    }
+    if (disposition && disposition.fingerprint === params.fingerprint) {
+      dispositionRows.push({ id: row.databaseId ?? row.id, ...disposition });
+      dispositionEntries.push({ index, match: disposition });
+    }
+    if (correction && correction.fingerprint === params.fingerprint) {
+      severityCorrectionRows.push({
+        id: row.databaseId ?? row.id,
+        ...correction
+      });
+      correctionEntries.push({
+        index,
+        inReplyTo: row["in_reply_to_id"],
+        match: correction
+      });
+    }
+  }
+  const occurrences = findingRows2.map((row) => row["occurrence"]).sort((a, b) => a - b);
+  const sequenceValid = occurrences.every((val, idx) => val === idx + 1);
+  const rootIds = findingRows2.filter((row) => row["occurrence"] === 1).map((row) => row["id"]).filter((id) => typeof id === "number");
+  const rootCommentId = rootIds.length === 1 ? rootIds[0] : void 0;
+  let correctionsValid = true;
+  for (const corr of correctionEntries) {
+    if (rootCommentId !== void 0 && typeof corr.inReplyTo === "number" && corr.inReplyTo !== rootCommentId) {
+      correctionsValid = false;
+      break;
+    }
+    const matching = findingEntries.filter(
+      (f) => f.index < corr.index && f.match.engine === corr.match.engine && f.match.round === corr.match.round && f.match.head === corr.match.head && f.match.fingerprint === corr.match.fingerprint && f.match.occurrence === corr.match.occurrence
+    );
+    if (matching.length !== 1) {
+      correctionsValid = false;
+      break;
+    }
+    const target = matching[0];
+    if (dispositionEntries.some(
+      (d) => d.index < corr.index && d.match.engine === target.match.engine && d.match.round === target.match.round && d.match.fingerprint === target.match.fingerprint && d.match.occurrence === target.match.occurrence
+    ) || findingEntries.some(
+      (f) => f.index > target.index && f.index < corr.index && f.match.fingerprint === target.match.fingerprint
+    ) || corr.match.from !== target.match.severity || !isUpwardSeverity(target.match.severity, corr.match.to)) {
+      correctionsValid = false;
+      break;
+    }
+    target.match.severity = corr.match.to;
+    target.rowObj["severity"] = corr.match.to;
+  }
+  const identity2 = (row) => `${String(row["engine"])}|${String(row["round"])}|${String(row["fingerprint"])}|${String(row["occurrence"])}`;
+  const findingKeys = new Set(findingRows2.map(identity2));
+  const dispositionKeys = dispositionRows.map(identity2);
+  const disposed = new Set(
+    dispositionRows.map((row) => row["occurrence"])
+  );
+  const ledgerValid = sequenceValid && correctionsValid && new Set(dispositionKeys).size === dispositionKeys.length && dispositionKeys.every((key) => findingKeys.has(key));
+  const undisposed = occurrences.filter((occ) => !disposed.has(occ));
+  const nextAction = !ledgerValid ? "repair-sequence" : undisposed.length > 0 ? "dispose" : occurrences.length > 0 ? "reopen-occurrence" : "post-finding";
+  let threadId = null;
+  let threadResolved = null;
+  if (ledgerValid && rootIds.length === 1) {
+    const candidate = findRootThread(params.repo, params.pr, rootIds[0]);
+    if (candidate === null) {
+      fail("could not identify exactly one root review thread");
+    }
+    if (typeof candidate.id !== "string" || typeof candidate.isResolved !== "boolean") {
+      fail("root review thread has an unexpected shape");
+    }
+    threadId = candidate.id;
+    threadResolved = candidate.isResolved;
+  }
+  return {
+    findings: findingRows2,
+    dispositions: dispositionRows,
+    severityCorrections: severityCorrectionRows,
+    revalidations: getReviewComments(params.repo, params.pr).flatMap((row) => {
+      const record = matchRevalidation(String(row.body ?? ""));
+      return record?.fingerprint === params.fingerprint ? [{ id: row.databaseId ?? row.id, ...record }] : [];
+    }),
+    sequenceValid,
+    ledgerValid,
+    nextOccurrence: sequenceValid ? occurrences.length + 1 : null,
+    undisposedOccurrences: undisposed,
+    nextAction,
+    threadId,
+    threadResolved,
+    verified: true
+  };
+}
+function verifyLedger(params) {
+  const actor = assertActor(params.actor);
+  verifyHead(params.repo, params.pr, params.head);
+  const threads = reviewThreads(
+    params.repo,
+    params.pr,
+    params.threadsFile,
+    params.expectedThreadsSha256
+  );
+  const historicalCommentIds = loadHistoricalCommentIds(
+    params.historicalCommentIdsFile
+  );
+  const matched = verifyThreadDispositions(threads, historicalCommentIds, {
+    repo: params.repo,
+    pr: params.pr
+  });
+  if (params.resultFile !== void 0) {
+    if (!params.engine || params.round === void 0 || !params.base || !params.before) {
+      fail(
+        "verify-ledger result evidence requires --engine, --round, --base, --before, and --result-file"
+      );
+    }
+    verifyResultEvidence(
+      {
+        repo: params.repo,
+        pr: params.pr,
+        head: params.head,
+        engine: params.engine,
+        round: params.round,
+        base: params.base,
+        before: params.before,
+        resultFile: params.resultFile,
+        resultHead: params.resultHead,
+        allowedHeadsFile: params.allowedHeadsFile
+      },
+      threads,
+      { historicalCommentIds }
+    );
+  }
+  verifyHead(params.repo, params.pr, params.head);
+  return { actor, dispositions: matched.length, verified: true };
+}
+
+// src/retract.ts
+var HASHED_RECORDS = [
+  ["<!-- local-review:v3", FINDING_V3_RE],
+  ["<!-- local-review-disposition:v3", DISPOSITION_V3_RE],
+  ["<!-- local-review-severity:v3", SEVERITY_V3_RE]
+];
+function failedHashMarker(body) {
+  for (const [marker, pattern] of HASHED_RECORDS) {
+    if (!body.startsWith(`${marker} `)) continue;
+    let matched;
+    try {
+      matched = matchMarkerLine(body, pattern, marker);
+    } catch {
+      return null;
+    }
+    if (matched === null) return null;
+    return sha256Text(matched.content) === matched.match.groups["content_sha"] ? null : marker;
+  }
+  if (body.startsWith("<!-- local-review-revalidation:")) {
+    try {
+      matchRevalidation(body);
+    } catch (error) {
+      if (error instanceof LedgerError && error.message === REVALIDATION_HASH_ERROR)
+        return "<!-- local-review-revalidation:v1";
+    }
+  }
+  return null;
+}
+function isLedgerRecord(body) {
+  return typeof body === "string" && body.split("\n").some(
+    (line) => line.startsWith("<!-- local-review") && !line.startsWith(TELEMETRY_MARKER_PREFIX)
+  );
+}
+function createdAt(row, label) {
+  const value = Date.parse(String(row["created_at"] ?? ""));
+  if (!Number.isFinite(value)) fail(`${label} has no creation time`);
+  return value;
+}
+function retractRecord(params) {
+  if (!Number.isSafeInteger(params.commentId) || params.commentId < 1) {
+    fail("comment-id must be a positive integer");
+  }
+  const actor = assertLiveActor(assertActor(params.actor));
+  const reviewRows = getAllReviewComments(params.repo, params.pr);
+  const issueRows = getAllIssueComments(params.repo, params.pr);
+  assertLiveActor(actor);
+  const target = reviewRows.find((row) => row["id"] === params.commentId);
+  if (target === void 0) {
+    fail(
+      `review comment ${params.commentId} is not on ${params.repo}#${params.pr}`
+    );
+  }
+  const author = target["user"] ?? target["author"];
+  if (author?.login !== actor) {
+    fail(
+      `review comment ${params.commentId} is not owned by the authenticated actor`
+    );
+  }
+  const body = String(target["body"] ?? "");
+  const marker = failedHashMarker(body);
+  if (marker === null) {
+    fail(
+      `review comment ${params.commentId} is not a ledger record with a failed content hash; only such a record can be retracted`
+    );
+  }
+  if (reviewCommentWasEdited(target, params.commentId)) {
+    fail(
+      `review comment ${params.commentId} was edited after it was posted; restore its original text instead of retracting it`
+    );
+  }
+  const targetTime = createdAt(target, `review comment ${params.commentId}`);
+  const later = [
+    ...reviewRows.filter((row) => row !== target && isLedgerRecord(row["body"])).filter((row) => {
+      const time = createdAt(row, `review comment ${String(row["id"])}`);
+      return time > targetTime || time === targetTime && Number(row["id"]) > params.commentId;
+    }),
+    // Issue and review comment ids are separate sequences, so a tie on time
+    // cannot be ordered and fails closed.
+    ...issueRows.filter((row) => isLedgerRecord(row["body"])).filter(
+      (row) => createdAt(row, `PR comment ${String(row["id"])}`) >= targetTime
+    )
+  ];
+  if (later.length > 0) {
+    fail(
+      `review comment ${params.commentId} is not the most recent ledger record; ${later.length} later record(s) exist, so it cannot be retracted safely`
+    );
+  }
+  verifyComment(params.repo, params.commentId, body, actor, params.pr);
+  deleteReviewComment(params.repo, params.pr, params.commentId);
+  assertLiveActor(actor);
+  return { comment_id: params.commentId, marker, retracted: true };
+}
+
 // src/telemetry.ts
 import { createHash as createHash3 } from "crypto";
 
 // src/telemetry-store.ts
-import { readFileSync as readFileSync6 } from "fs";
+import { readFileSync as readFileSync7 } from "fs";
 var METRICS_STORE_LABEL = "activeloom:review-metrics";
 var METRICS_STORE_WARNING = 2e3;
 var METRICS_STORE_LIMIT = 2500;
@@ -22607,7 +23750,7 @@ function telemetryStore() {
   let config = {};
   try {
     config = JSON.parse(
-      readFileSync6(new URL("./review-telemetry.json", import.meta.url), "utf8")
+      readFileSync7(new URL("./review-telemetry.json", import.meta.url), "utf8")
     );
     if (!config || typeof config !== "object" || Array.isArray(config))
       fail("invalid review metrics configuration");
@@ -22733,7 +23876,7 @@ import {
   lstatSync as lstatSync5,
   mkdirSync as mkdirSync3,
   openSync as openSync3,
-  readFileSync as readFileSync7,
+  readFileSync as readFileSync8,
   renameSync as renameSync4,
   statSync,
   unlinkSync as unlinkSync3,
@@ -22795,7 +23938,7 @@ function profileSaysSilent(repo) {
   const path2 = profilePath();
   if (!existsSync(path2)) return null;
   const document = parseJsonOrFail(
-    readFileSync7(path2, "utf8"),
+    readFileSync8(path2, "utf8"),
     `review profile is unreadable: ${path2}; cannot decide silent mode`
   );
   const silent = document?.["silent"];
@@ -22833,7 +23976,7 @@ function sleep(ms) {
 function lockHolder(lock) {
   let text;
   try {
-    text = readFileSync7(lock, "utf8");
+    text = readFileSync8(lock, "utf8");
   } catch (error) {
     if (error.code === "ENOENT") return "gone";
     throw error;
@@ -22877,7 +24020,7 @@ var LocalStore = class {
   pin() {
     if (!existsSync(this.modePath)) return null;
     const pin = parseJsonOrFail(
-      readFileSync7(this.modePath, "utf8"),
+      readFileSync8(this.modePath, "utf8"),
       `silent mode pin is unreadable: ${this.modePath}`
     );
     if (pin?.mode !== "silent" || pin.repo.toLowerCase() !== this.repo.toLowerCase() || pin.pr !== this.pr)
@@ -22917,7 +24060,7 @@ Pinned ${pin.pinned_at} (${source}). Nothing in this file is posted to GitHub.
   read() {
     if (!existsSync(this.statePath)) return emptyState();
     const state = parseJsonOrFail(
-      readFileSync7(this.statePath, "utf8"),
+      readFileSync8(this.statePath, "utf8"),
       `silent ledger is unreadable: ${this.statePath}`
     );
     if (state?.version !== STORE_VERSION)
@@ -23866,6 +25009,71 @@ function validateTelemetryRecord(value) {
     fail("telemetry lanes must be absent rather than empty");
   }
   const lanes = Array.isArray(rawLanes) ? rawLanes.map(validateLane) : void 0;
+  let completedLenses;
+  if (source["completedLenses"] !== void 0) {
+    const rawCompleted = source["completedLenses"];
+    if (!Array.isArray(rawCompleted)) {
+      fail("telemetry completedLenses must be an array when present");
+    }
+    const seen = /* @__PURE__ */ new Set();
+    completedLenses = [];
+    for (const item of rawCompleted) {
+      if (!isSupportedLens(item)) {
+        fail(`telemetry completedLenses has unknown lens: ${String(item)}`);
+      }
+      if (seen.has(item)) {
+        fail(`telemetry completedLenses has duplicate lens: ${item}`);
+      }
+      seen.add(item);
+      completedLenses.push(item);
+    }
+  }
+  let declinedLenses;
+  if (source["declinedLenses"] !== void 0) {
+    const rawDeclined = source["declinedLenses"];
+    if (!Array.isArray(rawDeclined)) {
+      fail("telemetry declinedLenses must be an array when present");
+    }
+    const completedSet = new Set(completedLenses ?? []);
+    const seen = /* @__PURE__ */ new Set();
+    declinedLenses = [];
+    for (const item of rawDeclined) {
+      const row = requireObject(item, "declinedLenses[]");
+      const lens = row["lens"];
+      if (!isSupportedLens(lens)) {
+        fail(`telemetry declinedLenses[] has unknown lens: ${String(lens)}`);
+      }
+      if (lens === "code-reviewer") {
+        fail("telemetry declinedLenses[] cannot include code-reviewer");
+      }
+      if (seen.has(lens)) {
+        fail(`telemetry declinedLenses[] has duplicate lens: ${lens}`);
+      }
+      if (completedSet.has(lens)) {
+        fail(
+          `telemetry lens ${lens} cannot appear in both completedLenses and declinedLenses`
+        );
+      }
+      const reason = requireEnum(
+        row["reason"],
+        DECLINED_LENS_REASONS,
+        "declinedLenses[].reason"
+      );
+      if (typeof row["carried"] !== "boolean") {
+        fail("telemetry declinedLenses[].carried must be a boolean");
+      }
+      const model = row["model"];
+      if (typeof model !== "string" || !MODEL_ID_RE.test(model)) {
+        fail("telemetry declinedLenses[].model must be a model ID or unknown");
+      }
+      seen.add(lens);
+      declinedLenses.push({ lens, reason, carried: row["carried"], model });
+    }
+  }
+  let modelId;
+  if (source["modelId"] !== void 0) {
+    modelId = requireNullableToken(source["modelId"], "modelId");
+  }
   const changeset = validateChangeset(source["changeset"]);
   if (status === "skipped" && changeset.reviewSignificantFiles > 0) {
     fail("a skipped pass cannot carry review-significant files");
@@ -23913,6 +25121,9 @@ function validateTelemetryRecord(value) {
     tokenSource,
     tokens,
     ...lanes === void 0 ? {} : { lanes },
+    ...completedLenses === void 0 ? {} : { completedLenses },
+    ...declinedLenses === void 0 ? {} : { declinedLenses },
+    ...modelId === void 0 ? {} : { modelId },
     truncated,
     durationSeconds,
     changeset,
@@ -23996,6 +25207,9 @@ function buildTelemetryRecord(params) {
     tokenSource: params.tokenSource,
     tokens,
     ...lanes === void 0 ? {} : { lanes },
+    ...params.completedLenses === void 0 ? {} : { completedLenses: [...params.completedLenses] },
+    ...params.declinedLenses === void 0 ? {} : { declinedLenses: [...params.declinedLenses] },
+    ...params.modelId === void 0 ? {} : { modelId: params.modelId },
     truncated: params.truncated,
     durationSeconds: params.durationSeconds ?? null,
     changeset: params.changeset,
@@ -24025,6 +25239,9 @@ function knownTelemetryRecord(value) {
     tokenSource: record.tokenSource,
     tokens: record.tokens,
     ...!record.lanes ? {} : { lanes: record.lanes },
+    ...record.completedLenses === void 0 ? {} : { completedLenses: record.completedLenses },
+    ...record.declinedLenses === void 0 ? {} : { declinedLenses: record.declinedLenses },
+    ...record.modelId === void 0 ? {} : { modelId: record.modelId },
     truncated: record.truncated,
     durationSeconds: record.durationSeconds,
     changeset: record.changeset,
@@ -24295,520 +25512,6 @@ ${JSON.stringify(payload, null, 2)}
   }
 }
 
-// src/roster.ts
-function parseReviewers(raw, author) {
-  if (raw === "none") {
-    return [];
-  }
-  return validateReviewers(raw.split(","), author);
-}
-function validateReviewers(reviewers, author, identity2 = engineIdentity) {
-  if (reviewers.length > 2) {
-    fail("a roster may declare at most two reviewers");
-  }
-  const validated = [];
-  for (const candidate of reviewers) {
-    if (!SUPPORTED_ENGINES.includes(candidate)) {
-      fail(`reviewer must be one of: ${SUPPORTED_ENGINES.join(", ")}`);
-    }
-    const engine = candidate;
-    if (identity2(engine) === identity2(author)) {
-      fail(
-        engine === author ? "the author engine cannot also be listed as a reviewer" : `the author engine cannot also be listed as a reviewer: ${engine} and ${author} are one engine`
-      );
-    }
-    const twin = validated.find(
-      (prior) => identity2(prior) === identity2(engine)
-    );
-    if (twin !== void 0) {
-      fail(
-        twin === engine ? "reviewers must be distinct" : `reviewers must be distinct engines: ${twin} and ${engine} are one engine`
-      );
-    }
-    validated.push(engine);
-  }
-  return validated;
-}
-function sameSpelling(engine) {
-  return engine;
-}
-function parseStoredReviewers(raw, author) {
-  return raw === "none" ? [] : validateReviewers(raw.split(","), author, sameSpelling);
-}
-function requireDistinctEngines(roster) {
-  if (roster.author === null) return;
-  const identities = [roster.author, ...roster.reviewers].map(engineIdentity);
-  if (new Set(identities).size === identities.length) return;
-  fail(
-    `roster comment ${roster.commentId} names gemini and antigravity, which are one engine; declare a corrected roster with post-roster`
-  );
-}
-function rosterDigestInput(fields) {
-  return [
-    "local-review-roster:v2",
-    `author=${fields.author}`,
-    `reviewers=${fields.reviewers}`,
-    `head=${fields.head}`,
-    `supersedes=${fields.supersedes === null ? "none" : fields.supersedes}`,
-    "",
-    fields.content
-  ].join("\n");
-}
-function formatReviewers(reviewers) {
-  return reviewers.length === 0 ? "none" : reviewers.join(",");
-}
-function matchRoster(body) {
-  const occurrences = body.split(ROSTER_ANY_MARKER).length - 1;
-  if (occurrences === 0) {
-    return null;
-  }
-  if (occurrences > 1) {
-    fail("a comment carries more than one local-review roster marker");
-  }
-  if (body.includes(ROSTER_V2_MARKER)) {
-    return matchRosterV2(body);
-  }
-  if (body.includes(ROSTER_V1_MARKER)) {
-    return matchRosterV1(body);
-  }
-  fail("local-review roster record is of an unsupported protocol version");
-}
-function matchRosterV2(body) {
-  const matched = matchMarkerLine(body, ROSTER_V2_RE, ROSTER_V2_MARKER);
-  if (matched === null) {
-    fail("local-review roster record is malformed");
-  }
-  const groups = matched.match.groups;
-  const author = groups["author"];
-  const rawSupersedes = groups["supersedes"];
-  const supersedes = rawSupersedes === "none" ? null : parseInt(rawSupersedes, 10);
-  if (supersedes !== null && !Number.isSafeInteger(supersedes)) {
-    fail("local-review roster supersedes must be a comment id");
-  }
-  const expected = sha256Text(
-    rosterDigestInput({
-      author,
-      reviewers: groups["reviewers"],
-      head: groups["head"],
-      supersedes,
-      content: matched.content
-    })
-  );
-  if (expected !== groups["declaration_sha"]) {
-    fail(
-      "authenticated local-review-roster:v2 record has an invalid declaration hash"
-    );
-  }
-  return {
-    version: 2,
-    author,
-    reviewers: parseStoredReviewers(groups["reviewers"], author),
-    head: groups["head"],
-    supersedes,
-    digest: groups["declaration_sha"]
-  };
-}
-function matchRosterV1(body) {
-  const match = matchProtocol(body, ROSTER_V1_RE, ROSTER_V1_MARKER);
-  if (!match?.groups) {
-    fail("local-review roster record is malformed");
-  }
-  const author = match.groups["author"];
-  return {
-    version: 1,
-    author,
-    reviewers: parseStoredReviewers(match.groups["reviewers"], author),
-    head: null,
-    supersedes: null,
-    digest: match.groups["content_sha"]
-  };
-}
-function buildRosterBody(params) {
-  if (!SUPPORTED_ENGINES.includes(params.author)) {
-    fail(`author must be one of: ${SUPPORTED_ENGINES.join(", ")}`);
-  }
-  validateContentString(params.content);
-  validateReviewers(params.reviewers, params.author);
-  requireSha(params.head, "head");
-  if (params.supersedes !== null && (!Number.isSafeInteger(params.supersedes) || params.supersedes < 1)) {
-    fail("supersedes must be a positive comment id");
-  }
-  const reviewers = formatReviewers(params.reviewers);
-  const declarationSha = sha256Text(
-    rosterDigestInput({
-      author: params.author,
-      reviewers,
-      head: params.head,
-      supersedes: params.supersedes,
-      content: params.content
-    })
-  );
-  const marker = `${ROSTER_V2_MARKER} author=${params.author} reviewers=${reviewers} head=${params.head} supersedes=${params.supersedes === null ? "none" : params.supersedes} declaration-sha256=${declarationSha} -->`;
-  return { marker, body: `${marker}
-${params.content}` };
-}
-function absentRoster() {
-  return {
-    present: false,
-    version: null,
-    author: null,
-    reviewers: [],
-    head: null,
-    commentId: null,
-    supersedes: null,
-    chain: []
-  };
-}
-function rosterCandidates(rows) {
-  const candidates = [];
-  for (const row of rows) {
-    const body = String(row["body"] ?? "");
-    if (!body.includes(ROSTER_ANY_MARKER)) {
-      continue;
-    }
-    const match = matchRoster(body);
-    if (match === null || typeof row["id"] !== "number") {
-      fail("local-review roster record is malformed");
-    }
-    candidates.push({ id: row["id"], match });
-  }
-  return candidates.sort((a, b) => a.id - b.id);
-}
-function resolveRoster(rows) {
-  const candidates = rosterCandidates(rows);
-  if (candidates.length === 0) {
-    return absentRoster();
-  }
-  const links = candidates.filter((row) => row.match.version === 2);
-  if (links.length === 0) {
-    return resolveLegacyRoster(candidates);
-  }
-  const byId = new Map(candidates.map((row) => [row.id, row]));
-  const superseded = /* @__PURE__ */ new Set();
-  let roots = 0;
-  for (const link of links) {
-    const predecessor = link.match.supersedes;
-    if (predecessor === null) {
-      roots += 1;
-      continue;
-    }
-    const target = byId.get(predecessor);
-    if (target === void 0) {
-      fail(
-        `local-review roster supersedes comment ${predecessor}, which is not a roster on this pull request`
-      );
-    }
-    if (predecessor >= link.id) {
-      fail("local-review roster supersedes a later declaration");
-    }
-    if (superseded.has(predecessor)) {
-      fail("local-review roster supersession chain forks");
-    }
-    superseded.add(predecessor);
-    if (target.match.version !== 2) {
-      roots += 1;
-    }
-  }
-  if (roots !== 1) {
-    fail(
-      roots === 0 ? "local-review roster supersession chain has no first declaration" : "local-review roster declares more than one supersession chain"
-    );
-  }
-  const tips = links.filter((link) => !superseded.has(link.id));
-  if (tips.length !== 1) {
-    fail("local-review roster supersession chain does not resolve to one tip");
-  }
-  const tip = tips[0];
-  const chain = [];
-  let cursor = tip;
-  while (cursor !== void 0) {
-    chain.unshift(cursor.id);
-    const predecessor = cursor.match.supersedes;
-    cursor = predecessor === null ? void 0 : byId.get(predecessor);
-  }
-  if (chain.length !== candidates.length) {
-    fail("local-review roster supersession chain does not cover every roster");
-  }
-  return {
-    present: true,
-    version: 2,
-    author: tip.match.author,
-    reviewers: tip.match.reviewers,
-    head: tip.match.head,
-    commentId: tip.id,
-    supersedes: tip.match.supersedes,
-    chain
-  };
-}
-function resolveLegacyRoster(candidates) {
-  if (candidates.length !== 1) {
-    fail("local-review roster is declared more than once");
-  }
-  const only = candidates[0];
-  return {
-    present: true,
-    version: 1,
-    author: only.match.author,
-    reviewers: only.match.reviewers,
-    head: null,
-    commentId: only.id,
-    supersedes: null,
-    chain: [only.id]
-  };
-}
-function readRoster(params) {
-  assertActor(params.actor);
-  const roster = resolveRoster(getIssueComments(params.repo, params.pr));
-  const run = readLifecycle(params.repo, params.pr).run;
-  return run?.ownerTransition && (roster.commentId ?? 0) <= run.commentId ? resolveRoster([]) : roster;
-}
-function reconcileConcurrentRoster(repo, pr, body, postedCommentId) {
-  const rows = getIssueComments(repo, pr).filter(
-    (row) => String(row["body"] ?? "") === body
-  );
-  if (rows.some((row) => typeof row["id"] !== "number")) {
-    fail("local-review roster conflicts with concurrent evidence");
-  }
-  if (rows.length === 0) {
-    fail("local-review roster conflicts with concurrent evidence");
-  }
-  const ids = rows.map((row) => row["id"]).sort((a, b) => a - b);
-  const canonical2 = ids[0];
-  for (const duplicate of ids.slice(1)) {
-    deleteIssueComment(repo, pr, duplicate);
-  }
-  return {
-    commentId: canonical2,
-    usedPostedComment: canonical2 === postedCommentId
-  };
-}
-function postRoster(params) {
-  validateStorableContent(params.content);
-  assertActor(params.actor);
-  requireSha(params.head, "head");
-  verifyHead(params.repo, params.pr, params.head);
-  const rows = getIssueComments(params.repo, params.pr);
-  const existing = resolveRoster(rows);
-  const currentRun2 = readLifecycle(params.repo, params.pr).run;
-  const needsFreshRoster = Boolean(
-    currentRun2?.ownerTransition && (existing.commentId ?? 0) <= currentRun2.commentId
-  );
-  const replayCandidate = existing.present && existing.version === 2 && !needsFreshRoster ? buildRosterBody({
-    author: params.author,
-    reviewers: params.reviewers,
-    head: params.head,
-    supersedes: existing.supersedes,
-    content: params.content
-  }) : null;
-  const effectiveBody = existing.commentId === null ? null : rows.find((row) => row["id"] === existing.commentId)?.["body"] ?? null;
-  const isReplay = replayCandidate !== null && effectiveBody === replayCandidate.body;
-  const supersedes = isReplay ? existing.supersedes : existing.commentId;
-  const { marker, body } = isReplay ? replayCandidate : buildRosterBody({
-    author: params.author,
-    reviewers: params.reviewers,
-    head: params.head,
-    supersedes,
-    content: params.content
-  });
-  let commentId;
-  let replayed = false;
-  let created = false;
-  if (isReplay) {
-    commentId = existing.commentId;
-    replayed = true;
-  } else {
-    created = true;
-    try {
-      const response = postIssueComment(params.repo, params.pr, body);
-      commentId = getPostedCommentId(response);
-    } catch (error) {
-      if (error instanceof LedgerError) {
-        const recovered = findMatchingBody(
-          getIssueComments(params.repo, params.pr),
-          marker,
-          body
-        );
-        if (recovered === null) throw error;
-        commentId = recovered;
-        replayed = true;
-        created = false;
-      } else {
-        throw error;
-      }
-    }
-  }
-  let chain;
-  try {
-    if (created) {
-      const reconciled = reconcileConcurrentRoster(
-        params.repo,
-        params.pr,
-        body,
-        commentId
-      );
-      commentId = reconciled.commentId;
-      replayed = replayed || !reconciled.usedPostedComment;
-      created = reconciled.usedPostedComment;
-    }
-    verifyIssueComment(params.repo, commentId, body, void 0, params.pr);
-    const roster = resolveRoster(getIssueComments(params.repo, params.pr));
-    if (roster.commentId !== commentId) {
-      fail("could not verify the effective local-review roster after posting");
-    }
-    chain = roster.chain;
-    verifyHead(params.repo, params.pr, params.head);
-  } catch (error) {
-    if (created) {
-      try {
-        deleteIssueComment(params.repo, params.pr, commentId);
-      } catch (rollbackError) {
-        throw new LedgerError(
-          `roster verification failed and rollback could not be verified: ${rollbackError.message ?? String(rollbackError)}`,
-          { cause: error }
-        );
-      }
-    }
-    throw error;
-  }
-  return {
-    comment_id: commentId,
-    author: params.author,
-    reviewers: [...params.reviewers],
-    head: params.head,
-    supersedes,
-    superseded: supersedes !== null,
-    chain,
-    replayed,
-    verified: true
-  };
-}
-function matchAttestationMarker(body, pattern) {
-  const match = pattern.exec(body);
-  if (!match || !match.groups || match.index !== 0) {
-    return null;
-  }
-  const matchEnd = match[0].length;
-  if (!body.slice(matchEnd).startsWith("\n")) {
-    return null;
-  }
-  if (!body.slice(matchEnd + 1).trim()) {
-    return null;
-  }
-  return match;
-}
-function attestationsAtHead(rows, head, minimumCommentId = 0) {
-  const found = [];
-  const identities = /* @__PURE__ */ new Map();
-  const runs = reviewRuns(rows);
-  for (const row of rows) {
-    if (Number(row["id"]) <= minimumCommentId) continue;
-    const body = String(row["body"] ?? "");
-    const pass = matchAttestationMarker(body, PASS_V3_RE);
-    const complete = matchAttestationMarker(body, COMPLETE_V3_RE);
-    const match = pass ?? complete;
-    if (!match?.groups) {
-      continue;
-    }
-    const engine = match.groups["engine"];
-    const round = parseInt(match.groups["round"], 10);
-    const run = reviewRunForComment(runs, row["id"]);
-    const identity2 = `${run?.id ?? "legacy"}|${engineIdentity(engine)}|${round}`;
-    const prior = identities.get(identity2);
-    if (prior !== void 0 && prior !== match[0]) {
-      fail("local-review attestation identity is duplicated");
-    }
-    if (prior !== void 0) continue;
-    identities.set(identity2, match[0]);
-    if (match.groups["head"] === head) {
-      found.push({
-        engine,
-        round,
-        status: pass === match ? "clean" : "changed"
-      });
-    }
-  }
-  return found;
-}
-function coverageTier(count) {
-  if (count === 0) return "solo";
-  if (count === 1) return "cross";
-  return "full";
-}
-function coverage(params) {
-  assertActor(params.actor);
-  verifyHead(params.repo, params.pr, params.head);
-  const rows = getIssueComments(params.repo, params.pr);
-  const currentRun2 = readLifecycle(params.repo, params.pr).run;
-  const minimumCommentId = currentRun2?.ownerTransition ? currentRun2.commentId : 0;
-  const resolvedRoster = resolveRoster(rows);
-  const roster = minimumCommentId && (resolvedRoster.commentId ?? 0) <= minimumCommentId ? resolveRoster([]) : resolvedRoster;
-  requireDistinctEngines(roster);
-  const attested = attestationsAtHead(rows, params.head, minimumCommentId);
-  const attestedEngines = [
-    ...new Set(attested.map((row) => row.engine))
-  ].sort();
-  const attestedIdentities = new Set(attestedEngines.map(engineIdentity));
-  const attestedBy = (engine) => attestedIdentities.has(engineIdentity(engine));
-  const nonAuthorAttested = roster.reviewers.filter(attestedBy);
-  const missingReviewers = roster.reviewers.filter(
-    (engine) => !attestedBy(engine)
-  );
-  const authorAttested = roster.author !== null && attestedBy(roster.author);
-  const rosterStale = roster.present && roster.head !== params.head;
-  const soloDeclared = roster.present && roster.reviewers.length === 0;
-  const soloAcknowledged = soloDeclared && roster.version === 2 && !rosterStale;
-  const report2 = {
-    head: params.head,
-    rosterPresent: roster.present,
-    rosterVersion: roster.version,
-    rosterHead: roster.head,
-    rosterStale,
-    rosterChain: roster.chain,
-    author: roster.author,
-    reviewers: [...roster.reviewers],
-    attestedAtHead: attestedEngines,
-    nonAuthorAttested,
-    missingReviewers,
-    authorAttested,
-    tier: coverageTier(nonAuthorAttested.length),
-    soloDeclared,
-    soloAcknowledged,
-    roundComplete: roster.present && missingReviewers.length === 0 && (!soloDeclared || soloAcknowledged && authorAttested),
-    verified: true
-  };
-  verifyHead(params.repo, params.pr, params.head);
-  return report2;
-}
-function verifyCoverage(params) {
-  const report2 = coverage(params);
-  if (!report2.rosterPresent) {
-    fail(
-      "no local-review roster is declared on this pull request; run post-roster before claiming coverage"
-    );
-  }
-  if (report2.missingReviewers.length > 0) {
-    fail(
-      `declared reviewers have not attested this head: ${report2.missingReviewers.join(", ")}`
-    );
-  }
-  if (report2.soloDeclared && report2.rosterVersion !== 2) {
-    fail(
-      "this solo relay is declared in the roster:v1 grammar, whose declaration sits outside its own hash; re-post it with post-roster to record the same choice as roster:v2 evidence"
-    );
-  }
-  if (report2.soloDeclared && report2.rosterStale) {
-    fail(
-      `this solo relay was declared at ${report2.rosterHead ?? "<no head>"}, not at ${report2.head}; re-post it with post-roster --head ${report2.head} to declare the same choice over the code that is here now`
-    );
-  }
-  if (report2.soloAcknowledged && !report2.authorAttested) {
-    fail(
-      "a declared solo relay still requires the author engine to attest this head"
-    );
-  }
-  return report2;
-}
-
 // src/export.ts
 var EXPORT_LINE_SCHEMA = "activeloom.review-metrics.export/v1";
 var EXPORT_TRAILER_SCHEMA = "activeloom.review-metrics.export-trailer/v1";
@@ -25062,7 +25765,7 @@ import {
   lstatSync as lstatSync8,
   mkdirSync as mkdirSync6,
   mkdtempSync as mkdtempSync3,
-  readFileSync as readFileSync9,
+  readFileSync as readFileSync10,
   renameSync as renameSync6,
   rmSync as rmSync3,
   writeFileSync as writeFileSync5
@@ -25369,7 +26072,7 @@ import {
   lstatSync as lstatSync7,
   mkdirSync as mkdirSync5,
   mkdtempSync as mkdtempSync2,
-  readFileSync as readFileSync8,
+  readFileSync as readFileSync9,
   renameSync as renameSync5,
   rmSync as rmSync2,
   writeFileSync as writeFileSync4
@@ -25901,7 +26604,7 @@ function readCheckerSettings(path2 = profilePath()) {
   let document;
   try {
     if (!lstatSync7(path2).isFile()) throw new Error("not a regular file");
-    document = JSON.parse(readFileSync8(path2, "utf8"));
+    document = JSON.parse(readFileSync9(path2, "utf8"));
   } catch (error) {
     if (typeof error === "object" && error !== null && error.code === "ENOENT")
       return { ok: false, reason: `no review profile exists; ${SETUP}` };
@@ -26117,7 +26820,7 @@ function readVerdict(dir, key) {
   const path2 = join5(dir, `${key}.json`);
   try {
     if (!lstatSync7(path2).isFile()) return null;
-    const stored = JSON.parse(readFileSync8(path2, "utf8"));
+    const stored = JSON.parse(readFileSync9(path2, "utf8"));
     if (stored["version"] !== VERDICT_VERSION || stored["key"] !== key)
       return null;
     const verdict = stored["verdict"];
@@ -26239,7 +26942,7 @@ ${task}`
             last = `checker exited ${outcome.code}`;
             continue;
           }
-          const text = cli === "codex" && existsSync2(answerFile) ? readFileSync8(answerFile, "utf8") : outcome.stdout;
+          const text = cli === "codex" && existsSync2(answerFile) ? readFileSync9(answerFile, "utf8") : outcome.stdout;
           const verdict = parseAnswer(text);
           return verdict === null ? {
             failure: "checker did not answer exactly YES or NO on its first line"
@@ -26603,7 +27306,7 @@ function readPrivateJson(path2) {
   const stat = lstatSync8(path2);
   if (!stat.isFile()) fail(`${path2} must be a regular file`);
   try {
-    return JSON.parse(readFileSync9(path2, "utf8"));
+    return JSON.parse(readFileSync10(path2, "utf8"));
   } catch {
     return null;
   }
@@ -27262,7 +27965,7 @@ async function approveOverride(options) {
   return { approved: true, path: path2 };
 }
 function validateContractFile(path2) {
-  const parsed = parseContract(readFileSync9(path2));
+  const parsed = parseContract(readFileSync10(path2));
   return parsed.ok ? { valid: true, errors: [], rules: parsed.contract.rules.map((r) => r.id) } : { valid: false, errors: parsed.errors, rules: [] };
 }
 
@@ -27284,11 +27987,20 @@ function metricsReport(lines, trailer) {
       fixed: 0,
       deferred: 0,
       dismissed: 0,
+      originalDeclinedLenses: /* @__PURE__ */ new Map(),
       tokens: Object.fromEntries(
         CANONICAL_TOKEN_BUCKETS2.map((key) => [key, { total: 0, missing: 0 }])
       )
     };
     engine.passes++;
+    for (const declined of record.declinedLenses ?? []) {
+      if (declined.carried) continue;
+      const key = `${declined.lens}@${declined.model}`;
+      engine.originalDeclinedLenses.set(
+        key,
+        (engine.originalDeclinedLenses.get(key) ?? 0) + 1
+      );
+    }
     engine.findings += record.findings.posted;
     for (const counts2 of Object.values(record.findings.bySeverityAndOutcome)) {
       engine.fixed += counts2.validFixed;
@@ -27342,6 +28054,11 @@ function metricsReport(lines, trailer) {
         ([key, count]) => `${key}=${count.total}${count.missing ? ` (+${count.missing} unknown measurements)` : ""}`
       ).join(", ")
     );
+    if (value.originalDeclinedLenses.size > 0) {
+      output.push(
+        "  Original lens refusals: " + [...value.originalDeclinedLenses.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([key, count]) => `${key}=${count}`).join(", ")
+      );
+    }
   }
   output.push(
     "",
@@ -27527,7 +28244,7 @@ function writeSortedJson(value) {
 function readJsonFile(pathValue, label) {
   assertRegularFile(pathValue, `${label} must be a regular non-symlink file`);
   return parseJsonOrFail(
-    readFileSync10(pathValue, "utf8"),
+    readFileSync11(pathValue, "utf8"),
     `${label} must contain valid UTF-8 JSON`
   );
 }
@@ -27563,7 +28280,7 @@ function resolveChangesetReport(args) {
       "diff file must be a regular non-symlink file"
     );
     return classifyFiles(
-      parseDiffPatch(readFileSync10(args.diffFile, "utf8")),
+      parseDiffPatch(readFileSync11(args.diffFile, "utf8")),
       options
     );
   }
@@ -27844,6 +28561,41 @@ function parseCliArgs(argv) {
           SUPPORTED_CLASSIFICATIONS
         );
         break;
+      case "--completed-lens":
+      case "--completed-lenses": {
+        const raw = parseVal(arg);
+        const parts = raw.split(",").map((item) => item.trim()).filter(Boolean);
+        if (parts.length === 0) {
+          failUsage(`${arg} requires at least one canonical lens ID`);
+        }
+        args.completedLenses = [...args.completedLenses ?? [], ...parts];
+        break;
+      }
+      case "--declined-lens": {
+        const raw = parseVal(arg);
+        const sep2 = raw.indexOf("=");
+        if (sep2 <= 0 || sep2 === raw.length - 1) {
+          failUsage(
+            "--declined-lens must be formatted as <lens>=<refusal-file>"
+          );
+        }
+        const lens = raw.slice(0, sep2);
+        const refusalFile = raw.slice(sep2 + 1);
+        args.declinedLenses = [
+          ...args.declinedLenses ?? [],
+          { lens, refusalFile }
+        ];
+        break;
+      }
+      case "--model":
+        args.model = parseVal(arg);
+        break;
+      case "--declined-lenses-file":
+        args.declinedLensesFile = parseVal(arg);
+        break;
+      case "--model-id":
+        args.modelId = parseVal(arg);
+        break;
       case "--file":
         args.file = parseVal(arg);
         break;
@@ -28032,7 +28784,7 @@ function runCliCommand(argv) {
         failUsage("mr-post-note requires --repo, --pr, and --body-file");
       requireGitLab(args.command);
       assertRegularFile(args.bodyFile, "--body-file must be a regular file");
-      const body = readFileSync10(args.bodyFile, "utf8");
+      const body = readFileSync11(args.bodyFile, "utf8");
       if (!body.trim()) fail("--body-file is empty");
       process.stdout.write(
         JSON.stringify(gitlabOperations.postNote(args.repo, args.pr, body)) + "\n"
@@ -28336,7 +29088,10 @@ function runCliCommand(argv) {
         allowedHeadsFile: args.allowedHeadsFile,
         actor: args.actor,
         historicalCommentIdsFile: args.historicalCommentIdsFile,
-        classification: args.classification
+        classification: args.classification,
+        completedLenses: args.completedLenses,
+        declinedLenses: args.declinedLenses,
+        model: args.model
       };
       if (args.command === "recover-result" && (!args.expectedRecoverySha256 || args.classification !== void 0)) {
         failUsage(
@@ -28532,6 +29287,18 @@ function runCliCommand(argv) {
       writeSortedJson(out);
       break;
     }
+    case "evaluate-lenses": {
+      if (!args.jsonFile) {
+        failUsage("evaluate-lenses requires --json-file");
+      }
+      const input = readJsonFile(
+        args.jsonFile,
+        "lens evaluation input"
+      );
+      const out = evaluateLensCoverage(input);
+      writeSortedJson(out);
+      break;
+    }
     case "classify-changeset": {
       const report2 = resolveChangesetReport(args);
       writeSortedJson({
@@ -28672,6 +29439,12 @@ function runCliCommand(argv) {
             args.lanesFile,
             "lanes file"
           ) : void 0,
+          completedLenses: args.completedLenses ? args.completedLenses : void 0,
+          declinedLenses: args.declinedLensesFile ? readJsonArray(
+            args.declinedLensesFile,
+            "declined lenses file"
+          ) : void 0,
+          modelId: args.modelId,
           truncated: args.truncated === true,
           durationSeconds: parseDurationSeconds(args.durationSeconds),
           changeset: normalizeChangesetInput(changeset),
@@ -28766,7 +29539,7 @@ function runCliCommand(argv) {
         "findings file must be a regular non-symlink file"
       );
       const parsed = parseJsonOrFail(
-        readFileSync10(jsonPath, "utf8"),
+        readFileSync11(jsonPath, "utf8"),
         "findings file must contain valid UTF-8 JSON"
       );
       if (!Array.isArray(parsed) || parsed.some(
@@ -28909,7 +29682,7 @@ function localGh(argv) {
   const input = ghArgs.indexOf("--input");
   if (input >= 0 && ghArgs[input + 1] === "-") {
     payload = parseJsonOrFail(
-      readFileSync10(0, "utf8"),
+      readFileSync11(0, "utf8"),
       "local-gh stdin must be JSON"
     );
     ghArgs = [...ghArgs.slice(0, input), ...ghArgs.slice(input + 2)];

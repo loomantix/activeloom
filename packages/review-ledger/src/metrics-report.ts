@@ -20,6 +20,7 @@ export function metricsReport(
       fixed: number;
       deferred: number;
       dismissed: number;
+      originalDeclinedLenses: Map<string, number>;
       tokens: Record<string, { total: number; missing: number }>;
     }
   >();
@@ -41,11 +42,21 @@ export function metricsReport(
       fixed: 0,
       deferred: 0,
       dismissed: 0,
+      originalDeclinedLenses: new Map<string, number>(),
       tokens: Object.fromEntries(
         CANONICAL_TOKEN_BUCKETS.map((key) => [key, { total: 0, missing: 0 }]),
       ),
     };
     engine.passes++;
+    // Count original lens refusals only (ignore carried refusals).
+    for (const declined of record.declinedLenses ?? []) {
+      if (declined.carried) continue;
+      const key = `${declined.lens}@${declined.model}`;
+      engine.originalDeclinedLenses.set(
+        key,
+        (engine.originalDeclinedLenses.get(key) ?? 0) + 1,
+      );
+    }
     engine.findings += record.findings.posted;
     for (const counts of Object.values(record.findings.bySeverityAndOutcome)) {
       engine.fixed += counts.validFixed;
@@ -103,6 +114,15 @@ export function metricsReport(
           )
           .join(', '),
     );
+    if (value.originalDeclinedLenses.size > 0) {
+      output.push(
+        '  Original lens refusals: ' +
+          [...value.originalDeclinedLenses.entries()]
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([key, count]) => `${key}=${count}`)
+            .join(', '),
+      );
+    }
   }
   output.push(
     '',

@@ -726,8 +726,8 @@ describe('attestationsAtHead', () => {
       { body: completeMarker('gemini', 2, HEAD) },
     ];
     expect(attestationsAtHead(rows, HEAD)).toEqual([
-      { engine: 'codex', round: 1, status: 'clean' },
-      { engine: 'gemini', round: 2, status: 'changed' },
+      { engine: 'codex', round: 1, status: 'clean', protocolVersion: 3 },
+      { engine: 'gemini', round: 2, status: 'changed', protocolVersion: 3 },
     ]);
   });
 
@@ -769,7 +769,7 @@ describe('attestationsAtHead', () => {
       { body: completeMarker('codex', 2, HEAD) },
     ];
     expect(attestationsAtHead(rows, HEAD)).toEqual([
-      { engine: 'codex', round: 2, status: 'changed' },
+      { engine: 'codex', round: 2, status: 'changed', protocolVersion: 3 },
     ]);
   });
 

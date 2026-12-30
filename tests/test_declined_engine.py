@@ -110,8 +110,8 @@ class Chain:
                         "--authorization-file", str(self.authorization), *flags)
 
     def attest(self, engine: str, number: int = 1) -> None:
-        self.add(f"<!-- local-review-pass:v3 engine={engine} round={number} base={BASE} head={HEAD} "
-                 f"result-sha256={'c' * 64} -->\nCompleted review result.")
+        self.add(f"<!-- local-review-pass:v4 engine={engine} round={number} base={BASE} head={HEAD} "
+                 f"completed=code-reviewer declined=none result-sha256={'c' * 64} -->\nCompleted review result.")
 
     def decline(self, engine: str, text: str = REFUSAL, number: int = 1) -> dict[str, Any]:
         refusal = self.tmp / "refusal.txt"

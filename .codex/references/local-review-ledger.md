@@ -1390,6 +1390,49 @@ Two rules bind readers:
   `tokenSource: "unavailable"` and no buckets. A zero would make that engine
   look free and skew every average in its favour.
 
+## Structured lens recording and declined lenses (v4)
+
+New runs pin `<!-- local-review-lenses:v4 -->` at run creation. Every v4 pass
+records its canonical `completedLenses` and `declinedLenses` post-pass via
+`write-result --completed-lens <id>...` (and `--declined-lens <id>=<refusal-file>`
+plus `--model <id>` when a lens was refused on policy grounds). Legacy v3 runs
+and markers remain valid for participation ("lenses unknown") and never count
+as lens cover; v4 runs reject downgraded v3 results and markers.
+
+Canonical lens IDs: `code-reviewer`, `silent-failure-hunter`,
+`type-design-analyzer`, `comment-analyzer`, `pr-test-analyzer`,
+`security-reviewer`, `tenant-coupling`.
+
+- **Minimum completion:** At least one canonical lens must complete.
+  `code-reviewer` is required whenever source code changed and is never
+  declinable; refactor-only work cannot satisfy `code-reviewer`. If
+  `code-reviewer` is refused or zero lenses complete, route through whole-pass
+  `decline-pass` when permitted, else block.
+- **Private refusal evidence:** Save the refusal text privately and pass its
+  path to `--declined-lens <lens>=<file>`. The helper checks that the text
+  states a policy refusal and names no outage, usage limit, crash, or
+  unexplained omission, then publishes only structured metadata
+  (`lens`, `policy-refusal`, `model` or `unknown`, `refusal-sha256`,
+  `original|carried`) in v4 pass/complete markers. Raw text stays private.
+- **Carried suppression:** Each `(engine, lens)` refusal carries across any
+  model change for the remainder of the run. Later passes by that engine
+  suppress repeat asks and reject completion claims for that lens. Never reword
+  prompts to evade a refusal.
+- **Final-head cover:** One shared evaluator (`evaluate-lenses`) governs
+  `next-pass`, `verify-coverage`, and `finish-run`. A declined lens is covered
+  only by a v4 `clean` pass at the final head from another non-author roster
+  reviewer (excluding the author and the last material fixer), read strictly
+  from each eligible engine's latest pass at that head. Solo acknowledgement,
+  blocked, recovery-only, `changed`, and v3 records cannot cover.
+- **Owed lenses and exhaustion:** `next-pass` reports `owed_lenses` and
+  `suppressed_lenses` for the due engine; briefs include them, overriding Lean
+  and convergence lens omissions while keeping convergence fix rules. When
+  lenses remain uncovered at the cap — or once ordinary obligations finish and
+  no eligible engine opportunity remains — the run ends `exhausted` with
+  `uncovered-lenses=...`, leaves the PR draft, and refuses automatic/policy
+  restart even after head movement (explicit user approval required; no waiver
+  flag). A new authorized run may ask again.
+
 ## Converge
 
 Run the relay until all of the following hold, then mark the PR ready:

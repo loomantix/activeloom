@@ -261,6 +261,10 @@ const COMMANDS: Record<string, CommandUsage> = {
     summary: 'Require every declared reviewer to have attested a head.',
     synopsis: `${SCOPE} --head ${SHA} [--actor <login>]`,
   },
+  'evaluate-lenses': {
+    summary: 'Evaluate declined-lens coverage and routing from JSON input.',
+    synopsis: '--json-file <file>',
+  },
   'emit-telemetry': {
     summary: "Record this pass's telemetry; always exits 0.",
     synopsis: `${SCOPE} --engine <engine> --pass-type <${oneOf(TELEMETRY_PASS_TYPES)}> --trigger <${oneOf(TELEMETRY_TRIGGERS)}> --stance <${oneOf(TELEMETRY_STANCES)}> --status <${oneOf(TELEMETRY_STATUSES)}> --token-source <${oneOf(TELEMETRY_TOKEN_SOURCES)}> --round <n> --base ${SHA} --head ${SHA} --findings-file <file> [--review-tier <${oneOf(TELEMETRY_REVIEW_TIERS)}>] [--idempotency-key <key>] [--telemetry-run-id <id>] [--engine-version <v>] [--tokens-file <file>] [--lanes-file <file>] [--changeset-file <file> | --diff-file <file>] [--prompt-surface <glob>]... [--duration-seconds <n>] [--emitted-at <iso>] [--prompt-stack-sha256 <sha256>] [--prompt-stack-version <v>] [--repo-instructions-sha256 <sha256>] [--truncated] [--dry-run] [--actor <login>]`,

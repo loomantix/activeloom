@@ -4,20 +4,32 @@ import {
   matchRevalidation,
   requireRevalidationRun,
 } from './revalidation.js';
+import { classifyPath } from './changeset.js';
 import {
   COMPLETE_V3_RE,
+  COMPLETE_V4_RE,
   engineIdentity,
   DISPOSITION_V1,
   DISPOSITION_V1_RE,
   FINDING_V1,
   FINDING_V1_RE,
+  LEGACY_PROTOCOL_VERSION,
   LEGACY_THREAD_MARKER_RE,
+  MODEL_ID_RE,
   PASS_V3_RE,
+  PASS_V4_RE,
   PROTOCOL_THREAD_MARKER_RE,
   PR_V1_MARKERS,
   PROTOCOL_VERSION,
   SUBPROCESS_MAX_BUFFER,
 } from './constants.js';
+import {
+  formatDeclinedLensesMarker,
+  validateCompletedLenses,
+  validateDeclinedLenses,
+  validateRefusalFile,
+} from './lens-coverage.js';
+import { collectRunLensPasses } from './roster.js';
 import { classifyRangeEffect } from './effect.js';
 import { fail, LedgerError } from './errors.js';
 import {
@@ -871,6 +883,8 @@ export function transitionHeads(params: {
 const ATTESTATION_PREFIXES = [
   '<!-- local-review-pass:v3',
   '<!-- local-review-complete:v3',
+  '<!-- local-review-pass:v4',
+  '<!-- local-review-complete:v4',
 ];
 
 /**
@@ -897,7 +911,11 @@ function readEarlierInRun(
       return false;
     }
     const firstLine = body.split('\n', 1)[0]!.replace(/\r$/, '');
-    const match = PASS_V3_RE.exec(firstLine) ?? COMPLETE_V3_RE.exec(firstLine);
+    const match =
+      PASS_V4_RE.exec(firstLine) ??
+      COMPLETE_V4_RE.exec(firstLine) ??
+      PASS_V3_RE.exec(firstLine) ??
+      COMPLETE_V3_RE.exec(firstLine);
     if (match?.index !== 0 || !match.groups) return true;
     return (
       engineIdentity(match.groups['engine']!) === reader &&
@@ -1089,18 +1107,137 @@ export function writeResult(params: WriteResultParams): LedgerResult {
   ) {
     fail('convergence review results cannot fix non-blocking findings');
   }
-  const value: Record<string, unknown> = {
-    version: PROTOCOL_VERSION,
-    status: changed ? 'changed' : 'clean',
-    engine: params.engine,
-    round: params.round,
-    baseSha: params.base,
-    beforeSha: params.before,
-    afterSha: params.head,
-    classification: changed ? params.classification : null,
-    findingFingerprints: dispositions.map(([fingerprint]) => fingerprint),
-    finalLaneComplete: true,
-  };
+  const issueCommentsForRun = getIssueComments(params.repo, params.pr);
+  const runsForWrite = reviewRuns(issueCommentsForRun);
+  const currentRun = runsForWrite.at(-1);
+  const hasExplicitLenses =
+    (params.completedLenses !== undefined &&
+      params.completedLenses.length > 0) ||
+    (params.declinedLenses !== undefined && params.declinedLenses.length > 0);
+  const targetVersion =
+    currentRun?.lensProtocolVersion === 4 || hasExplicitLenses
+      ? PROTOCOL_VERSION
+      : LEGACY_PROTOCOL_VERSION;
+
+  let value: Record<string, unknown>;
+  if (targetVersion === PROTOCOL_VERSION) {
+    const completedLenses = validateCompletedLenses(
+      params.completedLenses ?? [],
+    );
+    const model = params.model ?? 'unknown';
+    if (!MODEL_ID_RE.test(model)) {
+      fail('review result model must be a valid model ID or unknown');
+    }
+    // Check source-code change requirement: code-reviewer is required whenever
+    // source code (app or test) changed in the PR diff.
+    if (!completedLenses.includes('code-reviewer')) {
+      const prFiles = getPrFiles(params.repo, params.pr);
+      const sourceChanged = Object.keys(prFiles).some((filename) => {
+        if (!filename) return false;
+        const cls = classifyPath(filename).class;
+        return cls === 'app' || cls === 'test';
+      });
+      if (sourceChanged) {
+        fail(
+          'code-reviewer is required in completedLenses when source code changed',
+        );
+      }
+    }
+
+    // Collect carried refusals for this engine from earlier passes in this run.
+    const priorPasses = collectRunLensPasses(issueCommentsForRun);
+    const myEngine = engineIdentity(params.engine);
+    const carriedMap = new Map<
+      string,
+      {
+        lens: (typeof completedLenses)[number];
+        reason: 'policy-refusal';
+        model: string;
+        refusalSha256: string;
+        carried: boolean;
+      }
+    >();
+    for (const pass of priorPasses) {
+      if (engineIdentity(pass.engine) !== myEngine) continue;
+      if (pass.round >= params.round) continue;
+      for (const entry of pass.declinedLenses ?? []) {
+        if (!carriedMap.has(entry.lens)) {
+          carriedMap.set(entry.lens, {
+            lens: entry.lens,
+            reason: entry.reason,
+            model: entry.model,
+            refusalSha256: entry.refusalSha256,
+            carried: true,
+          });
+        }
+      }
+    }
+
+    for (const lens of completedLenses) {
+      if (carriedMap.has(lens)) {
+        fail(
+          `${myEngine} previously declined ${lens} in this run and cannot claim completion`,
+        );
+      }
+    }
+
+    const declinedEntries = [...carriedMap.values()];
+    const declinedSeen = new Set<string>(carriedMap.keys());
+    for (const item of params.declinedLenses ?? []) {
+      if (item.lens === 'code-reviewer') {
+        fail(
+          'code-reviewer cannot be declined as a lens; use whole-pass refusal or block',
+        );
+      }
+      const { refusalSha256 } = validateRefusalFile(item.refusalFile);
+      if (declinedSeen.has(item.lens)) {
+        // Already carried from an earlier pass in this run; keep carried=true
+        // with the original refusal metadata.
+        continue;
+      }
+      declinedSeen.add(item.lens);
+      declinedEntries.push({
+        lens: item.lens as (typeof completedLenses)[number],
+        reason: 'policy-refusal',
+        model,
+        refusalSha256,
+        carried: false,
+      });
+    }
+
+    const validatedDeclined = validateDeclinedLenses(
+      declinedEntries.sort((a, b) => a.lens.localeCompare(b.lens)),
+      completedLenses,
+    );
+
+    value = {
+      version: PROTOCOL_VERSION,
+      status: changed ? 'changed' : 'clean',
+      engine: params.engine,
+      round: params.round,
+      baseSha: params.base,
+      beforeSha: params.before,
+      afterSha: params.head,
+      classification: changed ? params.classification : null,
+      findingFingerprints: dispositions.map(([fingerprint]) => fingerprint),
+      finalLaneComplete: true,
+      completedLenses,
+      declinedLenses: validatedDeclined,
+    };
+  } else {
+    value = {
+      version: LEGACY_PROTOCOL_VERSION,
+      status: changed ? 'changed' : 'clean',
+      engine: params.engine,
+      round: params.round,
+      baseSha: params.base,
+      beforeSha: params.before,
+      afterSha: params.head,
+      classification: changed ? params.classification : null,
+      findingFingerprints: dispositions.map(([fingerprint]) => fingerprint),
+      finalLaneComplete: true,
+    };
+  }
 
   const candidate = validateResultData(params, JSON.stringify(value));
   try {
@@ -2124,22 +2261,11 @@ export function attest(params: AttestParams): AttestResult {
 
   verifyResultEvidence(params, threads, { data, historicalCommentIds });
 
-  const content =
+  let content =
     resolveContent(params) ??
     (data.status === 'clean'
       ? 'No new material findings.'
       : 'Review fixes completed and ledger dispositions verified.');
-
-  let marker: string;
-  if (data.status === 'clean') {
-    marker = `<!-- local-review-pass:v3 engine=${params.engine} round=${params.round} base=${params.base} head=${params.head} result-sha256=${resultHash} -->`;
-  } else {
-    const fingerprints = data.findingFingerprints.join(',');
-    marker = `<!-- local-review-complete:v3 engine=${params.engine} round=${params.round} base=${params.base} before=${params.before} head=${params.head} classification=${data.classification} fingerprints=${fingerprints} result-sha256=${resultHash} -->`;
-  }
-
-  let body = `${marker}\n${content}`;
-  verifyHead(params.repo, params.pr, params.head);
 
   const issueComments = getIssueComments(params.repo, params.pr);
   const runs = reviewRuns(issueComments);
@@ -2149,6 +2275,68 @@ export function attest(params: AttestParams): AttestResult {
       'saved review result does not belong to the current run base and round budget',
     );
   }
+  if (run?.lensProtocolVersion === 4 && data.version !== PROTOCOL_VERSION) {
+    fail(
+      'this run pins v4 structured lens recording; v3 result downgrade is rejected',
+    );
+  }
+
+  let marker: string;
+  if (data.version === PROTOCOL_VERSION) {
+    const completed = data.completedLenses ?? [];
+    const declined = data.declinedLenses ?? [];
+    // Verify carried refusals from prior passes of this engine in this run.
+    const priorPasses = collectRunLensPasses(issueComments);
+    const myEngine = engineIdentity(params.engine);
+    const priorDeclined = new Set<string>();
+    for (const pass of priorPasses) {
+      if (engineIdentity(pass.engine) !== myEngine) continue;
+      if (pass.round >= params.round) continue;
+      for (const entry of pass.declinedLenses ?? []) {
+        priorDeclined.add(entry.lens);
+      }
+    }
+    for (const lens of priorDeclined) {
+      if (completed.includes(lens as (typeof completed)[number])) {
+        fail(
+          `${myEngine} previously declined ${lens} in this run and cannot claim completion`,
+        );
+      }
+      if (!declined.some((entry) => entry.lens === lens)) {
+        fail(
+          `saved result omitted carried declined lens ${lens} for ${myEngine}`,
+        );
+      }
+    }
+    const completedStr = completed.join(',');
+    const declinedStr = formatDeclinedLensesMarker(declined);
+    if (data.status === 'clean') {
+      marker = `<!-- local-review-pass:v4 engine=${params.engine} round=${params.round} base=${params.base} head=${params.head} completed=${completedStr} declined=${declinedStr} result-sha256=${resultHash} -->`;
+    } else {
+      const fingerprints = data.findingFingerprints.join(',');
+      marker = `<!-- local-review-complete:v4 engine=${params.engine} round=${params.round} base=${params.base} before=${params.before} head=${params.head} classification=${data.classification} fingerprints=${fingerprints} completed=${completedStr} declined=${declinedStr} result-sha256=${resultHash} -->`;
+    }
+    if (
+      declined.length > 0 &&
+      !declined.every((entry) => content.includes(entry.lens))
+    ) {
+      const details = declined
+        .map(
+          (entry) =>
+            `${entry.lens} (${entry.reason}, model=${entry.model}, ${entry.carried ? 'carried' : 'original'})`,
+        )
+        .join(', ');
+      content = `${content}\n\nCompleted lenses: ${completed.join(', ')}. Declined lenses: ${details}.`;
+    }
+  } else if (data.status === 'clean') {
+    marker = `<!-- local-review-pass:v3 engine=${params.engine} round=${params.round} base=${params.base} head=${params.head} result-sha256=${resultHash} -->`;
+  } else {
+    const fingerprints = data.findingFingerprints.join(',');
+    marker = `<!-- local-review-complete:v3 engine=${params.engine} round=${params.round} base=${params.base} before=${params.before} head=${params.head} classification=${data.classification} fingerprints=${fingerprints} result-sha256=${resultHash} -->`;
+  }
+
+  let body = `${marker}\n${content}`;
+  verifyHead(params.repo, params.pr, params.head);
   const existing = findMatchingAttestation(
     issueComments,
     runs,

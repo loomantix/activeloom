@@ -871,6 +871,8 @@ export function findMatchingAttestation(
   ).flatMap((name) => [
     `<!-- local-review-pass:v3 engine=${name} round=${round} `,
     `<!-- local-review-complete:v3 engine=${name} round=${round} `,
+    `<!-- local-review-pass:v4 engine=${name} round=${round} `,
+    `<!-- local-review-complete:v4 engine=${name} round=${round} `,
   ]);
   const start = runs.at(-1)?.commentId;
   const matches = rows.filter(

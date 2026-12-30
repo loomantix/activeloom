@@ -2116,6 +2116,14 @@ class Runner:
         # Build the environment first: a failure here launched nothing and must
         # leave the owed pass resumable, not an unknown "launching" attempt.
         env = self.environment(pending["engine"])
+        if owed := decision.get("owed_lenses"):
+            env["ACTIVELOOM_OWED_LENSES"] = ",".join(owed)
+        else:
+            env.pop("ACTIVELOOM_OWED_LENSES", None)
+        if suppressed := decision.get("suppressed_lenses"):
+            env["ACTIVELOOM_SUPPRESSED_LENSES"] = ",".join(suppressed)
+        else:
+            env.pop("ACTIVELOOM_SUPPRESSED_LENSES", None)
         if origin := pending.get("validation_origin"):
             failed = self.verify_validation_recovery(pending, origin)
             env["ACTIVELOOM_VALIDATION_FAILURE_LOG"] = str(
@@ -3270,6 +3278,9 @@ class Runner:
             digest(result_path)
             if read(result_path) != expected_result:
                 raise Blocked("classification recovery result changed")
+        lens_args: list[str] = []
+        for lens in original.get("completedLenses") or []:
+            lens_args.extend(["--completed-lens", str(lens)])
         self.helper(
             "ledger", "write-result", "--repo", self.args.repo,
             "--pr", str(self.args.pr), "--head", head,
@@ -3277,6 +3288,7 @@ class Runner:
             "--base", self.state["base"], "--before", pending["before"],
             "--result-file", str(result_path), "--classification", "material",
             "--historical-comment-ids-file", str(target / "historical.json"),
+            *lens_args,
         )
         if read(result_path) != expected_result:
             raise Blocked("classification recovery changed the completed candidate")
@@ -4219,6 +4231,10 @@ class Runner:
             if status != "next":
                 if status not in ("converged", "plan-complete", "exhausted"):
                     raise Blocked("unknown terminal decision")
+                if decision.get("declined_lenses"):
+                    self.state["declined_lenses"] = decision["declined_lenses"]
+                if decision.get("uncovered_lenses"):
+                    self.state["uncovered_lenses"] = decision["uncovered_lenses"]
                 self.state["finishing"] = status
                 self.persist()
                 self.helper(

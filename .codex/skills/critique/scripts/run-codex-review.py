@@ -189,6 +189,16 @@ def main() -> int:
         "Otherwise follow standalone attestation instructions. Do not launch another engine, "
         "restart or finish the run, mark ready, merge, or force-push. Return a concise pass summary."
     )
+    if os.environ.get("ACTIVELOOM_OWED_LENSES"):
+        prompt += (
+            f" Owed lenses for this pass (must run even in Lean or convergence rounds; "
+            f"convergence fix rules still apply): {os.environ['ACTIVELOOM_OWED_LENSES']}."
+        )
+    if os.environ.get("ACTIVELOOM_SUPPRESSED_LENSES"):
+        prompt += (
+            f" Suppressed lenses for this pass (previously declined by this engine in "
+            f"this run; do not run or re-request them): {os.environ['ACTIVELOOM_SUPPRESSED_LENSES']}."
+        )
     if os.environ.get("ACTIVELOOM_VALIDATION_FAILURE_LOG"):
         prompt += (
             " Controller validation failed after the previous completed candidate. Read the file "

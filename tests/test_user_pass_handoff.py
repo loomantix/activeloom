@@ -844,7 +844,7 @@ def test_user_pass_status_ignores_malformed_mismatched_and_earlier_attempt_files
         del payload["blocker"]
         _write_blocked_file(result_file, payload)
     elif case == "wrong-version":
-        _write_blocked_file(result_file, _blocked_payload(version=4))
+        _write_blocked_file(result_file, _blocked_payload(version=5))
     elif case == "bool-version":
         _write_blocked_file(result_file, _blocked_payload(version=True))
     elif case == "wrong-status":

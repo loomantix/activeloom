@@ -1,5 +1,24 @@
 /** A review engine that may own ledger records. */
 export type SupportedEngine = 'codex' | 'claude' | 'gemini' | 'antigravity';
+/** Canonical review lens identifier shared across all engines. */
+export type SupportedLens =
+  | 'code-reviewer'
+  | 'silent-failure-hunter'
+  | 'type-design-analyzer'
+  | 'comment-analyzer'
+  | 'pr-test-analyzer'
+  | 'security-reviewer'
+  | 'tenant-coupling';
+/** Structured reason a reviewer engine declined a lens. */
+export type DeclinedLensReason = 'policy-refusal';
+/** Structured record of one declined lens in a v4 result or attestation. */
+export interface DeclinedLensEntry {
+  lens: SupportedLens;
+  reason: DeclinedLensReason;
+  model: string;
+  refusalSha256: string;
+  carried: boolean;
+}
 /** Severity level of a finding. */
 export type SupportedSeverity = 'blocking' | 'major' | 'minor' | 'nit';
 /** How a finding was closed. */
@@ -103,9 +122,17 @@ export interface LedgerResult {
   classification: SupportedClassification | null;
   findingFingerprints: string[];
   finalLaneComplete: boolean;
+  completedLenses?: SupportedLens[] | undefined;
+  declinedLenses?: DeclinedLensEntry[] | undefined;
   blocker?: string | undefined;
   resultSha256?: string | undefined;
   verified?: boolean | undefined;
+}
+
+/** Input pair for declaring a declined lens backed by a private refusal file. */
+export interface DeclinedLensInput {
+  lens: string;
+  refusalFile: string;
 }
 
 /** Common identity shared by result-producing commands. */
@@ -126,6 +153,9 @@ export interface WriteResultParams extends BaseResultParams {
   actor?: string | undefined;
   historicalCommentIdsFile?: string | undefined;
   classification?: SupportedClassification | undefined;
+  completedLenses?: readonly string[] | undefined;
+  declinedLenses?: readonly DeclinedLensInput[] | undefined;
+  model?: string | undefined;
 }
 
 /** Parameters for recovering a completed, digest-pinned result candidate. */
@@ -562,6 +592,60 @@ export interface AttestationAtHead {
   engine: SupportedEngine;
   round: number;
   status: 'clean' | 'changed';
+  protocolVersion: 3 | 4;
+  completedLenses?: SupportedLens[] | undefined;
+  declinedLenses?: DeclinedLensEntry[] | undefined;
+}
+
+/** One pass in a run fed into the shared lens-coverage evaluator. */
+export interface LensCoveragePass {
+  engine: string;
+  round: number;
+  head: string;
+  status: 'clean' | 'changed' | 'blocked';
+  classification: 'clean' | 'minor' | 'material' | 'blocked';
+  protocolVersion: 3 | 4;
+  completedLenses?: readonly SupportedLens[] | undefined;
+  declinedLenses?: readonly DeclinedLensEntry[] | undefined;
+}
+
+/** Inputs to the single shared lens-coverage evaluator. */
+export interface LensCoverageInput {
+  head: string;
+  author: string | null;
+  reviewers: readonly string[];
+  soloDeclared: boolean;
+  passes: readonly LensCoveragePass[];
+  sequence?: readonly string[] | null | undefined;
+  planMode?: 'cycle' | 'chain' | undefined;
+  maxRounds?: number | undefined;
+}
+
+/** Summary of one declined lens across the run and its final-head cover. */
+export interface DeclinedLensSummary {
+  lens: SupportedLens;
+  declinedBy: Array<{
+    engine: string;
+    model: string;
+    round: number;
+    head: string;
+    reason: DeclinedLensReason;
+    refusalSha256: string;
+  }>;
+  coveredBy: string[];
+  covered: boolean;
+}
+
+/** Result of the shared lens-coverage evaluator. */
+export interface LensCoverageResult {
+  declinedLenses: DeclinedLensSummary[];
+  coveredLenses: Record<string, string[]>;
+  uncoveredLenses: SupportedLens[];
+  allDeclinedCovered: boolean;
+  lastMaterialFixer: string | null;
+  suppressedByEngine: Record<string, SupportedLens[]>;
+  owedByEngine: Record<string, SupportedLens[]>;
+  eligibleCoverReachable: boolean;
 }
 
 /** Parameters for `coverage` and `verifyCoverage`. */
@@ -594,6 +678,9 @@ export interface CoverageResult {
   soloDeclared: boolean;
   /** Whether the solo declaration is verified under v2 grammar at this head. */
   soloAcknowledged: boolean;
+  declinedLenses?: DeclinedLensSummary[] | undefined;
+  uncoveredLenses?: SupportedLens[] | undefined;
+  allDeclinedCovered?: boolean | undefined;
   roundComplete: boolean;
   verified: true;
 }
@@ -864,6 +951,14 @@ export interface TelemetryFindingsInput {
   chainInducedRegressions?: number | undefined;
 }
 
+/** Telemetry record for one declined lens in a pass. */
+export interface TelemetryDeclinedLens {
+  lens: SupportedLens;
+  reason: DeclinedLensReason;
+  carried: boolean;
+  model: string;
+}
+
 /**
  * One review pass, measured. Structured identifiers and counts only;
  * callers must supply public-safe, non-sensitive identifiers.
@@ -893,6 +988,12 @@ interface TelemetryRecordFields {
   tokenSource: TelemetryTokenSource;
   /** Absent, never empty, when per-lane spend is unattributable. */
   lanes?: TelemetryLane[];
+  /** Optional canonical lenses completed in this pass (v4). */
+  completedLenses?: SupportedLens[];
+  /** Optional canonical lenses declined in this pass (v4). */
+  declinedLenses?: TelemetryDeclinedLens[];
+  /** Optional reviewer model ID observed for this pass. */
+  modelId?: string | null;
 
   truncated: boolean;
   durationSeconds: number | null;
@@ -933,6 +1034,9 @@ export interface BuildTelemetryParams {
   tokenSource: TelemetryTokenSource;
   tokens?: readonly TelemetryTokenBucketInput[] | undefined;
   lanes?: readonly TelemetryLaneInput[] | undefined;
+  completedLenses?: readonly SupportedLens[] | undefined;
+  declinedLenses?: readonly TelemetryDeclinedLens[] | undefined;
+  modelId?: string | null | undefined;
   truncated: boolean;
   durationSeconds?: number | null | undefined;
   changeset: Changeset;

@@ -95,7 +95,7 @@ describe('review run boundaries', () => {
       pass(40, HEAD),
     ];
     expect(attestationsAtHead(rows.reverse(), HEAD)).toEqual([
-      { engine: 'codex', round: 1, status: 'clean' },
+      { engine: 'codex', round: 1, status: 'clean', protocolVersion: 3 },
     ]);
   });
 

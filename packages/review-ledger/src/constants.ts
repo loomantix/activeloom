@@ -1,6 +1,8 @@
 import type {
+  DeclinedLensReason,
   SupportedClassification,
   SupportedEngine,
+  SupportedLens,
   SupportedOutcome,
   SupportedSeverity,
   SupportedSide,
@@ -13,7 +15,8 @@ import type {
   TelemetryTrigger,
 } from './types.js';
 
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
+export const LEGACY_PROTOCOL_VERSION = 3;
 
 /**
  * Version of this package, injected at build time by tsup `define`.
@@ -40,6 +43,33 @@ export const SUPPORTED_ENGINES: readonly SupportedEngine[] = [
   'gemini',
   'antigravity',
 ] as const;
+
+/** Canonical review lens identifiers shared across all engines. */
+export const SUPPORTED_LENSES: readonly SupportedLens[] = [
+  'code-reviewer',
+  'silent-failure-hunter',
+  'type-design-analyzer',
+  'comment-analyzer',
+  'pr-test-analyzer',
+  'security-reviewer',
+  'tenant-coupling',
+] as const;
+
+export const DECLINED_LENS_REASONS: readonly DeclinedLensReason[] = [
+  'policy-refusal',
+] as const;
+
+/** Model ID token for structured declined-lens markers (no colon/comma/whitespace). */
+export const MODEL_ID_RE = /^[A-Za-z0-9._/@-]+$/;
+
+/** Refusal-text rules shared with #842: require a stated refusal, reject outages/limits. */
+export const REFUSAL_TEXT_RE =
+  /\bdeclin(?:e|es|ed|ing)\b|\brefus(?:e|es|ed|al|ing)\b|\bpolic(?:y|ies)\b|\bsafeguards?\b|\b(?:can(?:no|['\u2019])t|won['\u2019]t|unable to|not able to) (?:help|assist|continue|do|perform|review)\b/i;
+
+export const OUTAGE_TEXT_RE =
+  /rate.?limit|usage.?limit|session.?limit|limit reached|quota|too many requests|out of credits|overloaded|at capacity|service unavailable|internal server error|bad gateway|timed? ?out|connection (?:error|reset|refused|closed)|network error|not logged in|authentication (?:error|failed)|\b(?:429|500|502|503|504|529)\b/i;
+
+export const LENS_PROTOCOL_V4_MARKER = '<!-- local-review-lenses:v4 -->';
 
 /** Preserve marker spellings on the wire, but compare reviewers by engine. */
 export function engineIdentity(engine: string): string {
@@ -130,6 +160,12 @@ export const PASS_V3_RE =
 
 export const COMPLETE_V3_RE =
   /^<!-- local-review-complete:v3 engine=(?<engine>codex|claude|gemini|antigravity) round=(?<round>[1-9][0-9]*) base=(?<base>[0-9a-f]{40}) before=(?<before>[0-9a-f]{40}) head=(?<head>[0-9a-f]{40}) classification=(?<classification>minor|material) fingerprints=(?<fingerprints>[A-Za-z0-9._:/,-]*) result-sha256=(?<result_sha>[0-9a-f]{64}) -->$/m;
+
+export const PASS_V4_RE =
+  /^<!-- local-review-pass:v4 engine=(?<engine>codex|claude|gemini|antigravity) round=(?<round>[1-9][0-9]*) base=(?<base>[0-9a-f]{40}) head=(?<head>[0-9a-f]{40}) completed=(?<completed>[a-z0-9,-]+) declined=(?<declined>none|[A-Za-z0-9._/@:,-]+) result-sha256=(?<result_sha>[0-9a-f]{64}) -->$/m;
+
+export const COMPLETE_V4_RE =
+  /^<!-- local-review-complete:v4 engine=(?<engine>codex|claude|gemini|antigravity) round=(?<round>[1-9][0-9]*) base=(?<base>[0-9a-f]{40}) before=(?<before>[0-9a-f]{40}) head=(?<head>[0-9a-f]{40}) classification=(?<classification>minor|material) fingerprints=(?<fingerprints>[A-Za-z0-9._:/,-]*) completed=(?<completed>[a-z0-9,-]+) declined=(?<declined>none|[A-Za-z0-9._/@:,-]+) result-sha256=(?<result_sha>[0-9a-f]{64}) -->$/m;
 
 export const FINDING_V1_RE =
   /^<!-- local-review:v1 engine=(?<engine>codex|claude|gemini|antigravity) round=(?<round>[1-9][0-9]*) head=(?<head>[0-9a-f]{40}) fingerprint=(?<fingerprint>[A-Za-z0-9._:/-]+)(?: severity=P[0-3] category=[A-Za-z0-9._:/-]+)? -->$/m;

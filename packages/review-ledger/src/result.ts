@@ -13,6 +13,7 @@ import {
 import { dirname, join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import {
+  LEGACY_PROTOCOL_VERSION,
   PROTOCOL_VERSION,
   SHA_RE,
   SUPPORTED_ENGINES,
@@ -21,6 +22,10 @@ import {
 import { fail, LedgerError } from './errors.js';
 import { assertRegularFile, parseJsonOrFail } from './io.js';
 import { sha256Bytes, sha256Text } from './hash.js';
+import {
+  validateCompletedLenses,
+  validateDeclinedLenses,
+} from './lens-coverage.js';
 import { readContent, validateContentString } from './protocol.js';
 import type {
   BaseResultParams,
@@ -83,7 +88,21 @@ export function validateResultData(
     fail('review result must be a JSON object');
   }
 
-  const required = new Set([
+  if (
+    typeof data['version'] !== 'number' ||
+    !Number.isInteger(data['version']) ||
+    typeof data['round'] !== 'number' ||
+    !Number.isInteger(data['round'])
+  ) {
+    fail('review result version and round must be integers');
+  }
+
+  const version = data['version'];
+  if (version !== LEGACY_PROTOCOL_VERSION && version !== PROTOCOL_VERSION) {
+    fail('review result version mismatch');
+  }
+
+  const baseRequired = [
     'version',
     'status',
     'engine',
@@ -94,31 +113,27 @@ export function validateResultData(
     'classification',
     'findingFingerprints',
     'finalLaneComplete',
-  ]);
-  const allowed = new Set([...required, 'blocker']);
+  ];
   const keys = new Set(Object.keys(data));
+  const status = data['status'];
 
-  const isExactRequired =
-    keys.size === required.size && [...keys].every((k) => required.has(k));
-  const isExactAllowed =
-    keys.size === allowed.size && [...keys].every((k) => allowed.has(k));
+  const expectedKeySets: Array<Set<string>> =
+    version === LEGACY_PROTOCOL_VERSION
+      ? [new Set(baseRequired), new Set([...baseRequired, 'blocker'])]
+      : status === 'blocked'
+        ? [new Set([...baseRequired, 'blocker'])]
+        : [new Set([...baseRequired, 'completedLenses', 'declinedLenses'])];
 
-  if (!isExactRequired && !isExactAllowed) {
+  const hasValidKeys = expectedKeySets.some(
+    (allowed) =>
+      keys.size === allowed.size && [...keys].every((k) => allowed.has(k)),
+  );
+  if (!hasValidKeys) {
     fail('review result has missing or unknown fields');
-  }
-
-  if (
-    typeof data['version'] !== 'number' ||
-    !Number.isInteger(data['version']) ||
-    typeof data['round'] !== 'number' ||
-    !Number.isInteger(data['round'])
-  ) {
-    fail('review result version and round must be integers');
   }
 
   const expectedHead = resultHead(args);
   const expected: Record<string, unknown> = {
-    version: PROTOCOL_VERSION,
     engine: args.engine,
     round: args.round,
     baseSha: args.base,
@@ -145,7 +160,6 @@ export function validateResultData(
     fail('review result identity fields are invalid');
   }
 
-  const status = data['status'];
   if (status !== 'clean' && status !== 'changed' && status !== 'blocked') {
     fail('review result status must be clean, changed, or blocked');
   }
@@ -196,6 +210,11 @@ export function validateResultData(
     ) {
       fail('blocked review result lacks a safe blocker');
     }
+  }
+
+  if (version === PROTOCOL_VERSION && status !== 'blocked') {
+    const completed = validateCompletedLenses(data['completedLenses']);
+    validateDeclinedLenses(data['declinedLenses'], completed);
   }
 
   return data as unknown as LedgerResult;
