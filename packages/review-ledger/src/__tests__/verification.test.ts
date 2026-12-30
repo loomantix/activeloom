@@ -2276,6 +2276,22 @@ describe('v4 lens recording from result to coverage', () => {
     ).toContain(':carried ');
   });
 
+  it('rejects publication when a saved result changes the original model', () => {
+    publish('codex', 1, decline());
+    const pass = params('codex', 2);
+    writeResult({ ...pass, completedLenses: ['code-reviewer'] });
+    const raw = readFileSync(pass.resultFile, 'utf8').replace(
+      'model-x',
+      'model-y',
+    );
+    writeFileSync(pass.resultFile, raw);
+    expect(() =>
+      attest({ ...pass, expectedResultSha256: sha(raw) } as Parameters<
+        typeof attest
+      >[0]),
+    ).toThrow(/carried refusal must match/);
+  });
+
   it('requires an eligible clean cover, which a recovered pass voids', () => {
     publish('codex', 1, decline());
     publish('gemini', 1, { completedLenses: ['code-reviewer'] });

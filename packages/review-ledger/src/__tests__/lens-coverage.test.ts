@@ -236,6 +236,42 @@ describe('evaluateLensCoverage shared evaluator', () => {
     expect(res.suppressedByEngine['codex']).toEqual(['security-reviewer']);
   });
 
+  it('requires exactly one original and unchanged carried evidence per engine and lens', () => {
+    const pass = {
+      engine: 'codex',
+      round: 1,
+      head: HEAD1,
+      status: 'clean' as const,
+      classification: 'clean' as const,
+      protocolVersion: 4 as const,
+      completedLenses: ['code-reviewer' as const],
+      declinedLenses: [secDecline],
+    };
+    const evaluate = (passes: (typeof pass)[]) =>
+      evaluateLensCoverage({
+        head: HEAD1,
+        author: null,
+        reviewers: ['codex'],
+        soloDeclared: false,
+        passes,
+      });
+    const carried = { ...secDecline, carried: true };
+    const next = { ...pass, round: 2, declinedLenses: [carried] };
+    expect(() => evaluate([next])).toThrow(/no original refusal/);
+    expect(evaluate([pass, next]).declinedLenses[0]?.declinedBy).toHaveLength(
+      1,
+    );
+    for (const entry of [
+      secDecline,
+      { ...carried, model: 'different' },
+      { ...carried, refusalSha256: 'b'.repeat(64) },
+    ]) {
+      expect(() =>
+        evaluate([pass, { ...next, declinedLenses: [entry] }]),
+      ).toThrow(/carried refusal must match/);
+    }
+  });
+
   it('keeps going while any uncovered lens is still reachable', () => {
     const pass = {
       round: 1,

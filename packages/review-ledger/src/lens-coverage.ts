@@ -153,6 +153,25 @@ export function validateRefusalFile(pathValue: string): {
   return { refusalSha256: sha256Bytes(raw) };
 }
 
+/** Each engine must carry the original refusal unchanged after its first pass declining a lens. */
+export function validateRefusalOrigin(
+  entry: DeclinedLensEntry,
+  original: DeclinedLensEntry | undefined,
+): void {
+  if (!original) {
+    if (entry.carried)
+      fail(`no original refusal for carried lens ${entry.lens}`);
+    return;
+  }
+  if (
+    !entry.carried ||
+    entry.model !== original.model ||
+    entry.refusalSha256 !== original.refusalSha256
+  ) {
+    fail(`carried refusal must match the original for ${entry.lens}`);
+  }
+}
+
 /** Serialize declined lenses for a v4 attestation marker. */
 export function formatDeclinedLensesMarker(
   declined: readonly DeclinedLensEntry[],
@@ -285,6 +304,7 @@ export function evaluateLensCoverage(
     }
 
     for (const entry of declined) {
+      validateRefusalOrigin(entry, prior.get(entry.lens));
       if (!prior.has(entry.lens)) {
         prior.set(entry.lens, entry);
         let byEngine = declinedOrigins.get(entry.lens);

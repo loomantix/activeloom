@@ -744,6 +744,16 @@ function validateRefusalFile(pathValue) {
   }
   return { refusalSha256: sha256Bytes(raw) };
 }
+function validateRefusalOrigin(entry, original) {
+  if (!original) {
+    if (entry.carried)
+      fail(`no original refusal for carried lens ${entry.lens}`);
+    return;
+  }
+  if (!entry.carried || entry.model !== original.model || entry.refusalSha256 !== original.refusalSha256) {
+    fail(`carried refusal must match the original for ${entry.lens}`);
+  }
+}
 function formatDeclinedLensesMarker(declined) {
   if (declined.length === 0) {
     return "none";
@@ -822,6 +832,7 @@ function evaluateLensCoverage(input) {
       }
     }
     for (const entry of declined) {
+      validateRefusalOrigin(entry, prior.get(entry.lens));
       if (!prior.has(entry.lens)) {
         prior.set(entry.lens, entry);
         let byEngine = declinedOrigins.get(entry.lens);
@@ -23368,15 +23379,19 @@ function attest(params) {
     requireCodeReviewer(params.repo, params.pr, completed);
     const priorPasses = collectRunLensPasses(issueComments);
     const myEngine = engineIdentity(params.engine);
-    const priorDeclined = /* @__PURE__ */ new Set();
+    const priorDeclined = /* @__PURE__ */ new Map();
     for (const pass of priorPasses) {
       if (engineIdentity(pass.engine) !== myEngine) continue;
       if (pass.round >= params.round) continue;
       for (const entry of pass.declinedLenses ?? []) {
-        priorDeclined.add(entry.lens);
+        if (!priorDeclined.has(entry.lens))
+          priorDeclined.set(entry.lens, entry);
       }
     }
-    for (const lens of priorDeclined) {
+    for (const entry of declined) {
+      validateRefusalOrigin(entry, priorDeclined.get(entry.lens));
+    }
+    for (const lens of priorDeclined.keys()) {
       if (completed.includes(lens)) {
         fail(
           `${myEngine} previously declined ${lens} in this run and cannot claim completion`

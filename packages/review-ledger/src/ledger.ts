@@ -28,6 +28,7 @@ import {
   validateCompletedLenses,
   validateDeclinedLenses,
   validateRefusalFile,
+  validateRefusalOrigin,
 } from './lens-coverage.js';
 import { collectRunLensPasses } from './roster.js';
 import { classifyRangeEffect } from './effect.js';
@@ -2290,15 +2291,19 @@ export function attest(params: AttestParams): AttestResult {
     // Verify carried refusals from prior passes of this engine in this run.
     const priorPasses = collectRunLensPasses(issueComments);
     const myEngine = engineIdentity(params.engine);
-    const priorDeclined = new Set<string>();
+    const priorDeclined = new Map<string, (typeof declined)[number]>();
     for (const pass of priorPasses) {
       if (engineIdentity(pass.engine) !== myEngine) continue;
       if (pass.round >= params.round) continue;
       for (const entry of pass.declinedLenses ?? []) {
-        priorDeclined.add(entry.lens);
+        if (!priorDeclined.has(entry.lens))
+          priorDeclined.set(entry.lens, entry);
       }
     }
-    for (const lens of priorDeclined) {
+    for (const entry of declined) {
+      validateRefusalOrigin(entry, priorDeclined.get(entry.lens));
+    }
+    for (const lens of priorDeclined.keys()) {
       if (completed.includes(lens as (typeof completed)[number])) {
         fail(
           `${myEngine} previously declined ${lens} in this run and cannot claim completion`,
