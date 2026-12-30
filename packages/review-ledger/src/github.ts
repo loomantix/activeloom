@@ -31,6 +31,13 @@ import type {
   GitHubRunner,
 } from './types.js';
 import { onGitLab } from './forges/config.js';
+import {
+  cacheableRead,
+  conditionalRead,
+  countGhRun,
+  credentialKey,
+  type GhResult,
+} from './gh-cache.js';
 import { gitlabOperations } from './forges/gitlab.js';
 import type { HeadPipeline, InlineCommentRequest } from './forges/types.js';
 
@@ -49,6 +56,7 @@ export function execFailureDetail(error: unknown): string {
 export class DefaultGitHubRunner implements GitHubRunner {
   private actorOverride: string | null = null;
   private cachedActor: string | null = null;
+  private credentialHash: string | null | undefined;
 
   constructor(customActor?: string) {
     this.setActor(customActor ?? null);
@@ -60,6 +68,16 @@ export class DefaultGitHubRunner implements GitHubRunner {
   }
 
   runGh(args: string[], payload?: unknown): string {
+    const read = payload === undefined ? cacheableRead(args) : null;
+    if (read !== null) {
+      const body = conditionalRead(
+        (ghArgs) => this.execGh(ghArgs),
+        read,
+        () => this.credential(),
+      );
+      if (body !== null) return body;
+    }
+    countGhRun(args);
     const command = 'gh';
     const finalArgs = [...args];
     let input: string | undefined;
@@ -78,6 +96,53 @@ export class DefaultGitHubRunner implements GitHubRunner {
     } catch (error: unknown) {
       fail(`GitHub operation failed: ${execFailureDetail(error)}`);
     }
+  }
+
+  /** Run `gh` and report its exit status and output instead of throwing. */
+  private execGh(args: string[]): GhResult {
+    const command = 'gh';
+    try {
+      const stdout = execFileSync(command, args, {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        maxBuffer: SUBPROCESS_MAX_BUFFER,
+      });
+      return { status: 0, stdout, stderr: '' };
+    } catch (error: unknown) {
+      const execError = error as {
+        status?: number | null;
+        stdout?: string;
+        stderr?: string;
+        code?: string;
+      };
+      if (execError.code === 'ENOBUFS' || typeof execError.status !== 'number')
+        fail(`GitHub operation failed: ${execFailureDetail(error)}`);
+      return {
+        status: execError.status,
+        stdout: execError.stdout ?? '',
+        stderr: execError.stderr ?? '',
+      };
+    }
+  }
+
+  /**
+   * Hash of the account credential `gh` will send, resolved once per process,
+   * or null when it cannot be read (reads are then sent unconditionally).
+   * GitHub still validates every conditional read against the credential it
+   * receives, so a credential changed mid-process cannot be served another
+   * account's response.
+   */
+  private credential(): string | null {
+    if (this.credentialHash === undefined) {
+      this.credentialHash = null;
+      if (!onGitLab()) {
+        const result = this.execGh(['auth', 'token']);
+        const token = result.status === 0 ? result.stdout.trim() : '';
+        if (/^[\x21-\x7e]{1,1024}$/.test(token))
+          this.credentialHash = credentialKey(token);
+      }
+    }
+    return this.credentialHash;
   }
 
   currentActor(): string {

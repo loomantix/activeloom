@@ -49,7 +49,19 @@ Require a clean, committed feature branch. Reuse the open PR whose head is the
 current branch. If none exists, push the branch with a normal push and open a
 draft PR before invoking any review lane. Verify the local HEAD, remote branch,
 and PR head SHA match. Record the PR number and load all prior review threads,
-including resolved and outdated threads.
+including resolved and outdated threads. Telemetry markers are not review
+context: exclude them by marker prefix and never carry them into a lane prompt
+or packet.
+
+This chain emits no telemetry record of its own. Each lane it invokes
+(`refactorpass` and `critique deep`) runs
+`node .agents/skills/critique/scripts/usage-snapshot.js` (`snapshot` and
+`delta`) and
+`node .agents/skills/critique/scripts/review-ledger.js emit-telemetry` for
+itself, so a deep round produces a `review` record plus, when cleanup actually
+ran, a `refactor` record — rather than a third that double-counts both. A
+convergence round or a spent latch skips cleanup, so those rounds produce only
+the `review` record. See `.agents/REVIEW_WORKFLOW.md` "Pass Telemetry".
 
 Use the controller-authorized `$AGENT_LOOP_REVIEW_ROUND` when supplied. The controller that sets `$AGENT_LOOP_REVIEW_ROUND` has already authorized that round, so when it is set, skip both `authorize-pass` and run initialization. Otherwise
 select one past the active engine's highest completed round within the latest

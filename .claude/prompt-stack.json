@@ -1,6 +1,6 @@
 {
   "manifestVersion": 1,
-  "promptStackVersion": "4.55.0",
+  "promptStackVersion": "4.58.0",
   "engine": "claude",
   "root": ".claude",
   "files": [

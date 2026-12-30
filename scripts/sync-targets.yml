@@ -316,6 +316,25 @@ harnesses:
         destination: .claude/skills/feature-dev/SKILL.md
         substitutions: []
 
+      # afk — prepared unattended runs. The user's plans, journals and lessons live
+      # outside every repository and are never synced.
+      - source: .claude/skills/afk/SKILL.md
+        destination: .claude/skills/afk/SKILL.md
+        substitutions: []
+
+      - source: .claude/skills/afk/references/lessons.md
+        destination: .claude/skills/afk/references/lessons.md
+        substitutions: []
+
+      - source: .claude/skills/afk/references/starter-list.md
+        destination: .claude/skills/afk/references/starter-list.md
+        substitutions: []
+
+      - source: .claude/skills/afk/scripts/afk.py
+        destination: .claude/skills/afk/scripts/afk.py
+        substitutions: []
+        mode: '0755'
+
       # handoff — write or resume a session handoff kept as an issue comment.
       - source: .claude/skills/handoff/SKILL.md
         destination: .claude/skills/handoff/SKILL.md
@@ -1184,6 +1203,25 @@ harnesses:
         destination: .codex/skills/feature-dev/SKILL.md
         substitutions: []
 
+      # afk — prepared unattended runs. The user's plans, journals and lessons live
+      # outside every repository and are never synced.
+      - source: .codex/skills/afk/SKILL.md
+        destination: .codex/skills/afk/SKILL.md
+        substitutions: []
+
+      - source: .codex/skills/afk/references/lessons.md
+        destination: .codex/skills/afk/references/lessons.md
+        substitutions: []
+
+      - source: .codex/skills/afk/references/starter-list.md
+        destination: .codex/skills/afk/references/starter-list.md
+        substitutions: []
+
+      - source: .codex/skills/afk/scripts/afk.py
+        destination: .codex/skills/afk/scripts/afk.py
+        substitutions: []
+        mode: '0755'
+
       # handoff — write or resume a session handoff kept as an issue comment.
       - source: .codex/skills/handoff/SKILL.md
         destination: .codex/skills/handoff/SKILL.md
@@ -1795,6 +1833,25 @@ harnesses:
       - source: .agents/skills/feature-dev/SKILL.md
         destination: .agents/skills/feature-dev/SKILL.md
         substitutions: []
+
+      # afk — prepared unattended runs. The user's plans, journals and lessons live
+      # outside every repository and are never synced.
+      - source: .agents/skills/afk/SKILL.md
+        destination: .agents/skills/afk/SKILL.md
+        substitutions: []
+
+      - source: .agents/skills/afk/references/lessons.md
+        destination: .agents/skills/afk/references/lessons.md
+        substitutions: []
+
+      - source: .agents/skills/afk/references/starter-list.md
+        destination: .agents/skills/afk/references/starter-list.md
+        substitutions: []
+
+      - source: .agents/skills/afk/scripts/afk.py
+        destination: .agents/skills/afk/scripts/afk.py
+        substitutions: []
+        mode: '0755'
 
       # handoff — write or resume a session handoff kept as an issue comment.
       - source: .agents/skills/handoff/SKILL.md

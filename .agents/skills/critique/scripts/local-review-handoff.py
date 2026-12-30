@@ -14,6 +14,7 @@ import os
 import re
 import secrets
 import shlex
+import stat
 import subprocess
 import sys
 import tempfile
@@ -375,9 +376,302 @@ def _enter_silent_scope(args: argparse.Namespace) -> None:
         SILENT_SCOPE = (repo, pr)
 
 
+# Conditional GitHub reads, sharing review-ledger.js's cache (gh-cache.ts):
+# same directory, entry key and entry format. GitHub does not count an
+# authorized 304 against the primary rate limit; every read still reaches
+# GitHub, which validates the cached copy, so account switches and fresh writes
+# are always seen. Anything wrong with the cache falls back to a plain request.
+GH_CACHE_DIR_ENV = "ACTIVELOOM_GH_CACHE_DIR"
+GH_CACHE_ENV = "ACTIVELOOM_GH_CACHE"
+GH_REQUEST_LOG_ENV = "ACTIVELOOM_GH_REQUEST_LOG"
+GH_CACHED_PAGE_SIZE = 100
+_GH_MAX_PAGES = 1000
+_GH_COMMENT_LIST = re.compile(
+    r"repos/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(?:issues|pulls)/[1-9][0-9]*/comments\?per_page=100"
+)
+_GH_ETAG = re.compile(r'(?:W/)?"[\x21\x23-\x7e]{0,256}"')
+_GH_USER_LOGIN = ["api", "user", "--jq", ".login"]
+_GH_CREDENTIAL: str | None = None
+_GH_CREDENTIAL_READ = False
+REQUEST_COUNTS: dict[str, Any] = {
+    "ghRuns": {"rest": 0, "graphql": 0},
+    "conditional": {"modified": 0, "notModified": 0, "fallback": 0},
+    "rateLimit": None,
+}
+
+
+class _GhFallback(Exception):
+    """The conditional route cannot answer; send the plain request."""
+
+
+def _count_gh_run(args: list[str]) -> None:
+    kind = "graphql" if "graphql" in args or args[:1] == ["pr"] else "rest"
+    REQUEST_COUNTS["ghRuns"][kind] += 1
+
+
+def _write_request_log(command: str) -> None:
+    """Append this command's counts when the request-log variable names a file."""
+    target = os.environ.get(GH_REQUEST_LOG_ENV)
+    if not target:
+        return
+    name = command if re.fullmatch(r"[a-z][a-z0-9-]{0,63}", command) else "unknown"
+    record = {"tool": "local-review-handoff", "command": name, **REQUEST_COUNTS}
+    try:
+        fd = os.open(target, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, separators=(",", ":")) + "\n")
+    except OSError:
+        pass
+
+
+def _exec_gh(args: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["gh", *args], capture_output=True, text=True, encoding="utf-8", check=False
+    )
+
+
+def _gh_credential() -> str | None:
+    """Hash of the credential gh will send, read once; None disables the cache."""
+    global _GH_CREDENTIAL, _GH_CREDENTIAL_READ
+    if not _GH_CREDENTIAL_READ:
+        _GH_CREDENTIAL_READ = True
+        try:
+            result = _exec_gh(["auth", "token"])
+        except OSError:
+            return None
+        token = result.stdout.strip() if result.returncode == 0 else ""
+        if re.fullmatch(r"[\x21-\x7e]{1,1024}", token):
+            _GH_CREDENTIAL = hashlib.sha256(token.encode()).hexdigest()
+    return _GH_CREDENTIAL
+
+
+def _gh_cache_dir() -> Path | None:
+    if os.environ.get(GH_CACHE_ENV) == "off":
+        return None
+    try:
+        base = os.environ.get(GH_CACHE_DIR_ENV) or os.path.join(
+            os.environ.get("XDG_CACHE_HOME") or os.path.join(Path.home(), ".cache"),
+            "activeloom",
+            "gh-conditional",
+        )
+        os.makedirs(base, mode=0o700, exist_ok=True)
+        stat = os.lstat(base)
+    except (OSError, RuntimeError):
+        return None
+    if (
+        not (stat.st_mode & 0o170000 == 0o040000)
+        or stat.st_uid != os.getuid()
+        or stat.st_mode & 0o077
+    ):
+        return None
+    return Path(base)
+
+
+def _gh_entry_key(host: str, credential: str, url: str) -> str:
+    material = json.dumps(["v1", host, credential, url], separators=(",", ":"))
+    return hashlib.sha256(material.encode()).hexdigest()
+
+
+def _gh_read_entry(path: Path) -> tuple[str, str] | None:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        stat = os.fstat(fd)
+        if (
+            stat.st_mode & 0o170000 != 0o100000
+            or stat.st_mode & 0o077
+            or stat.st_uid != os.getuid()
+        ):
+            return None
+        with os.fdopen(fd, encoding="utf-8") as handle:
+            fd = -1
+            value = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    finally:
+        if fd != -1:
+            os.close(fd)
+    if (
+        not isinstance(value, dict)
+        or value.get("v") != 1
+        or not isinstance(value.get("etag"), str)
+        or not _GH_ETAG.fullmatch(value["etag"])
+        or not isinstance(value.get("body"), str)
+    ):
+        return None
+    return value["etag"], value["body"]
+
+
+def _gh_write_entry(path: Path, etag: str, body: str) -> None:
+    temporary = path.with_name(f"{path.stem}.{secrets.token_hex(8)}.tmp")
+    try:
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps({"v": 1, "etag": etag, "body": body}, separators=(",", ":")))
+        os.replace(temporary, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
+
+
+def _gh_parse_included(stdout: str) -> tuple[int, dict[str, str], str] | None:
+    split = re.search(r"\r?\n\r?\n", stdout)
+    head = stdout[: split.start()] if split else stdout
+    body = stdout[split.end():] if split else ""
+    lines = re.split(r"\r?\n", head)
+    status_match = re.match(r"HTTP/[0-9.]+ ([0-9]{3})(?: |$)", lines[0] if lines else "")
+    if not status_match:
+        return None
+    status = int(status_match.group(1))
+    if split is None and status != 304:
+        return None
+    headers: dict[str, str] = {}
+    for line in lines[1:]:
+        name, colon, value = line.partition(":")
+        if colon and name.strip():
+            headers[name.strip().lower()] = value.strip()
+    return status, headers, body
+
+
+def _gh_record_rejection(status: int, headers: dict[str, str]) -> None:
+    if status not in (403, 429):
+        return
+
+    def number(name: str) -> int | None:
+        value = headers.get(name, "")
+        return int(value) if re.fullmatch(r"[0-9]{1,15}", value) else None
+
+    resource = headers.get("x-ratelimit-resource", "")
+    REQUEST_COUNTS["rateLimit"] = {
+        "status": status,
+        "resource": resource if re.fullmatch(r"[a-z_]{1,32}", resource) else None,
+        "remaining": number("x-ratelimit-remaining"),
+        "reset": number("x-ratelimit-reset"),
+    }
+
+
+def _gh_valid_body(body: str, paginate: bool) -> bool:
+    try:
+        parsed = json.loads(body)
+    except ValueError:
+        return False
+    if paginate:
+        return isinstance(parsed, list)
+    return (
+        isinstance(parsed, dict)
+        and isinstance(parsed.get("login"), str)
+        and bool(parsed["login"].strip())
+    )
+
+
+def _gh_fetch_one(
+    directory: Path, host: str, credential: str, url: str, *, paginate: bool
+) -> str:
+    path = directory / f"{_gh_entry_key(host, credential, url)}.json"
+    entry = _gh_read_entry(path)
+    args = ["api", url, "--include"]
+    if entry is not None:
+        args.extend(["-H", f"If-None-Match: {entry[0]}"])
+    result = _exec_gh(args)
+    detail = result.stderr.strip() or "no diagnostic returned"
+    parsed = _gh_parse_included(result.stdout)
+    if parsed is None:
+        if result.returncode != 0:
+            _fail(f"GitHub operation failed: {detail}")
+        raise _GhFallback
+    status, headers, body = parsed
+    if status == 304:
+        if entry is None:
+            _fail("GitHub answered an unconditional read with 304")
+        if not _gh_valid_body(entry[1], paginate):
+            raise _GhFallback
+        REQUEST_COUNTS["conditional"]["notModified"] += 1
+        return entry[1]
+    # gh may print the headers before a body transfer fails.
+    if result.returncode == 0 and 200 <= status < 300:
+        if not _gh_valid_body(body, paginate):
+            raise _GhFallback
+        REQUEST_COUNTS["conditional"]["modified"] += 1
+        etag = headers.get("etag", "")
+        if _GH_ETAG.fullmatch(etag):
+            _gh_write_entry(path, etag, body)
+        return body
+    _gh_record_rejection(status, headers)
+    _fail(f"GitHub operation failed: {detail}")
+
+
+def _conditional_gh(args: list[str]) -> str | None:
+    """Answer `api user` (with or without `--jq .login`) and PR comment lists
+    conditionally, in the plain call's output shape; None sends the plain call.
+
+    Pages are requested one by one with their own ETags. A 304 carries no Link
+    header, so the next page is read whenever a page is full: a list that grew
+    by a page is noticed, and the first short page ends it.
+    """
+    login_only = args == _GH_USER_LOGIN
+    if args == ["api", "user"] or login_only:
+        endpoint, paginate = "user", False
+    elif (
+        len(args) == 4
+        and args[:3] == ["api", "--paginate", "--slurp"]
+        and _GH_COMMENT_LIST.fullmatch(args[3])
+    ):
+        endpoint, paginate = args[3], True
+    else:
+        return None
+    directory = _gh_cache_dir()
+    credential = None if directory is None else _gh_credential()
+    if credential is None or directory is None:
+        return None
+    host = os.environ.get("GH_HOST") or "github.com"
+    try:
+        if not paginate:
+            body = _gh_fetch_one(directory, host, credential, endpoint, paginate=False)
+            if not login_only:
+                return body
+            try:
+                parsed = json.loads(body)
+            except ValueError:
+                raise _GhFallback from None
+            login = parsed.get("login") if isinstance(parsed, dict) else None
+            if not isinstance(login, str) or not login.strip():
+                raise _GhFallback
+            return f"{login}\n"
+        pages: list[Any] = []
+        for page in range(1, _GH_MAX_PAGES + 2):
+            if page > _GH_MAX_PAGES:
+                _fail("GitHub list pagination did not end")
+            url = endpoint if page == 1 else f"{endpoint}&page={page}"
+            try:
+                rows = json.loads(
+                    _gh_fetch_one(directory, host, credential, url, paginate=True)
+                )
+            except ValueError:
+                raise _GhFallback from None
+            if not isinstance(rows, list):
+                raise _GhFallback
+            if not rows and page > 1:
+                break
+            pages.append(rows)
+            if len(rows) < GH_CACHED_PAGE_SIZE:
+                break
+        return json.dumps(pages)
+    except _GhFallback:
+        REQUEST_COUNTS["conditional"]["fallback"] += 1
+        return None
+
+
 def _run_gh(args: list[str], payload: dict[str, Any] | None = None) -> str:
-    command = ["gh", *args]
-    if SILENT_SCOPE is not None:
+    if SILENT_SCOPE is None and payload is None:
+        cached = _conditional_gh(args)
+        if cached is not None:
+            return cached
+    if SILENT_SCOPE is None:
+        _count_gh_run(args)
+        command = ["gh", *args]
+    else:
         repo, pr = SILENT_SCOPE
         command = [
             "node", _ledger_helper(), "local-gh", "--repo", repo, "--pr", str(pr), "--", *args,
@@ -2951,6 +3245,197 @@ USER_LAUNCH = {
 }
 INHERIT_MODEL = "inherit"
 
+BLOCKED_RESULT_KEYS = frozenset({
+    "version",
+    "status",
+    "engine",
+    "round",
+    "baseSha",
+    "beforeSha",
+    "afterSha",
+    "classification",
+    "findingFingerprints",
+    "finalLaneComplete",
+    "blocker",
+})
+SHA_HEX_RE = re.compile(r"^[0-9a-f]{40}$")
+PROTOCOL_TOKEN_RE = re.compile(r"^[A-Za-z0-9._:/-]+$")
+ANSI_ESCAPE_RE = re.compile(
+    r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])"
+)
+CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+MAX_BLOCKED_RESULT_BYTES = 256 * 1024
+MAX_BLOCKED_REASON_CHARS = 400
+
+
+def _validate_user_result_file(result_file: str, worktree: Path) -> Path:
+    """Read-only validation for a fresh, owner-only per-attempt result path."""
+    if any(ch in result_file for ch in ("\r", "\n", "\x00")):
+        _fail("--result-file must not contain control characters")
+    path = Path(result_file)
+    if not path.is_absolute():
+        _fail("--result-file must be an absolute path")
+    lexical_path = Path(os.path.normpath(str(path)))
+    lexical_worktree = Path(os.path.normpath(str(worktree)))
+    resolved_worktree = worktree.resolve(strict=False)
+    resolved_path = path.resolve(strict=False)
+    if (
+        lexical_path == lexical_worktree
+        or lexical_worktree in lexical_path.parents
+        or resolved_path == resolved_worktree
+        or resolved_worktree in resolved_path.parents
+    ):
+        _fail("--result-file must be outside the review worktree")
+    parent = path.parent
+    try:
+        parent_stat = parent.lstat()
+    except OSError:
+        _fail("--result-file parent directory must exist and be owner-only")
+    if stat.S_ISLNK(parent_stat.st_mode) or not stat.S_ISDIR(parent_stat.st_mode):
+        _fail("--result-file parent must be a real directory")
+    if os.name == "posix" and (
+        parent_stat.st_uid != os.getuid() or (parent_stat.st_mode & 0o077) != 0
+    ):
+        _fail("--result-file parent directory must be owner-only (mode 0700)")
+    if path.is_symlink() or path.exists():
+        _fail("--result-file must be a fresh, unused path")
+    return path
+
+
+def _sanitize_blocked_reason(raw_blocker: str) -> str:
+    """Return a single-line terminal-safe local summary of a blocker string."""
+    stripped = ANSI_ESCAPE_RE.sub(" ", raw_blocker)
+    cleaned = CONTROL_CHAR_RE.sub(" ", stripped)
+    collapsed = " ".join(cleaned.split())
+    if len(collapsed) > MAX_BLOCKED_REASON_CHARS:
+        return collapsed[: MAX_BLOCKED_REASON_CHARS - 3].rstrip() + "..."
+    return collapsed
+
+
+def _read_matching_blocked_result(
+    result_file: str,
+    *,
+    engine: str,
+    round_number: int,
+    base_sha: str,
+    before_sha: str,
+) -> dict[str, Any] | None:
+    """Read and validate a v3 blocked result file; ignore malformed or mismatched files."""
+    path = Path(result_file)
+    if not path.is_absolute():
+        _fail("--result-file must be an absolute path")
+    parent = path.parent
+    try:
+        parent_stat = parent.lstat()
+    except OSError:
+        return None
+    if stat.S_ISLNK(parent_stat.st_mode) or not stat.S_ISDIR(parent_stat.st_mode):
+        return None
+    if os.name == "posix" and (
+        parent_stat.st_uid != os.getuid() or (parent_stat.st_mode & 0o077) != 0
+    ):
+        return None
+    open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    # A FIFO can block before fstat gets a chance to reject it.
+    open_flags |= getattr(os, "O_NONBLOCK", 0)
+    fd: int | None = None
+    try:
+        fd = os.open(path, open_flags)
+        file_stat = os.fstat(fd)
+        if not stat.S_ISREG(file_stat.st_mode):
+            return None
+        if os.name == "posix" and (
+            file_stat.st_uid != os.getuid() or (file_stat.st_mode & 0o022) != 0
+        ):
+            return None
+        if file_stat.st_size > MAX_BLOCKED_RESULT_BYTES:
+            return None
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_BLOCKED_RESULT_BYTES:
+                return None
+            chunks.append(chunk)
+        raw = b"".join(chunks)
+    except OSError:
+        return None
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        # Includes UTF-8, JSON syntax, integer length and nesting failures.
+        return None
+    if not isinstance(data, dict) or set(data.keys()) != BLOCKED_RESULT_KEYS:
+        return None
+    version = data.get("version")
+    round_value = data.get("round")
+    if (
+        type(version) is not int
+        or version != 3
+        or type(round_value) is not int
+        or round_value != round_number
+        or round_value < 1
+    ):
+        return None
+    if data.get("status") != "blocked":
+        return None
+    if data.get("engine") != engine or engine not in ENGINES:
+        return None
+    file_base = data.get("baseSha")
+    file_before = data.get("beforeSha")
+    file_after = data.get("afterSha")
+    if (
+        not isinstance(file_base, str)
+        or not SHA_HEX_RE.fullmatch(file_base)
+        or file_base != base_sha
+        or not isinstance(file_before, str)
+        or not SHA_HEX_RE.fullmatch(file_before)
+        or file_before != before_sha
+        or not isinstance(file_after, str)
+        or not SHA_HEX_RE.fullmatch(file_after)
+    ):
+        return None
+    if data.get("classification") is not None:
+        return None
+    if data.get("finalLaneComplete") is not False:
+        return None
+    fingerprints = data.get("findingFingerprints")
+    if (
+        not isinstance(fingerprints, list)
+        or any(
+            not isinstance(item, str) or not PROTOCOL_TOKEN_RE.fullmatch(item)
+            for item in fingerprints
+        )
+        or len(set(fingerprints)) != len(fingerprints)
+    ):
+        return None
+    blocker = data.get("blocker")
+    if (
+        not isinstance(blocker, str)
+        or not blocker.strip()
+        or "\x00" in blocker
+        or "<!-- local-review" in blocker
+    ):
+        return None
+    reason = _sanitize_blocked_reason(blocker)
+    if not reason:
+        return None
+    return {
+        "after_sha": file_after,
+        "reason": reason,
+        "result_file": str(path),
+        "result_sha256": hashlib.sha256(raw).hexdigest(),
+    }
+
 
 ENV_ENTRY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=[^\r\n]*")
 
@@ -3042,6 +3527,11 @@ def _user_handoff(args: argparse.Namespace) -> None:
     worktree = Path(args.worktree)
     if not worktree.is_absolute():
         _fail("--worktree must be an absolute path")
+    result_path = (
+        _validate_user_result_file(args.result_file, worktree)
+        if getattr(args, "result_file", None) is not None
+        else None
+    )
     silent = SILENT_SCOPE is not None
     skills = (
         ["deepcritique"]
@@ -3050,6 +3540,37 @@ def _user_handoff(args: argparse.Namespace) -> None:
     )
     context = _read_context(args.context_file).strip() if args.context_file else ""
     target = f"{args.pr}{' silent' if silent else ''}"
+    # A session whose helper or entry command failed may never have read the schema.
+    blocked_template = json.dumps({
+        "version": 3,
+        "status": "blocked",
+        "engine": engine,
+        "round": number,
+        "baseSha": run["base"],
+        "beforeSha": args.head,
+        "afterSha": "<current full HEAD SHA>",
+        "classification": None,
+        "findingFingerprints": [],
+        "finalLaneComplete": False,
+        "blocker": "<reason>",
+    })
+    stop_instruction = (
+        " If a preflight check or a helper refuses, report the command and its exact "
+        "error, post nothing, and stop."
+        if result_path is None
+        else (
+            " If you stop for any reason without publishing the normal review result — "
+            "including a preflight check or helper refusal — report the command and its "
+            "exact error locally, post nothing new to the PR, and when safe and possible "
+            f"write a valid v3 blocked result to {shlex.quote(str(result_path))} "
+            "(use write-blocked-result with an owner-only blocker file, or, if the helper "
+            "cannot run, write exactly this JSON with mode 0600, replacing only the two "
+            f"<...> values: {blocked_template}; "
+            f"base {run['base']}, before {args.head}, current head as afterSha, "
+            f"engine {engine}, round {number}; keep command and error details private "
+            "under existing content checks and free of local-review markers), then stop."
+        )
+    )
     prompt = (
         f"Review pass for {args.repo} PR #{args.pr}, run {run['run_id']}, round "
         f"{number}, pinned base {run['base']}, exact head {args.head}. Post verified "
@@ -3066,9 +3587,8 @@ def _user_handoff(args: argparse.Namespace) -> None:
         )
         + (f" {context}" if context else "")
         + " This session owns exactly this one pass: do not launch another engine, "
-        "start or finish the run, mark the PR ready, merge, or force-push. If a "
-        "preflight check or a helper refuses, report the command and its exact "
-        "error, post nothing, and stop."
+        "start or finish the run, mark the PR ready, merge, or force-push."
+        + stop_instruction
     )
     lines = [
         f"USER PASS: {args.repo}#{args.pr} {engine} r{number} at {args.head[:12]}",
@@ -3089,12 +3609,107 @@ def _user_handoff(args: argparse.Namespace) -> None:
             _fail("bound entry instructions must be present")
         lines.extend(["2. Give the session this plain prompt:", "", entry])
     lines.append("   " + prompt)
+    wait_target = (
+        f"the {engine} round {number} pass record at this head"
+        if result_path is None
+        else (
+            f"the {engine} round {number} pass record (or a valid blocked result at "
+            f"{result_path})"
+        )
+    )
     lines += [
         "",
-        f"The herder waits for the {engine} round {number} pass record at this head and "
+        f"The herder waits for {wait_target} and "
         "continues on its own. It posts, attests and edits nothing for this pass.",
     ]
     print("\n".join(lines))
+
+
+def _user_pass_status(args: argparse.Namespace) -> None:
+    """Read-only: poll authoritative run state first, then a per-attempt blocked result."""
+    rows = _issue_comments(args.repo, args.pr)
+    records = _run_records(rows)
+    if not records:
+        _fail("no authenticated local-review run exists")
+    run = records[-1]
+    if _run_end(rows, cast(str, run["run_id"])) is not None:
+        _fail("the current local-review run has ended")
+    decision = _sequence_decision(rows, run, args.head)
+    _verify_head(args.repo, args.pr, args.head)
+    landed = next(
+        (
+            item
+            for item in decision["passes"]
+            if item["engine"] == args.engine and item["round"] == args.round
+        ),
+        None,
+    )
+    if landed is not None:
+        print(
+            json.dumps(
+                {
+                    "status": "landed",
+                    "run_id": run["run_id"],
+                    "head": args.head,
+                    "engine": args.engine,
+                    "round": args.round,
+                    "pass": landed,
+                    "next_pass": decision,
+                },
+                sort_keys=True,
+            )
+        )
+        return
+    if (
+        decision["status"] != "next"
+        or decision.get("engine") != args.engine
+        or decision.get("round") != args.round
+    ):
+        _fail(
+            f"pass {args.engine} round {args.round} is no longer due: "
+            f"the run reports {decision['status']}"
+        )
+    if args.result_file is not None:
+        blocked = _read_matching_blocked_result(
+            args.result_file,
+            engine=args.engine,
+            round_number=args.round,
+            base_sha=cast(str, run["base"]),
+            before_sha=args.before,
+        )
+        if blocked is not None:
+            print(
+                json.dumps(
+                    {
+                        "status": "blocked",
+                        "run_id": run["run_id"],
+                        "head": args.head,
+                        "before": args.before,
+                        "after_sha": blocked["after_sha"],
+                        "engine": args.engine,
+                        "round": args.round,
+                        "reason": blocked["reason"],
+                        "result_file": blocked["result_file"],
+                        "result_sha256": blocked["result_sha256"],
+                    },
+                    sort_keys=True,
+                )
+            )
+            return
+    print(
+        json.dumps(
+            {
+                "status": "waiting",
+                "run_id": run["run_id"],
+                "head": args.head,
+                "before": args.before,
+                "head_moved": args.head != args.before,
+                "engine": args.engine,
+                "round": args.round,
+            },
+            sort_keys=True,
+        )
+    )
 
 
 def _recover_pass(args: argparse.Namespace) -> None:
@@ -3377,7 +3992,27 @@ def _parser() -> argparse.ArgumentParser:
     )
     user.add_argument("--context-file", help="extra prompt text, such as carried findings")
     user.add_argument("--bound-entry-file", help="verified entry commands and instructions for the assigned lanes")
+    user.add_argument(
+        "--result-file",
+        help="fresh, never-reused owner-only path outside the worktree for a blocked result",
+    )
     user.set_defaults(handler=_user_handoff)
+
+    user_status = commands.add_parser(
+        "user-pass-status",
+        help="read-only: check authoritative run state first, then a per-attempt blocked result file",
+    )
+    user_status.add_argument("--repo", required=True)
+    user_status.add_argument("--pr", required=True, type=int)
+    user_status.add_argument("--head", required=True, type=_sha)
+    user_status.add_argument("--before", required=True, type=_sha)
+    user_status.add_argument("--engine", required=True, choices=ENGINES)
+    user_status.add_argument("--round", required=True, type=int)
+    user_status.add_argument(
+        "--result-file",
+        help="per-attempt blocked result path to check when the pass has not landed",
+    )
+    user_status.set_defaults(handler=_user_pass_status)
 
     recover = commands.add_parser("recover-pass")
     recover.add_argument("--repo", required=True)
@@ -3430,6 +4065,9 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    import atexit
+
+    atexit.register(_write_request_log, sys.argv[1] if len(sys.argv) > 1 else "")
     try:
         raise SystemExit(main())
     except HandoffError as error:

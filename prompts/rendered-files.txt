@@ -4,6 +4,10 @@
 .agents/forges/gitlab/skills/hreview/SKILL.md
 .agents/references/herdr.md
 .agents/references/local-review-ledger.md
+.agents/skills/afk/SKILL.md
+.agents/skills/afk/references/lessons.md
+.agents/skills/afk/references/starter-list.md
+.agents/skills/afk/scripts/afk.py
 .agents/skills/auto-glance/SKILL.md
 .agents/skills/backlog-refinement/SETUP.md
 .agents/skills/backlog-refinement/SKILL.md
@@ -73,6 +77,10 @@
 .claude/prompt-stack.json
 .claude/references/herdr.md
 .claude/references/local-review-ledger.md
+.claude/skills/afk/SKILL.md
+.claude/skills/afk/references/lessons.md
+.claude/skills/afk/references/starter-list.md
+.claude/skills/afk/scripts/afk.py
 .claude/skills/auto-glance/SKILL.md
 .claude/skills/backlog-refinement/SETUP.md
 .claude/skills/backlog-refinement/SKILL.md
@@ -142,6 +150,10 @@
 .codex/prompt-stack.json
 .codex/references/herdr.md
 .codex/references/local-review-ledger.md
+.codex/skills/afk/SKILL.md
+.codex/skills/afk/references/lessons.md
+.codex/skills/afk/references/starter-list.md
+.codex/skills/afk/scripts/afk.py
 .codex/skills/auto-glance/SKILL.md
 .codex/skills/backlog-refinement/SETUP.md
 .codex/skills/backlog-refinement/SKILL.md
