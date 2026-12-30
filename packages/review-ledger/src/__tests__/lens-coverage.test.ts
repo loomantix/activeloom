@@ -128,6 +128,12 @@ describe('canonical lenses and v4 validation', () => {
     expect(completed).toEqual(['code-reviewer', 'pr-test-analyzer']);
     expect(parseDeclinedLensesMarker(encoded, completed)).toEqual(declined);
     expect(parseDeclinedLensesMarker('none', completed)).toEqual([]);
+    expect(() => parseDeclinedLensesMarker('invalid', completed)).toThrow(
+      /^malformed declined lens token in v4 marker$/,
+    );
+    expect(() =>
+      parseDeclinedLensesMarker(encoded.replace('original', 'bad'), completed),
+    ).toThrow(/^malformed declined lens carried flag in v4 marker$/);
   });
 
   it('validates both legacy v3 and v4 result.json payloads', () => {

@@ -188,11 +188,11 @@ export function parseDeclinedLensesMarker(
   const entries = raw.split(',').map((token) => {
     const parts = token.split(':');
     if (parts.length !== 5) {
-      fail(`malformed declined lens token in v4 marker: ${token}`);
+      fail('malformed declined lens token in v4 marker');
     }
     const [lens, reason, model, refusalSha256, status] = parts;
     if (status !== 'original' && status !== 'carried') {
-      fail(`malformed declined lens carried flag in v4 marker: ${token}`);
+      fail('malformed declined lens carried flag in v4 marker');
     }
     return {
       lens,
