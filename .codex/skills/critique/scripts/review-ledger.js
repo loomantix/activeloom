@@ -22562,10 +22562,10 @@ function writeResult(params) {
           "code-reviewer cannot be declined as a lens; use whole-pass refusal or block"
         );
       }
-      const { refusalSha256 } = validateRefusalFile(item.refusalFile);
       if (declinedSeen.has(item.lens)) {
-        continue;
+        fail(`duplicate declined lens: ${item.lens}`);
       }
+      const { refusalSha256 } = validateRefusalFile(item.refusalFile);
       declinedSeen.add(item.lens);
       declinedEntries.push({
         lens: item.lens,

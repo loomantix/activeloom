@@ -263,6 +263,18 @@ def test_lint_review_lenses_passes() -> None:
     assert "7 canonical lenses verified" in proc.stdout
 
 
+def test_reviewer_entry_accepts_shipped_ledger_and_rejects_unknown_protocol(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entry = _load_module("entry_i846", HERD_CONFIG_PATH.with_name("reviewer-entry.py"))
+    root = REPO_ROOT / ".agents"
+    cli, version, _ = entry.check_bundle(root)
+    assert cli.with_suffix(".version").read_text().strip() == version
+    monkeypatch.setattr(entry, "run", lambda *args: "5" if args[-1] == "--protocol-version" else version)
+    with pytest.raises(ValueError, match="unsupported review protocol"):
+        entry.check_bundle(root)
+
+
 def test_agent_loop_accepts_v4_and_blocks_on_declined_lens() -> None:
     for root in (".claude", ".codex", ".agents"):
         script = (REPO_ROOT / root / "skills/agent-loop/scripts/agent-loop.sh").read_text(

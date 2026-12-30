@@ -2126,6 +2126,17 @@ class Runner:
             env.pop("ACTIVELOOM_SUPPRESSED_LENSES", None)
         if origin := pending.get("validation_origin"):
             failed = self.verify_validation_recovery(pending, origin)
+            prior = read(self.directory / failed["folder"] / "result.json")
+            refused = {entry["lens"] for entry in prior.get("declinedLenses", [])}
+            if refused:
+                env["ACTIVELOOM_SUPPRESSED_LENSES"] = ",".join(
+                    sorted(refused.union(decision.get("suppressed_lenses", [])))
+                )
+                remaining = set(decision.get("owed_lenses", [])) - refused
+                if remaining:
+                    env["ACTIVELOOM_OWED_LENSES"] = ",".join(sorted(remaining))
+                else:
+                    env.pop("ACTIVELOOM_OWED_LENSES", None)
             env["ACTIVELOOM_VALIDATION_FAILURE_LOG"] = str(
                 self.directory / failed["folder"] / failed["validation_failure"]["log"]
             )
@@ -3281,17 +3292,26 @@ class Runner:
         lens_args: list[str] = []
         for lens in original.get("completedLenses") or []:
             lens_args.extend(["--completed-lens", str(lens)])
+        # The helper can rederive carried entries from attestations. First
+        # refusals exist only in the sealed candidate, without the private text.
+        derived_path = target / "derived.json"
         self.helper(
             "ledger", "write-result", "--repo", self.args.repo,
             "--pr", str(self.args.pr), "--head", head,
             "--engine", pending["engine"], "--round", str(pending["round"]),
             "--base", self.state["base"], "--before", pending["before"],
-            "--result-file", str(result_path), "--classification", "material",
+            "--result-file", str(derived_path), "--classification", "material",
             "--historical-comment-ids-file", str(target / "historical.json"),
             *lens_args,
         )
-        if read(result_path) != expected_result:
+        expected_derived = dict(expected_result)
+        if "declinedLenses" in original:
+            expected_derived["declinedLenses"] = [
+                entry for entry in original["declinedLenses"] if entry["carried"]
+            ]
+        if read(derived_path) != expected_derived:
             raise Blocked("classification recovery changed the completed candidate")
+        save(result_path, expected_result)
         pending["folder"] = str(target.relative_to(self.directory))
         pending["result_recovery_sha256"] = None
         self.persist()
@@ -3401,6 +3421,16 @@ class Runner:
                 "--result-file", str(original_path),
             )
             combined = read(result_path)
+            if prior.get("version") == 4:
+                if combined.get("version") != 4:
+                    raise Blocked("validation repair dropped structured lens evidence")
+                declined = {entry["lens"]: entry for entry in prior["declinedLenses"]}
+                for entry in combined["declinedLenses"]:
+                    if declined.setdefault(entry["lens"], entry) != entry:
+                        raise Blocked("validation repair changed a prior refusal")
+                if declined.keys() & set(combined["completedLenses"]):
+                    raise Blocked("validation repair completed a previously declined lens")
+                combined["declinedLenses"] = [declined[key] for key in sorted(declined)]
             classifications = [prior["classification"], result["classification"]]
             combined.update(
                 beforeSha=review_before,
@@ -4419,6 +4449,14 @@ def recovery_main(arguments: list[str]) -> int:
         return 2 if report["blockers"] else 0
 
 
+def terminal_report(status: str, state: dict[str, Any]) -> dict[str, Any]:
+    report = {"status": status, "passes": state["completed"], "head": state["head"]}
+    if state.get("declined_lenses"):
+        report["declined_lenses"] = state["declined_lenses"]
+        report["uncovered_lenses"] = state.get("uncovered_lenses", [])
+    return report
+
+
 def main(argv: list[str] | None = None) -> int:
     arguments = sys.argv[1:] if argv is None else argv
     if arguments == ["--validate-contract"]:
@@ -4652,15 +4690,7 @@ def run_with_checkpoint(runner: Runner, directory: Path) -> int:
                 file=sys.stderr,
             )
         return 2
-    print(
-        json.dumps(
-            {
-                "status": status,
-                "passes": runner.state["completed"],
-                "head": runner.state["head"],
-            }
-        )
-    )
+    print(json.dumps(terminal_report(status, runner.state)))
     return 0 if status == "converged" else 3
 
 

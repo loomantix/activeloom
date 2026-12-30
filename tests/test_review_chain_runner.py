@@ -1563,6 +1563,45 @@ def test_changed_candidate_validation_repairs_preserve_original_transition(
     assert runner.state["run_id"] == "d" * 64
 
 
+FIRST_REFUSAL = {
+    "lens": "comment-analyzer", "reason": "policy-refusal", "model": "unknown",
+    "refusalSha256": "a" * 64, "carried": False,
+}
+
+
+@pytest.mark.parametrize("conflict", [False, True])
+def test_validation_retry_preserves_declines(
+    validation_repair_harness: Any, monkeypatch: pytest.MonkeyPatch, conflict: bool,
+) -> None:
+    h = validation_repair_harness.harness
+    wrapped = h.module.managed
+
+    def managed(argv: list[str], log: Path, env: dict[str, str], *args: Any, **kwargs: Any) -> None:
+        wrapped(argv, log, env, *args, **kwargs)
+        if "AGENT_LOOP_REVIEW_RESULT_FILE" not in env or len(h.launches) > 2:
+            return
+        retry = len(h.launches) == 2
+        if retry:
+            assert env["ACTIVELOOM_SUPPRESSED_LENSES"] == "comment-analyzer"
+        path = Path(env["AGENT_LOOP_REVIEW_RESULT_FILE"])
+        result = h.module.read(path)
+        result.update(
+            version=4, declinedLenses=[] if retry else [FIRST_REFUSAL],
+            completedLenses=["code-reviewer"] + (["comment-analyzer"] if retry and conflict else []),
+        )
+        h.module.save(path, result)
+
+    monkeypatch.setattr(h.module, "managed", managed)
+    runner = h.runner(h.args, h.directory)
+    if conflict:
+        with pytest.raises(h.module.Blocked, match="previously declined"):
+            runner.run()
+    else:
+        runner.run()
+        combined = h.module.read(h.directory / "pass-1/validation-retry/combined-result.json")
+        assert combined["declinedLenses"] == [FIRST_REFUSAL]
+
+
 def test_blocked_changed_candidate_repair_is_not_recovered_automatically(
     validation_repair_harness: Any, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1850,6 +1889,21 @@ def test_setup_combines_tier_and_reuses_unchanged_cross_engine_roster(
         )
 
 
+@pytest.mark.parametrize("covered", [True, False])
+def test_terminal_report_names_lens_cover_or_gap(harness: Any, covered: bool) -> None:
+    status = "converged" if covered else "exhausted"
+    state: dict[str, Any] = {"completed": [], "head": HEAD}
+    report = harness.module.terminal_report
+    assert report(status, state) == {"passes": [], "head": HEAD, "status": status}
+    lens = "comment-analyzer"
+    state["declined_lenses"] = [{"lens": lens, "coveredBy": ["claude"] if covered else []}]
+    if not covered:
+        state["uncovered_lenses"] = [lens]
+    result = report(status, state)
+    assert result["declined_lenses"] == state["declined_lenses"]
+    assert result["uncovered_lenses"] == ([] if covered else [lens])
+
+
 def test_restart_authorization_reaches_start_run(harness: Any) -> None:
     harness.args.restart = True
     runner = harness.runner(harness.args, harness.directory)
@@ -1941,7 +1995,7 @@ def test_restart_preserves_checkpoint_when_archive_already_exists(
 
 
 @pytest.fixture
-def classification_harness(harness: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
+def classification_harness(harness: Any, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> Any:
     h = harness
     managed_before = h.module.managed
     helper_before = h.runner.helper
@@ -1955,6 +2009,8 @@ def classification_harness(harness: Any, monkeypatch: pytest.MonkeyPatch) -> Any
             h.controls.head = "c" * 40
             result.update(status="changed", afterSha=h.controls.head,
                           classification="minor", findingFingerprints=["finding"])
+            if getattr(request, "param", False):
+                result.update(version=4, completedLenses=["code-reviewer"], declinedLenses=[FIRST_REFUSAL])
             h.module.save(path, result)
 
     def helper(self: Any, name: str, *parts: str) -> dict[str, Any]:
@@ -1969,6 +2025,9 @@ def classification_harness(harness: Any, monkeypatch: pytest.MonkeyPatch) -> Any
             path = Path(options["--result-file"])
             original = h.module.read(path.parent.parent / "result.json")
             assert options["--classification"] == "material"
+            if original.get("version") == 4:
+                assert options["--completed-lens"] == "code-reviewer"
+                original["declinedLenses"] = []
             h.module.save(path, {**original, "classification": "material"})
             return {"verified": True}
         return dict(helper_before(self, name, *parts))
@@ -1982,6 +2041,7 @@ def classification_harness(harness: Any, monkeypatch: pytest.MonkeyPatch) -> Any
     return SimpleNamespace(harness=h, controls=controls)
 
 
+@pytest.mark.parametrize("classification_harness", [False, True], indirect=True)
 def test_late_classification_recovery_preserves_result_validation_and_budget(classification_harness: Any) -> None:
     h = classification_harness.harness
     before = h.module.read(h.directory / "state.json")

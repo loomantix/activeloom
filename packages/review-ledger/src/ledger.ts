@@ -1189,12 +1189,10 @@ export function writeResult(params: WriteResultParams): LedgerResult {
           'code-reviewer cannot be declined as a lens; use whole-pass refusal or block',
         );
       }
-      const { refusalSha256 } = validateRefusalFile(item.refusalFile);
       if (declinedSeen.has(item.lens)) {
-        // Already carried from an earlier pass in this run; keep carried=true
-        // with the original refusal metadata.
-        continue;
+        fail(`duplicate declined lens: ${item.lens}`);
       }
+      const { refusalSha256 } = validateRefusalFile(item.refusalFile);
       declinedSeen.add(item.lens);
       declinedEntries.push({
         lens: item.lens as (typeof completedLenses)[number],
