@@ -78,9 +78,11 @@ unverified, and callers say so wherever they report it.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.util
 import fcntl
 import hashlib
+import io
 import itertools
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
@@ -2530,7 +2532,11 @@ def _restart_inventory(repo: str, pr: int, head: str | None = None) -> dict[str,
         if (lifecycle.get("run") or {}).get("id") != (latest["run_id"] if latest else None):
             raise ApprovalError("restart inventory changed or is incomplete")
         end = controller._run_end(rows, latest["run_id"]) if latest else None
-        return {"budget_used": used, "actor": actor, "latest": latest, "end": end, "state": lifecycle["state"]}
+        declined = controller._declined_pass(rows, latest) if latest else None
+        if declined is not None:
+            controller._sequence_decision(rows, latest, declined["head"])
+        return {"budget_used": used, "actor": actor, "latest": latest, "end": end, "state": lifecycle["state"],
+                "declined": declined}
     except controller.HandoffError as exc:
         raise ApprovalError(f"restart inventory unavailable: {exc}") from exc
 
@@ -2550,8 +2556,51 @@ def policy_report(repo: str | None = None, prs: list[int] | None = None) -> dict
     return report
 
 
+def _independent_engines(repo: str, pr: int, plan: list[str], declined: str) -> list[str]:
+    """The plan's other engines that the PR's roster lists as reviewers, author excluded."""
+    controller = _review_controller()
+    try:
+        roster = controller._ledger_json(["read-roster", "--repo", repo, "--pr", str(pr)])
+    except controller.HandoffError as exc:
+        raise ApprovalError(f"cannot read the reviewer roster: {exc}") from exc
+    if not isinstance(roster, dict) or not roster.get("present") or not roster.get("author"):
+        raise ApprovalError("automatic restart denied: no roster names the author, so no engine's independence is known")
+    names = {"antigravity": "gemini"}
+    author = names.get(roster["author"], roster["author"])
+    reviewers = {names.get(engine, engine) for engine in roster["reviewers"]}
+    return [engine for engine in dict.fromkeys(plan)
+            if engine != declined and engine != author and engine in reviewers]
+
+
+def _declined_gate(repo: str, pr: int, head: str, inventory: dict[str, Any], engine: str | None) -> None:
+    """Tie a restart to the latest run's recorded policy refusal, in both directions."""
+    declined = inventory.get("declined")
+    if engine is None:
+        if declined is not None:
+            raise ApprovalError(f"{declined['engine']} declined its pass in the latest run; "
+                                f"restart without it (--declined-engine {declined['engine']})")
+        return
+    if declined is None or declined["engine"] != engine:
+        raise ApprovalError(f"automatic restart denied: the latest run records no policy refusal by {engine}")
+    if declined["head"] != head:
+        raise ApprovalError("automatic restart denied: the head moved since the engine declined")
+    if not _independent_engines(repo, pr, inventory["latest"]["sequence"], engine):
+        raise ApprovalError(f"automatic restart denied: without {engine}, no engine independent of the author remains")
+
+
+def _end_declined_run(repo: str, pr: int, head: str, run_id: str) -> None:
+    controller = _review_controller()
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            controller._finish_run(argparse.Namespace(repo=repo, pr=pr, head=head, outcome="aborted", run_id=run_id))
+    except controller.HandoffError as exc:
+        raise ApprovalError(f"cannot end the declined run: {exc}; rerun the same command") from exc
+
+
 def _automatic_restart_gate(repo: str, pr: int, head: str, record: dict[str, Any] | None = None,
-                            scope_decision: str | None = None) -> dict[str, Any]:
+                            scope_decision: str | None = None, declined_engine: str | None = None,
+                            ending: bool = False) -> dict[str, Any]:
+    """Check every automatic-restart guard; `ending` also admits the still-active declined run."""
     policy = _policy_report()
     if not policy["protected"] or policy["mode"] != "full" or policy["launch_blocked"]:
         raise ApprovalError(f"automatic restart denied: {policy['reason']}")
@@ -2559,6 +2608,7 @@ def _automatic_restart_gate(repo: str, pr: int, head: str, record: dict[str, Any
         raise ApprovalError("automatic restart denied: restart stop")
     if record is not None:
         scope_decision = record.get("scope_decision")
+        declined_engine = record.get("declined_engine")
     if scope_decision is not None and "scope-decision" in policy["stops"]:
         raise ApprovalError("automatic restart denied: scope-decision stop; the user decides this PR's scope")
     if record is not None and record["policy_sha256"] != policy["policy_sha256"]:
@@ -2571,8 +2621,13 @@ def _automatic_restart_gate(repo: str, pr: int, head: str, record: dict[str, Any
         raise ApprovalError(f"{repo}#{pr} has a scope split record; resume the split instead of restarting the original")
     inventory = _restart_inventory(repo, pr, head)
     latest, end = inventory["latest"], inventory["end"]
-    if inventory["state"] != "ended" or latest is None or end is None:
+    if ending and declined_engine is not None and inventory["state"] == "active" and latest is not None and end is None:
+        end = {"outcome": "aborted", "head": head}
+    elif inventory["state"] != "ended" or latest is None or end is None:
         raise ApprovalError("automatic restart needs an authenticated ended run")
+    _declined_gate(repo, pr, head, inventory, declined_engine)
+    if declined_engine is not None and end["outcome"] != "aborted":
+        raise ApprovalError("automatic restart denied: the declined run did not end as aborted")
     if end["outcome"] == "exhausted":
         if end["head"] == head:
             raise ApprovalError("exhausted head is unchanged")
@@ -2585,6 +2640,8 @@ def _automatic_restart_gate(repo: str, pr: int, head: str, record: dict[str, Any
         raise ApprovalError(f"automatic restart budget spent for {repo}#{pr}: {pooled}/{policy['restart_budget']} used{shared}; use approve-restart in your terminal or ask horch to raise restart_budget")
     values = {"source": "autonomy-policy", "policy_sha256": policy["policy_sha256"],
               "ended_run_id": latest["run_id"], "ended_outcome": end["outcome"], "budget_used": used + 1}
+    if declined_engine is not None:
+        values["declined_engine"] = declined_engine
     if record is not None and any(record[key] != value for key, value in values.items()):
         raise ApprovalError("restart inventory changed since the record was created")
     return values
@@ -2728,7 +2785,13 @@ def resolve_author(repo: str, author: str | None, trailer_engines: list[str], ti
     return result
 
 
-def record_policy_restart(repo: str, pr: int, head: str, scope_decision: str | None = None) -> dict[str, Any]:
+def record_policy_restart(repo: str, pr: int, head: str, scope_decision: str | None = None,
+                          declined_engine: str | None = None) -> dict[str, Any]:
+    """Record one automatic restart. With `declined_engine`, first end the active run it declined.
+
+    Every guard passes before the run ends, then again on the ended run, so a
+    refusal leaves the run active and blocked. A retry resumes after either step.
+    """
     target = _approval_target(repo, pr, head)
     if scope_decision not in (None, "keep"):
         raise UsageError("split must finish before starting replacement PR runs")
@@ -2738,7 +2801,14 @@ def record_policy_restart(repo: str, pr: int, head: str, scope_decision: str | N
             prior = _load_approval(target, repo, pr, head, transaction=True)
             if prior.get("used") is None:
                 raise ApprovalError("restart record already exists; resume it instead of replacing it")
-        values = _automatic_restart_gate(repo, pr, head, scope_decision=scope_decision)
+        if declined_engine is not None:
+            planned = _automatic_restart_gate(repo, pr, head, scope_decision=scope_decision,
+                                              declined_engine=declined_engine, ending=True)
+            _end_declined_run(repo, pr, head, planned["ended_run_id"])
+        values = _automatic_restart_gate(repo, pr, head, scope_decision=scope_decision,
+                                         declined_engine=declined_engine)
+        if declined_engine is not None and values != planned:
+            raise ApprovalError("policy or run changed while the declined run was ending")
         if prior is not None:
             archive = target.with_name(f"{target.stem}.{prior['id']}.used.json")
             _write_approval(archive, prior)
@@ -2855,6 +2925,10 @@ def _load_approval(path: Path, repo: str, pr: int, head: str | None, *, transact
         or record.get("deep") is not False
     ):
         raise ApprovalError("malformed policy restart record")
+    if record.get("declined_engine") is not None and (
+        source != "autonomy-policy" or record["declined_engine"] not in ENGINES or record["ended_outcome"] != "aborted"
+    ):
+        raise ApprovalError("malformed declined-engine restart record")
     if head is None:
         head = record.get("head")
         if not isinstance(head, str) or not SHA_RE.fullmatch(head):
@@ -3996,6 +4070,8 @@ def main(argv: list[str] | None = None) -> int:
     automatic.add_argument("--pr", type=int, required=True)
     automatic.add_argument("--head", required=True)
     automatic.add_argument("--scope-decision", choices=("keep",))
+    automatic.add_argument("--declined-engine", choices=ENGINES,
+                           help="end the active run this engine declined on policy grounds and restart without it")
 
     author = commands.add_parser("resolve-author", help="decide a PR's author engine: flag, trailer or inferred")
     author.add_argument("--repo", required=True)
@@ -4200,7 +4276,7 @@ def main(argv: list[str] | None = None) -> int:
 
             _emit(resolve_author(args.repo, args.author, args.trailer_engine, args.tier, builds))
         elif args.command == "record-policy-restart":
-            _emit(record_policy_restart(args.repo, args.pr, args.head, args.scope_decision))
+            _emit(record_policy_restart(args.repo, args.pr, args.head, args.scope_decision, args.declined_engine))
         elif args.command == "split-plan":
             try:
                 plan_value = json.loads(args.plan_file.read_text(encoding="utf-8"))

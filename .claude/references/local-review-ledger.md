@@ -211,6 +211,10 @@ marker:
 <!-- local-review-order:v1 mode=random|fixed|explicit policy=uniform-v1|none reason=drawn|profile|constrained|single|named excluded=<engine:reason[,…]|none> -->
 ```
 
+`excluded` also carries `<engine>:declined`, under any mode, for an engine a
+policy restart left out ([An engine that declines](#an-engine-that-declines)).
+It is never an `--exclude` reason.
+
 A run without it is unrecorded, never `fixed`. A duplicated marker, or one that
 disagrees with its plan, fails closed. `start-run` returns the realized
 `sequence` separately from the `requested` plan. Rosters, panes, announcements
@@ -232,6 +236,32 @@ machine is refused as a competing run and blocks the PR; no order is redrawn. A
 silent PR reserves inside its local store, so two silent stores for one PR
 cannot see each other's order. A controller older than this marker ignores
 `order_mode` and runs the fixed order. See decision record 0023.
+
+## An engine that declines
+
+A reviewer may refuse its pass on policy grounds. The answer stands: nobody
+prompts the session again, rephrases the request or relaunches the pass.
+`decline-pass` records the refusal as a blocked pass whose result carries the
+blocker `engine-declined: policy-refusal`, and posts:
+
+```text
+<!-- local-review-declined:v1 run=<run-id> engine=<engine> round=<n> base=<sha> head=<sha> reason=policy-refusal result-sha256=<sha256> refusal-sha256=<sha256> content-sha256=<sha256> -->
+```
+
+It is not an attestation. The session's words stay private; only their digest is
+published. The command refuses unless the pass is due and unattested at the
+exact head, no finding is open, and the saved text names a refusal and no outage
+or limit. An outage, a quota stop, a finding and a clean result keep their own
+routes. `next-pass` then reports `declined`, and no further pass is authorized
+in that run.
+
+The run stays active and blocked until the user decides, except in a herd chain
+under protected full auto: `herd-config.py record-policy-restart
+--declined-engine <engine>` ends it as aborted and records one budgeted policy
+restart. It requires every automatic-restart guard, the same head, and another
+engine that the roster lists as a reviewer and is not the author. The new run
+inherits the ended run's plan and order without that engine, and says which
+engine was left out and why.
 
 ## Coverage and completeness
 
@@ -1114,8 +1144,29 @@ A scoped run is the right validation for a _fix_. It is never sufficient
 evidence for a _pass_. Before writing any pass or completion attestation,
 verify a successful unfiltered run of the repository's required gating suite
 at the exact final head, and state its command, configuration, gates, and SHA
-in the attestation. Actual full-suite CI at that head satisfies this requirement
-and should be reused; do not rerun a broad local suite solely to duplicate it.
+in the attestation.
+
+A pass runs focused tests for what it checks. It runs the full gating suite
+itself only when it changed code, or when no recorded pass of that suite exists
+for the exact tree. Otherwise it cites the recorded one: its command,
+configuration, SHA and source. The final head always needs such a run, whichever
+pass made it.
+
+A recorded pass of the suite is one of:
+
+- an attestation on this pull request, by the authenticated review actor, that
+  names a completed, passing, unfiltered run with its command, configuration and
+  SHA. If it cites an earlier run, that run is the evidence;
+- a CI run whose jobs actually ran the full gating suite and passed.
+
+Either counts only when `git rev-parse <sha>^{tree}` for the tested commit equals
+the tree at the head under review, with the same command and configuration. A
+suite that reads commit history or compares with the base needs the same commit
+and base, not only the same tree. These are not evidence: a focused or filtered
+run, a run on another tree, an interrupted or partly failed run, a green check
+list whose jobs did not run the suite, and a statement in chat or in a pull
+request description. When it is unclear whether a record qualifies, run the
+suite.
 
 Under agent-loop (`AGENT_LOOP_REVIEW_CONTRACT_VERSION` is set) the wrapper's
 validation hook is the gating run, and the wrapper, which writes the canonical

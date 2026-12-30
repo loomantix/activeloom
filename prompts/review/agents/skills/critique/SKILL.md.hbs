@@ -341,6 +341,20 @@ Run these lanes as independently as the active runtime permits:
     [Ledger commands](#ledger-commands), for every posted finding. Reconcile failures through the workflow's bounded recovery. On an
     uncertain helper response, retry only the identical command; correct a
     preflight rejection only when it is known to have performed no mutation.
+    11a. Before the attestation, settle the full gate, per the ledger's "Validate
+    before attesting". If this pass changed code, or no recorded pass of the
+    suite exists for the exact tree at the final head, run the repository's
+    gating suite unfiltered. Otherwise cite the recorded run and run focused
+    tests for what this pass checked. A recorded pass is an attestation on this
+    PR, or a CI run that ran the whole suite, naming a commit with the same
+    tree. The targeted run in step 10 dispositions findings and is never that
+    evidence. Name the command, config, and SHA in the attestation. A red gating
+    run is itself a blocking finding, even when it predates this round. Under
+    agent-loop (`$AGENT_LOOP_REVIEW_CONTRACT_VERSION` is set) skip this run: the
+    wrapper's validation hook is the gating run on the exact head after the
+    pass, and its result stops the pass when red. Run targeted validation for
+    your fixes only, and write the result only after every command you started
+    has finished.
 12. Always use the ledger helper's `write-result` command to create the v3
     structured result at `$AGENT_LOOP_REVIEW_RESULT_FILE` when set. The outer
     wrapper validates it and owns the pass/completion attestation. Inside

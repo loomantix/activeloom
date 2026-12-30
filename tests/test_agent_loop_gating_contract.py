@@ -17,7 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 LEDGER_DOCS = [ROOT / root / "references/local-review-ledger.md" for root in (".claude", ".codex", ".agents")]
-CRITIQUE_SKILLS = [ROOT / root / "skills/critique/SKILL.md" for root in (".claude", ".codex")]
+CRITIQUE_SKILLS = [ROOT / root / "skills/critique/SKILL.md" for root in (".claude", ".codex", ".agents")]
 
 
 def _flat(path: Path) -> str:
@@ -35,13 +35,25 @@ def test_ledger_rule_names_the_wrapper_validation_as_the_agent_loop_gating_run()
     assert "verify a successful unfiltered run of the repository's required gating suite at the exact final head" in text
 
 
-def test_both_critique_surfaces_skip_the_unfiltered_run_only_under_agent_loop() -> None:
+def test_every_critique_surface_skips_the_unfiltered_run_only_under_agent_loop() -> None:
     for path in CRITIQUE_SKILLS:
         text = _flat(path)
         assert "run the repository's gating suite unfiltered" in text, path
         assert "Under agent-loop (`$AGENT_LOOP_REVIEW_CONTRACT_VERSION` is set) skip this run" in text, path
         assert "validation for your fixes only" in text, path
         assert "write the result only after every command you started has finished" in text, path
+
+
+def test_a_pass_reuses_the_full_gate_only_from_a_recorded_run_of_the_exact_tree() -> None:
+    for path in CRITIQUE_SKILLS:
+        text = _flat(path)
+        assert "If this pass changed code, or no recorded pass of the suite exists for the exact tree at the final head" in text, path
+        assert "Otherwise cite the recorded run and run focused tests for what this pass checked." in text, path
+        assert "is never that evidence" in text, path
+    rule = _flat(LEDGER_DOCS[0])
+    assert "The final head always needs such a run, whichever pass made it." in rule
+    assert "`git rev-parse <sha>^{tree}` for the tested commit equals the tree at the head under review" in rule
+    assert "When it is unclear whether a record qualifies, run the suite." in rule
 
 
 def _template_text(root: str) -> str:

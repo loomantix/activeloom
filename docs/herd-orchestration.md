@@ -565,6 +565,13 @@ without asking you:
   An exhausted run needs a changed head. The tier is resolved fresh; a restart
   alone never makes a review Deep. The record ID, policy digest, budget used
   and reason go into the orchestrator's `state.md` and the final report.
+- **An engine that declines.** When a reviewer refuses its pass on policy
+  grounds, the herder records that in the ledger, ends the run and restarts it
+  without that engine, as one automatic restart from the same budget. It needs
+  the head unchanged and another engine independent of the author; otherwise the
+  run stays blocked for you. The session is never asked again. The new run and
+  the final report name the engine left out and why. With one engine left the
+  run cannot converge and the PR stays a draft. An orchestrator cannot start this.
 - **Scope checkpoint.** When the run controller asks for a scope decision and
   `scope-decision` is not a stop, the session assesses the cause, the coupling
   between the changes and whether each part can be reviewed and shipped alone,
