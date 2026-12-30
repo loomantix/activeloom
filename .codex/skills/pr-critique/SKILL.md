@@ -17,12 +17,13 @@ resolved threads are required input to this pass, not optional background.
 Telemetry markers are not: exclude them by marker prefix and never carry them
 into a lane prompt or packet.
 
-Take the pass telemetry snapshot before reading or classifying anything, per
-`.codex/REVIEW_WORKFLOW.md` "Pass Telemetry". A relay leg is a full review pass
-and costs like one; leaving it out would make cross-engine review look free. The
-helper is a no-op when extraction is not enabled for this repository, and it
-reports the separate emission gate that decides whether this pass may publish a
-record at all.
+Take the pass telemetry snapshot via
+`node .codex/skills/critique/scripts/usage-snapshot.js snapshot` before reading
+or classifying anything, per `.codex/REVIEW_WORKFLOW.md` "Pass Telemetry". A
+relay leg is a full review pass and costs like one; leaving it out would make
+cross-engine review look free. The helper is a no-op when extraction is not
+enabled for this repository, and it reports the separate emission gate that
+decides whether this pass may publish a record at all.
 
 Read the prior pass before running any lane, per
 `.codex/REVIEW_WORKFLOW.md` "Read the prior pass before every
@@ -268,12 +269,15 @@ commit or push. Report the clean result.
 
 ## Phase 4: Hand back
 
-Once the pass result is finalized and any fix commits are pushed, take the
-prompt-stack digests and emit this pass's telemetry record per
+Once the pass result is finalized and any fix commits are pushed, run
+`node .codex/skills/critique/scripts/usage-snapshot.js delta`, take the
+prompt-stack digests, and when `emit` is true invoke
+`node .codex/skills/critique/scripts/review-ledger.js emit-telemetry` per
 `.codex/REVIEW_WORKFLOW.md` "Pass Telemetry", with `--pass-type review` and the
 status this pass reached. A record that cannot name the prompt generation it ran
 on cannot be compared against the next one, so the two digests are part of
-emitting, not an optional extra. Emission exits zero
+emitting, not an optional extra. Skip emission when the helper reports
+`emit: false`. Emission exits zero
 whether or not it succeeded: report the outcome and move on. Reporting this
 pass's own measured spend in the summary below is permitted; reading any earlier
 pass's record is not.

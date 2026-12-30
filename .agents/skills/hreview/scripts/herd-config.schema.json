@@ -221,7 +221,7 @@
       "properties": {
         "store": {
           "enum": ["pr", "issue"],
-          "description": "Where this repository's review metrics go. Herd sets LOOM_REVIEW_TELEMETRY_STORE to it on every pane it opens, for every engine. Absent: herd sets nothing."
+          "description": "Where this repository's review metrics go. Herd sets LOOM_REVIEW_TELEMETRY_STORE to it on every pane it opens, for every engine. When null or absent, pane-env falls back to synced review-telemetry.json on the integration branch before leaving the variable unset."
         }
       }
     },

@@ -175,12 +175,16 @@ finding and disposition in the PR.
 ## Pass measurement
 
 Follow "Pass Telemetry" in `.agents/REVIEW_WORKFLOW.md`. After resolving the
-mandatory pass identity and before diff classification, run the usage helper's
-`snapshot`, or reuse the runner's key and snapshot per "Runner-owned boundary"
-when it opened the boundary. On every terminal path, including skip and blocked, finalize the
-review result first, then run `delta` and attempt emission only when `emit` is
-true. Report publication failures and unavailable usage explicitly. A failure
-before identity resolution reports `telemetry not emitted: boundary unresolved`.
+mandatory pass identity and before diff classification, run
+`node .agents/skills/critique/scripts/usage-snapshot.js snapshot`, or reuse the
+runner's key and snapshot per "Runner-owned boundary" when it opened the
+boundary. On every terminal path, including skip and blocked, finalize the
+review result first, then run
+`node .agents/skills/critique/scripts/usage-snapshot.js delta` and, when `emit`
+is true, invoke
+`node .agents/skills/critique/scripts/review-ledger.js emit-telemetry`. Report
+publication failures and unavailable usage explicitly. A failure before identity
+resolution reports `telemetry not emitted: boundary unresolved`.
 
 ## Context Window Check
 
@@ -423,6 +427,14 @@ Run these lanes as independently as the active runtime permits:
 ## Process
 
 1. Load `.agents/references/local-review-ledger.md`.
+   1a. After resolving the mandatory pass identity and before reading or
+   classifying the diff, run
+   `node .agents/skills/critique/scripts/usage-snapshot.js snapshot`, per
+   `.agents/REVIEW_WORKFLOW.md` "Pass Telemetry" (or reuse the runner's key and
+   snapshot per "Runner-owned boundary" when `$AGENT_LOOP_TELEMETRY_DIR` is set).
+   The helper is a no-op when extraction is not enabled for this repository, and
+   it reports the separate emission gate that decides whether this pass may
+   publish a record at all.
 2. Resolve the PR number, verify it is open and its head is the current branch,
    and require local HEAD, remote head, and PR head to match. If the branch has
    no PR, push it and open a draft PR before reviewing.
@@ -479,6 +491,15 @@ Run these lanes as independently as the active runtime permits:
     `write-result`, `validate-result`, `export-threads` and `attest`, in that
     order, exactly as [Ledger commands](#ledger-commands) writes them, so
     manual and automated passes share one protocol.
+13. Once the v3 result is finalized and any fix commits are pushed, run
+    `node .agents/skills/critique/scripts/usage-snapshot.js delta` and, when
+    `emit` is true, invoke
+    `node .agents/skills/critique/scripts/review-ledger.js emit-telemetry` per
+    `.agents/REVIEW_WORKFLOW.md` "Pass Telemetry", with `--pass-type review` and
+    the status this pass reached (`clean`, `changed`, or `blocked`). Skip
+    emission when the helper reports `emit: false`. Emission runs last because
+    it must describe the finished pass, and it exits zero whether or not it
+    succeeded: report the outcome and move on without changing the v3 result.
 
 ## Ledger commands
 

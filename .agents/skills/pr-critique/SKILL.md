@@ -14,6 +14,24 @@ round trip, not a terminal review.
 
 Load `.agents/references/local-review-ledger.md`. The originating engine's
 resolved threads are required input to this pass, not optional background.
+Telemetry markers are not: exclude them by marker prefix and never carry them
+into a lane prompt or packet.
+
+Take the pass telemetry snapshot via
+`node .agents/skills/critique/scripts/usage-snapshot.js snapshot` before reading
+or classifying anything, per `.agents/REVIEW_WORKFLOW.md` "Pass Telemetry". A
+relay leg is a full review pass and costs like one; leaving it out would make
+cross-engine review look free. The helper is a no-op when extraction is not
+enabled for this repository, and it reports the separate emission gate that
+decides whether this pass may publish a record at all.
+
+Read the prior pass before running any lane, per
+`.agents/REVIEW_WORKFLOW.md` "Read the prior pass before every
+review". Read existing `local-review-pass:v3` / `local-review-complete:v3`
+attestations, their bodies, and the inline threads they name. Their absence is
+normal before the first reviewer and does not itself block a pass. Follow the
+current run and any authenticated handoff; do not re-litigate a fingerprint
+already dispositioned at this head without new evidence.
 
 This is **not** `deepcritique`. Both are PR-first and use the same thread ledger,
 but `deepcritique` runs the current engine's deep matrix, preceded by `refactorpass`
@@ -250,6 +268,26 @@ If no fixes were applied (clean, or everything deferred/dismissed), do not
 commit or push. Report the clean result.
 
 ## Phase 4: Hand back
+
+Once the pass result is finalized and any fix commits are pushed, run
+`node .agents/skills/critique/scripts/usage-snapshot.js delta` and, when `emit`
+is true, invoke
+`node .agents/skills/critique/scripts/review-ledger.js emit-telemetry` per
+`.agents/REVIEW_WORKFLOW.md` "Pass Telemetry", with `--pass-type review` and the
+status this pass reached (omitting prompt hashes until this harness has a
+hasher). Skip emission when the helper reports `emit: false`. Emission exits
+zero whether or not it succeeded: report the outcome and move on. Reporting this
+pass's own measured spend in the summary below is permitted; reading any earlier
+pass's record is not.
+
+Follow the selected local session mode before returning. This skill is one
+reviewer pass: never launch another reviewer, retry the pass, or continue the
+relay recursively. In auto mode, return to the calling orchestrator so it can
+authorize and, if needed, start the next bounded pass. In handoff mode,
+post a `local-review-handoff:v1` comment with the `local-review-handoff.py`
+helper. The comment
+targets `next-pass`'s engine for sequenced runs, otherwise the originating engine.
+It pins the head/base and fresh-session prompt for a user-started terminal.
 
 Print a summary aimed at the **originating engine's re-review** — it needs to
 know what changed and what to scrutinize:

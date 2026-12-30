@@ -28,13 +28,26 @@ def git(cwd: Path, *args: str) -> str:
     ).stdout.strip()
 
 
-def commit_config(work: Path, branch: str, config: dict[str, Any] | None) -> None:
+def commit_config(
+    work: Path,
+    branch: str,
+    config: dict[str, Any] | None,
+    telemetry_files: dict[str, str] | None = None,
+) -> None:
     git(work, "checkout", "-q", "-B", branch)
     target = work / ".activeloom-herd.json"
     if config is None:
         target.unlink(missing_ok=True)
     else:
         target.write_text(json.dumps(config))
+    for bundle in BUNDLES:
+        (work / bundle / "skills/critique/scripts/review-telemetry.json").unlink(
+            missing_ok=True
+        )
+    for rel_path, content in (telemetry_files or {}).items():
+        dest = work / rel_path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(content)
     (work / "touch").write_text(branch)
     git(work, "add", "-A")
     git(
@@ -136,3 +149,110 @@ def test_pane_rule_covers_every_engine(root: str) -> None:
         in panes
     )
     assert "`pane-env`" in panes
+
+
+@pytest.mark.parametrize("bundle", BUNDLES)
+def test_null_herd_store_falls_back_to_consumer_review_telemetry_json(
+    work: Path, bundle: str
+) -> None:
+    # Consumer has telemetry.store: null in .activeloom-herd.json but configures
+    # LOOM_REVIEW_TELEMETRY_STORE=issue in its synced review-telemetry.json.
+    # Pinned central snapshots have no review-telemetry.json beside their bundle,
+    # so pane-env must export the consumer's configured store from the integration branch.
+    commit_config(
+        work,
+        "main",
+        {"schema_version": 1, "telemetry": {"store": None}},
+        telemetry_files={
+            f"{bundle}/skills/critique/scripts/review-telemetry.json": json.dumps(
+                {"LOOM_REVIEW_TELEMETRY": "on", STORE: "issue"}
+            )
+        },
+    )
+    entries = pane_env(work)
+    assert entries == [f"{STORE}=issue"]
+    assert resolved_store(bundle, entries) == "issue"
+
+
+def test_explicit_herd_store_overrides_review_telemetry_json(work: Path) -> None:
+    commit_config(
+        work,
+        "main",
+        {"schema_version": 1, "telemetry": {"store": "pr"}},
+        telemetry_files={
+            ".agents/skills/critique/scripts/review-telemetry.json": json.dumps(
+                {STORE: "issue"}
+            )
+        },
+    )
+    assert pane_env(work) == [f"{STORE}=pr"]
+
+
+def test_pr_head_review_telemetry_json_cannot_choose_store(work: Path) -> None:
+    commit_config(work, "main", {"schema_version": 1, "telemetry": {"store": None}})
+    commit_config(
+        work,
+        "feature",
+        {"schema_version": 1, "telemetry": {"store": None}},
+        telemetry_files={
+            ".agents/skills/critique/scripts/review-telemetry.json": json.dumps(
+                {STORE: "issue"}
+            )
+        },
+    )
+    assert pane_env(work) == []
+
+
+def test_conflicting_review_telemetry_json_fails_closed(work: Path) -> None:
+    commit_config(
+        work,
+        "main",
+        {"schema_version": 1, "telemetry": {"store": None}},
+        telemetry_files={
+            ".claude/skills/critique/scripts/review-telemetry.json": json.dumps(
+                {STORE: "issue"}
+            ),
+            ".agents/skills/critique/scripts/review-telemetry.json": json.dumps(
+                {STORE: "pr"}
+            ),
+        },
+    )
+    result = subprocess.run(
+        ["python3", "-I", str(HELPER), "pane-env", "--repo-dir", str(work)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "conflicting" in result.stderr
+
+
+def test_invalid_review_telemetry_json_fails_closed(work: Path) -> None:
+    commit_config(
+        work,
+        "main",
+        {"schema_version": 1, "telemetry": {"store": None}},
+        telemetry_files={
+            ".agents/skills/critique/scripts/review-telemetry.json": json.dumps(
+                {STORE: "bogus"}
+            )
+        },
+    )
+    result = subprocess.run(
+        ["python3", "-I", str(HELPER), "pane-env", "--repo-dir", str(work)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert STORE in result.stderr
+
+
+@pytest.mark.parametrize(
+    "skill",
+    ["critique", "deepcritique", "pr-critique", "refactorpass"],
+)
+def test_agents_review_skills_include_explicit_telemetry_steps(skill: str) -> None:
+    text = (ROOT / ".agents/skills" / skill / "SKILL.md").read_text(encoding="utf-8")
+    assert "usage-snapshot.js" in text
+    assert "emit-telemetry" in text

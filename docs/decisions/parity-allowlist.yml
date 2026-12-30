@@ -89,12 +89,12 @@ recorded:
 held:
   - skill: pr-critique
     issue: 172
-    ceiling: 40
+    ceiling: 16
     reason: >-
-      The `.agents` copy is an older port missing whole contract blocks — the
-      telemetry snapshot and emission, the read-the-prior-pass rule, and the
-      Phase 4 hand-back with its non-recursion bound. Contract, not
-      calibration.
+      Telemetry snapshot/emission, prior-pass read, and Phase 4 hand-back with
+      non-recursion bound are reconciled; remaining residuals are `.codex`
+      prompt-stack digest hashing (absent on `.agents`), `Gemini` hosted-lane
+      token normalization, and the per-root Source of truth pointer.
 
   - skill: actions-usage-audit
     issue: 170

@@ -22,11 +22,14 @@ when Codex is actually running the pass.
 ## Pass measurement
 
 Follow "Pass Telemetry" in `.agents/REVIEW_WORKFLOW.md`. After resolving the
-mandatory pass identity and before diff classification, run the usage helper's
-`snapshot`. On every terminal path, including blocked, finalize the
-review result first, then run `delta` and attempt emission only when `emit` is
-true. Report publication failures and unavailable usage explicitly. A failure
-before identity resolution reports `telemetry not emitted: boundary unresolved`.
+mandatory pass identity and before diff classification, run
+`node .agents/skills/critique/scripts/usage-snapshot.js snapshot`. On every
+terminal path, including blocked and a spent latch, finalize the review result
+first, then run `node .agents/skills/critique/scripts/usage-snapshot.js delta`
+and, when `emit` is true, invoke
+`node .agents/skills/critique/scripts/review-ledger.js emit-telemetry`. Report
+publication failures and unavailable usage explicitly. A failure before identity
+resolution reports `telemetry not emitted: boundary unresolved`.
 
 ## Context Window Check
 
@@ -65,6 +68,12 @@ Run these lanes as independently as the active runtime permits:
 ## Process
 
 1. Load `.agents/references/local-review-ledger.md`.
+   1a. After resolving the mandatory pass identity and before reading or
+   classifying the diff, run
+   `node .agents/skills/critique/scripts/usage-snapshot.js snapshot` per
+   `.agents/REVIEW_WORKFLOW.md` "Pass Telemetry". The helper is a no-op when
+   extraction is not enabled for this repository, and it reports the separate
+   emission gate that decides whether this pass may publish a record at all.
 2. Verify the branch is not `main`, `master`, or `staging`. Resolve or create
    its draft PR before running cleanup lanes, and require local, remote, and PR
    heads to match. Read all prior review threads.
@@ -77,7 +86,8 @@ Run these lanes as independently as the active runtime permits:
 4. Check the once-per-engine latch. Search the PR's comments for
    `local-review-refactor:v1 engine=<active-engine>`, authored by the actor
    running this review. If it is present, this PR has already had that engine's cleanup pass:
-   report the skip with the head the earlier pass ran on and stop without running
+   report the skip with the head the earlier pass ran on, emit the step 13
+   record with `--status clean`, and stop without running
    a lane. Continue only when the marker is absent or the caller explicitly asked
    to force a re-run, and say which of the two applied.
 
@@ -110,6 +120,15 @@ Run these lanes as independently as the active runtime permits:
     Post it only for a pass that actually ran the cleanup lanes. A docs/config-only
     skip leaves the latch open, so a later round whose changeset contains source
     can still spend the one pass.
+13. Run `node .agents/skills/critique/scripts/usage-snapshot.js delta` and, when
+    `emit` is true, invoke
+    `node .agents/skills/critique/scripts/review-ledger.js emit-telemetry` per
+    `.agents/REVIEW_WORKFLOW.md` "Pass Telemetry" with `--pass-type refactor`. A
+    pass that committed is `changed`; one that found nothing is `clean`. A pass
+    that stopped on a spent latch is also `clean`. A pass that could not
+    complete at all reports `blocked`. Skip emission when the helper reports
+    `emit: false`. Emission exits zero whether or not it succeeded: report the
+    outcome and move on.
 
 ## Output
 

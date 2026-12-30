@@ -112,6 +112,11 @@ DEPLOY_TRIGGERS = ("merge", "manual")
 # The review ledger reads its metrics destination from this variable. Herd sets
 # it on every pane it opens, so the repository decides, not the engine harness.
 TELEMETRY_STORE_ENV = "LOOM_REVIEW_TELEMETRY_STORE"
+TELEMETRY_CONFIG_PATHS = (
+    ".claude/skills/critique/scripts/review-telemetry.json",
+    ".codex/skills/critique/scripts/review-telemetry.json",
+    ".agents/skills/critique/scripts/review-telemetry.json",
+)
 DEFAULT_HOLD_LABEL = "agent-bail: grill-review"
 # The generic recipe-driven skill; a repository may name its own instead.
 DEFAULT_PROMOTION_SKILL = "promote"
@@ -486,9 +491,45 @@ def validate_repo(config: Any) -> dict[str, Any]:
     return effective
 
 
-def pane_env(config: dict[str, Any]) -> list[str]:
+def _read_telemetry_store(repo_dir: Path, commit: str, ref: str) -> str | None:
+    """Resolve LOOM_REVIEW_TELEMETRY_STORE from synced review-telemetry.json on the integration commit."""
+    found: list[tuple[str, str]] = []
+    for rel_path in TELEMETRY_CONFIG_PATHS:
+        shown = _git(repo_dir, "show", f"{commit}:{rel_path}", check=False)
+        if shown.returncode != 0:
+            continue
+        where = f"{ref}:{rel_path}"
+        parsed = parse_json(shown.stdout, where)
+        if not isinstance(parsed, dict):
+            raise ConfigError([f"{where}: must be a JSON object"])
+        if TELEMETRY_STORE_ENV not in parsed:
+            continue
+        raw = parsed[TELEMETRY_STORE_ENV]
+        if not isinstance(raw, str) or raw.strip().lower() not in TELEMETRY_STORES:
+            raise ConfigError(
+                [f"{where}: {TELEMETRY_STORE_ENV}: must be one of {', '.join(TELEMETRY_STORES)}"]
+            )
+        found.append((rel_path, raw.strip().lower()))
+    if not found:
+        return None
+    stores = {value for _, value in found}
+    if len(stores) > 1:
+        detail = ", ".join(f"{path}={value}" for path, value in found)
+        raise ConfigError([f"{ref}: conflicting {TELEMETRY_STORE_ENV} across review-telemetry.json files: {detail}"])
+    return found[0][1]
+
+
+def pane_env(
+    config: dict[str, Any],
+    *,
+    repo_dir: Path | None = None,
+    commit: str | None = None,
+    ref: str | None = None,
+) -> list[str]:
     """`KEY=VALUE` entries herd passes as `--env` to every pane it opens, any engine."""
     store = config["telemetry"]["store"]
+    if store is None and repo_dir is not None and commit is not None:
+        store = _read_telemetry_store(repo_dir, commit, ref or commit)
     return [] if store is None else [f"{TELEMETRY_STORE_ENV}={store}"]
 
 
@@ -4184,7 +4225,9 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "grill-complete":
             _emit(grill_complete(args.repo, args.issue, args.pass_url, args.abandoned))
         elif args.command == "pane-env":
-            _emit(pane_env(read_repo(args.repo_dir, args.remote, args.default_branch, not args.no_fetch)["config"]))
+            loaded = read_repo(args.repo_dir, args.remote, args.default_branch, not args.no_fetch)
+            source = loaded["source"]
+            _emit(pane_env(loaded["config"], repo_dir=args.repo_dir, commit=source["commit"], ref=source["ref"]))
         elif args.command == "gate-fix-paths":
             loaded = read_repo(args.repo_dir, args.remote, args.default_branch, not args.no_fetch)
             result = classify_paths(loaded["config"]["gate_fix"], changed_paths(args.repo_dir, args.base, args.head))
