@@ -155,6 +155,10 @@ export const ROSTER_V2_RE =
 /** Marker prefix for roster records across all protocol versions. */
 export const ROSTER_ANY_MARKER = '<!-- local-review-roster:';
 
+/** A consumed blocked pass. The run controller writes it; it is not an attestation. */
+export const RECOVERY_V1_RE =
+  /^<!-- local-review-recovery:v1 run=(?<run>[0-9a-f]{64}) engine=(?<engine>codex|claude|gemini) round=(?<round>[1-9][0-9]*) base=[0-9a-f]{40} before=[0-9a-f]{40} head=(?<head>[0-9a-f]{40}) result-sha256=[0-9a-f]{64} content-sha256=[0-9a-f]{64} -->\n/;
+
 export const PASS_V3_RE =
   /^<!-- local-review-pass:v3 engine=(?<engine>codex|claude|gemini|antigravity) round=(?<round>[1-9][0-9]*) base=(?<base>[0-9a-f]{40}) head=(?<head>[0-9a-f]{40}) result-sha256=(?<result_sha>[0-9a-f]{64}) -->$/m;
 

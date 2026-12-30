@@ -118,6 +118,7 @@ var ROSTER_V1_RE = /^<!-- local-review-roster:v1 author=(?<author>codex|claude|g
 var ROSTER_V2_MARKER = "<!-- local-review-roster:v2";
 var ROSTER_V2_RE = /^<!-- local-review-roster:v2 author=(?<author>codex|claude|gemini|antigravity) reviewers=(?<reviewers>none|(?:codex|claude|gemini|antigravity)(?:,(?:codex|claude|gemini|antigravity))?) head=(?<head>[0-9a-f]{40}) supersedes=(?<supersedes>none|[1-9][0-9]*) declaration-sha256=(?<declaration_sha>[0-9a-f]{64}) -->$/m;
 var ROSTER_ANY_MARKER = "<!-- local-review-roster:";
+var RECOVERY_V1_RE = /^<!-- local-review-recovery:v1 run=(?<run>[0-9a-f]{64}) engine=(?<engine>codex|claude|gemini) round=(?<round>[1-9][0-9]*) base=[0-9a-f]{40} before=[0-9a-f]{40} head=(?<head>[0-9a-f]{40}) result-sha256=[0-9a-f]{64} content-sha256=[0-9a-f]{64} -->\n/;
 var PASS_V3_RE = /^<!-- local-review-pass:v3 engine=(?<engine>codex|claude|gemini|antigravity) round=(?<round>[1-9][0-9]*) base=(?<base>[0-9a-f]{40}) head=(?<head>[0-9a-f]{40}) result-sha256=(?<result_sha>[0-9a-f]{64}) -->$/m;
 var COMPLETE_V3_RE = /^<!-- local-review-complete:v3 engine=(?<engine>codex|claude|gemini|antigravity) round=(?<round>[1-9][0-9]*) base=(?<base>[0-9a-f]{40}) before=(?<before>[0-9a-f]{40}) head=(?<head>[0-9a-f]{40}) classification=(?<classification>minor|material) fingerprints=(?<fingerprints>[A-Za-z0-9._:/,-]*) result-sha256=(?<result_sha>[0-9a-f]{64}) -->$/m;
 var PASS_V4_RE = /^<!-- local-review-pass:v4 engine=(?<engine>codex|claude|gemini|antigravity) round=(?<round>[1-9][0-9]*) base=(?<base>[0-9a-f]{40}) head=(?<head>[0-9a-f]{40}) completed=(?<completed>[a-z0-9,-]+) declined=(?<declined>none|[A-Za-z0-9._/@:,-]+) result-sha256=(?<result_sha>[0-9a-f]{64}) -->$/m;
@@ -932,7 +933,7 @@ function evaluateLensCoverage(input) {
         idx++;
       }
     }
-    eligibleCoverReachable = uncoveredLenses.every(
+    eligibleCoverReachable = uncoveredLenses.some(
       (lens) => [...remainingEngines].some((engine) => isEligibleCover(engine, lens))
     );
   }
@@ -4099,9 +4100,11 @@ var COMMANDS = {
     synopsis: `(--base ${SHA} --head ${SHA} | --diff-file <file>) [--prompt-surface <glob>]... [--force-review]`
   },
   "write-result": {
-    summary: "Write this pass's canonical v3 result file for a clean or changed pass.",
-    synopsis: `${SCOPE} ${RESULT_IDENTITY} --result-file <file> [--classification <${oneOf(SUPPORTED_CLASSIFICATIONS)}>] [--allowed-heads-file <file>] [--actor <login>] ${HISTORY}`,
+    summary: "Write this pass's canonical result file for a clean or changed pass.",
+    synopsis: `${SCOPE} ${RESULT_IDENTITY} --result-file <file> [--classification <${oneOf(SUPPORTED_CLASSIFICATIONS)}>] [--completed-lens <lens-id>]... [--declined-lens <lens-id>=<refusal-file>]... [--model <model-id>] [--allowed-heads-file <file>] [--actor <login>] ${HISTORY}`,
     notes: [
+      `Runs pinned to v4 need --completed-lens once per finished lens. Lens IDs: ${SUPPORTED_LENSES.join(", ")}.`,
+      "--declined-lens records only a refusal first made in this pass; the helper adds carried refusals itself.",
       "--before is the PR head this pass started from; --head is the head it ends on.",
       "--classification is required only when the head moved, and only takes minor or material.",
       "Outside agent-loop, publish the written result with validate-result and then attest."
@@ -4112,7 +4115,7 @@ var COMMANDS = {
     synopsis: `${SCOPE} ${RESULT_IDENTITY} --result-file <file> --expected-recovery-sha256 <sha256> [--allowed-heads-file <file>] [--actor <login>] ${HISTORY}`
   },
   "write-blocked-result": {
-    summary: "Write a blocked v3 result naming one blocker.",
+    summary: "Write a blocked result naming one blocker.",
     synopsis: `${RESULT_IDENTITY} --result-file <file> --blocker-file <file>`
   },
   "validate-result": {
@@ -4167,7 +4170,7 @@ var COMMANDS = {
   },
   "emit-telemetry": {
     summary: "Record this pass's telemetry; always exits 0.",
-    synopsis: `${SCOPE} --engine <engine> --pass-type <${oneOf(TELEMETRY_PASS_TYPES)}> --trigger <${oneOf(TELEMETRY_TRIGGERS)}> --stance <${oneOf(TELEMETRY_STANCES)}> --status <${oneOf(TELEMETRY_STATUSES)}> --token-source <${oneOf(TELEMETRY_TOKEN_SOURCES)}> --round <n> --base ${SHA} --head ${SHA} --findings-file <file> [--review-tier <${oneOf(TELEMETRY_REVIEW_TIERS)}>] [--idempotency-key <key>] [--telemetry-run-id <id>] [--engine-version <v>] [--tokens-file <file>] [--lanes-file <file>] [--changeset-file <file> | --diff-file <file>] [--prompt-surface <glob>]... [--duration-seconds <n>] [--emitted-at <iso>] [--prompt-stack-sha256 <sha256>] [--prompt-stack-version <v>] [--repo-instructions-sha256 <sha256>] [--truncated] [--dry-run] [--actor <login>]`
+    synopsis: `${SCOPE} --engine <engine> --pass-type <${oneOf(TELEMETRY_PASS_TYPES)}> --trigger <${oneOf(TELEMETRY_TRIGGERS)}> --stance <${oneOf(TELEMETRY_STANCES)}> --status <${oneOf(TELEMETRY_STATUSES)}> --token-source <${oneOf(TELEMETRY_TOKEN_SOURCES)}> --round <n> --base ${SHA} --head ${SHA} --findings-file <file> [--review-tier <${oneOf(TELEMETRY_REVIEW_TIERS)}>] [--idempotency-key <key>] [--telemetry-run-id <id>] [--engine-version <v>] [--model-id <model-id>] [--completed-lens <lens-id>]... [--declined-lenses-file <file>] [--tokens-file <file>] [--lanes-file <file>] [--changeset-file <file> | --diff-file <file>] [--prompt-surface <glob>]... [--duration-seconds <n>] [--emitted-at <iso>] [--prompt-stack-sha256 <sha256>] [--prompt-stack-version <v>] [--repo-instructions-sha256 <sha256>] [--truncated] [--dry-run] [--actor <login>]`
   },
   "enrich-telemetry-duration": {
     summary: "Add a measured duration to an emitted telemetry record.",
@@ -21450,6 +21453,18 @@ function collectRunLensPasses(rows, minimumCommentId = 0) {
   for (const row of ordered) {
     if (Number(row["id"]) <= floorId) continue;
     const body = String(row["body"] ?? "");
+    const recovery = RECOVERY_V1_RE.exec(body)?.groups;
+    if (recovery && latestRun && recovery["run"] === latestRun.id) {
+      passes.push({
+        engine: recovery["engine"],
+        round: Number(recovery["round"]),
+        head: recovery["head"],
+        status: "blocked",
+        classification: "blocked",
+        protocolVersion: latestRun.lensProtocolVersion
+      });
+      continue;
+    }
     const parsed = parseAttestationRow(body);
     if (!parsed) continue;
     if (latestRun?.lensProtocolVersion === 4 && parsed.protocolVersion !== 4) {
@@ -21759,13 +21774,14 @@ function validateResultData(args, rawInput) {
   }
   return data;
 }
+function canonicalResultText(value) {
+  const entries = Object.entries(value).sort(
+    ([a], [b]) => a < b ? -1 : a > b ? 1 : 0
+  );
+  return JSON.stringify(Object.fromEntries(entries)) + "\n";
+}
 function writeResultFile(pathValue, value) {
-  const sortedKeys = Object.keys(value).sort();
-  const sortedObj = {};
-  for (const k of sortedKeys) {
-    sortedObj[k] = value[k];
-  }
-  const raw = Buffer.from(JSON.stringify(sortedObj) + "\n", "utf8");
+  const raw = Buffer.from(canonicalResultText(value), "utf8");
   try {
     const stat = lstatSync3(pathValue);
     if (stat.isSymbolicLink() || !stat.isFile()) {
@@ -21935,11 +21951,11 @@ function readResultRecovery(params, actor) {
     "utf8"
   );
   const promotedCandidate = savedCandidate.status === "changed" && savedCandidate.classification === "minor" ? { ...savedCandidate, classification: "material" } : null;
-  const canonicalPromotion = promotedCandidate ? JSON.stringify(promotedCandidate, Object.keys(promotedCandidate).sort()) + "\n" : null;
+  const canonicalPromotion = promotedCandidate ? canonicalResultText(promotedCandidate) : null;
   if (promotedCandidate !== null && canonicalPromotion !== null && current === canonicalPromotion) {
     candidate = promotedCandidate;
   }
-  const canonicalCandidate = JSON.stringify(candidate, Object.keys(candidate).sort()) + "\n";
+  const canonicalCandidate = canonicalResultText(candidate);
   if (current !== value["blockedResult"] && current !== canonicalCandidate) {
     fail("result recovery no longer matches the saved result");
   }
@@ -22516,19 +22532,7 @@ function writeResult(params) {
     if (!MODEL_ID_RE.test(model)) {
       fail("review result model must be a valid model ID or unknown");
     }
-    if (!completedLenses.includes("code-reviewer")) {
-      const prFiles = getPrFiles(params.repo, params.pr);
-      const sourceChanged = Object.keys(prFiles).some((filename) => {
-        if (!filename) return false;
-        const cls = classifyPath(filename).class;
-        return cls === "app" || cls === "test";
-      });
-      if (sourceChanged) {
-        fail(
-          "code-reviewer is required in completedLenses when source code changed"
-        );
-      }
-    }
+    requireCodeReviewer(params.repo, params.pr, completedLenses);
     const priorPasses = collectRunLensPasses(issueCommentsForRun);
     const myEngine = engineIdentity(params.engine);
     const carriedMap = /* @__PURE__ */ new Map();
@@ -23311,6 +23315,17 @@ function postPrComment(params) {
   verifyHead(params.repo, params.pr, params.head);
   return { comment_id: commentId, verified: true };
 }
+function requireCodeReviewer(repo, pr, completedLenses) {
+  if (completedLenses.includes("code-reviewer")) return;
+  const sourceChanged = Object.keys(getPrFiles(repo, pr)).some(
+    (filename) => ["app", "test"].includes(classifyPath(filename).class)
+  );
+  if (sourceChanged) {
+    fail(
+      "code-reviewer is required in completedLenses when source code changed"
+    );
+  }
+}
 function attest(params) {
   const raw = readResultBytes(params.resultFile);
   const data = validateResultData(params, raw);
@@ -23350,6 +23365,7 @@ function attest(params) {
   if (data.version === PROTOCOL_VERSION) {
     const completed = data.completedLenses ?? [];
     const declined = data.declinedLenses ?? [];
+    requireCodeReviewer(params.repo, params.pr, completed);
     const priorPasses = collectRunLensPasses(issueComments);
     const myEngine = engineIdentity(params.engine);
     const priorDeclined = /* @__PURE__ */ new Set();
@@ -23380,7 +23396,7 @@ function attest(params) {
       const fingerprints = data.findingFingerprints.join(",");
       marker = `<!-- local-review-complete:v4 engine=${params.engine} round=${params.round} base=${params.base} before=${params.before} head=${params.head} classification=${data.classification} fingerprints=${fingerprints} completed=${completedStr} declined=${declinedStr} result-sha256=${resultHash} -->`;
     }
-    if (declined.length > 0 && !declined.every((entry) => content.includes(entry.lens))) {
+    if (declined.length > 0) {
       const details = declined.map(
         (entry) => `${entry.lens} (${entry.reason}, model=${entry.model}, ${entry.carried ? "carried" : "original"})`
       ).join(", ");

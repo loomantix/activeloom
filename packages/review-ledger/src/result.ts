@@ -223,16 +223,19 @@ export function validateResultData(
 /**
  * Serialise a review result to disk deterministically.
  */
+/** Serialize a result exactly as it is stored: sorted top-level keys, one line. */
+export function canonicalResultText(value: object): string {
+  const entries = Object.entries(value).sort(([a], [b]) =>
+    a < b ? -1 : a > b ? 1 : 0,
+  );
+  return JSON.stringify(Object.fromEntries(entries)) + '\n';
+}
+
 export function writeResultFile(
   pathValue: string,
   value: Record<string, unknown>,
 ): void {
-  const sortedKeys = Object.keys(value).sort();
-  const sortedObj: Record<string, unknown> = {};
-  for (const k of sortedKeys) {
-    sortedObj[k] = value[k];
-  }
-  const raw = Buffer.from(JSON.stringify(sortedObj) + '\n', 'utf8');
+  const raw = Buffer.from(canonicalResultText(value), 'utf8');
 
   try {
     const stat = lstatSync(pathValue);

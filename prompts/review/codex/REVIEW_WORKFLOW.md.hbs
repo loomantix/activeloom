@@ -362,6 +362,10 @@ subagents are lanes, not another engine. A missing or failed tested launcher
 blocks that leg; preserve the requested chain and report the gap. A launcher
 return is not evidence: require its authenticated attestation before advancing.
 
+`next-pass` can also return `owed_lenses` and `suppressed_lenses`. Put both in
+the pass brief: the pass runs every owed lens, even in a Lean or convergence
+round that would drop it, and does not ask for a suppressed lens again.
+
 In handoff mode, use the returned next engine as `post-handoff --to-engine`,
 not necessarily the author. Supply the last completed pass as the handoff's
 from-engine, round, head, and outcome. A terminal sequence has no next handoff.
@@ -464,7 +468,7 @@ cold re-derives findings another engine already posted inline, which is the
 expensive failure this read exists to prevent.
 
 **The ledger attestation is the authority.** Every
-`local-review-pass:v3` / `local-review-complete:v3` marker on the PR carries the
+`local-review-pass` / `local-review-complete` (v3 or v4) marker on the PR carries the
 engine, round, base, before and final head, the classification, and the full
 finding-fingerprint set of the pass that produced it. Read those markers, their
 bodies, and the inline v3 threads they name. Do not re-litigate a fingerprint
@@ -1099,6 +1103,12 @@ node <ledger-helper> emit-telemetry \
   --repo-instructions-sha256 <from hash helper> \
   --findings-file <path>
 ```
+
+For a finished v4 result, also pass `--completed-lens <id>` for each entry of its
+`completedLenses`, `--model-id <id>` when the model is known, and
+`--declined-lenses-file <file>` holding its `declinedLenses` array as JSON
+(`jq .declinedLenses <result-file>`). Omit all three for a cleanup, a blocked
+pass or a v3 result.
 
 **Skip this step entirely when the helper reports `emit: false`.** A pass that
 emitted anyway would post a telemetry record on a repository that opted out.

@@ -2190,7 +2190,7 @@ verify_converged_review_outcomes() {
 
 recover_v3_review_pass() {
     local engine="$1" slug="$2" round="$3" base_sha="$4"
-    local outcome_file outcome_signature classification boundary_status=0
+    local outcome_file outcome_signature classification boundary_status=0 declined_lenses
     outcome_file="$AGENT_LOOP_LOG_DIR/$slug-review-round-$round.result.json"
     [ -f "$outcome_file" ] || return 2
     outcome_signature="$(review_outcome_signature "$outcome_file")" || return 1
@@ -2204,6 +2204,11 @@ recover_v3_review_pass() {
         "$outcome_signature" "during interrupted-pass recovery" || return 1
     verify_v3_result_attestation "$engine" "$slug" "$outcome_file" \
         "$outcome_signature" || return 1
+    declined_lenses="$(jq -r '(.declinedLenses // []) | map(.lens) | join(", ")' "$outcome_file")" || return 1
+    if [ -n "$declined_lenses" ]; then
+        recovery_message "$engine review declined lens(es) in round $round: $declined_lenses" review-blocked
+        return 1
+    fi
     classification="$(jq -r 'if .status == "clean" then "clean" else .classification end' \
         "$outcome_file")" || return 1
     run_validation "$slug-review-round-$round" true || {
@@ -2582,11 +2587,6 @@ run_review_pass() {
             recovery_message "$engine review blocked in round $round: $blocker" review-blocked
             return 1
         fi
-        declined_lenses="$(jq -r '(.declinedLenses // []) | map(.lens) | join(", ")' <<<"$result_json")"
-        if [ -n "$declined_lenses" ]; then
-            recovery_message "$engine review declined lens(es) in round $round: $declined_lenses" review-blocked
-            return 1
-        fi
         if [ -n "${recovered_result_json:-}" ]; then
             echo "   recovered: result-finalization ($engine, round $round); no reviewer launched"
             emit_event recovered --argjson issue "${SELECTED_ID:-null}" --argjson round "$round" \
@@ -2624,6 +2624,12 @@ run_review_pass() {
             recovery_message "$engine review result attestation failed in round $round." ledger-evidence
             return 1
         }
+        # Attest before stopping: the marker keeps the refusal across a resume.
+        declined_lenses="$(jq -r '(.declinedLenses // []) | map(.lens) | join(", ")' <<<"$result_json")"
+        if [ -n "$declined_lenses" ]; then
+            recovery_message "$engine review declined lens(es) in round $round: $declined_lenses" review-blocked
+            return 1
+        fi
         outcome_file="$result_file"
     else
         classify_review_result "$engine" "$before_sha" "$after_sha" "$outcome_file" || return 1

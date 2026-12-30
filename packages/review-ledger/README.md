@@ -145,7 +145,7 @@ The `review-ledger` binary exposes all subcommands:
 
 ```bash
 review-ledger --version           # e.g. 1.0.2 — this package's version
-review-ledger --protocol-version  # 3 — the ledger protocol it speaks
+review-ledger --protocol-version  # 4 — the ledger protocol it speaks
 ```
 
 The two are independent: `--protocol-version` is the cross-engine compatibility
@@ -158,7 +158,7 @@ build sitting on its own in a consumer repo.
 
 ```bash
 review-ledger --protocol-version
-# 3
+# 4
 ```
 
 ### Preflight Diff Anchor

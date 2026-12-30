@@ -502,8 +502,9 @@ Run these lanes as independently as the active runtime permits:
     structured result at `$AGENT_LOOP_REVIEW_RESULT_FILE` when set, passing
     `--completed-lens <id>` for every completed canonical lens (and
     `--declined-lens <id>=<private-refusal-file>` plus `--model <id>` for any
-    non-`code-reviewer` lens refused on policy grounds). At least one lens must
-    complete, and `code-reviewer` is required whenever source code changed and
+    non-`code-reviewer` lens first refused on policy grounds in this pass; the
+    helper adds earlier refusals itself and rejects a repeat). At least one lens
+    must complete, and `code-reviewer` is required whenever source code changed and
     cannot be declined; if `code-reviewer` is refused or zero lenses complete,
     stop via whole-pass refusal or block. The outer wrapper validates it and
     owns the pass/completion attestation. Inside agent-loop, omit thread and
@@ -598,7 +599,10 @@ node .agents/skills/critique/scripts/review-ledger.js \
 
 Record the result. `<before>` is the PR head this pass started from and
 `<head>` the PR head it ends on. Add `--classification <minor|material>` to
-`write-result` only when `<head>` differs from `<before>`. With
+`write-result` only when `<head>` differs from `<before>`. Repeat
+`--completed-lens` for each finished lens, and add
+`--declined-lens <lens-id>=<refusal-file> --model <id>` for a lens first refused
+in this pass. With
 `$AGENT_LOOP_REVIEW_RESULT_FILE` set, write the result to that file and stop
 there: the wrapper attests. Otherwise write it to `<dir>/result.json` and publish it with the three
 commands that follow `write-result`:
@@ -607,7 +611,7 @@ commands that follow `write-result`:
 node .agents/skills/critique/scripts/review-ledger.js \
   write-result --repo <owner/repo> --pr <number> --head <head> \
   --engine gemini --round <n> --base <review-base-sha> --before <before> \
-  --result-file <dir>/result.json
+  --completed-lens <lens-id> --result-file <dir>/result.json
 
 node .agents/skills/critique/scripts/review-ledger.js \
   validate-result --head <head> --engine gemini --round <n> \

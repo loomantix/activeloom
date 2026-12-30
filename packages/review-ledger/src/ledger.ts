@@ -1128,21 +1128,7 @@ export function writeResult(params: WriteResultParams): LedgerResult {
     if (!MODEL_ID_RE.test(model)) {
       fail('review result model must be a valid model ID or unknown');
     }
-    // Check source-code change requirement: code-reviewer is required whenever
-    // source code (app or test) changed in the PR diff.
-    if (!completedLenses.includes('code-reviewer')) {
-      const prFiles = getPrFiles(params.repo, params.pr);
-      const sourceChanged = Object.keys(prFiles).some((filename) => {
-        if (!filename) return false;
-        const cls = classifyPath(filename).class;
-        return cls === 'app' || cls === 'test';
-      });
-      if (sourceChanged) {
-        fail(
-          'code-reviewer is required in completedLenses when source code changed',
-        );
-      }
-    }
+    requireCodeReviewer(params.repo, params.pr, completedLenses);
 
     // Collect carried refusals for this engine from earlier passes in this run.
     const priorPasses = collectRunLensPasses(issueCommentsForRun);
@@ -2230,6 +2216,23 @@ export function postPrComment(params: PostPrCommentParams): {
   return { comment_id: commentId, verified: true };
 }
 
+/** Every v4 pass over changed app or test source must complete `code-reviewer`. */
+function requireCodeReviewer(
+  repo: string,
+  pr: number,
+  completedLenses: readonly string[],
+): void {
+  if (completedLenses.includes('code-reviewer')) return;
+  const sourceChanged = Object.keys(getPrFiles(repo, pr)).some((filename) =>
+    ['app', 'test'].includes(classifyPath(filename).class),
+  );
+  if (sourceChanged) {
+    fail(
+      'code-reviewer is required in completedLenses when source code changed',
+    );
+  }
+}
+
 /**
  * Publish the round's completion marker once the ledger backs the result.
  */
@@ -2283,6 +2286,7 @@ export function attest(params: AttestParams): AttestResult {
   if (data.version === PROTOCOL_VERSION) {
     const completed = data.completedLenses ?? [];
     const declined = data.declinedLenses ?? [];
+    requireCodeReviewer(params.repo, params.pr, completed);
     // Verify carried refusals from prior passes of this engine in this run.
     const priorPasses = collectRunLensPasses(issueComments);
     const myEngine = engineIdentity(params.engine);
@@ -2314,10 +2318,7 @@ export function attest(params: AttestParams): AttestResult {
       const fingerprints = data.findingFingerprints.join(',');
       marker = `<!-- local-review-complete:v4 engine=${params.engine} round=${params.round} base=${params.base} before=${params.before} head=${params.head} classification=${data.classification} fingerprints=${fingerprints} completed=${completedStr} declined=${declinedStr} result-sha256=${resultHash} -->`;
     }
-    if (
-      declined.length > 0 &&
-      !declined.every((entry) => content.includes(entry.lens))
-    ) {
+    if (declined.length > 0) {
       const details = declined
         .map(
           (entry) =>

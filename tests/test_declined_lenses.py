@@ -9,9 +9,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-HANDOFF_PATH = REPO_ROOT / "packages/review-ledger/protocol/local-review-handoff.py"
+# A harness copy, so the ledger beside it is the vendored one and needs no build.
+HANDOFF_PATH = REPO_ROOT / ".claude/skills/critique/scripts/local-review-handoff.py"
 HERD_CONFIG_PATH = REPO_ROOT / "prompts/skills/hreview/scripts/herd-config.py"
 LINT_LENSES_PATH = REPO_ROOT / "scripts/lint-review-lenses.py"
 
@@ -261,6 +263,38 @@ def test_lint_review_lenses_passes() -> None:
     )
     assert proc.returncode == 0, proc.stderr or proc.stdout
     assert "7 canonical lenses verified" in proc.stdout
+
+
+def test_lint_review_lenses_compares_the_table_not_the_prose(tmp_path: Path) -> None:
+    lint = _load_module("lint_lenses_i846", LINT_LENSES_PATH)
+    canonical = lint.load_canonical_lenses()
+    skill = tmp_path / "SKILL.md"
+    rows = "".join(f"| signal | `{lens}` |\n" for lens in canonical)
+    skill.write_text(rows)
+    assert lint.check_file(skill, canonical) == []
+    skill.write_text(rows.replace("| signal | `security-reviewer` |", "| signal | `security-review` |")
+                     + "\nRun `security-reviewer`.\n")
+    assert "does not match" in lint.check_file(skill, canonical)[0]
+
+
+def test_required_ci_gate_accepts_the_vendored_ledger_protocol() -> None:
+    jobs = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+    [step] = [step for step in jobs["static-checks"]["steps"]
+              if "--protocol-version" in step.get("run", "")]
+    proc = subprocess.run(["bash", "-c", step["run"]], cwd=REPO_ROOT, capture_output=True,
+                          text=True, check=False)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_declined_lens_without_a_roster_fails_closed() -> None:
+    handoff = _load_module("handoff_i846_5", HANDOFF_PATH)
+    run_row, run = _make_run_row(handoff)
+    decline = f"security-reviewer:policy-refusal:unknown:{REFUSAL_SHA}:original"
+    declined = _v4_pass_row(20, "codex", 1, HEAD1, "code-reviewer", decline)
+    with pytest.raises(handoff.HandoffError, match="need a declared roster"):
+        handoff._sequence_decision([run_row, declined], run, HEAD1)
+    clean = _v4_pass_row(20, "codex", 1, HEAD1, "code-reviewer")
+    assert handoff._sequence_decision([run_row, clean], run, HEAD1)["status"] == "next"
 
 
 def test_reviewer_entry_accepts_shipped_ledger_and_rejects_unknown_protocol(

@@ -183,7 +183,7 @@ the tier resolved to Deep, and Phase 0 checks it against the PR's tier marker.
   signals, `silent-failure-hunter`.
 - Deep mode selects only the relevant lenses from `code-reviewer`,
   `silent-failure-hunter`, `type-design-analyzer`, `comment-analyzer`,
-  `pr-test-analyzer`, `security-review`, and the tenant-coupling pass.
+  `pr-test-analyzer`, `security-reviewer`, and the tenant-coupling pass.
 - Five agents is the maximum for one pass. The matrix is a ceiling, not a
   target.
 
@@ -214,7 +214,7 @@ The stance follows the tier's schedule, not the round ordinal alone:
   `$AGENT_LOOP_REVIEW_DIFF_UNCHANGED` is `1`, the runner has already found the
   PR's diff byte-identical to one both engines reported clean: run the round as
   the convergence round without recomputing it. Without the runner, check it
-  yourself: when Claude's latest `local-review-pass:v3` marker names
+  yourself: when Claude's latest `local-review-pass:v3` or `v4` marker names
   `base=B head=H` and `git diff B H` is byte-identical to `git diff` from the
   recorded PR base to the recorded head, the change has already converged. Run
   the round as the convergence round.
@@ -406,8 +406,8 @@ files it reviews, never by the findings it may report.
 
 ### Convergence rounds (any round whose stance is convergence)
 
-Run only `code-reviewer`, `silent-failure-hunter`, and `security-review` when its
-signal is present. Drop `type-design-analyzer`, `comment-analyzer`,
+Run only `code-reviewer`, `silent-failure-hunter`, and `security-reviewer` when
+its signal is present, plus any lens the brief names as owed. Drop `type-design-analyzer`, `comment-analyzer`,
 `pr-test-analyzer`, and the tenant-coupling pass: they found what they were going
 to find in rounds 1–2, and they audit a surface that regenerates every time it is
 hardened, so they are guaranteed to return work and guaranteed not to change what
@@ -531,8 +531,9 @@ For confirmed fixes, including cleanup inherited from refactorpass:
 7. after the final lane, write the v4 structured result with `write-result`,
    passing `--completed-lens <id>` for every completed canonical lens (and
    `--declined-lens <id>=<private-refusal-file>` plus `--model <id>` for any
-   non-`code-reviewer` lens refused on policy grounds). At least one lens must
-   complete, and `code-reviewer` is required whenever source code changed and
+   non-`code-reviewer` lens first refused on policy grounds in this pass; the
+   helper adds earlier refusals itself and rejects a repeat). At least one lens
+   must complete, and `code-reviewer` is required whenever source code changed and
    cannot be declined; if `code-reviewer` is refused or zero lenses complete,
    stop via whole-pass refusal or block. Under agent-loop the wrapper owns the
    committed-pass marker.

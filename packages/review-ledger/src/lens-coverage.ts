@@ -406,7 +406,7 @@ export function evaluateLensCoverage(
         idx++;
       }
     }
-    eligibleCoverReachable = uncoveredLenses.every((lens) =>
+    eligibleCoverReachable = uncoveredLenses.some((lens) =>
       [...remainingEngines].some((engine) => isEligibleCover(engine, lens)),
     );
   }

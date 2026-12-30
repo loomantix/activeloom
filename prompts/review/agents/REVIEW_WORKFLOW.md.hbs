@@ -291,6 +291,10 @@ without a return pass when every participant holds evidence at the exact
 current head. For literal
 repeated steps, use the runner's finite `--chain` instead of `--cycle`.
 
+`next-pass` can also return `owed_lenses` and `suppressed_lenses`. Put both in
+the pass brief: the pass runs every owed lens, even in a Lean or convergence
+round that would drop it, and does not ask for a suppressed lens again.
+
 Convergence requires every participant's latest attestation on the current
 head. Any material fix requires a later clean or minor pass by a different
 engine; the fixing engine's post-fix attestation stays valid. Coverage alone
@@ -600,6 +604,12 @@ When `emit` is true, invoke the ledger's `emit-telemetry` command with:
 - `--status clean`, `changed`, or `blocked` as actually observed;
 - `--token-source unavailable`, omitting token/model/version arguments;
 - `--findings-file` pointing to an explicit numeric findings object below.
+
+For a finished v4 result, also pass `--completed-lens <id>` for each entry of its
+`completedLenses`, `--model-id <id>` when the model is known, and
+`--declined-lenses-file <file>` holding its `declinedLenses` array as JSON
+(`jq .declinedLenses <result-file>`). Omit all three for a cleanup, a blocked
+pass or a v3 result.
 
 Omit `--changeset-file` to use the package's changeset classifier. A cleanup
 that stops at its previously spent latch reports `clean`. Pass the original

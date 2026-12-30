@@ -269,13 +269,7 @@ def _fail(message: str) -> NoReturn:
 
 
 def _ledger_helper() -> str:
-    sibling = Path(__file__).with_name("review-ledger.js")
-    if sibling.exists():
-        return str(sibling)
-    dist = Path(__file__).resolve().parent.parent / "dist" / "review-ledger.bundle.js"
-    if dist.exists():
-        return str(dist)
-    return str(sibling)
+    return str(Path(__file__).with_name("review-ledger.js"))
 
 
 def _ledger_json(
@@ -1959,6 +1953,7 @@ def _build_run_content(
     mode: str,
     order_marker: str | None,
     transition_id: str | None,
+    pin_lenses: bool = True,
 ) -> str:
     content = base_content
     trigger = getattr(args, "trigger", None)
@@ -1974,7 +1969,8 @@ def _build_run_content(
             f"<details>\n<summary>Scope and authorization</summary>\n\n{content}\n\n</details>"
         )
     # Pin v4 structured lens recording at new run creation.
-    content = f"{LENS_PROTOCOL_V4_MARKER}\n\n{content}"
+    if pin_lenses:
+        content = f"{LENS_PROTOCOL_V4_MARKER}\n\n{content}"
     if sequence is not None:
         # Run v1 hashes arbitrary content, so this policy and its order
         # provenance are bound without changing the vendored ledger's marker or
@@ -2093,8 +2089,10 @@ def _start_run_checked(args: argparse.Namespace) -> None:
         and previous["base"] == args.base
         and previous["start_head"] == args.head
     ):
+        # A run started before the lens pin existed must still replay unchanged.
         replay_content = _build_run_content(
-            base_content, args, sequence, mode, order_marker, transition_id
+            base_content, args, sequence, mode, order_marker, transition_id,
+            pin_lenses=previous["lens_protocol_version"] == 4,
         )
         scope_match = re.search(
             r"<!-- local-review-scope:v1 [^\n]*decision=(?P<decision>keep|split) -->\n\n",
@@ -3404,12 +3402,10 @@ def _sequence_decision(
     lens_eval: dict[str, Any] | None = None
     if has_v4:
         roster = _latest_roster_from_rows(rows)
-        if roster is not None:
-            author, reviewers, solo_declared = roster
-        else:
-            author = None
-            reviewers = list(dict.fromkeys(sequence))
-            solo_declared = False
+        if roster is None and any(item.get("declinedLenses") for item in lens_passes):
+            # Without an author, that engine's own pass would count as cover.
+            _fail("declined lenses need a declared roster; run post-roster first")
+        author, reviewers, solo_declared = roster or (None, [], False)
         lens_eval = _evaluate_lenses_shared(
             {
                 "head": head,

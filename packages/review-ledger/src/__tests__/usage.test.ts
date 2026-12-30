@@ -76,6 +76,23 @@ describe('CLI usage', () => {
     },
   );
 
+  it('documents the lens flags a v4 pass must supply', () => {
+    expect(flagsOf('write-result')).toEqual(
+      expect.arrayContaining([
+        '--completed-lens',
+        '--declined-lens',
+        '--model',
+      ]),
+    );
+    expect(flagsOf('emit-telemetry')).toEqual(
+      expect.arrayContaining([
+        '--completed-lens',
+        '--declined-lenses-file',
+        '--model-id',
+      ]),
+    );
+  });
+
   it('lists every subcommand on bare --help', () => {
     const { code, out } = captureStdout(() => runCli(['--help']));
     expect(code).toBe(0);

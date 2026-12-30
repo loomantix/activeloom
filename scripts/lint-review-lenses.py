@@ -10,6 +10,9 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CONSTANTS_PATH = REPO_ROOT / "packages/review-ledger/src/constants.ts"
 
+# A lens table row, or a numbered lens entry in the engines that list them.
+LENS_ENTRY_RE = re.compile(r"^(?:\|[^|\n]*\| |\d+\. \*\*)`([a-z-]+)`", re.MULTILINE)
+
 ENGINE_TEMPLATES: dict[str, Path] = {
     "claude": REPO_ROOT / "prompts/review/claude/skills/critique/SKILL.md.hbs",
     "codex": REPO_ROOT / "prompts/review/codex/skills/critique/SKILL.md.hbs",
@@ -42,10 +45,11 @@ def check_file(path: Path, canonical: tuple[str, ...]) -> list[str]:
     if not path.is_file():
         return [f"{path}: file missing"]
     text = path.read_text(encoding="utf-8")
-    missing = [lens for lens in canonical if f"`{lens}`" not in text]
-    if missing:
+    listed = LENS_ENTRY_RE.findall(text)
+    if sorted(listed) != sorted(canonical):
         return [
-            f"{path.relative_to(REPO_ROOT)}: missing canonical lens ID(s): {', '.join(missing)}"
+            f"{path}: lens list {', '.join(listed) or '(none)'} "
+            f"does not match SUPPORTED_LENSES {', '.join(canonical)}"
         ]
     return []
 

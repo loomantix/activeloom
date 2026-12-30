@@ -496,6 +496,10 @@ without a return pass when every participant holds evidence at the exact
 current head. For literal
 repeated steps, use the runner's finite `--chain` instead of `--cycle`.
 
+`next-pass` can also return `owed_lenses` and `suppressed_lenses`. Put both in
+the pass brief: the pass runs every owed lens, even in a Lean or convergence
+round that would drop it, and does not ask for a suppressed lens again.
+
 Convergence requires every participant's latest attestation on the current
 head. Any material fix requires a later clean or minor pass by a different
 engine; the fixing engine's post-fix attestation stays valid. Coverage alone
@@ -629,7 +633,7 @@ de-escalates only through the lens that owns it:
 
 | Trigger                          | Owning lens                                 |
 | -------------------------------- | ------------------------------------------- |
-| 1 sensitive path                 | `security-review`                           |
+| 1 sensitive path                 | `security-reviewer`                         |
 | 2 irreversible data or artifact  | `code-reviewer` (migration/compat pass)     |
 | 3 fans out past this repo        | `code-reviewer` on the consumed contract    |
 | 4 non-obvious deployed behaviour | `silent-failure-hunter` + `code-reviewer`   |
@@ -1263,6 +1267,12 @@ node <ledger-helper> emit-telemetry \
   --repo-instructions-sha256 <from hash helper> \
   --findings-file <path>
 ```
+
+For a finished v4 result, also pass `--completed-lens <id>` for each entry of its
+`completedLenses`, `--model-id <id>` when the model is known, and
+`--declined-lenses-file <file>` holding its `declinedLenses` array as JSON
+(`jq .declinedLenses <result-file>`). Omit all three for a cleanup, a blocked
+pass or a v3 result.
 
 Omit `--review-tier`, `--engine-version`, `--duration-seconds`, `--tokens-file`,
 `--lanes-file`, `--prompt-stack-sha256`, `--prompt-stack-version`, and

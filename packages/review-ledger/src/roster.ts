@@ -4,6 +4,7 @@ import {
   engineIdentity,
   PASS_V3_RE,
   PASS_V4_RE,
+  RECOVERY_V1_RE,
   ROSTER_ANY_MARKER,
   ROSTER_V1_MARKER,
   ROSTER_V1_RE,
@@ -699,6 +700,19 @@ export function collectRunLensPasses(
   for (const row of ordered) {
     if (Number(row['id']) <= floorId) continue;
     const body = String(row['body'] ?? '');
+    const recovery = RECOVERY_V1_RE.exec(body)?.groups;
+    if (recovery && latestRun && recovery['run'] === latestRun.id) {
+      // A recovered pass covers nothing and supersedes the engine's earlier pass.
+      passes.push({
+        engine: recovery['engine'] as SupportedEngine,
+        round: Number(recovery['round']),
+        head: recovery['head']!,
+        status: 'blocked',
+        classification: 'blocked',
+        protocolVersion: latestRun.lensProtocolVersion,
+      });
+      continue;
+    }
     const parsed = parseAttestationRow(body);
     if (!parsed) continue;
     if (latestRun?.lensProtocolVersion === 4 && parsed.protocolVersion !== 4) {

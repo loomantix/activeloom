@@ -9,6 +9,7 @@
 import {
   SUPPORTED_CLASSIFICATIONS,
   SUPPORTED_ENGINES,
+  SUPPORTED_LENSES,
   SUPPORTED_OUTCOMES,
   SUPPORTED_SEVERITIES,
   SUPPORTED_SIDES,
@@ -198,9 +199,11 @@ const COMMANDS: Record<string, CommandUsage> = {
   },
   'write-result': {
     summary:
-      "Write this pass's canonical v3 result file for a clean or changed pass.",
-    synopsis: `${SCOPE} ${RESULT_IDENTITY} --result-file <file> [--classification <${oneOf(SUPPORTED_CLASSIFICATIONS)}>] [--allowed-heads-file <file>] [--actor <login>] ${HISTORY}`,
+      "Write this pass's canonical result file for a clean or changed pass.",
+    synopsis: `${SCOPE} ${RESULT_IDENTITY} --result-file <file> [--classification <${oneOf(SUPPORTED_CLASSIFICATIONS)}>] [--completed-lens <lens-id>]... [--declined-lens <lens-id>=<refusal-file>]... [--model <model-id>] [--allowed-heads-file <file>] [--actor <login>] ${HISTORY}`,
     notes: [
+      `Runs pinned to v4 need --completed-lens once per finished lens. Lens IDs: ${SUPPORTED_LENSES.join(', ')}.`,
+      '--declined-lens records only a refusal first made in this pass; the helper adds carried refusals itself.',
       '--before is the PR head this pass started from; --head is the head it ends on.',
       '--classification is required only when the head moved, and only takes minor or material.',
       'Outside agent-loop, publish the written result with validate-result and then attest.',
@@ -211,7 +214,7 @@ const COMMANDS: Record<string, CommandUsage> = {
     synopsis: `${SCOPE} ${RESULT_IDENTITY} --result-file <file> --expected-recovery-sha256 <sha256> [--allowed-heads-file <file>] [--actor <login>] ${HISTORY}`,
   },
   'write-blocked-result': {
-    summary: 'Write a blocked v3 result naming one blocker.',
+    summary: 'Write a blocked result naming one blocker.',
     synopsis: `${RESULT_IDENTITY} --result-file <file> --blocker-file <file>`,
   },
   'validate-result': {
@@ -267,7 +270,7 @@ const COMMANDS: Record<string, CommandUsage> = {
   },
   'emit-telemetry': {
     summary: "Record this pass's telemetry; always exits 0.",
-    synopsis: `${SCOPE} --engine <engine> --pass-type <${oneOf(TELEMETRY_PASS_TYPES)}> --trigger <${oneOf(TELEMETRY_TRIGGERS)}> --stance <${oneOf(TELEMETRY_STANCES)}> --status <${oneOf(TELEMETRY_STATUSES)}> --token-source <${oneOf(TELEMETRY_TOKEN_SOURCES)}> --round <n> --base ${SHA} --head ${SHA} --findings-file <file> [--review-tier <${oneOf(TELEMETRY_REVIEW_TIERS)}>] [--idempotency-key <key>] [--telemetry-run-id <id>] [--engine-version <v>] [--tokens-file <file>] [--lanes-file <file>] [--changeset-file <file> | --diff-file <file>] [--prompt-surface <glob>]... [--duration-seconds <n>] [--emitted-at <iso>] [--prompt-stack-sha256 <sha256>] [--prompt-stack-version <v>] [--repo-instructions-sha256 <sha256>] [--truncated] [--dry-run] [--actor <login>]`,
+    synopsis: `${SCOPE} --engine <engine> --pass-type <${oneOf(TELEMETRY_PASS_TYPES)}> --trigger <${oneOf(TELEMETRY_TRIGGERS)}> --stance <${oneOf(TELEMETRY_STANCES)}> --status <${oneOf(TELEMETRY_STATUSES)}> --token-source <${oneOf(TELEMETRY_TOKEN_SOURCES)}> --round <n> --base ${SHA} --head ${SHA} --findings-file <file> [--review-tier <${oneOf(TELEMETRY_REVIEW_TIERS)}>] [--idempotency-key <key>] [--telemetry-run-id <id>] [--engine-version <v>] [--model-id <model-id>] [--completed-lens <lens-id>]... [--declined-lenses-file <file>] [--tokens-file <file>] [--lanes-file <file>] [--changeset-file <file> | --diff-file <file>] [--prompt-surface <glob>]... [--duration-seconds <n>] [--emitted-at <iso>] [--prompt-stack-sha256 <sha256>] [--prompt-stack-version <v>] [--repo-instructions-sha256 <sha256>] [--truncated] [--dry-run] [--actor <login>]`,
   },
   'enrich-telemetry-duration': {
     summary: 'Add a measured duration to an emitted telemetry record.',

@@ -518,8 +518,9 @@ role references needed for the selected lenses.
     structured result at `$AGENT_LOOP_REVIEW_RESULT_FILE` when set, passing
     `--completed-lens <id>` for every completed canonical lens (and
     `--declined-lens <id>=<private-refusal-file>` plus `--model <id>` for any
-    non-`code-reviewer` lens refused on policy grounds). At least one lens must
-    complete, and `code-reviewer` is required whenever source code changed and
+    non-`code-reviewer` lens first refused on policy grounds in this pass; the
+    helper adds earlier refusals itself and rejects a repeat). At least one lens
+    must complete, and `code-reviewer` is required whenever source code changed and
     cannot be declined; if `code-reviewer` is refused or zero lenses complete,
     stop via whole-pass refusal or block. The outer wrapper validates it and
     owns the pass/completion attestation. Inside agent-loop, omit thread and

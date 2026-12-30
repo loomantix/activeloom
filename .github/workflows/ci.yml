@@ -148,7 +148,7 @@ jobs:
         if: '!cancelled()'
         run: npx --yes prettier@3.8.3 --check .
 
-      - name: Vendored ledger speaks review contract v3
+      - name: Vendored ledger speaks a supported review protocol
         if: '!cancelled()'
         run: |
           set -euo pipefail
@@ -156,8 +156,8 @@ jobs:
             echo "::error::node could not execute the vendored ledger: $actual"
             exit 1
           fi
-          [ "$actual" = 3 ] || {
-            echo "::error::vendored ledger reports protocol '$actual', contract v3 requires 3"
+          [ "$actual" = 3 ] || [ "$actual" = 4 ] || {
+            echo "::error::vendored ledger reports protocol '$actual'; review contract v3 requires 3 or 4"
             exit 1
           }
 

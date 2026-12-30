@@ -236,6 +236,46 @@ describe('evaluateLensCoverage shared evaluator', () => {
     expect(res.suppressedByEngine['codex']).toEqual(['security-reviewer']);
   });
 
+  it('keeps going while any uncovered lens is still reachable', () => {
+    const pass = {
+      round: 1,
+      head: HEAD1,
+      status: 'clean' as const,
+      classification: 'clean' as const,
+      protocolVersion: 4 as const,
+      completedLenses: ['code-reviewer' as const],
+    };
+    const tenant = { ...secDecline, lens: 'tenant-coupling' as const };
+    const input = {
+      head: HEAD1,
+      author: null,
+      reviewers: ['claude', 'codex'],
+      soloDeclared: false,
+      sequence: ['claude', 'codex'],
+      planMode: 'cycle' as const,
+      maxRounds: 4,
+    };
+    const claude = {
+      ...pass,
+      engine: 'claude',
+      declinedLenses: [secDecline, tenant],
+    };
+    const one = evaluateLensCoverage({
+      ...input,
+      passes: [claude, { ...pass, engine: 'codex', declinedLenses: [tenant] }],
+    });
+    expect(one.uncoveredLenses).toHaveLength(2);
+    expect(one.eligibleCoverReachable).toBe(true);
+    const none = evaluateLensCoverage({
+      ...input,
+      passes: [
+        claude,
+        { ...pass, engine: 'codex', declinedLenses: [secDecline, tenant] },
+      ],
+    });
+    expect(none.eligibleCoverReachable).toBe(false);
+  });
+
   it('excludes author, last material fixer, changed(minor), v3, and solo from covering', () => {
     // Author alone cannot cover
     const authorOnly = evaluateLensCoverage({
