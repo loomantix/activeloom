@@ -232,8 +232,9 @@ export function parseDeclinedLensesMarker(
  *   rest of the run. Later completion claims by that engine fail closed;
  *   omitting a carried refusal in a later v4 pass fails closed.
  * - Final-head lens cover is evaluated strictly from each eligible engine's
- *   latest pass at `head`: requires a v4 `clean` pass at `head` by another
- *   non-author roster reviewer (excluding author and last material fixer).
+ *   latest pass at `head`: requires a v4 `clean` pass at `head` by an eligible
+ *   roster reviewer (always excluding last material fixer, and excluding the PR
+ *   author only when `excludeAuthor` is enabled).
  * - Solo acknowledgement, blocked, recovery-only, `changed`, and v3/unknown
  *   records never count as cover.
  */
@@ -241,6 +242,7 @@ export function evaluateLensCoverage(
   input: LensCoverageInput,
 ): LensCoverageResult {
   const authorId = input.author ? engineIdentity(input.author) : null;
+  const excludeAuthor = input.excludeAuthor ?? false;
   const reviewerSet = new Set(input.reviewers.map(engineIdentity));
 
   // Track carried refusals per engine across the run.
@@ -330,7 +332,7 @@ export function evaluateLensCoverage(
   const isEligibleCover = (engine: string, lens: SupportedLens): boolean => {
     if (input.soloDeclared) return false;
     if (!reviewerSet.has(engine)) return false;
-    if (authorId !== null && engine === authorId) return false;
+    if (excludeAuthor && authorId !== null && engine === authorId) return false;
     if (lastMaterialFixer !== null && engine === lastMaterialFixer)
       return false;
     if (suppressedMap.get(engine)?.has(lens)) return false;

@@ -344,9 +344,15 @@ launcher paths before spending a pass. Preserve a user-specified sequence.
 For a repeating Codex → Claude Code cycle, start with `--order-source explicit --cycle codex,claude`.
 A clean first cycle can converge. For a literal Codex → Claude Code → Codex
 plan, use the runner's finite `--chain codex,claude,codex`.
-The author engine is a required participant when named in the sequence, even
-though it does not count as an independent reviewer in the roster. Do not
-change authorship or shrink the roster to make coverage pass.
+The author engine is included in the review roster by default (running in a
+fresh independent session). Repositories that require strict cross-engine
+author exclusion opt in via `review.exclude_author: true` in
+`.activeloom-herd.json` (recorded on the roster via `post-roster
+--exclude-author`). In both modes, `lastMaterialFixer` independence is
+enforced: the engine that pushed a material fix cannot self-attest or cover a
+declined lens on that fix commit without a later independent pass by a
+different engine. Do not change authorship or shrink the roster to make
+coverage pass.
 
 Before each leg, run:
 
@@ -406,11 +412,14 @@ and aborts the pass mid-fix.
 A `preflight-publish` refusal of the publish-fixes manifest publishes nothing
 and does not spend that publication: correct the named findings and call again.
 
-The author engine's own adversarial pass never counts toward coverage. It
-re-reads the change while still holding the rationale that produced it, which is
-the opposite of the cold read the relay exists to obtain. `coverage` reports it
-as `authorAttested` so the fact stays visible, but the tier counts distinct
-non-author engines only.
+By default (`review.exclude_author: false`), a fresh independent review session
+by the PR author engine participates in the roster and can cover declined lenses
+as long as it was not the `lastMaterialFixer`. When strict author exclusion is
+enabled (`review.exclude_author: true`, or on legacy rosters without
+`exclude-author=`), the author engine is excluded from the roster and cannot
+cover declined lenses. In both modes, `coverage` reports the author's own
+attestation as `authorAttested` and reports `nonAuthorAttested` separately so
+cross-engine coverage stays visible.
 
 The `agent-loop` skill automates a two-engine instance of this relay with a
 required non-mutating validation hook plus `review_max_rounds`,

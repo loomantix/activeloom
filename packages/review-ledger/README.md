@@ -293,13 +293,13 @@ review-ledger verify-coverage --repo owner/repo --pr 123 --head <sha>
 ```
 
 The roster marker is `local-review-roster:v2`. Its `declaration-sha256` covers
-`author`, `reviewers`, `head`, and `supersedes` together with the recorded
-reason, so no field can be edited in place after the fact; `head=` binds the
-declaration to the commit it was made over; and `supersedes=` chains each
-replacement to the roster it replaces. Pull requests carrying the older
-`local-review-roster:v1` marker still read, but v1 puts the declaration outside
-its own hash and names no commit, so a v1 roster is advisory: re-post it to
-record the same choice as v2 evidence.
+`author`, `reviewers`, `head`, `supersedes`, and `exclude-author` together with
+the recorded reason, so no field can be edited in place after the fact; `head=`
+binds the declaration to the commit it was made over; `supersedes=` chains each
+replacement to the roster it replaces; and `exclude-author=` records whether the
+author engine is excluded (`--exclude-author`, default `false`). Pull requests
+carrying older `local-review-roster:v1` or `v2` markers without `exclude-author=`
+continue to verify under strict author exclusion (`excludeAuthor: true`).
 
 Neither `coverage` nor `verify-coverage` is a merge gate, and neither should be
 wired into one. A developer who has looked at a change and judged its review
@@ -308,9 +308,12 @@ legitimate outcome, not a degraded one — what these commands owe you is an
 accurate record of what happened, not a verdict on it.
 
 `coverage` reports a `tier` over distinct **non-author** engines that attested
-the exact head: `solo` (none), `cross` (one), `full` (two or more). The author
-engine's own pass is reported as `authorAttested` but never counted — it re-reads
-a change while still holding the rationale that produced it.
+the exact head: `solo` (none), `cross` (one), `full` (two or more). By default
+(`excludeAuthor: false`), the author engine may appear in `reviewers` and cover
+declined lenses (as long as it is not the `lastMaterialFixer`). Pass
+`--exclude-author` to `post-roster` to opt into strict author exclusion. In both
+modes, the author engine's own pass is reported as `authorAttested` and
+`nonAuthorAttested` counts distinct non-author engines.
 
 Because coverage is keyed to the exact head, it is also the invalidation rule.
 An engine whose newest attestation names an earlier commit has not reviewed what
