@@ -361,15 +361,16 @@ launcher paths before spending a pass. Preserve a user-specified sequence.
 For a repeating Codex → Claude Code cycle, start with `--order-source explicit --cycle codex,claude`.
 A clean first cycle can converge. For a literal Codex → Claude Code → Codex
 plan, use the runner's finite `--chain codex,claude,codex`.
-The author engine is included in the review roster by default (running in a
-fresh independent session). Repositories that require strict cross-engine
+`hreview` includes the author engine in the review roster by default (running in
+a fresh independent session). Repositories that require strict cross-engine
 author exclusion opt in via `review.exclude_author: true` in
 `.activeloom-herd.json` (recorded on the roster via `post-roster
---exclude-author`). In both modes, `lastMaterialFixer` independence is
-enforced: the engine that pushed a material fix cannot self-attest or cover a
-declined lens on that fix commit without a later independent pass by a
-different engine. Do not change authorship or shrink the roster to make
-coverage pass.
+--exclude-author`). The chain runner keeps the mode of a roster that is already
+declared; a roster it posts itself excludes the author. In both modes, the
+engine that made the last material fix keeps a valid attestation at its fix
+head, but convergence also needs a later clean or minor pass by a different
+engine, and that fixing engine never covers a declined lens. Do not change
+authorship or shrink the roster to make coverage pass.
 
 Before each leg, run:
 

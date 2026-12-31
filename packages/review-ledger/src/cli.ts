@@ -455,6 +455,12 @@ export function parseCliArgs(argv: string[]): CliArgs {
       continue;
     }
 
+    if (arg === '--no-exclude-author') {
+      args.excludeAuthor = false;
+      i++;
+      continue;
+    }
+
     if (arg === '--truncated') {
       args.truncated = true;
       i++;
@@ -1513,7 +1519,7 @@ function runCliCommand(argv: string[]): number | Promise<number> {
           'post-roster requires --repo, --pr, --head, --author, --reviewers, and --content-file',
         );
       }
-      const excludeAuthor = args.excludeAuthor ?? false;
+      const excludeAuthor = args.excludeAuthor;
       const out = postRoster({
         repo: args.repo,
         pr: args.pr,

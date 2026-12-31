@@ -242,7 +242,7 @@ export function evaluateLensCoverage(
   input: LensCoverageInput,
 ): LensCoverageResult {
   const authorId = input.author ? engineIdentity(input.author) : null;
-  const excludeAuthor = input.excludeAuthor ?? false;
+  const excludeAuthor = input.excludeAuthor ?? true;
   const reviewerSet = new Set(input.reviewers.map(engineIdentity));
 
   // Track carried refusals per engine across the run.

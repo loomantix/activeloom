@@ -45,7 +45,7 @@ import { createHash } from "crypto";
 // src/constants.ts
 var PROTOCOL_VERSION = 4;
 var LEGACY_PROTOCOL_VERSION = 3;
-var PACKAGE_VERSION = true ? "1.30.0" : "0.0.0-dev";
+var PACKAGE_VERSION = true ? "1.30.1" : "0.0.0-dev";
 var SUBPROCESS_MAX_BUFFER = 256 * 1024 * 1024;
 var EXPECTED_ACTOR_ENV = "AGENT_LOOP_REVIEW_ACTOR";
 var EXPECTED_THREADS_SHA256_ENV = "AGENT_LOOP_REVIEW_THREADS_SHA256";
@@ -793,7 +793,7 @@ function parseDeclinedLensesMarker(raw, completedLenses) {
 }
 function evaluateLensCoverage(input) {
   const authorId = input.author ? engineIdentity(input.author) : null;
-  const excludeAuthor = input.excludeAuthor ?? false;
+  const excludeAuthor = input.excludeAuthor ?? true;
   const reviewerSet = new Set(input.reviewers.map(engineIdentity));
   const suppressedMap = /* @__PURE__ */ new Map();
   const declinedOrigins = /* @__PURE__ */ new Map();
@@ -4162,7 +4162,7 @@ var COMMANDS = {
   },
   "post-roster": {
     summary: "Declare the review roster.",
-    synopsis: `${SCOPE} --head ${SHA} --author ${ENGINE} --reviewers <engine[,engine[,engine]]|none> --content-file <file> [--exclude-author] [--actor <login>]`
+    synopsis: `${SCOPE} --head ${SHA} --author ${ENGINE} --reviewers <engine[,engine[,engine]]|none> --content-file <file> [--exclude-author|--no-exclude-author] [--actor <login>]`
   },
   "read-roster": {
     summary: "Print the effective review roster.",
@@ -20977,7 +20977,23 @@ function parseReviewers(raw, author, options) {
   if (raw === "none") {
     return [];
   }
-  return validateReviewers(raw.split(","), author, engineIdentity, options);
+  const reviewers = validateReviewers(
+    raw.split(","),
+    author,
+    engineIdentity,
+    options
+  );
+  requireIndependentReviewer(reviewers, author);
+  return reviewers;
+}
+function requireIndependentReviewer(reviewers, author) {
+  if (reviewers.length > 0 && reviewers.every(
+    (engine) => engineIdentity(engine) === engineIdentity(author)
+  )) {
+    fail(
+      "the author engine cannot be the only reviewer; declare a solo relay with --reviewers none"
+    );
+  }
 }
 function validateReviewers(reviewers, author, identity2 = engineIdentity, options) {
   const excludeAuthor = options?.excludeAuthor ?? false;
@@ -21130,6 +21146,7 @@ function buildRosterBody(params) {
   validateReviewers(params.reviewers, params.author, engineIdentity, {
     excludeAuthor
   });
+  requireIndependentReviewer(params.reviewers, params.author);
   requireSha(params.head, "head");
   if (params.supersedes !== null && (!Number.isSafeInteger(params.supersedes) || params.supersedes < 1)) {
     fail("supersedes must be a positive comment id");
@@ -21298,7 +21315,8 @@ function postRoster(params) {
   const needsFreshRoster = Boolean(
     currentRun2?.ownerTransition && (existing.commentId ?? 0) <= currentRun2.commentId
   );
-  const excludeAuthor = params.excludeAuthor ?? false;
+  const inherited = needsFreshRoster ? null : existing.excludeAuthor;
+  const excludeAuthor = params.excludeAuthor ?? inherited ?? false;
   const replayCandidate = existing.present && existing.version === 2 && !needsFreshRoster ? buildRosterBody({
     author: params.author,
     reviewers: params.reviewers,
@@ -28465,6 +28483,11 @@ function parseCliArgs(argv) {
       i++;
       continue;
     }
+    if (arg === "--no-exclude-author") {
+      args.excludeAuthor = false;
+      i++;
+      continue;
+    }
     if (arg === "--truncated") {
       args.truncated = true;
       i++;
@@ -29343,7 +29366,7 @@ function runCliCommand(argv) {
           "post-roster requires --repo, --pr, --head, --author, --reviewers, and --content-file"
         );
       }
-      const excludeAuthor = args.excludeAuthor ?? false;
+      const excludeAuthor = args.excludeAuthor;
       const out = postRoster({
         repo: args.repo,
         pr: args.pr,

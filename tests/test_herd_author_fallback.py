@@ -152,13 +152,11 @@ def test_no_worker_engine_refuses(world: dict[str, Any]) -> None:
 
 def test_no_eligible_reviewer_refuses(world: dict[str, Any]) -> None:
     world["profile"].orders["lean"] = ["claude"]
-    assert resolve()["reviewers"] == ["claude"]
-    with pytest.raises(herd.AuthorError) as caught:
-        resolve(exclude_author=True)
-    assert caught.value.reason == "no-reviewer"
-    with pytest.raises(herd.AuthorError) as caught:
-        resolve(author="claude", exclude_author=True)
-    assert caught.value.reason == "no-reviewer"
+    for exclude_author in (False, True):
+        for author in (None, "claude"):
+            with pytest.raises(herd.AuthorError) as caught:
+                resolve(author=author, exclude_author=exclude_author)
+            assert caught.value.reason == "no-reviewer"
 
 
 @pytest.mark.parametrize("policy", [
@@ -219,6 +217,12 @@ def test_cli_forwards_the_author_and_tier(world: dict[str, Any], monkeypatch: py
     from_repo = json.loads(capsys.readouterr().out)
     assert from_repo["exclude_author"] is True
     assert from_repo["reviewers"] == ["claude", "gemini"]
+
+    # A resumed permissive roster overrides a repository that has since turned strict.
+    assert herd.main(["resolve-author", "--repo", REPO, "--tier", "deep", "--author", "codex", "--no-exclude-author"]) == 0
+    resumed = json.loads(capsys.readouterr().out)
+    assert resumed["exclude_author"] is False
+    assert resumed["reviewers"] == ["claude", "codex", "gemini"]
 
 
 def test_manual_mode_is_named_as_the_cause(world: dict[str, Any]) -> None:
@@ -301,7 +305,8 @@ def test_hreview_resolves_and_reports_the_author_source(root: str) -> None:
                         "[needs-author]", "asking for `--author`", "[no-reviewer]", "author_source=inferred",
                         "review.exclude_author", "left out of the reviewers", "read-roster --repo $repo",
                         "the roster's `author` stands", "blocks this PR here, before any run",
-                        "a failed or incomplete read is a block"):
+                        "a failed or incomplete read is a block", "Its `excludeAuthor` stands too",
+                        "`--no-exclude-author` when it is `false`"):
         assert requirement in step
     roster = body.split("11. Roster:", 1)[1].split("## Layout", 1)[0]
     assert "author=<author> author_source=<source>" in roster

@@ -61,7 +61,31 @@ export function parseReviewers(
   if (raw === 'none') {
     return [];
   }
-  return validateReviewers(raw.split(','), author, engineIdentity, options);
+  const reviewers = validateReviewers(
+    raw.split(','),
+    author,
+    engineIdentity,
+    options,
+  );
+  requireIndependentReviewer(reviewers, author);
+  return reviewers;
+}
+
+/** Refuse a new roster whose only reviewer is the author: that is solo review. */
+function requireIndependentReviewer(
+  reviewers: readonly SupportedEngine[],
+  author: SupportedEngine,
+): void {
+  if (
+    reviewers.length > 0 &&
+    reviewers.every(
+      (engine) => engineIdentity(engine) === engineIdentity(author),
+    )
+  ) {
+    fail(
+      'the author engine cannot be the only reviewer; declare a solo relay with --reviewers none',
+    );
+  }
 }
 
 /**
@@ -274,6 +298,7 @@ export function buildRosterBody(params: {
   validateReviewers(params.reviewers, params.author, engineIdentity, {
     excludeAuthor,
   });
+  requireIndependentReviewer(params.reviewers, params.author);
   requireSha(params.head, 'head');
   if (
     params.supersedes !== null &&
@@ -493,7 +518,9 @@ export function postRoster(params: PostRosterParams): PostRosterResult {
     (existing.commentId ?? 0) <= currentRun.commentId,
   );
 
-  const excludeAuthor = params.excludeAuthor ?? false;
+  // An omitted mode keeps the superseded roster's; only an explicit one changes it.
+  const inherited = needsFreshRoster ? null : existing.excludeAuthor;
+  const excludeAuthor = params.excludeAuthor ?? inherited ?? false;
   const replayCandidate =
     existing.present && existing.version === 2 && !needsFreshRoster
       ? buildRosterBody({

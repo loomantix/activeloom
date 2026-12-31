@@ -572,7 +572,7 @@ export interface PostRosterParams {
   actor?: string | undefined;
   author: SupportedEngine;
   reviewers: readonly SupportedEngine[];
-  /** Opt-in strict mode excluding the PR author engine from reviewers and lens cover. */
+  /** Strict mode excluding the author. Omitted: keep the superseded roster's mode, else false. */
   excludeAuthor?: boolean | undefined;
   content: string;
 }
@@ -620,6 +620,7 @@ export interface LensCoverageInput {
   head: string;
   author: string | null;
   reviewers: readonly string[];
+  /** Omitted means strict exclusion, as in a roster marker without the field. */
   excludeAuthor?: boolean | undefined;
   soloDeclared: boolean;
   passes: readonly LensCoveragePass[];

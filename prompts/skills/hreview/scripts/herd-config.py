@@ -2760,7 +2760,8 @@ def resolve_author(repo: str, author: str | None, trailer_engines: list[str], ti
     only protected full auto without the `author` stop infers one; otherwise the
     caller asks for `--author` exactly as before. By default (`exclude_author`
     false) all configured engines remain in `reviewers`; when `exclude_author`
-    is true, the author engine is omitted.
+    is true, the author engine is omitted. An order without a non-author
+    engine refuses in both modes.
     """
     flat_repo(repo)
     named = sorted(set(trailer_engines))
@@ -2797,14 +2798,9 @@ def resolve_author(repo: str, author: str | None, trailer_engines: list[str], ti
     should_exclude = exclude_author() if callable(exclude_author) else bool(exclude_author)
     order = _profile_order(tier, repo)
     reviewers = [engine for engine in order if engine != result["author"]] if should_exclude else list(order)
-    if not reviewers:
-        detail = (
-            f"no engine in the {tier} review order remains after excluding"
-            f" the author {result['author']} ({result['author_source']})"
-            if should_exclude
-            else f"no engine is configured in the {tier} review order"
-        )
-        raise AuthorError("no-reviewer", detail)
+    if all(engine == result["author"] for engine in order):
+        raise AuthorError("no-reviewer", f"no engine in the {tier} review order is independent of"
+                          f" the author {result['author']} ({result['author_source']})")
     result["exclude_author"] = should_exclude
     result["reviewers"] = reviewers
     return result

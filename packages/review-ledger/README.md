@@ -8,7 +8,7 @@ The review ledger uses an open draft pull request as a durable ledger of actor-o
 
 - **Strict Protocol Validation**: Deterministic v3 marker serialization, SHA-256 content hashing, sequential occurrence verification, and blocker resolution enforcement.
 - **Multi-Engine Support**: Unified contract for `codex`, `claude`, `gemini`, and `antigravity` reviewer engines.
-- **Declared Rosters & Coverage**: A pull request declares its author engine and zero, one, or two reviewer engines; coverage is then derived from attestations naming the exact current head.
+- **Declared Rosters & Coverage**: A pull request declares its author engine and up to three reviewer engines; coverage is then derived from attestations naming the exact current head.
 - **Vendored Protocol**: The engine-neutral contract every engine follows lives at [`protocol/local-review-ledger.md`](./protocol/local-review-ledger.md). Each harness root's `references/local-review-ledger.md` is rendered from it by `scripts/render-prompts.py`, so the copies cannot drift from this file.
 - **Standalone CLI & TypeScript API**: Self-contained vendored CLI, dual ESM/CJS distribution, and CLI executable (`review-ledger`).
 
@@ -297,7 +297,8 @@ The roster marker is `local-review-roster:v2`. Its `declaration-sha256` covers
 the recorded reason, so no field can be edited in place after the fact; `head=`
 binds the declaration to the commit it was made over; `supersedes=` chains each
 replacement to the roster it replaces; and `exclude-author=` records whether the
-author engine is excluded (`--exclude-author`, default `false`). Pull requests
+author engine is excluded (`--exclude-author`; a re-post without a mode flag
+keeps the superseded roster's mode, and a first roster defaults to `false`). Pull requests
 carrying older `local-review-roster:v1` or `v2` markers without `exclude-author=`
 continue to verify under strict author exclusion (`excludeAuthor: true`).
 

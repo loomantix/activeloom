@@ -488,6 +488,41 @@ describe('evaluateLensCoverage shared evaluator', () => {
     expect(strictAuthorExcluded.allDeclinedCovered).toBe(false);
     expect(strictAuthorExcluded.eligibleCoverReachable).toBe(false);
 
+    // The gate itself: the same listed author covers only when explicitly included.
+    const listedAuthor = (excludeAuthor: boolean | undefined) =>
+      evaluateLensCoverage({
+        head: HEAD1,
+        author: 'claude',
+        reviewers: ['codex', 'claude'],
+        excludeAuthor,
+        soloDeclared: false,
+        passes: [
+          {
+            engine: 'codex',
+            round: 1,
+            head: HEAD1,
+            status: 'clean',
+            classification: 'clean',
+            protocolVersion: 4,
+            completedLenses: ['code-reviewer'],
+            declinedLenses: [secDecline],
+          },
+          {
+            engine: 'claude',
+            round: 1,
+            head: HEAD1,
+            status: 'clean',
+            classification: 'clean',
+            protocolVersion: 4,
+            completedLenses: ['code-reviewer', 'security-reviewer'],
+            declinedLenses: [],
+          },
+        ],
+      }).uncoveredLenses;
+    expect(listedAuthor(false)).toEqual([]);
+    expect(listedAuthor(true)).toEqual(['security-reviewer']);
+    expect(listedAuthor(undefined)).toEqual(['security-reviewer']);
+
     // Last material fixer cannot cover
     const fixerExcluded = evaluateLensCoverage({
       head: HEAD2,

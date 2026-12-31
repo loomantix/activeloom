@@ -14,6 +14,7 @@ import {
   sha256Text,
   verifyCoverage,
 } from '../index.js';
+import { parseCliArgs } from '../cli.js';
 import {
   findMatchingAttestation,
   resetGitHubRunner,
@@ -887,6 +888,79 @@ describe('coverageTier', () => {
     expect(coverageTier(1)).toBe('cross');
     expect(coverageTier(2)).toBe('full');
     expect(coverageTier(3)).toBe('full');
+  });
+});
+
+describe('author exclusion mode', () => {
+  const post = (
+    reviewers: readonly SupportedEngine[],
+    excludeAuthor?: boolean,
+  ) =>
+    postRoster({
+      repo: 'o/r',
+      pr: 1,
+      head: HEAD,
+      author: 'claude',
+      reviewers,
+      excludeAuthor,
+      content: `Roster ${reviewers.join('+')}.`,
+    });
+  const mode = () => readRoster({ repo: 'o/r', pr: 1 }).excludeAuthor;
+
+  it('defaults a first roster to author included', () => {
+    expect(post(['codex', 'claude']).exclude_author).toBe(false);
+    expect(mode()).toBe(false);
+  });
+
+  it('keeps a strict roster strict unless the mode is stated', () => {
+    expect(post(['codex'], true).exclude_author).toBe(true);
+    expect(post(['gemini']).exclude_author).toBe(true);
+    expect(() => post(['codex', 'claude'])).toThrow(
+      /author engine cannot also be listed/,
+    );
+    expect(mode()).toBe(true);
+    expect(post(['codex', 'claude'], false).exclude_author).toBe(false);
+    expect(mode()).toBe(false);
+  });
+
+  it('keeps a legacy roster strict when it is superseded without a mode', () => {
+    addComment(legacyRosterBody('claude', 'codex', 'Legacy.'));
+    expect(post(['gemini']).exclude_author).toBe(true);
+  });
+
+  it('reads both modes from the post-roster command line', () => {
+    const argv = ['post-roster', '--reviewers', 'codex'];
+    expect(parseCliArgs(argv).excludeAuthor).toBeUndefined();
+    expect(parseCliArgs([...argv, '--exclude-author']).excludeAuthor).toBe(
+      true,
+    );
+    expect(parseCliArgs([...argv, '--no-exclude-author']).excludeAuthor).toBe(
+      false,
+    );
+  });
+
+  it('refuses the author as the only reviewer, under either spelling', () => {
+    expect(() => post(['claude'])).toThrow(/--reviewers none/);
+    expect(() => parseReviewers('claude', 'claude')).toThrow(
+      /--reviewers none/,
+    );
+    expect(() => parseReviewers('antigravity', 'gemini')).toThrow(
+      /--reviewers none/,
+    );
+  });
+
+  it('requires a listed author to attest without counting it as cross-model', () => {
+    post(['codex', 'claude']);
+    addComment(passMarker('codex', 1, HEAD));
+    const params = { repo: 'o/r', pr: 1, head: HEAD };
+    expect(() => verifyCoverage(params)).toThrow(/not attested.*claude/);
+    addComment(passMarker('claude', 1, HEAD));
+    expect(verifyCoverage(params)).toMatchObject({
+      excludeAuthor: false,
+      nonAuthorAttested: ['codex'],
+      tier: 'cross',
+      roundComplete: true,
+    });
   });
 });
 

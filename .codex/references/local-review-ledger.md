@@ -48,11 +48,15 @@ Before the first reviewer runs, post the roster:
 node <ledger-helper> post-roster \
   --repo <owner/repo> --pr <number> --head <full-head-sha> \
   --author <engine> --reviewers <engine[,engine[,engine]]|none> \
-  --content-file <regular-utf8-file> [--exclude-author]
+  --content-file <regular-utf8-file> [--exclude-author|--no-exclude-author]
 ```
 
 For strict exclusion, omit the author from the reviewer list and pass
-`--exclude-author`. The helper writes one marker to the pull request:
+`--exclude-author`. Without a mode flag, a roster that supersedes another keeps
+that roster's mode; a first roster includes the author. Only
+`--no-exclude-author` relaxes a strict roster. The author cannot be the only
+reviewer: declare that as solo with `--reviewers none`. The helper writes one
+marker to the pull request:
 
 ```text
 <!-- local-review-roster:v2 author=<engine> reviewers=<engine[,engine[,engine]]|none> head=<sha> supersedes=<comment-id|none> exclude-author=<true|false> declaration-sha256=<hash> -->
