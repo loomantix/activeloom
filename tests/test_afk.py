@@ -473,7 +473,8 @@ def test_ship_integration_refused_without_owner_approval(world: World) -> None:
         ("main", "staging", {}, False, "ship-skill-missing"),
         ("trunk", "main", {}, True, "ship-production-forbidden"),
         ("trunk", "trunk", {}, True, "ship-production-forbidden"),
-        ("main", "prod", {}, True, "ship-not-configured"),
+        ("main", "prod", {}, True, "ship-production-forbidden"),
+        ("prod", None, {}, True, "ship-production-forbidden"),
         ("main", None, {}, True, "ship-production-forbidden"),
     ],
 )
@@ -508,6 +509,7 @@ def test_ship_uses_live_herd_config(
     monkeypatch.setattr(afk, "run_command", RUN_COMMAND)
     monkeypatch.setattr(afk, "ship_staging_skill", lambda: Path("/skill") if installed else None)
     if reason:
+        assert reason in PROBE_SHIP_INTEGRATION()[1]
         ship_plan = world.file(plan(approvals=[{"quote": "approved", "items": "all", "actions": ["review-pr", "ship-integration"]}]))
         assert reason in world.no("plan", ship_plan)
         with pytest.raises(afk.Refused, match=reason):

@@ -328,7 +328,9 @@ def notice(end: datetime | None) -> str:
 # --- where this session is ----------------------------------------------------
 
 
-def run_command(*argv: str, timeout: float = 20, cwd: str | None = None) -> tuple[int, str]:
+def run_command(
+    *argv: str, timeout: float = 20, cwd: str | None = None, stderr_on_error: bool = False
+) -> tuple[int, str]:
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
     try:
         done = subprocess.run(
@@ -336,7 +338,8 @@ def run_command(*argv: str, timeout: float = 20, cwd: str | None = None) -> tupl
         )
     except (OSError, subprocess.TimeoutExpired):
         return 99, ""
-    return done.returncode, done.stdout.strip()
+    output = done.stderr if stderr_on_error and done.returncode else done.stdout
+    return done.returncode, output.strip()
 
 
 def canonical_remote(url: str) -> str | None:
@@ -1223,9 +1226,15 @@ def check_ship_integration() -> dict[str, str]:
     reader = Path(__file__).resolve().parents[2] / "hreview" / "scripts" / "herd-config.py"
     if not reader.is_file():
         raise Refused("ship-not-configured", "hreview is not installed beside afk; leave the PR unmerged")
-    code, raw = run_command(sys.executable, "-IB", str(reader), "repo", "--default-branch", default, timeout=60)
+    code, raw = run_command(
+        sys.executable, "-IB", str(reader), "repo", "--default-branch", default, timeout=60, stderr_on_error=True
+    )
     detail = f"`{reader} repo --default-branch {default}` shows why"
     if code == 1:  # the reader's exit for settings it read and rejected
+        # The reader rejects both explicit and defaulted collisions before emitting JSON.
+        collision = "promotion.production_branch: must differ from integration_branch"
+        if any(line.endswith(": " + collision) for line in raw.splitlines()):
+            raise Refused("ship-production-forbidden", "integration_branch is the production branch; leave the PR unmerged")
         raise Refused("ship-not-configured", f"origin's herd configuration is invalid; {detail}")
     try:
         config = json.loads(raw)["config"] if code == 0 else None
