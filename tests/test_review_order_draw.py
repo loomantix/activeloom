@@ -516,3 +516,87 @@ def test_prepublication_validation_failure_does_not_reserve_or_deadlock(
     monkeypatch.setattr(remote.controller, "_ORDER_RNG", SimpleNamespace(randrange=lambda n: n - 1))
     started = remote.start(capsys, "--order-source", "profile", "--trigger", "3", tier="deep")
     assert started["sequence"] == ["gemini", "claude", "codex"]
+
+
+# The PR's author never reviews it ------------------------------------------
+
+
+def roster_row(author: str, reviewers: str) -> dict[str, Any]:
+    return {"id": 10, "body": f"<!-- local-review-roster:v2 author={author} reviewers={reviewers} "
+            f"head={HEAD} supersedes=none declaration-sha256={'c' * 64} -->\nauthor={author}"}
+
+
+def test_profile_start_leaves_the_author_out(
+    remote: Remote, capsys: pytest.CaptureFixture[str], tmp_path: Path,
+) -> None:
+    profile(tmp_path)
+    started = remote.start(capsys, "--order-source", "profile", "--author", "claude")
+    assert started["sequence"] == ["codex", "gemini"]
+    assert started["order"]["excluded"] == ["claude:authorship-ineligible"]
+    assert remote.records()[0]["sequence"] == ["codex", "gemini"]
+
+
+@pytest.mark.parametrize(
+    ("flags", "message"),
+    [
+        # The full profile order with the author still in it is never pinned.
+        (["--cycle", "codex,claude,gemini", "--author", "claude"], "names claude, this PR's author engine"),
+        (["--author", "claude", "--exclude", "claude:unavailable"], "exclude it as claude:authorship-ineligible"),
+        (["--author", "codex"], "roster declares author claude"),
+    ],
+)
+def test_profile_start_refuses_a_plan_that_keeps_the_author(
+    remote: Remote, capsys: pytest.CaptureFixture[str], tmp_path: Path, flags: list[str], message: str,
+) -> None:
+    profile(tmp_path)
+    remote.remote.rows.append(roster_row("claude", "codex,gemini"))
+    with pytest.raises(remote.controller.HandoffError, match=message):
+        remote.start(capsys, "--order-source", "profile", *flags)
+    assert len(remote.remote.rows) == 1
+    assert not (remote.controller._order_store(REPO, 7) / "pr-7.json").exists()
+
+
+def test_profile_start_reads_the_author_from_the_roster(
+    remote: Remote, capsys: pytest.CaptureFixture[str], tmp_path: Path,
+) -> None:
+    profile(tmp_path)
+    remote.remote.rows.append(roster_row("claude", "codex,gemini"))
+    started = remote.start(capsys, "--order-source", "profile", "--cycle", "codex,gemini")
+    assert started["sequence"] == ["codex", "gemini"]
+    assert started["order"]["excluded"] == ["claude:authorship-ineligible"]
+
+
+@pytest.mark.parametrize("order_mode", ["fixed", "random"])
+def test_restart_drops_an_author_pinned_without_its_exclusion(
+    remote: Remote, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    order_mode: str,
+) -> None:
+    profile(tmp_path, f"order_mode.deep={order_mode}")
+    monkeypatch.setattr(remote.controller, "_ORDER_RNG", SimpleNamespace(randrange=lambda n: n - 1))
+    # A run pinned before the controller knew the author: claude holds a pass.
+    first = remote.start(capsys, "--order-source", "profile")
+    assert "claude" in first["sequence"]
+    remote.end(first["run_id"])
+    monkeypatch.setattr(remote.controller, "_ORDER_RNG", NoDraw())
+    # Without a declared author, dropping an engine is an ordinary roster change.
+    with pytest.raises(remote.controller.HandoffError, match="participation changed"):
+        remote.start(capsys, "--restart", "--order-source", "profile",
+                     "--exclude", "claude:authorship-ineligible")
+    remote.remote.rows.append(roster_row("claude", "codex,gemini"))
+    # An inheriting restart would pin the author again, so it is refused.
+    with pytest.raises(remote.controller.HandoffError, match="names claude, its author engine"):
+        remote.start(capsys, "--restart")
+    corrected = remote.start(
+        capsys, "--restart", "--restart-from-run", first["run_id"], "--order-source", "profile",
+        "--cycle", "codex,gemini", "--exclude", "claude:authorship-ineligible",
+    )
+    expected = [engine for engine in first["sequence"] if engine != "claude"]
+    assert corrected["sequence"] == expected
+    assert corrected["order"]["mode"] == first["order"]["mode"]
+    assert corrected["order"]["excluded"] == ["claude:authorship-ineligible"]
+    record = remote.records()[-1]
+    assert record["sequence"] == expected and record["supersedes"] == remote.records()[-2]["comment_id"]
+    # Once corrected, an inheriting restart keeps the corrected order.
+    remote.end(corrected["run_id"])
+    inherited = remote.start(capsys, "--restart")
+    assert inherited["sequence"] == expected

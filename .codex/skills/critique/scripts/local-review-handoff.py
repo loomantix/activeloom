@@ -180,6 +180,12 @@ OUTAGE_TEXT_RE = re.compile(
 )
 # Every Deep trigger the change matched, as the tier marker records them.
 TRIGGER_RE = re.compile(r"none|[1-6](?:,[1-6])*")
+ROSTER_AUTHOR_RE = re.compile(
+    r"^<!-- local-review-roster:v[12] author=(?P<author>codex|claude|gemini|antigravity) ",
+    re.MULTILINE,
+)
+# Order shapes a review profile produces; an explicit plan is the user's.
+PROFILE_ORDER_MODES = ("fixed", "random")
 PASS_V3_RE = re.compile(
     r"^<!-- local-review-pass:v3 "
     r"engine=(?P<engine>codex|claude|gemini|antigravity) "
@@ -2006,6 +2012,7 @@ def _start_run_checked(args: argparse.Namespace) -> None:
         None if previous is None else _run_end(rows, cast(str, previous["run_id"]))
     )
     pinned = _pinned_run(args.repo, args.pr, lifecycle, previous)
+    author = _declared_author(args, rows)
     order_marker: str | None = None
     requested: list[str] | None = None
     pending_profile: tuple[list[str], str, list[str]] | None = None
@@ -2030,6 +2037,15 @@ def _start_run_checked(args: argparse.Namespace) -> None:
         # Dropping the flag must not silently downgrade a sequenced run to one
         # where every alternation guard is skipped, nor draw its order again.
         requested = cast(list[str], pinned["sequence"])
+        if (
+            author is not None and author in requested
+            and (pinned.get("order") or {}).get("mode") in PROFILE_ORDER_MODES
+        ):
+            _fail(
+                f"this PR's pinned profile order ({','.join(requested)}) names {author}, "
+                "its author engine; restart with --restart --order-source profile "
+                f"--author {author}, which drops it as authorship-ineligible"
+            )
         sequence = ",".join(requested)
         mode = pinned.get("plan_mode", "cycle")
         order_marker = (pinned.get("order") or {}).get("marker")
@@ -2044,7 +2060,7 @@ def _start_run_checked(args: argparse.Namespace) -> None:
             and previous["start_head"] == args.head
         )
         sequence, mode, order_marker, requested, pending_profile = _plan_order(
-            args, sequence, mode, pinned, replay_candidate
+            args, sequence, mode, pinned, replay_candidate, author
         )
     trigger = getattr(args, "trigger", None)
     if trigger is not None:
@@ -2841,6 +2857,36 @@ def _exclusion(value: str) -> str:
     return f"{engine}:{reason}"
 
 
+def _engine_name(value: str) -> str:
+    engine = "gemini" if value == "antigravity" else value
+    if engine not in ENGINES:
+        raise argparse.ArgumentTypeError("must be codex, claude or gemini")
+    return engine
+
+
+def _declared_author(args: argparse.Namespace, rows: list[dict[str, Any]]) -> str | None:
+    """This PR's author engine: `--author`, checked against the actor's latest roster.
+
+    The author is never one of its own reviewers, so a profile order must leave
+    it out. The roster is read from the authenticated actor's comments only and
+    is used to restrict participation, never to add an engine.
+    """
+    flagged = getattr(args, "author", None)
+    rostered: str | None = None
+    for row in sorted(rows, key=lambda row: int(row.get("id", 0) or 0)):
+        body = row.get("body")
+        if not isinstance(body, str):
+            continue
+        for match in ROSTER_AUTHOR_RE.finditer(body):
+            rostered = _engine_name(match["author"])
+    if flagged is not None and rostered is not None and flagged != rostered:
+        _fail(
+            f"--author names {flagged}, but this PR's roster declares author {rostered}; "
+            "the roster's author stands"
+        )
+    return flagged or rostered
+
+
 def _order_marker(mode: str, policy: str, reason: str, excluded: list[str]) -> str:
     return (
         f"<!-- local-review-order:v1 mode={mode} policy={policy} reason={reason} "
@@ -3079,6 +3125,7 @@ def _plan_order(
     mode: str,
     pinned: dict[str, Any] | None,
     replay: bool,
+    author: str | None = None,
 ) -> tuple[
     str | None,
     str,
@@ -3136,12 +3183,27 @@ def _plan_order(
         if engine not in configured:
             _fail(f"--exclude names {engine}, which order.{args.tier} does not hold")
         reasons[engine] = reason
+    if author is not None and author in configured:
+        # The author is always authorship-ineligible; derive the exclusion so the
+        # pinned order can never hand the author a pass the roster denies it.
+        if reasons.get(author, "authorship-ineligible") != "authorship-ineligible":
+            _fail(
+                f"{author} is this PR's author engine; exclude it as "
+                f"{author}:authorship-ineligible, not {author}:{reasons[author]}"
+            )
+        reasons[author] = "authorship-ineligible"
     participants = [engine for engine in configured if engine not in reasons]
+    excluded_list = [f"{engine}:{reasons[engine]}" for engine in configured if engine in reasons]
     if len(participants) < 2:
         _fail(
             f"{len(participants)} eligible engine(s) remain of order.{args.tier} "
             f"({','.join(configured)}); a review cycle needs two or three distinct engines. "
             "Name a one-engine --chain with --order-source explicit"
+        )
+    if author is not None and sequence is not None and author in _parse_plan(sequence, mode):
+        _fail(
+            f"--cycle names {author}, this PR's author engine, which never reviews its own PR; "
+            f"pass --cycle {','.join(participants)} with --exclude {author}:authorship-ineligible"
         )
     if sequence is not None and _parse_plan(sequence, mode) != participants:
         _fail(
@@ -3150,6 +3212,21 @@ def _plan_order(
             "reordering are refused, and every omitted engine needs --exclude <engine>:<reason>"
         )
     if pinned_sequence:
+        corrected = [engine for engine in pinned_sequence if engine != author]
+        if (
+            getattr(args, "restart", False) and author is not None and author in pinned_sequence
+            and pinned_mode == "cycle" and pinned_order.get("mode") in PROFILE_ORDER_MODES
+            and reasons.get(author) == "authorship-ineligible"
+            and sorted(corrected) == sorted(participants)
+        ):
+            # The one admissible participation change under profile source: an
+            # explicit restart that drops the PR's own author from a profile order
+            # pinned without its exclusion. The other engines keep their pinned
+            # relative order, so nothing is drawn again.
+            marker = _order_marker(
+                pinned_order["mode"], pinned_order["policy"], pinned_order["reason"], excluded_list
+            )
+            return ",".join(corrected), mode, marker, participants, None
         if pinned_mode != "cycle" or sorted(pinned_sequence) != sorted(participants):
             _fail(
                 f"participation changed since this PR's order was pinned "
@@ -3157,7 +3234,6 @@ def _plan_order(
                 "needs restart authority with --order-source explicit and an explicit --cycle or --chain"
             )
         return ",".join(pinned_sequence), mode, pinned_order.get("marker"), participants, None
-    excluded_list = [f"{engine}:{reasons[engine]}" for engine in configured if engine in reasons]
     return None, mode, None, participants, (participants, order_mode, excluded_list)
 
 
@@ -3167,10 +3243,11 @@ def _resolve_order(
     mode: str,
     pinned: dict[str, Any] | None,
     replay: bool,
+    author: str | None = None,
 ) -> tuple[str | None, str, str | None, list[str] | None]:
     """Return (realized plan, plan mode, order marker or None, requested plan)."""
     sequence, mode, marker, requested, pending_profile = _plan_order(
-        args, sequence, mode, pinned, replay
+        args, sequence, mode, pinned, replay, author
     )
     if pending_profile is not None:
         sequence, marker = _commit_profile_order(args.repo, args.pr, *pending_profile)
@@ -4207,6 +4284,14 @@ def _parser() -> argparse.ArgumentParser:
         metavar="ENGINE:REASON",
         help="a configured engine this run leaves out, and why ("
         + ", ".join(EXCLUDE_REASONS) + "); profile source only",
+    )
+    start.add_argument(
+        "--author",
+        type=_engine_name,
+        # Omitted fields must not change reserved restart fingerprints.
+        default=argparse.SUPPRESS,
+        help="this PR's author engine; a profile order always leaves it out as "
+        "authorship-ineligible, and the PR's roster, when present, must agree",
     )
     start.add_argument(
         "--scope-decision",

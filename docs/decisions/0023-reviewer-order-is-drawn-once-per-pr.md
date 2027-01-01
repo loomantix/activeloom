@@ -31,6 +31,16 @@ machines.
   dropped for balance. Cycles keep two or three distinct engines, so a material
   fix is still verified by a different engine; one remaining engine takes an
   explicit one-engine chain, recorded `mode=fixed reason=single`.
+- **A profile order never holds the PR's author.** `start-run --author
+<engine>`, or failing that the actor's latest roster, names the author; the
+  two must agree. Under `profile` the controller records the author as
+  `authorship-ineligible` itself and refuses a `--cycle` that names it or an
+  exclusion under another reason, so `next-pass` and the roster cannot
+  disagree. A restart whose pinned profile order names the author is the one
+  participation change admitted under `profile`: with `--restart` it drops the
+  author and keeps the other engines' pinned order, without drawing again. An
+  inheriting restart of such a run is refused. An `explicit` plan is the
+  user's and may name the author as a participant.
 - **The draw is uniform over the legal orders** (`uniform-v1`, from
   `secrets.SystemRandom`). No current rule pins a slot in a profile cycle, so
   every permutation is legal; a future rule would narrow the set, a sole legal
