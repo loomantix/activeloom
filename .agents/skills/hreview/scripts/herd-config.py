@@ -3179,6 +3179,20 @@ def transition_phrase(pr: int, run_comment_id: int, from_actor: str, to_actor: s
     return phrase if supersedes is None else f"{phrase} superseding {supersedes}"
 
 
+def _transition_login_pattern() -> str:
+    try:
+        on_gitlab = _review_controller()._on_gitlab()
+    except (OSError, subprocess.SubprocessError, ImportError, ApprovalError, RuntimeError):
+        on_gitlab = False
+    return r"[A-Za-z0-9_.][A-Za-z0-9_.-]{0,254}" if on_gitlab else r"[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:\[bot\])?"
+
+
+def _valid_transition_identity(login: str, run_id: Any, from_actor: Any, to_actor: Any) -> bool:
+    return (isinstance(run_id, str) and re.fullmatch(r"[0-9a-f]{64}", run_id) is not None
+            and all(isinstance(value, str) and re.fullmatch(login, value) for value in (from_actor, to_actor))
+            and from_actor != to_actor)
+
+
 def approve_transition(repo: str, pr: int, head: str, run_id: str, run_comment_id: int,
                        from_actor: str, to_actor: str, ttl_hours: int, confirm: str,
                        supersedes: str | None = None) -> dict[str, Any]:
@@ -3189,13 +3203,7 @@ def approve_transition(repo: str, pr: int, head: str, run_id: str, run_comment_i
     for that pending transition, its source run and its new owner.
     """
     target = _transition_target(repo, pr, head, run_comment_id, supersedes)
-    on_gitlab = False
-    try:
-        on_gitlab = _review_controller()._on_gitlab()
-    except (OSError, subprocess.SubprocessError, ImportError, ApprovalError, RuntimeError):
-        on_gitlab = False
-    login = r"[A-Za-z0-9_.][A-Za-z0-9_.-]{0,254}" if on_gitlab else r"[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:\[bot\])?"
-    if not re.fullmatch(r"[0-9a-f]{64}", run_id) or not all(re.fullmatch(login, value) for value in (from_actor, to_actor)) or from_actor == to_actor:
+    if not _valid_transition_identity(_transition_login_pattern(), run_id, from_actor, to_actor):
         raise UsageError("invalid transition run or actors")
     if not 1 <= ttl_hours <= APPROVAL_MAX_TTL_HOURS:
         raise UsageError("transition TTL out of range")
@@ -3222,7 +3230,8 @@ def approve_transition(repo: str, pr: int, head: str, run_id: str, run_comment_i
     return {"path": str(target), **record}
 
 
-def check_transition(repo: str, pr: int, head: str, approval_id: str | None = None) -> dict[str, Any]:
+def check_transition(repo: str, pr: int, head: str, approval_id: str | None = None,
+                     run_comment_id: int | None = None) -> dict[str, Any]:
     """Read-only: return a valid, unused, unexpired transition approval for `(repo, pr, head)`."""
     _approval_target(repo, pr, head)
     if approval_id is not None and not APPROVAL_ID_RE.fullmatch(approval_id):
@@ -3232,6 +3241,9 @@ def check_transition(repo: str, pr: int, head: str, approval_id: str | None = No
         raise ApprovalError(f"no valid transition approval for {repo}#{pr} at {head[:12]}")
     matches: list[tuple[str, Path, dict[str, Any]]] = []
     scope = {"repo": repo, "pr": pr, "head": head}
+    if run_comment_id is not None:
+        scope["run_comment_id"] = run_comment_id
+    login = _transition_login_pattern()
     for path in sorted(directory.glob(f"transition-{pr}-*-{head}*.json")):
         try:
             record = _load_transition(path, scope, approval_id)
@@ -3240,10 +3252,12 @@ def check_transition(repo: str, pr: int, head: str, approval_id: str | None = No
         binding = record["binding"]
         if record["used"] is not None or record["intent"] is not None:
             continue
-        run_comment_id = binding.get("run_comment_id")
-        if isinstance(run_comment_id, bool) or not isinstance(run_comment_id, int) or run_comment_id < 1:
+        if not _valid_transition_identity(login, binding["run_id"], binding["from_actor"], binding["to_actor"]):
             continue
-        if path != _transition_target(repo, pr, head, run_comment_id, binding.get("supersedes")):
+        comment = binding["run_comment_id"]
+        if isinstance(comment, bool) or not isinstance(comment, int) or comment < 1:
+            continue
+        if path != _transition_target(repo, pr, head, comment, binding.get("supersedes")):
             continue
         matches.append((binding["created"], path, record))
     if not matches:
@@ -4358,6 +4372,7 @@ def main(argv: list[str] | None = None) -> int:
     check_tr.add_argument("--pr", required=True, type=int)
     check_tr.add_argument("--head", required=True)
     check_tr.add_argument("--approval-id", help="optional specific transition approval ID")
+    check_tr.add_argument("--run-comment-id", type=int, help="restrict discovery to this source run comment")
 
     plan = commands.add_parser("split-plan", help="persist a scope split's partition plan (identical replan resumes)")
     plan.add_argument("--plan-file", required=True, type=Path,
@@ -4391,7 +4406,7 @@ def main(argv: list[str] | None = None) -> int:
                                      args.supersedes))
             return 0
         if args.command == "check-transition":
-            _emit(check_transition(args.repo, args.pr, args.head, args.approval_id))
+            _emit(check_transition(args.repo, args.pr, args.head, args.approval_id, args.run_comment_id))
             return 0
         if args.command == "policy":
             _emit(policy_report(args.repo, args.pr))

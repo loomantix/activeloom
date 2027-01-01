@@ -130,6 +130,27 @@ def test_approve_transition_emits_event_and_check_transition_verifies(
     assert herd.main(["check-transition", "--repo", REPO, "--pr", "42", "--head", HEAD]) == 4
 
 
+@pytest.mark.parametrize(("field", "value"), [("run_id", None), ("from_actor", "bob"), ("to_actor", [])])
+def test_transition_discovery_rejects_invalid_identity(field: str, value: Any) -> None:
+    phrase = herd.transition_phrase(42, 101, "alice", "bob", HEAD)
+    record = herd.approve_transition(REPO, 42, HEAD, RUN_ID, 101, "alice", "bob", 4, phrase)
+    path = Path(record.pop("path"))
+    record["binding"][field] = value
+    path.write_text(json.dumps(record))
+    with pytest.raises(herd.ApprovalError):
+        herd.check_transition(REPO, 42, HEAD)
+
+
+def test_transition_resume_selects_exact_run_comment(capsys: pytest.CaptureFixture[str]) -> None:
+    for comment in (101, 102):
+        phrase = herd.transition_phrase(42, comment, "alice", "bob", HEAD)
+        record = herd.approve_transition(REPO, 42, HEAD, RUN_ID, comment, "alice", "bob", 4, phrase)
+    args = ["check-transition", "--repo", REPO, "--pr", "42", "--head", HEAD, "--run-comment-id", "101"]
+    assert herd.main(args) == 0
+    assert json.loads(capsys.readouterr().out)["binding"]["run_comment_id"] == 101
+    assert herd.main([*args, "--approval-id", record["id"]]) == 4
+
+
 def test_failed_confirmation_emits_no_event(isolated_xdg: Path) -> None:
     inbox = _horch_inbox(isolated_xdg, REPO, "main")
     with pytest.raises(herd.UsageError):
@@ -272,3 +293,7 @@ def test_horch_skill_documents_approval_autopickup_without_chat_reply(root: str)
     assert "transition-approved" in horch
     assert "check-transition --repo $repo --pr <n> --head <head>" in horch
     assert "offline" in horch.lower()
+    assert "matching open wait in this workspace" in horch
+    assert "--run-comment-id <run_comment_id>" in horch
+    assert "to the approval `id`" in horch
+    assert "only after verified publication" in horch
