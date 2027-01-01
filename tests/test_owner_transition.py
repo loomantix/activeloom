@@ -47,6 +47,13 @@ def approve(helper: ModuleType) -> dict[str, Any]:
     return helper.approve_transition(**SCOPE, ttl_hours=4)  # type: ignore[no-any-return]
 
 
+def test_transition_refuses_trailing_newline_before_writing(helpers: tuple[ModuleType, ModuleType]) -> None:
+    _, helper = helpers
+    with pytest.raises(helper.UsageError, match="--head"):
+        helper.approve_transition(**{**SCOPE, "head": HEAD + "\n"}, ttl_hours=4)
+    assert not helper.approvals_dir(SCOPE["repo"]).exists()
+
+
 def test_transition_succeeds_without_tty_prompt_and_cannot_replace_approval(
     helpers: tuple[ModuleType, ModuleType], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:

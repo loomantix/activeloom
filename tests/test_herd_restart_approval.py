@@ -133,8 +133,9 @@ def test_approve_refuses_bad_input_and_writes_nothing(
     assert not (config_home / "activeloom/herd-approvals").exists()
 
 
-def test_approve_cli_refuses_bad_input_and_writes_nothing(config_home: Path) -> None:
-    code = herd.main(["approve-restart", "--repo", REPO, "--pr", "42", "--head", "abc"])
+@pytest.mark.parametrize("head", ["abc", HEAD + "\n"])
+def test_approve_cli_refuses_bad_input_and_writes_nothing(config_home: Path, head: str) -> None:
+    code = herd.main(["approve-restart", "--repo", REPO, "--pr", "42", "--head", head])
     assert code == 2
     assert not (config_home / "activeloom/herd-approvals").exists()
 

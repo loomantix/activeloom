@@ -2867,7 +2867,7 @@ def approvals_dir(repo: str) -> Path:
 def _approval_target(repo: str, pr: int, head: str) -> Path:
     if pr < 1:
         raise UsageError("--pr must be positive")
-    if not SHA_RE.match(head):
+    if not SHA_RE.fullmatch(head):
         raise UsageError("--head must be a full 40-character lowercase SHA")
     return approvals_dir(repo) / f"pr-{pr}-{head[:12]}.json"
 
