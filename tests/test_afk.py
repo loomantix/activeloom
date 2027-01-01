@@ -49,7 +49,7 @@ class World:
         self.here = {"checkout": "/work/app/.git", "repo": "github.com/example/app"}
         monkeypatch.setattr(afk, "checkout", lambda: dict(self.here))
         # Preflight must not depend on the computer the tests run on.
-        for probe in ("probe_worktree", "probe_github", "probe_signing", "probe_sleep"):
+        for probe in ("probe_worktree", "probe_github", "probe_signing", "probe_sleep", "probe_ship_integration"):
             monkeypatch.setattr(afk, probe, lambda: ("pass", "stubbed"))
         monkeypatch.setattr(afk, "run_command", lambda *_, **__: (0, ""))
 
@@ -251,6 +251,7 @@ def test_review_pr_requires_explicit_owner_approval(world: World) -> None:
 
 
 RUN_COMMAND = afk.run_command
+PROBE_SHIP_INTEGRATION = afk.probe_ship_integration
 HEAD = "a" * 40
 SHIP = {"integration_branch": "staging", "ship_staging": "/skills/ship-staging/SKILL.md"}
 
@@ -321,6 +322,7 @@ def test_an_open_review_holds_back_only_its_own_item(world: World) -> None:
 
 
 def test_the_ship_check_runs_unlocked_and_cannot_outlast_the_end_time(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(afk, "check_ship_integration", lambda: dict(SHIP))
     run = _ship_run(world, ["review-pr", "ship-integration"], end_time=afk.stamp(START + timedelta(hours=1)))
     _review(world, run)
 
@@ -363,13 +365,96 @@ def test_the_ship_check_needs_hreview_beside_afk(tmp_path: Path, monkeypatch: py
         afk.check_ship_integration()
 
 
-@pytest.mark.parametrize(("default", "target"), [("develop", "master"), ("main", "develop")])
+@pytest.mark.parametrize(("default", "target"), [("develop", "release"), ("main", "develop")])
 def test_only_the_staging_branch_can_be_shipped_to(monkeypatch: pytest.MonkeyPatch, default: str, target: str) -> None:
     answer = json.dumps({"config": {"integration_branch": target, "ship": {"enabled": True}}})
     monkeypatch.setattr(afk, "default_branch", lambda: default)
     monkeypatch.setattr(afk, "run_command", lambda *_, **__: (0, answer))
     with pytest.raises(afk.Refused, match="ship-branch-unsupported"):
         afk.check_ship_integration()
+
+
+@pytest.mark.parametrize(
+    ("default", "integration", "production", "has_origin_main", "expected"),
+    [
+        ("staging", "staging", None, True, None),
+        ("staging", "staging", "production", False, None),
+        ("staging", "staging", None, False, "ship-production-forbidden"),
+        ("staging", "staging", None, None, "ship-check-failed"),
+        ("staging", "staging", "staging", True, "ship-production-forbidden"),
+        ("develop", "main", None, True, "ship-production-forbidden"),
+        ("develop", "master", None, True, "ship-production-forbidden"),
+        ("develop", "prod", "prod", True, "ship-production-forbidden"),
+        ("main", "staging", None, True, None),
+    ],
+)
+def test_ship_integration_branch_topologies(
+    monkeypatch: pytest.MonkeyPatch,
+    default: str,
+    integration: str,
+    production: str | None,
+    has_origin_main: bool | None,
+    expected: str | None,
+) -> None:
+    config: dict[str, Any] = {"integration_branch": integration, "ship": {"enabled": True}}
+    if production is not None:
+        config["promotion"] = {"production_branch": production}
+    answer = json.dumps({"config": config})
+    monkeypatch.setattr(afk, "default_branch", lambda: default)
+    monkeypatch.setattr(afk, "origin_has_branch", lambda branch: has_origin_main if branch == "main" else False)
+    monkeypatch.setattr(afk, "ship_staging_skill", lambda: Path("/skill"))
+    monkeypatch.setattr(afk, "run_command", lambda *_, **__: (0, answer))
+    if expected is None:
+        assert afk.check_ship_integration() == {"integration_branch": "staging", "ship_staging": "/skill"}
+    else:
+        with pytest.raises(afk.Refused, match=expected):
+            afk.check_ship_integration()
+
+
+def test_preflight_and_plan_surface_ship_topology_refusal_early(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = {"integration_branch": "staging", "ship": {"enabled": True}}
+    monkeypatch.setattr(afk, "probe_ship_integration", PROBE_SHIP_INTEGRATION)
+    monkeypatch.setattr(afk, "default_branch", lambda: "staging")
+    monkeypatch.setattr(afk, "ship_staging_skill", lambda: Path("/skill"))
+    monkeypatch.setattr(afk, "run_command", lambda *_, **__: (0, json.dumps({"config": config})))
+
+    # Single-branch staging repo: preflight warns and plan refuses ship-integration early.
+    monkeypatch.setattr(afk, "origin_has_branch", lambda _branch: False)
+    checks = {item["check"]: item for item in world.ok("preflight", "--engine", "claude")["checks"]}
+    assert checks["ship_integration"]["result"] == "warn"
+    assert "ship-production-forbidden" in checks["ship_integration"]["detail"]
+    ship_plan = world.file(plan(approvals=[{"quote": "ship it", "items": ["1"], "actions": ["review-pr", "ship-integration"]}]))
+    assert "ship-production-forbidden" in world.no("plan", ship_plan)
+    assert not (world.tmp / "state/activeloom/afk/runs").exists() or list((world.tmp / "state/activeloom/afk/runs").iterdir()) == []
+    # Plans without ship-integration are still allowed on the same single-branch repo.
+    assert world.plan()
+
+    # Once a distinct origin/main exists, preflight passes and plan allows ship-integration.
+    monkeypatch.setattr(afk, "origin_has_branch", lambda branch: branch == "main")
+    checks = {item["check"]: item for item in world.ok("preflight", "--engine", "claude")["checks"]}
+    assert checks["ship_integration"] == {"check": "ship_integration", "result": "pass", "detail": "can ship to staging"}
+    assert world.ok("plan", ship_plan)["run"]
+
+
+def test_origin_has_branch_against_live_remote(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    remote, work = tmp_path / "remote", tmp_path / "work"
+
+    def git(*args: str) -> None:
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@invalid", "-c", "commit.gpgsign=false", *args],
+            check=True, capture_output=True,
+        )
+
+    git("init", "-q", "-b", "staging", str(remote))
+    git("-C", str(remote), "commit", "-q", "--allow-empty", "-m", "init")
+    git("clone", "-q", str(remote), str(work))
+    monkeypatch.chdir(work)
+    monkeypatch.setattr(afk, "run_command", RUN_COMMAND)
+    assert afk.origin_has_branch("main") is False
+    git("-C", str(remote), "branch", "main")
+    assert afk.origin_has_branch("main") is True
 
 
 def test_ship_integration_refused_without_owner_approval(world: World) -> None:
@@ -388,7 +473,8 @@ def test_ship_integration_refused_without_owner_approval(world: World) -> None:
         ("main", "staging", {}, False, "ship-skill-missing"),
         ("trunk", "main", {}, True, "ship-production-forbidden"),
         ("trunk", "trunk", {}, True, "ship-production-forbidden"),
-        ("main", "prod", {}, True, "ship-not-configured"),
+        ("main", "prod", {}, True, "ship-production-forbidden"),
+        ("prod", None, {}, True, "ship-production-forbidden"),
         ("main", None, {}, True, "ship-production-forbidden"),
     ],
 )
@@ -422,15 +508,23 @@ def test_ship_uses_live_herd_config(
     monkeypatch.chdir(work)
     monkeypatch.setattr(afk, "run_command", RUN_COMMAND)
     monkeypatch.setattr(afk, "ship_staging_skill", lambda: Path("/skill") if installed else None)
-    run = _ship_run(world, ["review-pr", "ship-integration"])
-    _review(world, run)
     if reason:
-        assert reason in world.no("act", run, "1", "ship-integration")
+        assert reason in PROBE_SHIP_INTEGRATION()[1]
+        ship_plan = world.file(plan(approvals=[{"quote": "approved", "items": "all", "actions": ["review-pr", "ship-integration"]}]))
+        assert reason in world.no("plan", ship_plan)
+        with pytest.raises(afk.Refused, match=reason):
+            afk.check_ship_integration()
         return
 
-    # A cached origin/HEAD still names main after the remote changes its default.
+    run = _ship_run(world, ["review-pr", "ship-integration"])
+    _review(world, run)
+
+    # A cached origin/HEAD still names main after the remote changes its default to staging;
+    # with promotion.production_branch="prod" (and origin/main present), shipping stays allowed.
     git("-C", str(remote), "symbolic-ref", "HEAD", "refs/heads/staging")
-    assert "ship-production-forbidden" in world.no("act", run, "1", "ship-integration")
+    result = world.ok("act", run, "1", "ship-integration")
+    assert (result["integration_branch"], result["ship_staging"]) == ("staging", "/skill")
+    world.ok("done", run, result["action"], "failed")
     git("-C", str(remote), "symbolic-ref", "HEAD", "refs/heads/main")
     # The cached main still allows shipping; the new default's own settings do not.
     git("-C", str(remote), "checkout", "-q", "--orphan", "trunk")
