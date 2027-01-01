@@ -312,7 +312,7 @@ def test_offline_approval_stays_on_disk_and_is_picked_up_on_resume_reconcile(iso
     assert "--clear-token horch_waiting" in badge_log.read_text()
 
 
-def test_unsafe_inbox_never_fails_approval(isolated_xdg: Path) -> None:
+def test_unsafe_inbox_never_fails_approval(isolated_xdg: Path, capsys: pytest.CaptureFixture[str]) -> None:
     good = _horch_inbox(isolated_xdg, REPO, "good")
     horch_root = isolated_xdg / "cache" / "activeloom-herd" / "acme__widgets" / "horch"
     bad_ws = horch_root / "bad"
@@ -342,6 +342,34 @@ def test_unsafe_inbox_never_fails_approval(isolated_xdg: Path) -> None:
     assert Path(record["path"]).is_file()
     assert len(good.pending()["events"]) == 1
     assert list(symlink_target.iterdir()) == []
+    assert "warning: approval recorded, but 1 of 2 horch inboxes were not notified" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory modes")
+def test_unreadable_workspace_never_fails_approval(
+    isolated_xdg: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    good = _horch_inbox(isolated_xdg, REPO, "good")
+    locked = isolated_xdg / "cache" / "activeloom-herd" / "acme__widgets" / "horch" / "bad"
+    locked.mkdir()
+    locked.chmod(0)
+    try:
+        record = herd.approve_restart(REPO, 42, HEAD, 4, False, None, "restart 42\n")
+    finally:
+        locked.chmod(0o700)
+    assert Path(record["path"]).is_file()
+    assert len(good.pending()["events"]) == 1
+    assert capsys.readouterr().err == ""
+
+
+def test_missing_event_helper_warns_and_keeps_approval(
+    isolated_xdg: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _horch_inbox(isolated_xdg, REPO, "main")
+    monkeypatch.setattr(herd, "__file__", str(isolated_xdg / "skills" / "hreview" / "scripts" / "herd-config.py"))
+    record = herd.approve_restart(REPO, 42, HEAD, 4, False, None, "restart 42\n")
+    assert Path(record["path"]).is_file()
+    assert "1 of 1 horch inboxes were not notified (FileNotFoundError" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("root", [".claude", ".codex", ".agents"])
@@ -361,3 +389,7 @@ def test_horch_skill_documents_approval_autopickup_without_chat_reply(root: str)
     assert "--run-comment-id <run_comment_id>" in horch
     assert "to the approval `id`" in horch
     assert "only after verified publication" in horch
+    assert "`chain-exhausted`, `scope-decision`, or `chain-blocked` on an ended run" in horch
+    assert "only a record whose `scope_decision` is `keep`" in horch
+    assert "still pending in `state.md`" in horch
+    assert "rerun the saved `transition-run` command" in horch

@@ -2872,20 +2872,19 @@ def _horch_event_inboxes(repo: str) -> list[Path]:
     """Return existing private `events/` inbox directories under horch state for `repo`."""
     cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
     horch_root = cache / "activeloom-herd" / flat_repo(repo) / "horch"
-    if not horch_root.is_dir() or horch_root.is_symlink():
-        return []
     try:
+        if not horch_root.is_dir() or horch_root.is_symlink():
+            return []
         entries = sorted(horch_root.iterdir())
     except OSError:
         return []
     inboxes: list[Path] = []
     for workspace_dir in entries:
-        if workspace_dir.is_symlink() or not workspace_dir.is_dir():
-            continue
         inbox = workspace_dir / "events"
-        if inbox.is_symlink() or not inbox.is_dir():
-            continue
+        # Before Python 3.14, is_dir() and is_symlink() raise on an unreadable parent.
         try:
+            if workspace_dir.is_symlink() or not workspace_dir.is_dir():
+                continue
             info = inbox.lstat()
         except OSError:
             continue
@@ -2900,8 +2899,6 @@ def _emit_approval_event(repo: str, pr: int, head: str, approval_id: str, outcom
     if not inboxes:
         return []
     helper_path = Path(__file__).resolve().parents[2] / "horch" / "scripts" / "completion-events.py"
-    if not helper_path.is_file():
-        return []
     try:
         ce = _load_helper(helper_path)
         event = ce.build_event(
@@ -2913,16 +2910,25 @@ def _emit_approval_event(repo: str, pr: int, head: str, approval_id: str, outcom
             run_id=approval_id,
             source="herd-config",
         )
-    except Exception:
+    except Exception as exc:
+        _warn_not_notified(len(inboxes), len(inboxes), exc)
         return []
     notified: list[str] = []
+    failure: Exception | None = None
     for inbox_path in inboxes:
         try:
             ce.Inbox(inbox_path).record(event)
             notified.append(str(inbox_path))
-        except Exception:
-            continue
+        except Exception as exc:
+            failure = exc
+    if failure is not None:
+        _warn_not_notified(len(inboxes) - len(notified), len(inboxes), failure)
     return notified
+
+
+def _warn_not_notified(missed: int, total: int, cause: Exception) -> None:
+    print(f"warning: approval recorded, but {missed} of {total} horch inboxes were not notified "
+          f"({type(cause).__name__}: {cause}); a running horch checks for it at its next poll", file=sys.stderr)
 
 
 def approve_restart(
