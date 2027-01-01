@@ -2868,6 +2868,63 @@ def _iso(moment: datetime) -> str:
     return moment.isoformat().replace("+00:00", "Z")
 
 
+def _horch_event_inboxes(repo: str) -> list[Path]:
+    """Return existing private `events/` inbox directories under horch state for `repo`."""
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    horch_root = cache / "activeloom-herd" / flat_repo(repo) / "horch"
+    if not horch_root.is_dir() or horch_root.is_symlink():
+        return []
+    try:
+        entries = sorted(horch_root.iterdir())
+    except OSError:
+        return []
+    inboxes: list[Path] = []
+    for workspace_dir in entries:
+        if workspace_dir.is_symlink() or not workspace_dir.is_dir():
+            continue
+        inbox = workspace_dir / "events"
+        if inbox.is_symlink() or not inbox.is_dir():
+            continue
+        try:
+            info = inbox.lstat()
+        except OSError:
+            continue
+        if stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not (info.st_mode & 0o077):
+            inboxes.append(inbox)
+    return inboxes
+
+
+def _emit_approval_event(repo: str, pr: int, head: str, approval_id: str, outcome: str) -> list[str]:
+    """Best-effort wakeable event to every active horch completion-events inbox for `repo`."""
+    inboxes = _horch_event_inboxes(repo)
+    if not inboxes:
+        return []
+    helper_path = Path(__file__).resolve().parents[2] / "horch" / "scripts" / "completion-events.py"
+    if not helper_path.is_file():
+        return []
+    try:
+        ce = _load_helper(helper_path)
+        event = ce.build_event(
+            kind="approval",
+            repo=repo,
+            outcome=outcome,
+            pr=pr,
+            head=head,
+            run_id=approval_id,
+            source="herd-config",
+        )
+    except Exception:
+        return []
+    notified: list[str] = []
+    for inbox_path in inboxes:
+        try:
+            ce.Inbox(inbox_path).record(event)
+            notified.append(str(inbox_path))
+        except Exception:
+            continue
+    return notified
+
+
 def approve_restart(
     repo: str,
     pr: int,
@@ -2884,7 +2941,9 @@ def approve_restart(
     if confirm.strip() != f"restart {pr}":
         raise UsageError("confirmation did not match; nothing written")
     with _approval_lock(_approval_target(repo, pr, head)):
-        return _approve_restart_locked(repo, pr, head, ttl_hours, deep, scope_decision, confirm)
+        result = _approve_restart_locked(repo, pr, head, ttl_hours, deep, scope_decision, confirm)
+    _emit_approval_event(repo, pr, head, result["id"], "restart-approved")
+    return result
 
 
 def _approve_restart_locked(
@@ -3159,6 +3218,38 @@ def approve_transition(repo: str, pr: int, head: str, run_id: str, run_comment_i
                 raise ApprovalError("transition approval already exists; reconcile it instead of replacing it")
         record = dict(version=1, id=identifier, binding=binding, intent=None, used=None)
         _write_approval(target, record)
+    _emit_approval_event(repo, pr, head, identifier, "transition-approved")
+    return {"path": str(target), **record}
+
+
+def check_transition(repo: str, pr: int, head: str, approval_id: str | None = None) -> dict[str, Any]:
+    """Read-only: return a valid, unused, unexpired transition approval for `(repo, pr, head)`."""
+    _approval_target(repo, pr, head)
+    if approval_id is not None and not APPROVAL_ID_RE.fullmatch(approval_id):
+        raise UsageError("invalid approval ID")
+    directory = approvals_dir(repo)
+    if not directory.is_dir() or directory.is_symlink():
+        raise ApprovalError(f"no valid transition approval for {repo}#{pr} at {head[:12]}")
+    matches: list[tuple[str, Path, dict[str, Any]]] = []
+    scope = {"repo": repo, "pr": pr, "head": head}
+    for path in sorted(directory.glob(f"transition-{pr}-*-{head}*.json")):
+        try:
+            record = _load_transition(path, scope, approval_id)
+        except ApprovalError:
+            continue
+        binding = record["binding"]
+        if record["used"] is not None or record["intent"] is not None:
+            continue
+        run_comment_id = binding.get("run_comment_id")
+        if isinstance(run_comment_id, bool) or not isinstance(run_comment_id, int) or run_comment_id < 1:
+            continue
+        if path != _transition_target(repo, pr, head, run_comment_id, binding.get("supersedes")):
+            continue
+        matches.append((binding["created"], path, record))
+    if not matches:
+        raise ApprovalError(f"no valid transition approval for {repo}#{pr} at {head[:12]}")
+    matches.sort(key=lambda entry: (entry[0], entry[1].name))
+    _, target, record = matches[-1]
     return {"path": str(target), **record}
 
 
@@ -4262,6 +4353,12 @@ def main(argv: list[str] | None = None) -> int:
     transition.add_argument("--ttl-hours", type=int, default=4)
     transition.add_argument("--supersedes", help="the pending, unconsumed transition digest a moved head replaces")
 
+    check_tr = commands.add_parser("check-transition", help="read-only: is there a valid transition approval")
+    check_tr.add_argument("--repo", required=True)
+    check_tr.add_argument("--pr", required=True, type=int)
+    check_tr.add_argument("--head", required=True)
+    check_tr.add_argument("--approval-id", help="optional specific transition approval ID")
+
     plan = commands.add_parser("split-plan", help="persist a scope split's partition plan (identical replan resumes)")
     plan.add_argument("--plan-file", required=True, type=Path,
                       help='JSON {"paths": [original PR paths], "partitions": [{"id": slug, "paths": [...]}]}')
@@ -4292,6 +4389,9 @@ def main(argv: list[str] | None = None) -> int:
             _emit(approve_transition(args.repo, args.pr, args.head, args.run_id, args.run_comment_id,
                                      args.from_actor, args.to_actor, args.ttl_hours, sys.stdin.readline(),
                                      args.supersedes))
+            return 0
+        if args.command == "check-transition":
+            _emit(check_transition(args.repo, args.pr, args.head, args.approval_id))
             return 0
         if args.command == "policy":
             _emit(policy_report(args.repo, args.pr))
