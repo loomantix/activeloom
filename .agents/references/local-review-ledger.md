@@ -1093,8 +1093,10 @@ node <ledger-helper> finalize --repo <owner/repo> --pr <number> \
   --historical-comment-ids-file <original-pre-pass-snapshot.json>
 ```
 
-Omit the snapshot only when the pass inherited no v3 records. Do not reconstruct
-it after posting findings. `finalize` reads identity and the result digest from
+The snapshot file must be an owner-only regular file containing a JSON array of
+unique positive integer comment IDs (for example `[123, 456]`, or `[]` when none
+exist). Omit the snapshot only when the pass inherited no v3 records. Do not
+reconstruct it after posting findings. `finalize` reads identity and the result digest from
 the saved result, which it trusts as the original, and rechecks every normal
 attestation invariant; a caller holding the pre-pass digest uses `attest`
 instead. It never converts a

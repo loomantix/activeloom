@@ -144,10 +144,12 @@ does not admit a session that implemented the feature before review started.
 8. Read every prior review thread, including resolved and outdated threads.
    Telemetry markers are not review context: exclude them by marker prefix and
    never carry one into a finder prompt or packet. Where any remaining thread
-   carries a v3 finding or disposition record, write its comment ID to an
-   owner-only file before running a lane: that snapshot is the ledger's
-   `--historical-comment-ids-file`, and it is the one attestation input that
-   cannot be reconstructed once this pass has posted its own findings.
+   carries a v3 finding or disposition record, write its comment IDs before
+   running a lane to an owner-only regular file as a JSON array of unique
+   positive integers (for example `[123, 456]`, or `[]` when none exist): that
+   snapshot is the ledger's `--historical-comment-ids-file`, and it is the one
+   attestation input that cannot be reconstructed once this pass has posted its
+   own findings.
    An enclosing deepcritique already captured this snapshot before cleanup:
    reuse it unchanged so this pass's cleanup findings remain current-pass
    evidence, rather than taking a new snapshot that marks them historical.
