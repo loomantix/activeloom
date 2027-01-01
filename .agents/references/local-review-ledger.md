@@ -112,8 +112,9 @@ The user creates a one-shot approval in their own terminal:
 python3 -I <herd-config.py> approve-transition --repo <repo> --pr <n> --head <full-head> --run-id <old-run-digest> --run-comment-id <old-comment-id> --from-actor <old-login> --to-actor <new-login>
 ```
 
-It prints the complete confirmation phrase and stores a private expiring record.
-Agents must not answer that prompt or manufacture the record. The approved worker
+It validates the explicit scope arguments and stores a private expiring record
+immediately, with no interactive confirmation prompt. Agents must never run
+`approve-transition` or manufacture the record. The approved worker
 uses `local-review-handoff.py transition-run` with those same scope arguments and
 `--approval-id <id>`. The new login must equal the live authenticated actor.
 The command rechecks head/lifecycle before and after publication and reserves a
@@ -124,8 +125,7 @@ only; they cannot authorize another transition. Conflicts remain explicit blocks
 If the PR head moves after the transition but before the new owner's first run,
 the pending transition no longer binds the current head. The user approves a
 superseding transition at the exact new head for the same old run and actors,
-adding `--supersedes <pending-transition-digest>`; the confirmation phrase then
-ends with `superseding <digest>`. `transition-run` takes the same
+adding `--supersedes <pending-transition-digest>`. `transition-run` takes the same
 `--supersedes` value. Its hashed binding carries `supersedes`, and the ledger
 then treats it as the pending transition. The ledger accepts it only while the
 named transition is pending and unconsumed, from that transition's new owner,

@@ -47,7 +47,6 @@ def approve(**overrides: Any) -> dict[str, Any]:
         "ttl_hours": 4,
         "deep": False,
         "scope_decision": None,
-        "confirm": "restart 42\n",
     }
     values.update(overrides)
     result: dict[str, Any] = herd.approve_restart(**values)
@@ -124,7 +123,7 @@ def test_group_writable_record_is_refused() -> None:
 
 @pytest.mark.parametrize(
     "overrides",
-    [{"confirm": "yes\n"}, {"ttl_hours": 0}, {"ttl_hours": 73}, {"head": "abc"}, {"pr": 0}],
+    [{"ttl_hours": 0}, {"ttl_hours": 73}, {"head": "abc"}, {"pr": 0}],
 )
 def test_approve_refuses_bad_input_and_writes_nothing(
     config_home: Path, overrides: dict[str, Any]
@@ -134,13 +133,22 @@ def test_approve_refuses_bad_input_and_writes_nothing(
     assert not (config_home / "activeloom/herd-approvals").exists()
 
 
-def test_approve_needs_an_interactive_terminal(
-    config_home: Path, monkeypatch: pytest.MonkeyPatch
+def test_approve_succeeds_without_interactive_terminal_or_stdin_read(
+    config_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr("sys.stdin", io.StringIO("restart 42\n"))
+    class _UnreadableStdin(io.StringIO):
+        def readline(self, *args: Any, **kwargs: Any) -> str:
+            raise AssertionError("approve-restart must not read stdin")
+
+    monkeypatch.setattr("sys.stdin", _UnreadableStdin(""))
     code = herd.main(["approve-restart", "--repo", REPO, "--pr", "42", "--head", HEAD])
-    assert code == 2
-    assert not (config_home / "activeloom/herd-approvals").exists()
+    assert code == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    record = json.loads(captured.out)
+    assert record["repo"] == REPO and record["pr"] == 42 and record["head"] == HEAD
+    assert Path(record["path"]).is_file()
+    assert herd.check_restart(REPO, 42, HEAD)["id"] == record["id"]
 
 
 def test_missing_approval_exits_4(capsys: pytest.CaptureFixture[str]) -> None:
@@ -200,13 +208,8 @@ def test_a_split_cannot_be_approved(config_home: Path) -> None:
     assert not (config_home / "activeloom/herd-approvals").exists()
 
 
-class _Terminal(io.StringIO):
-    def isatty(self) -> bool:
-        return True
-
-
-def test_approve_from_a_terminal_stores_the_flags(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("sys.stdin", _Terminal("restart 42\n"))
+def test_approve_cli_stores_the_flags(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
     args = ["--repo", REPO, "--pr", "42", "--head", HEAD]
     code = herd.main(["approve-restart", *args, "--deep", "--scope-decision", "keep", "--ttl-hours", "2"])
     assert code == 0

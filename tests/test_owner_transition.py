@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import io
 import json
 import shutil
 from datetime import timedelta
@@ -42,15 +43,33 @@ def helpers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[ModuleType
 
 
 def approve(helper: ModuleType) -> dict[str, Any]:
-    phrase = f"transition 7 10 old-owner to new-owner at {HEAD}"
-    return helper.approve_transition(**SCOPE, ttl_hours=4, confirm=phrase)  # type: ignore[no-any-return]
+    return helper.approve_transition(**SCOPE, ttl_hours=4)  # type: ignore[no-any-return]
 
 
-def test_transition_requires_human_confirmation_and_cannot_replace_approval(helpers: tuple[ModuleType, ModuleType]) -> None:
+def test_transition_succeeds_without_tty_prompt_and_cannot_replace_approval(
+    helpers: tuple[ModuleType, ModuleType], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
     _, helper = helpers
-    with pytest.raises(helper.UsageError):
-        helper.approve_transition(**SCOPE, ttl_hours=4, confirm="take over")
-    record = approve(helper)
+
+    class _UnreadableStdin(io.StringIO):
+        def readline(self, *args: Any, **kwargs: Any) -> str:
+            raise AssertionError("approve-transition must not read stdin")
+
+    monkeypatch.setattr("sys.stdin", _UnreadableStdin(""))
+    code = helper.main([
+        "approve-transition",
+        "--repo", SCOPE["repo"],
+        "--pr", str(SCOPE["pr"]),
+        "--head", SCOPE["head"],
+        "--run-id", SCOPE["run_id"],
+        "--run-comment-id", str(SCOPE["run_comment_id"]),
+        "--from-actor", SCOPE["from_actor"],
+        "--to-actor", SCOPE["to_actor"],
+    ])
+    assert code == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    record = json.loads(captured.out)
     with pytest.raises(helper.ApprovalError, match="already exists"):
         approve(helper)
     assert json.loads(Path(record["path"]).read_text())["used"] is None
@@ -179,8 +198,7 @@ PENDING = "c" * 64
 
 
 def approve_superseding(helper: ModuleType, supersedes: str = PENDING) -> dict[str, Any]:
-    phrase = f"transition 7 10 old-owner to new-owner at {MOVED} superseding {supersedes}"
-    return helper.approve_transition(**{**SCOPE, "head": MOVED}, ttl_hours=4, confirm=phrase,  # type: ignore[no-any-return]
+    return helper.approve_transition(**{**SCOPE, "head": MOVED}, ttl_hours=4,  # type: ignore[no-any-return]
                                      supersedes=supersedes)
 
 
@@ -194,11 +212,8 @@ def transitioned_state(head: str = HEAD, to_actor: str = "new-owner") -> dict[st
 
 def test_superseding_approval_names_what_it_replaces(helpers: tuple[ModuleType, ModuleType]) -> None:
     _, helper = helpers
-    plain = f"transition 7 10 old-owner to new-owner at {MOVED}"
-    with pytest.raises(helper.UsageError, match="confirmation"):
-        helper.approve_transition(**{**SCOPE, "head": MOVED}, ttl_hours=4, confirm=plain, supersedes=PENDING)
     with pytest.raises(helper.UsageError, match="digest"):
-        helper.approve_transition(**{**SCOPE, "head": MOVED}, ttl_hours=4, confirm=plain, supersedes="c" * 12)
+        helper.approve_transition(**{**SCOPE, "head": MOVED}, ttl_hours=4, supersedes="c" * 12)
     record = approve_superseding(helper)
     assert record["binding"]["supersedes"] == PENDING and record["binding"]["head"] == MOVED
     scope = {**SCOPE, "head": MOVED}
@@ -221,14 +236,13 @@ def test_superseding_approval_can_revisit_a_published_head(helpers: tuple[Module
     digest = "e" * 64
     helper.transition_transaction(moved_scope, second["id"], lambda _, reserve: reserve(digest))
 
-    phrase = f"transition 7 10 old-owner to new-owner at {HEAD} superseding {digest}"
-    third = helper.approve_transition(**SCOPE, ttl_hours=4, confirm=phrase, supersedes=digest)
+    third = helper.approve_transition(**SCOPE, ttl_hours=4, supersedes=digest)
     assert third["path"] != first["path"]
     helper.transition_transaction({**SCOPE, "supersedes": digest}, third["id"], lambda _, reserve: reserve("f" * 64))
     assert Path(first["path"]).read_bytes() == original
     assert helper.transition_transaction(SCOPE, first["id"], lambda *_: "existing") == "existing"
     with pytest.raises(helper.ApprovalError, match="already exists"):
-        helper.approve_transition(**SCOPE, ttl_hours=4, confirm=phrase, supersedes=digest)
+        helper.approve_transition(**SCOPE, ttl_hours=4, supersedes=digest)
 
 
 def _transition_args(record: dict[str, Any], supersedes: str | None) -> argparse.Namespace:
@@ -288,8 +302,7 @@ def test_transition_run_keeps_refusing_without_a_matching_superseding_approval(
         state.update(state="active", transition=None, run={"id": "e" * 64, "commentId": 30, "actor": "new-owner"})
     writes = _wire(controller, monkeypatch, state)
     if case == "plain":
-        phrase = f"transition 7 10 old-owner to new-owner at {MOVED}"
-        record = helper.approve_transition(**{**SCOPE, "head": MOVED}, ttl_hours=4, confirm=phrase)
+        record = helper.approve_transition(**{**SCOPE, "head": MOVED}, ttl_hours=4)
         args = _transition_args(record, None)
     else:
         record = approve_superseding(helper, "f" * 64 if case == "wrong-pending" else PENDING)

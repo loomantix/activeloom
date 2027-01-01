@@ -86,7 +86,7 @@ def test_approve_restart_emits_event_to_active_repo_inboxes_only(isolated_xdg: P
     ws_b = _horch_inbox(isolated_xdg, REPO, "ws-b")
     other = _horch_inbox(isolated_xdg, OTHER_REPO, "ws-a")
 
-    record = herd.approve_restart(REPO, 42, HEAD, 4, False, None, "restart 42\n")
+    record = herd.approve_restart(REPO, 42, HEAD, 4, False, None)
 
     for inbox in (ws_a, ws_b):
         pending = inbox.pending()
@@ -107,8 +107,7 @@ def test_approve_transition_emits_event_and_check_transition_verifies(
     isolated_xdg: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     inbox = _horch_inbox(isolated_xdg, REPO, "main")
-    phrase = herd.transition_phrase(42, 101, "alice", "bob", HEAD)
-    record = herd.approve_transition(REPO, 42, HEAD, RUN_ID, 101, "alice", "bob", 4, phrase)
+    record = herd.approve_transition(REPO, 42, HEAD, RUN_ID, 101, "alice", "bob", 4)
 
     pending = inbox.pending()["events"]
     assert len(pending) == 1
@@ -132,8 +131,7 @@ def test_approve_transition_emits_event_and_check_transition_verifies(
 
 @pytest.mark.parametrize(("field", "value"), [("run_id", None), ("from_actor", "bob"), ("to_actor", [])])
 def test_transition_discovery_rejects_invalid_identity(field: str, value: Any) -> None:
-    phrase = herd.transition_phrase(42, 101, "alice", "bob", HEAD)
-    record = herd.approve_transition(REPO, 42, HEAD, RUN_ID, 101, "alice", "bob", 4, phrase)
+    record = herd.approve_transition(REPO, 42, HEAD, RUN_ID, 101, "alice", "bob", 4)
     path = Path(record.pop("path"))
     record["binding"][field] = value
     path.write_text(json.dumps(record))
@@ -143,8 +141,7 @@ def test_transition_discovery_rejects_invalid_identity(field: str, value: Any) -
 
 def test_transition_resume_selects_exact_run_comment(capsys: pytest.CaptureFixture[str]) -> None:
     for comment in (101, 102):
-        phrase = herd.transition_phrase(42, comment, "alice", "bob", HEAD)
-        record = herd.approve_transition(REPO, 42, HEAD, RUN_ID, comment, "alice", "bob", 4, phrase)
+        record = herd.approve_transition(REPO, 42, HEAD, RUN_ID, comment, "alice", "bob", 4)
     args = ["check-transition", "--repo", REPO, "--pr", "42", "--head", HEAD, "--run-comment-id", "101"]
     assert herd.main(args) == 0
     assert json.loads(capsys.readouterr().out)["binding"]["run_comment_id"] == 101
@@ -161,8 +158,7 @@ def test_check_transition_pending_consumed_supersedes_and_invalid_args(
         herd.check_transition(REPO, 42, HEAD, run_comment_id=True)
 
     # Pending (intent set, used None) surfaces a pending-transaction diagnostic instead of "no valid".
-    phrase = herd.transition_phrase(42, 101, "alice", "bob", HEAD)
-    record = herd.approve_transition(REPO, 42, HEAD, RUN_ID, 101, "alice", "bob", 4, phrase)
+    record = herd.approve_transition(REPO, 42, HEAD, RUN_ID, 101, "alice", "bob", 4)
     path = Path(record.pop("path"))
     record["intent"] = "d" * 64
     path.write_text(json.dumps(record))
@@ -178,8 +174,7 @@ def test_check_transition_pending_consumed_supersedes_and_invalid_args(
 
     # Non-canonical filename is rejected even with a valid record body.
     supersedes = "c" * 64
-    sup_phrase = herd.transition_phrase(42, 102, "alice", "bob", HEAD, supersedes)
-    sup_record = herd.approve_transition(REPO, 42, HEAD, RUN_ID, 102, "alice", "bob", 4, sup_phrase, supersedes)
+    sup_record = herd.approve_transition(REPO, 42, HEAD, RUN_ID, 102, "alice", "bob", 4, supersedes)
     sup_path = Path(sup_record["path"])
     forged = sup_path.with_name(f"transition-42-102-{HEAD}-forged.json")
     sup_path.rename(forged)
@@ -194,12 +189,12 @@ def test_check_transition_pending_consumed_supersedes_and_invalid_args(
     assert checked["binding"]["supersedes"] == supersedes
 
 
-def test_failed_confirmation_emits_no_event(isolated_xdg: Path) -> None:
+def test_failed_approval_validation_emits_no_event(isolated_xdg: Path) -> None:
     inbox = _horch_inbox(isolated_xdg, REPO, "main")
     with pytest.raises(herd.UsageError):
-        herd.approve_restart(REPO, 42, HEAD, 4, False, None, "wrong\n")
+        herd.approve_restart(REPO, 42, HEAD, 0, False, None)
     with pytest.raises(herd.UsageError):
-        herd.approve_transition(REPO, 42, HEAD, RUN_ID, 101, "alice", "bob", 4, "wrong\n")
+        herd.approve_transition(REPO, 42, HEAD, RUN_ID, 101, "alice", "bob", 0)
     assert inbox.pending() == {"events": [], "invalid": 0}
 
 
@@ -215,7 +210,7 @@ def test_waiter_wakes_immediately_on_approve_restart(isolated_xdg: Path) -> None
     thread = threading.Thread(target=waiter)
     thread.start()
     time.sleep(0.15)
-    record = herd.approve_restart(REPO, 42, HEAD, 4, False, None, "restart 42\n")
+    record = herd.approve_restart(REPO, 42, HEAD, 4, False, None)
     thread.join(timeout=10)
 
     assert not thread.is_alive()
@@ -232,7 +227,7 @@ def test_offline_approval_stays_on_disk_and_is_picked_up_on_resume_reconcile(iso
     horch_root = isolated_xdg / "cache" / "activeloom-herd" / "acme__widgets" / "horch"
     assert not horch_root.exists()
 
-    record = herd.approve_restart(REPO, 42, HEAD, 4, False, None, "restart 42\n")
+    record = herd.approve_restart(REPO, 42, HEAD, 4, False, None)
     assert Path(record["path"]).is_file()
     # Offline emission does not create phantom horch directories.
     assert not horch_root.exists()
@@ -338,7 +333,7 @@ def test_unsafe_inbox_never_fails_approval(isolated_xdg: Path, capsys: pytest.Ca
     broken_pending.mkdir(mode=0o777)
     broken_pending.chmod(0o777)
 
-    record = herd.approve_restart(REPO, 42, HEAD, 4, False, None, "restart 42\n")
+    record = herd.approve_restart(REPO, 42, HEAD, 4, False, None)
     assert Path(record["path"]).is_file()
     assert len(good.pending()["events"]) == 1
     assert list(symlink_target.iterdir()) == []
@@ -354,7 +349,7 @@ def test_unreadable_workspace_never_fails_approval(
     locked.mkdir()
     locked.chmod(0)
     try:
-        record = herd.approve_restart(REPO, 42, HEAD, 4, False, None, "restart 42\n")
+        record = herd.approve_restart(REPO, 42, HEAD, 4, False, None)
     finally:
         locked.chmod(0o700)
     assert Path(record["path"]).is_file()
@@ -367,7 +362,7 @@ def test_missing_event_helper_warns_and_keeps_approval(
 ) -> None:
     _horch_inbox(isolated_xdg, REPO, "main")
     monkeypatch.setattr(herd, "__file__", str(isolated_xdg / "skills" / "hreview" / "scripts" / "herd-config.py"))
-    record = herd.approve_restart(REPO, 42, HEAD, 4, False, None, "restart 42\n")
+    record = herd.approve_restart(REPO, 42, HEAD, 4, False, None)
     assert Path(record["path"]).is_file()
     assert "1 of 1 horch inboxes were not notified (FileNotFoundError" in capsys.readouterr().err
 

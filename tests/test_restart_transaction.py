@@ -35,7 +35,7 @@ RUN = "c" * 64
 @pytest.fixture
 def approval(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    return herd.approve_restart("acme/widgets", 7, HEAD, 4, False, None, "restart 7")  # type: ignore[no-any-return]
+    return herd.approve_restart("acme/widgets", 7, HEAD, 4, False, None)  # type: ignore[no-any-return]
 
 
 def start(approval: dict[str, Any], operation: Any, fingerprint: str = FINGERPRINT) -> Any:
