@@ -151,6 +151,49 @@ def test_transition_resume_selects_exact_run_comment(capsys: pytest.CaptureFixtu
     assert herd.main([*args, "--approval-id", record["id"]]) == 4
 
 
+def test_check_transition_pending_consumed_supersedes_and_invalid_args(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Invalid run_comment_id fails fast with UsageError (exit 2), including bool for Python callers.
+    assert herd.main(["check-transition", "--repo", REPO, "--pr", "42", "--head", HEAD, "--run-comment-id", "0"]) == 2
+    capsys.readouterr()
+    with pytest.raises(herd.UsageError):
+        herd.check_transition(REPO, 42, HEAD, run_comment_id=True)
+
+    # Pending (intent set, used None) surfaces a pending-transaction diagnostic instead of "no valid".
+    phrase = herd.transition_phrase(42, 101, "alice", "bob", HEAD)
+    record = herd.approve_transition(REPO, 42, HEAD, RUN_ID, 101, "alice", "bob", 4, phrase)
+    path = Path(record.pop("path"))
+    record["intent"] = "d" * 64
+    path.write_text(json.dumps(record))
+    assert herd.main(["check-transition", "--repo", REPO, "--pr", "42", "--head", HEAD]) == 4
+    err = capsys.readouterr().err
+    assert "transition transaction pending" in err and record["id"] in err
+
+    # Consumed (used set) is rejected as no valid transition approval.
+    record["used"] = record["binding"]["created"]
+    path.write_text(json.dumps(record))
+    assert herd.main(["check-transition", "--repo", REPO, "--pr", "42", "--head", HEAD]) == 4
+    assert "no valid transition approval" in capsys.readouterr().err
+
+    # Non-canonical filename is rejected even with a valid record body.
+    supersedes = "c" * 64
+    sup_phrase = herd.transition_phrase(42, 102, "alice", "bob", HEAD, supersedes)
+    sup_record = herd.approve_transition(REPO, 42, HEAD, RUN_ID, 102, "alice", "bob", 4, sup_phrase, supersedes)
+    sup_path = Path(sup_record["path"])
+    forged = sup_path.with_name(f"transition-42-102-{HEAD}-forged.json")
+    sup_path.rename(forged)
+    assert herd.main(["check-transition", "--repo", REPO, "--pr", "42", "--head", HEAD, "--run-comment-id", "102"]) == 4
+    capsys.readouterr()
+
+    # Canonical superseding transition record is accepted.
+    forged.rename(sup_path)
+    assert herd.main(["check-transition", "--repo", REPO, "--pr", "42", "--head", HEAD, "--run-comment-id", "102"]) == 0
+    checked = json.loads(capsys.readouterr().out)
+    assert checked["id"] == sup_record["id"]
+    assert checked["binding"]["supersedes"] == supersedes
+
+
 def test_failed_confirmation_emits_no_event(isolated_xdg: Path) -> None:
     inbox = _horch_inbox(isolated_xdg, REPO, "main")
     with pytest.raises(herd.UsageError):
@@ -278,20 +321,41 @@ def test_unsafe_inbox_never_fails_approval(isolated_xdg: Path) -> None:
     bad_events.mkdir(mode=0o777)
     bad_events.chmod(0o777)
 
+    # Symlinked events dir pointing to a private 0o700 target outside horch must be skipped.
+    symlink_target = isolated_xdg / "outside-events"
+    symlink_target.mkdir(mode=0o700)
+    symlink_target.chmod(0o700)
+    sym_ws = horch_root / "sym"
+    sym_ws.mkdir(parents=True)
+    (sym_ws / "events").symlink_to(symlink_target)
+
+    # Private 0o700 events dir with unsafe 0o777 pending subdir triggers Inbox.record() error isolation.
+    broken_ws = horch_root / "broken"
+    broken_events = broken_ws / "events"
+    broken_events.mkdir(parents=True, mode=0o700)
+    broken_events.chmod(0o700)
+    broken_pending = broken_events / "pending"
+    broken_pending.mkdir(mode=0o777)
+    broken_pending.chmod(0o777)
+
     record = herd.approve_restart(REPO, 42, HEAD, 4, False, None, "restart 42\n")
     assert Path(record["path"]).is_file()
     assert len(good.pending()["events"]) == 1
+    assert list(symlink_target.iterdir()) == []
 
 
 @pytest.mark.parametrize("root", [".claude", ".codex", ".agents"])
 def test_horch_skill_documents_approval_autopickup_without_chat_reply(root: str) -> None:
     horch = (ROOT / root / "skills/horch/SKILL.md").read_text()
     assert "and then tell you to continue" not in horch
+    assert "include the restart words" not in horch
     assert "do not ask the user to reply in chat or type `--restart` after running it" in horch
     assert "--kind approval" in horch
     assert "restart-approved" in horch
     assert "transition-approved" in horch
     assert "check-transition --repo $repo --pr <n> --head <head>" in horch
+    assert "--approval-id <run_id>" in horch
+    assert "$W resolve --id <id>" in horch
     assert "offline" in horch.lower()
     assert "matching open wait in this workspace" in horch
     assert "--run-comment-id <run_comment_id>" in horch

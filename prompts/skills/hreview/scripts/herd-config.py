@@ -3236,10 +3236,15 @@ def check_transition(repo: str, pr: int, head: str, approval_id: str | None = No
     _approval_target(repo, pr, head)
     if approval_id is not None and not APPROVAL_ID_RE.fullmatch(approval_id):
         raise UsageError("invalid approval ID")
+    if run_comment_id is not None and (
+        isinstance(run_comment_id, bool) or not isinstance(run_comment_id, int) or run_comment_id < 1
+    ):
+        raise UsageError("--run-comment-id must be positive")
     directory = approvals_dir(repo)
     if not directory.is_dir() or directory.is_symlink():
         raise ApprovalError(f"no valid transition approval for {repo}#{pr} at {head[:12]}")
     matches: list[tuple[str, Path, dict[str, Any]]] = []
+    pending_ids: list[str] = []
     scope = {"repo": repo, "pr": pr, "head": head}
     if run_comment_id is not None:
         scope["run_comment_id"] = run_comment_id
@@ -3250,7 +3255,7 @@ def check_transition(repo: str, pr: int, head: str, approval_id: str | None = No
         except ApprovalError:
             continue
         binding = record["binding"]
-        if record["used"] is not None or record["intent"] is not None:
+        if record["used"] is not None:
             continue
         if not _valid_transition_identity(login, binding["run_id"], binding["from_actor"], binding["to_actor"]):
             continue
@@ -3259,8 +3264,15 @@ def check_transition(repo: str, pr: int, head: str, approval_id: str | None = No
             continue
         if path != _transition_target(repo, pr, head, comment, binding.get("supersedes")):
             continue
+        if record["intent"] is not None:
+            pending_ids.append(record["id"])
+            continue
         matches.append((binding["created"], path, record))
     if not matches:
+        if pending_ids:
+            raise ApprovalError(
+                f"transition transaction pending ({', '.join(pending_ids)}); reconcile transition-run with its original approval ID"
+            )
         raise ApprovalError(f"no valid transition approval for {repo}#{pr} at {head[:12]}")
     matches.sort(key=lambda entry: (entry[0], entry[1].name))
     _, target, record = matches[-1]
