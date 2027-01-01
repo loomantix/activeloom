@@ -60,6 +60,9 @@ def test_transition_succeeds_without_tty_prompt_and_cannot_replace_approval(
     _, helper = helpers
 
     class _UnreadableStdin(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
         def read(self, *args: Any, **kwargs: Any) -> NoReturn:
             raise AssertionError("approve-transition must not read stdin")
 

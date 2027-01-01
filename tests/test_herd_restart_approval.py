@@ -144,6 +144,9 @@ def test_approve_succeeds_without_interactive_terminal_or_stdin_read(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     class _UnreadableStdin(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
         def read(self, *args: Any, **kwargs: Any) -> NoReturn:
             raise AssertionError("approve-restart must not read stdin")
 

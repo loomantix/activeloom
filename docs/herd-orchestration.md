@@ -643,7 +643,7 @@ python3 -I .claude/skills/hreview/scripts/herd-config.py approve-restart \
   --repo owner/name --pr 42 --head <full head sha> [--scope-decision keep|split] [--deep] [--ttl-hours 4]
 ```
 
-- Run it in your own terminal. Because it requires explicit `--repo`, `--pr`, and exact 40-char `--head`, it writes the approval immediately with no interactive confirmation prompt, so batches of approval commands can be pasted directly. Any process running as your user can write a record; what keeps agents out is the herd skills' rule that they never run `approve-restart` (or `approve-transition`) or write a record (see [Running unattended safely](#running-unattended-safely)).
+- Run it in your own terminal. Because it requires explicit `--repo`, `--pr`, and exact 40-char `--head`, it writes the approval immediately with no interactive confirmation prompt, so batches of approval commands can be pasted directly. Running it again at the same head replaces the earlier approval, but is refused while a restart that reserved it is still pending and unexpired. Any process running as your user can write a record; what keeps agents out is the herd skills' rule that they never run `approve-restart` (or `approve-transition`) or write a record (see [Running unattended safely](#running-unattended-safely)).
 - `--scope-decision split` is refused: a split has to happen before a restart, so approve the new PR's head instead.
 - The record goes to `~/.config/activeloom/herd-approvals/<owner>__<name>/` (`herd-config.py paths` prints it as `approvals`), outside every checkout, created readable and writable only by you. It holds the repository, PR, exact head, created and expiry times (default 4 hours, at most 72), and your `--deep` and `--scope-decision` choices.
 - The herder reads the record with `check-restart`. A `keep` you recorded binds the run. If a scope decision is required and the record has none, the herder assesses the change and adds `keep` or stops to recommend a split. It asks you to decide when policy reserves scope or an installed policy's stops cannot be verified. A live approval prevents saving a new split plan. If you choose to split, the herder proposes partitions for you to split manually and leaves the approval untouched.
@@ -661,7 +661,7 @@ Herd sessions read pull request diffs, issue bodies and comments. In a public re
 | Claude `--permission-mode auto` (the Claude editing default), Codex `--approve-for-me` | What the classifier or automatic reviewer lets through; Codex commands stay in its sandbox                |
 | Claude or Agy `--dangerously-skip-permissions`, Codex `-a never -s danger-full-access` | Anything your user account can do: run commands, read files, use your `gh` token, push, reach the network |
 
-A restart approval is a file in your config directory, so any setting that lets a planted instruction run commands or write files also lets it write a [restart approval](#restart-approvals). The worst it can do is start a new review run; it cannot merge.
+A restart approval is a file in your config directory, so any setting that lets a planted instruction run commands or write files also lets it write a [restart approval](#restart-approvals). The worst it can do is start a new review run; it cannot merge. An `approve-transition` record sits in the same directory with the same exposure. It lets a session abandon another actor's run and take over ownership of the review; a new run still needs its own restart approval.
 
 Before you turn on the full bypass:
 

@@ -2967,6 +2967,17 @@ def _approve_restart_locked(
 ) -> dict[str, Any]:
     target = _approval_target(repo, pr, head)
     created = _now()
+    try:
+        previous = _load_approval(target, repo, pr, head, transaction=True)
+    except ApprovalError:
+        previous = None  # Absent, expired or unreadable: this approval replaces it.
+    if previous is not None and previous.get("intent") is not None and previous.get("used") is None:
+        # An expired reservation stays replaceable, so a restart that never published cannot block this head.
+        if _parse_moment(target, previous["expires"]) > created:
+            raise ApprovalError(
+                f"restart transaction pending for approval {previous['id']}; resume start-run with that ID "
+                "instead of replacing it"
+            )
     record = {
         "version": APPROVAL_VERSION,
         "id": secrets.token_hex(8),
