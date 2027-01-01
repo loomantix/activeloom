@@ -133,6 +133,12 @@ def test_approve_refuses_bad_input_and_writes_nothing(
     assert not (config_home / "activeloom/herd-approvals").exists()
 
 
+def test_approve_cli_refuses_bad_input_and_writes_nothing(config_home: Path) -> None:
+    code = herd.main(["approve-restart", "--repo", REPO, "--pr", "42", "--head", "abc"])
+    assert code == 2
+    assert not (config_home / "activeloom/herd-approvals").exists()
+
+
 def test_approve_succeeds_without_interactive_terminal_or_stdin_read(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

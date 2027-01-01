@@ -31,6 +31,7 @@ def load(name: str, path: Path) -> ModuleType:
 @pytest.fixture
 def helpers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[ModuleType, ModuleType]:
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     scripts = tmp_path / "skills/critique/scripts"
     scripts.mkdir(parents=True)
     other = tmp_path / "skills/hreview/scripts"
@@ -59,7 +60,7 @@ def test_transition_succeeds_without_tty_prompt_and_cannot_replace_approval(
             raise AssertionError("approve-transition must not read stdin")
 
     monkeypatch.setattr("sys.stdin", _UnreadableStdin(""))
-    code = helper.main([
+    base_args = [
         "approve-transition",
         "--repo", SCOPE["repo"],
         "--pr", str(SCOPE["pr"]),
@@ -68,14 +69,27 @@ def test_transition_succeeds_without_tty_prompt_and_cannot_replace_approval(
         "--run-comment-id", str(SCOPE["run_comment_id"]),
         "--from-actor", SCOPE["from_actor"],
         "--to-actor", SCOPE["to_actor"],
-    ])
+    ]
+    assert helper.main([*base_args, "--ttl-hours", "0"]) == 2
+    capsys.readouterr()
+    code = helper.main(base_args)
     assert code == 0
     captured = capsys.readouterr()
     assert captured.err == ""
     record = json.loads(captured.out)
+    assert helper.main(base_args) == 4
+    capsys.readouterr()
     with pytest.raises(helper.ApprovalError, match="already exists"):
         approve(helper)
     assert json.loads(Path(record["path"]).read_text())["used"] is None
+    superseding_code = helper.main([*base_args, "--supersedes", PENDING, "--ttl-hours", "2"])
+    assert superseding_code == 0
+    sup_captured = capsys.readouterr()
+    assert sup_captured.err == ""
+    sup_record = json.loads(sup_captured.out)
+    assert sup_record["binding"]["supersedes"] == PENDING
+    created, expires = (helper._parse_moment(Path("."), sup_record["binding"][k]) for k in ("created", "expires"))
+    assert expires - created == timedelta(hours=2)
 
 
 def test_invalid_scope_does_not_consume_and_expired_intent_only_reconciles(
