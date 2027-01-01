@@ -189,6 +189,7 @@ interface CliArgs {
   jsonFile?: string | undefined;
   author?: SupportedEngine | undefined;
   reviewers?: string | undefined;
+  excludeAuthor?: boolean | undefined;
   file?: string | undefined;
   /**
    * The raw `--engine` value.
@@ -444,6 +445,18 @@ export function parseCliArgs(argv: string[]): CliArgs {
 
     if (arg === '--file-level') {
       args.fileLevel = true;
+      i++;
+      continue;
+    }
+
+    if (arg === '--exclude-author') {
+      args.excludeAuthor = true;
+      i++;
+      continue;
+    }
+
+    if (arg === '--no-exclude-author') {
+      args.excludeAuthor = false;
       i++;
       continue;
     }
@@ -1506,13 +1519,17 @@ function runCliCommand(argv: string[]): number | Promise<number> {
           'post-roster requires --repo, --pr, --head, --author, --reviewers, and --content-file',
         );
       }
+      const excludeAuthor = args.excludeAuthor;
       const out = postRoster({
         repo: args.repo,
         pr: args.pr,
         head: args.head,
         actor: args.actor,
         author: args.author,
-        reviewers: parseReviewers(args.reviewers, args.author),
+        reviewers: parseReviewers(args.reviewers, args.author, {
+          excludeAuthor,
+        }),
+        excludeAuthor,
         content: readContent(args.contentFile),
       });
       writeSortedJson(out);

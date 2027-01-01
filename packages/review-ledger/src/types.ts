@@ -541,6 +541,8 @@ export interface RosterMatch {
   reviewers: SupportedEngine[];
   head: string | null;
   supersedes: number | null;
+  /** Whether the author engine is excluded from review and lens cover. */
+  excludeAuthor: boolean;
   /** `declaration-sha256` for v2, `content-sha256` for v1. */
   digest: string;
 }
@@ -557,6 +559,7 @@ export interface RosterReport {
   head: string | null;
   commentId: number | null;
   supersedes: number | null;
+  excludeAuthor: boolean | null;
   chain: number[];
 }
 
@@ -569,6 +572,8 @@ export interface PostRosterParams {
   actor?: string | undefined;
   author: SupportedEngine;
   reviewers: readonly SupportedEngine[];
+  /** Strict mode excluding the author. Omitted: keep the superseded roster's mode, else false. */
+  excludeAuthor?: boolean | undefined;
   content: string;
 }
 
@@ -582,6 +587,7 @@ export interface PostRosterResult {
   supersedes: number | null;
   /** True when this post replaced an earlier roster rather than opening one. */
   superseded: boolean;
+  exclude_author: boolean;
   chain: number[];
   replayed: boolean;
   verified: true;
@@ -614,6 +620,8 @@ export interface LensCoverageInput {
   head: string;
   author: string | null;
   reviewers: readonly string[];
+  /** Omitted means strict exclusion, as in a roster marker without the field. */
+  excludeAuthor?: boolean | undefined;
   soloDeclared: boolean;
   passes: readonly LensCoveragePass[];
   sequence?: readonly string[] | null | undefined;
@@ -669,6 +677,7 @@ export interface CoverageResult {
   rosterChain: number[];
   author: SupportedEngine | null;
   reviewers: SupportedEngine[];
+  excludeAuthor: boolean | null;
   attestedAtHead: SupportedEngine[];
   nonAuthorAttested: SupportedEngine[];
   missingReviewers: SupportedEngine[];

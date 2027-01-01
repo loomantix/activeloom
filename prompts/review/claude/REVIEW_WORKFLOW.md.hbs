@@ -370,8 +370,9 @@ review is permitted but must be declared with a reason; see step 2.
 
 1. Make the change, validate it, create a clean commit, and open a draft PR.
 2. Declare the roster with the ledger helper's `post-roster`, naming the author
-   engine and the reviewer engines for this PR. Participation is declared, never
-   inferred: an engine that has not attested is otherwise indistinguishable from
+   engine and the reviewer engines for this PR. List the author among the
+   reviewers when it takes part; otherwise pass `--exclude-author`.
+   Participation is declared, never inferred: an engine that has not attested is otherwise indistinguishable from
    one that was never going to run, so nothing downstream can tell an incomplete
    round from a finished one. A solo relay is `--reviewers none` with the reason
    in the content file, which puts the choice on the PR rather than in a
@@ -521,11 +522,16 @@ persistence is prohibited.
 The `agent-loop` wrapper drives its own fixed engine slots and is not part of
 this lane.
 
-The author engine's own adversarial pass never counts toward coverage. It
-re-reads the change while still holding the rationale that produced it, which is
-the opposite of the cold read the relay exists to obtain. `coverage` reports it
-as `authorAttested` so the fact stays visible, but the tier counts distinct
-non-author engines only.
+By default (`review.exclude_author: false`), a fresh independent review session
+by the PR author engine participates in the roster and can cover declined lenses
+as long as it was not the `lastMaterialFixer`. When strict author exclusion is
+enabled (`review.exclude_author: true`, or on legacy rosters without
+`exclude-author=`), the author engine is excluded from the roster and cannot
+cover declined lenses. Only `hreview` reads that setting, for a PR without a
+roster; an existing roster keeps its mode, and a manual `post-roster` needs
+`--exclude-author`. In both modes, `coverage` reports the author's own
+attestation as `authorAttested` and reports `nonAuthorAttested` separately so
+cross-engine coverage stays visible.
 
 ## Recover a blocked pass
 

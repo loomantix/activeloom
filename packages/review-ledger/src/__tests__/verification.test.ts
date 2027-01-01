@@ -2310,6 +2310,34 @@ describe('v4 lens recording from result to coverage', () => {
     expect(check).toThrow(/declined lenses lack independent clean coverage/);
   });
 
+  it('lets a listed author cover a declined lens only in the included mode', () => {
+    const rosterWith = (
+      reviewers: Array<'codex' | 'claude' | 'gemini'>,
+      excludeAuthor: boolean,
+    ) =>
+      postRoster({
+        repo: REPO,
+        pr: PR,
+        head: HEAD,
+        author: 'claude',
+        reviewers,
+        excludeAuthor,
+        content: 'Roster.',
+      });
+    rosterWith(['codex', 'claude'], false);
+    publish('codex', 1, decline());
+    publish('claude', 1, {
+      completedLenses: ['code-reviewer', 'security-reviewer'],
+    });
+    expect(check()).toMatchObject({
+      allDeclinedCovered: true,
+      roundComplete: true,
+      tier: 'cross',
+    });
+    rosterWith(['codex'], true);
+    expect(check).toThrow(/declined lenses lack independent clean coverage/);
+  });
+
   const v4Result = (overrides: Record<string, unknown> = {}) => {
     const value: Record<string, unknown> = {
       ...changedResult(),

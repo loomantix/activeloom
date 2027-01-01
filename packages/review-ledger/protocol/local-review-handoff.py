@@ -120,8 +120,9 @@ ROSTER_V1_RE = re.compile(
 ROSTER_V2_RE = re.compile(
     r"^<!-- local-review-roster:v2 "
     r"author=(?P<author>codex|claude|gemini|antigravity) "
-    r"reviewers=(?P<reviewers>none|(?:codex|claude|gemini|antigravity)(?:,(?:codex|claude|gemini|antigravity))?) "
-    r"head=[0-9a-f]{40} supersedes=(?:none|[1-9][0-9]*) "
+    r"reviewers=(?P<reviewers>none|(?:codex|claude|gemini|antigravity)(?:,(?:codex|claude|gemini|antigravity)){0,2}) "
+    r"head=[0-9a-f]{40} supersedes=(?:none|[1-9][0-9]*)"
+    r"(?: exclude-author=(?P<exclude_author>true|false))? "
     r"declaration-sha256=[0-9a-f]{64} -->$",
     re.MULTILINE,
 )
@@ -3202,9 +3203,9 @@ def _declined_pass(rows: list[dict[str, Any]], run: dict[str, Any]) -> dict[str,
 
 def _latest_roster_from_rows(
     rows: list[dict[str, Any]],
-) -> tuple[str | None, list[str], bool] | None:
-    """Extract (author, reviewers, soloDeclared) from the latest roster marker."""
-    latest: tuple[str | None, list[str], bool] | None = None
+) -> tuple[str | None, list[str], bool, bool] | None:
+    """Extract (author, reviewers, soloDeclared, excludeAuthor) from the latest roster marker."""
+    latest: tuple[str | None, list[str], bool, bool] | None = None
     for row in sorted(rows, key=lambda item: cast(int, item.get("id", 0))):
         body = row.get("body")
         if not isinstance(body, str):
@@ -3215,14 +3216,17 @@ def _latest_roster_from_rows(
             continue
         author = match.group("author").replace("antigravity", "gemini")
         raw_rev = match.group("reviewers")
+        raw_excl = match.groupdict().get("exclude_author")
+        # Legacy v1/v2 roster markers without exclude-author= preserve strict author exclusion.
+        exclude_author = True if raw_excl is None else (raw_excl == "true")
         if raw_rev == "none":
-            latest = (author, [], True)
+            latest = (author, [], True, exclude_author)
         else:
             revs = [
                 item.replace("antigravity", "gemini")
                 for item in raw_rev.split(",")
             ]
-            latest = (author, revs, False)
+            latest = (author, revs, False, exclude_author)
     return latest
 
 
@@ -3410,16 +3414,17 @@ def _sequence_decision(
         roster = _latest_roster_from_rows(rows)
         if roster is None and len(set(sequence)) == 1:
             # One engine cannot cover its own refusal, so no roster is needed.
-            roster = (sequence[0], [], True)
+            roster = (sequence[0], [], True, True)
         if roster is None and any(item.get("declinedLenses") for item in lens_passes):
-            # Without an author, that engine's own pass would count as cover.
+            # Without a declared roster, coverage cannot determine participating engines or author policy.
             _fail("declined lenses need a declared roster; run post-roster first")
-        author, reviewers, solo_declared = roster or (None, [], False)
+        author, reviewers, solo_declared, exclude_author = roster or (None, [], False, False)
         lens_eval = _evaluate_lenses_shared(
             {
                 "head": head,
                 "author": author,
                 "reviewers": reviewers,
+                "excludeAuthor": exclude_author,
                 "soloDeclared": solo_declared,
                 "passes": lens_passes,
                 "sequence": sequence,

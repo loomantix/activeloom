@@ -16,6 +16,8 @@ const protocol = readFileSync(
 
 const BOOLEAN_FLAGS = new Set([
   '--file-level',
+  '--exclude-author',
+  '--no-exclude-author',
   '--truncated',
   '--dry-run',
   '--force-review',

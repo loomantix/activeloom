@@ -45,7 +45,7 @@ import { createHash } from "crypto";
 // src/constants.ts
 var PROTOCOL_VERSION = 4;
 var LEGACY_PROTOCOL_VERSION = 3;
-var PACKAGE_VERSION = true ? "1.29.0" : "0.0.0-dev";
+var PACKAGE_VERSION = true ? "1.30.1" : "0.0.0-dev";
 var SUBPROCESS_MAX_BUFFER = 256 * 1024 * 1024;
 var EXPECTED_ACTOR_ENV = "AGENT_LOOP_REVIEW_ACTOR";
 var EXPECTED_THREADS_SHA256_ENV = "AGENT_LOOP_REVIEW_THREADS_SHA256";
@@ -116,7 +116,7 @@ var SEVERITY_V3_RE = /^<!-- local-review-severity:v3 engine=(?<engine>codex|clau
 var ROSTER_V1_MARKER = "<!-- local-review-roster:v1";
 var ROSTER_V1_RE = /^<!-- local-review-roster:v1 author=(?<author>codex|claude|gemini|antigravity) reviewers=(?<reviewers>none|(?:codex|claude|gemini|antigravity)(?:,(?:codex|claude|gemini|antigravity))?) content-sha256=(?<content_sha>[0-9a-f]{64}) -->$/m;
 var ROSTER_V2_MARKER = "<!-- local-review-roster:v2";
-var ROSTER_V2_RE = /^<!-- local-review-roster:v2 author=(?<author>codex|claude|gemini|antigravity) reviewers=(?<reviewers>none|(?:codex|claude|gemini|antigravity)(?:,(?:codex|claude|gemini|antigravity))?) head=(?<head>[0-9a-f]{40}) supersedes=(?<supersedes>none|[1-9][0-9]*) declaration-sha256=(?<declaration_sha>[0-9a-f]{64}) -->$/m;
+var ROSTER_V2_RE = /^<!-- local-review-roster:v2 author=(?<author>codex|claude|gemini|antigravity) reviewers=(?<reviewers>none|(?:codex|claude|gemini|antigravity)(?:,(?:codex|claude|gemini|antigravity)){0,2}) head=(?<head>[0-9a-f]{40}) supersedes=(?<supersedes>none|[1-9][0-9]*)(?: exclude-author=(?<exclude_author>true|false))? declaration-sha256=(?<declaration_sha>[0-9a-f]{64}) -->$/m;
 var ROSTER_ANY_MARKER = "<!-- local-review-roster:";
 var RECOVERY_V1_RE = /^<!-- local-review-recovery:v1 run=(?<run>[0-9a-f]{64}) engine=(?<engine>codex|claude|gemini) round=(?<round>[1-9][0-9]*) base=[0-9a-f]{40} before=[0-9a-f]{40} head=(?<head>[0-9a-f]{40}) result-sha256=[0-9a-f]{64} content-sha256=[0-9a-f]{64} -->\n/;
 var PASS_V3_RE = /^<!-- local-review-pass:v3 engine=(?<engine>codex|claude|gemini|antigravity) round=(?<round>[1-9][0-9]*) base=(?<base>[0-9a-f]{40}) head=(?<head>[0-9a-f]{40}) result-sha256=(?<result_sha>[0-9a-f]{64}) -->$/m;
@@ -793,6 +793,7 @@ function parseDeclinedLensesMarker(raw, completedLenses) {
 }
 function evaluateLensCoverage(input) {
   const authorId = input.author ? engineIdentity(input.author) : null;
+  const excludeAuthor = input.excludeAuthor ?? true;
   const reviewerSet = new Set(input.reviewers.map(engineIdentity));
   const suppressedMap = /* @__PURE__ */ new Map();
   const declinedOrigins = /* @__PURE__ */ new Map();
@@ -857,7 +858,7 @@ function evaluateLensCoverage(input) {
   const isEligibleCover = (engine, lens) => {
     if (input.soloDeclared) return false;
     if (!reviewerSet.has(engine)) return false;
-    if (authorId !== null && engine === authorId) return false;
+    if (excludeAuthor && authorId !== null && engine === authorId) return false;
     if (lastMaterialFixer !== null && engine === lastMaterialFixer)
       return false;
     if (suppressedMap.get(engine)?.has(lens)) return false;
@@ -4161,7 +4162,7 @@ var COMMANDS = {
   },
   "post-roster": {
     summary: "Declare the review roster.",
-    synopsis: `${SCOPE} --head ${SHA} --author ${ENGINE} --reviewers <engine[,engine]|none> --content-file <file> [--actor <login>]`
+    synopsis: `${SCOPE} --head ${SHA} --author ${ENGINE} --reviewers <engine[,engine[,engine]]|none> --content-file <file> [--exclude-author|--no-exclude-author] [--actor <login>]`
   },
   "read-roster": {
     summary: "Print the effective review roster.",
@@ -20972,15 +20973,35 @@ function classifyRange(params) {
 }
 
 // src/roster.ts
-function parseReviewers(raw, author) {
+function parseReviewers(raw, author, options) {
   if (raw === "none") {
     return [];
   }
-  return validateReviewers(raw.split(","), author);
+  const reviewers = validateReviewers(
+    raw.split(","),
+    author,
+    engineIdentity,
+    options
+  );
+  requireIndependentReviewer(reviewers, author);
+  return reviewers;
 }
-function validateReviewers(reviewers, author, identity2 = engineIdentity) {
-  if (reviewers.length > 2) {
-    fail("a roster may declare at most two reviewers");
+function requireIndependentReviewer(reviewers, author) {
+  if (reviewers.length > 0 && reviewers.every(
+    (engine) => engineIdentity(engine) === engineIdentity(author)
+  )) {
+    fail(
+      "the author engine cannot be the only reviewer; declare a solo relay with --reviewers none"
+    );
+  }
+}
+function validateReviewers(reviewers, author, identity2 = engineIdentity, options) {
+  const excludeAuthor = options?.excludeAuthor ?? false;
+  const maxReviewers = excludeAuthor ? 2 : 3;
+  if (reviewers.length > maxReviewers) {
+    fail(
+      excludeAuthor ? "a roster may declare at most two reviewers" : "a roster may declare at most three reviewers"
+    );
   }
   const validated = [];
   for (const candidate of reviewers) {
@@ -20988,7 +21009,7 @@ function validateReviewers(reviewers, author, identity2 = engineIdentity) {
       fail(`reviewer must be one of: ${SUPPORTED_ENGINES.join(", ")}`);
     }
     const engine = candidate;
-    if (identity2(engine) === identity2(author)) {
+    if (excludeAuthor && identity2(engine) === identity2(author)) {
       fail(
         engine === author ? "the author engine cannot also be listed as a reviewer" : `the author engine cannot also be listed as a reviewer: ${engine} and ${author} are one engine`
       );
@@ -21008,27 +21029,34 @@ function validateReviewers(reviewers, author, identity2 = engineIdentity) {
 function sameSpelling(engine) {
   return engine;
 }
-function parseStoredReviewers(raw, author) {
-  return raw === "none" ? [] : validateReviewers(raw.split(","), author, sameSpelling);
+function parseStoredReviewers(raw, author, excludeAuthor) {
+  return raw === "none" ? [] : validateReviewers(raw.split(","), author, sameSpelling, {
+    excludeAuthor
+  });
 }
 function requireDistinctEngines(roster) {
   if (roster.author === null) return;
-  const identities = [roster.author, ...roster.reviewers].map(engineIdentity);
-  if (new Set(identities).size === identities.length) return;
+  const reviewerIdentities = roster.reviewers.map(engineIdentity);
+  const distinctReviewers = new Set(reviewerIdentities).size === reviewerIdentities.length;
+  const authorExcluded = !roster.excludeAuthor || !reviewerIdentities.includes(engineIdentity(roster.author));
+  if (distinctReviewers && authorExcluded) return;
   fail(
     `roster comment ${roster.commentId} names gemini and antigravity, which are one engine; declare a corrected roster with post-roster`
   );
 }
 function rosterDigestInput(fields) {
-  return [
+  const lines = [
     "local-review-roster:v2",
     `author=${fields.author}`,
     `reviewers=${fields.reviewers}`,
     `head=${fields.head}`,
-    `supersedes=${fields.supersedes === null ? "none" : fields.supersedes}`,
-    "",
-    fields.content
-  ].join("\n");
+    `supersedes=${fields.supersedes === null ? "none" : fields.supersedes}`
+  ];
+  if (fields.excludeAuthor !== void 0) {
+    lines.push(`exclude-author=${fields.excludeAuthor}`);
+  }
+  lines.push("", fields.content);
+  return lines.join("\n");
 }
 function formatReviewers(reviewers) {
   return reviewers.length === 0 ? "none" : reviewers.join(",");
@@ -21061,12 +21089,15 @@ function matchRosterV2(body) {
   if (supersedes !== null && !Number.isSafeInteger(supersedes)) {
     fail("local-review roster supersedes must be a comment id");
   }
+  const rawExcludeAuthor = groups["exclude_author"];
+  const explicitExcludeAuthor = rawExcludeAuthor === void 0 ? void 0 : rawExcludeAuthor === "true";
   const expected = sha256Text(
     rosterDigestInput({
       author,
       reviewers: groups["reviewers"],
       head: groups["head"],
       supersedes,
+      excludeAuthor: explicitExcludeAuthor,
       content: matched.content
     })
   );
@@ -21075,12 +21106,18 @@ function matchRosterV2(body) {
       "authenticated local-review-roster:v2 record has an invalid declaration hash"
     );
   }
+  const excludeAuthor = explicitExcludeAuthor ?? true;
   return {
     version: 2,
     author,
-    reviewers: parseStoredReviewers(groups["reviewers"], author),
+    reviewers: parseStoredReviewers(
+      groups["reviewers"],
+      author,
+      excludeAuthor
+    ),
     head: groups["head"],
     supersedes,
+    excludeAuthor,
     digest: groups["declaration_sha"]
   };
 }
@@ -21093,9 +21130,10 @@ function matchRosterV1(body) {
   return {
     version: 1,
     author,
-    reviewers: parseStoredReviewers(match.groups["reviewers"], author),
+    reviewers: parseStoredReviewers(match.groups["reviewers"], author, true),
     head: null,
     supersedes: null,
+    excludeAuthor: true,
     digest: match.groups["content_sha"]
   };
 }
@@ -21103,8 +21141,12 @@ function buildRosterBody(params) {
   if (!SUPPORTED_ENGINES.includes(params.author)) {
     fail(`author must be one of: ${SUPPORTED_ENGINES.join(", ")}`);
   }
+  const excludeAuthor = params.excludeAuthor ?? false;
   validateContentString(params.content);
-  validateReviewers(params.reviewers, params.author);
+  validateReviewers(params.reviewers, params.author, engineIdentity, {
+    excludeAuthor
+  });
+  requireIndependentReviewer(params.reviewers, params.author);
   requireSha(params.head, "head");
   if (params.supersedes !== null && (!Number.isSafeInteger(params.supersedes) || params.supersedes < 1)) {
     fail("supersedes must be a positive comment id");
@@ -21116,10 +21158,11 @@ function buildRosterBody(params) {
       reviewers,
       head: params.head,
       supersedes: params.supersedes,
+      excludeAuthor,
       content: params.content
     })
   );
-  const marker = `${ROSTER_V2_MARKER} author=${params.author} reviewers=${reviewers} head=${params.head} supersedes=${params.supersedes === null ? "none" : params.supersedes} declaration-sha256=${declarationSha} -->`;
+  const marker = `${ROSTER_V2_MARKER} author=${params.author} reviewers=${reviewers} head=${params.head} supersedes=${params.supersedes === null ? "none" : params.supersedes} exclude-author=${excludeAuthor} declaration-sha256=${declarationSha} -->`;
   return { marker, body: `${marker}
 ${params.content}` };
 }
@@ -21132,6 +21175,7 @@ function absentRoster() {
     head: null,
     commentId: null,
     supersedes: null,
+    excludeAuthor: null,
     chain: []
   };
 }
@@ -21213,6 +21257,7 @@ function resolveRoster(rows) {
     head: tip.match.head,
     commentId: tip.id,
     supersedes: tip.match.supersedes,
+    excludeAuthor: tip.match.excludeAuthor,
     chain
   };
 }
@@ -21229,6 +21274,7 @@ function resolveLegacyRoster(candidates) {
     head: null,
     commentId: only.id,
     supersedes: null,
+    excludeAuthor: true,
     chain: [only.id]
   };
 }
@@ -21269,11 +21315,14 @@ function postRoster(params) {
   const needsFreshRoster = Boolean(
     currentRun2?.ownerTransition && (existing.commentId ?? 0) <= currentRun2.commentId
   );
+  const inherited = needsFreshRoster ? null : existing.excludeAuthor;
+  const excludeAuthor = params.excludeAuthor ?? inherited ?? false;
   const replayCandidate = existing.present && existing.version === 2 && !needsFreshRoster ? buildRosterBody({
     author: params.author,
     reviewers: params.reviewers,
     head: params.head,
     supersedes: existing.supersedes,
+    excludeAuthor,
     content: params.content
   }) : null;
   const effectiveBody = existing.commentId === null ? null : rows.find((row) => row["id"] === existing.commentId)?.["body"] ?? null;
@@ -21284,6 +21333,7 @@ function postRoster(params) {
     reviewers: params.reviewers,
     head: params.head,
     supersedes,
+    excludeAuthor,
     content: params.content
   });
   let commentId;
@@ -21353,6 +21403,7 @@ function postRoster(params) {
     head: params.head,
     supersedes,
     superseded: supersedes !== null,
+    exclude_author: excludeAuthor,
     chain,
     replayed,
     verified: true
@@ -21532,7 +21583,9 @@ function coverage(params) {
   ].sort();
   const attestedIdentities = new Set(attestedEngines.map(engineIdentity));
   const attestedBy = (engine) => attestedIdentities.has(engineIdentity(engine));
-  const nonAuthorAttested = roster.reviewers.filter(attestedBy);
+  const nonAuthorAttested = roster.reviewers.filter(
+    (engine) => attestedBy(engine) && (roster.author === null || engineIdentity(engine) !== engineIdentity(roster.author))
+  );
   const missingReviewers = roster.reviewers.filter(
     (engine) => !attestedBy(engine)
   );
@@ -21544,6 +21597,7 @@ function coverage(params) {
     head: params.head,
     author: roster.author,
     reviewers: roster.reviewers,
+    excludeAuthor: roster.excludeAuthor ?? true,
     soloDeclared,
     passes: runPasses
   });
@@ -21556,6 +21610,7 @@ function coverage(params) {
     rosterChain: roster.chain,
     author: roster.author,
     reviewers: [...roster.reviewers],
+    excludeAuthor: roster.excludeAuthor,
     attestedAtHead: attestedEngines,
     nonAuthorAttested,
     missingReviewers,
@@ -28423,6 +28478,16 @@ function parseCliArgs(argv) {
       i++;
       continue;
     }
+    if (arg === "--exclude-author") {
+      args.excludeAuthor = true;
+      i++;
+      continue;
+    }
+    if (arg === "--no-exclude-author") {
+      args.excludeAuthor = false;
+      i++;
+      continue;
+    }
     if (arg === "--truncated") {
       args.truncated = true;
       i++;
@@ -29301,13 +29366,17 @@ function runCliCommand(argv) {
           "post-roster requires --repo, --pr, --head, --author, --reviewers, and --content-file"
         );
       }
+      const excludeAuthor = args.excludeAuthor;
       const out = postRoster({
         repo: args.repo,
         pr: args.pr,
         head: args.head,
         actor: args.actor,
         author: args.author,
-        reviewers: parseReviewers(args.reviewers, args.author),
+        reviewers: parseReviewers(args.reviewers, args.author, {
+          excludeAuthor
+        }),
+        excludeAuthor,
         content: readContent(args.contentFile)
       });
       writeSortedJson(out);

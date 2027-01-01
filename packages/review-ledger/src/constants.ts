@@ -150,7 +150,7 @@ export const ROSTER_V2_MARKER = '<!-- local-review-roster:v2';
 
 /** Pattern for roster:v2 markers. */
 export const ROSTER_V2_RE =
-  /^<!-- local-review-roster:v2 author=(?<author>codex|claude|gemini|antigravity) reviewers=(?<reviewers>none|(?:codex|claude|gemini|antigravity)(?:,(?:codex|claude|gemini|antigravity))?) head=(?<head>[0-9a-f]{40}) supersedes=(?<supersedes>none|[1-9][0-9]*) declaration-sha256=(?<declaration_sha>[0-9a-f]{64}) -->$/m;
+  /^<!-- local-review-roster:v2 author=(?<author>codex|claude|gemini|antigravity) reviewers=(?<reviewers>none|(?:codex|claude|gemini|antigravity)(?:,(?:codex|claude|gemini|antigravity)){0,2}) head=(?<head>[0-9a-f]{40}) supersedes=(?<supersedes>none|[1-9][0-9]*)(?: exclude-author=(?<exclude_author>true|false))? declaration-sha256=(?<declaration_sha>[0-9a-f]{64}) -->$/m;
 
 /** Marker prefix for roster records across all protocol versions. */
 export const ROSTER_ANY_MARKER = '<!-- local-review-roster:';

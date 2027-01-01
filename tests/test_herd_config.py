@@ -163,6 +163,21 @@ def test_getting_started_auto_glance_example_validates(tmp_path: Path) -> None:
         assert effective["integration_branch"] == "main"
 
 
+def test_review_exclude_author_config_defaults_and_validation() -> None:
+    default = herd.validate_repo({"schema_version": 1})
+    assert default["review"] == {"exclude_author": False}
+    assert herd.validate_repo({"schema_version": 1, "review": {"exclude_author": False}})["review"] == {
+        "exclude_author": False
+    }
+    assert herd.validate_repo({"schema_version": 1, "review": {"exclude_author": True}})["review"] == {
+        "exclude_author": True
+    }
+    with pytest.raises(herd.ConfigError, match="review.exclude_author: must be true or false"):
+        herd.validate_repo({"schema_version": 1, "review": {"exclude_author": "yes"}})
+    with pytest.raises(herd.ConfigError, match="review: unknown key 'extra'"):
+        herd.validate_repo({"schema_version": 1, "review": {"extra": True}})
+
+
 def fixture(kind: str, name: str) -> Any:
     return json.loads((FIXTURES / kind / name).read_text())
 

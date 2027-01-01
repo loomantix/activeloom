@@ -4172,7 +4172,6 @@ class Runner:
                 "gemini" if e.strip() == "antigravity" else e.strip()
                 for e in self.state["config"]["plan"].split(",")
             ]
-            reviewers = list(dict.fromkeys(e for e in engines if e != self.args.author))
             roster_state = self.helper(
                 "ledger",
                 "read-roster",
@@ -4181,6 +4180,16 @@ class Runner:
                 "--pr",
                 str(self.args.pr),
             )
+            reviewers = list(dict.fromkeys(e for e in engines if e != self.args.author))
+            # This runner posts strict rosters. A declared roster keeps its mode:
+            # one that allows the author may list it or leave it out. A roster
+            # without a mode is strict.
+            if (
+                roster_state.get("present") is True
+                and roster_state.get("excludeAuthor") is False
+                and self.args.author in roster_state["reviewers"]
+            ):
+                reviewers = list(dict.fromkeys(engines))
             if roster_state.get("present") and (
                 roster_state["author"] != self.args.author
                 or set(roster_state["reviewers"]) != set(reviewers)
@@ -4206,6 +4215,7 @@ class Runner:
                     self.args.author,
                     "--reviewers",
                     ",".join(reviewers),
+                    "--exclude-author",
                     "--content-file",
                     str(roster),
                 )

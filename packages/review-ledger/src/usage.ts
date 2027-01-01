@@ -250,7 +250,7 @@ const COMMANDS: Record<string, CommandUsage> = {
   },
   'post-roster': {
     summary: 'Declare the review roster.',
-    synopsis: `${SCOPE} --head ${SHA} --author ${ENGINE} --reviewers <engine[,engine]|none> --content-file <file> [--actor <login>]`,
+    synopsis: `${SCOPE} --head ${SHA} --author ${ENGINE} --reviewers <engine[,engine[,engine]]|none> --content-file <file> [--exclude-author|--no-exclude-author] [--actor <login>]`,
   },
   'read-roster': {
     summary: 'Print the effective review roster.',

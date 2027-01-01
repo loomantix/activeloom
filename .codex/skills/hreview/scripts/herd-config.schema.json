@@ -82,6 +82,17 @@
         }
       }
     },
+    "review": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "exclude_author": {
+          "type": "boolean",
+          "default": false,
+          "description": "Exclude the PR author engine from the review roster. Default false: include all configured review engines, including a fresh independent pass by the authoring engine family."
+        }
+      }
+    },
     "ship": {
       "type": "object",
       "additionalProperties": false,

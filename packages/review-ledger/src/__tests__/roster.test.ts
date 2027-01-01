@@ -10,8 +10,11 @@ import {
   postRoster,
   readRoster,
   resolveRoster,
+  rosterDigestInput,
+  sha256Text,
   verifyCoverage,
 } from '../index.js';
+import { parseCliArgs } from '../cli.js';
 import {
   findMatchingAttestation,
   resetGitHubRunner,
@@ -147,10 +150,19 @@ describe('parseReviewers', () => {
     ]);
   });
 
-  it('rejects the author appearing as its own reviewer', () => {
-    expect(() => parseReviewers('codex,claude', 'claude')).toThrow(
-      /author engine cannot also be listed/,
-    );
+  it('allows the author as a reviewer by default and rejects it when excludeAuthor is true', () => {
+    expect(parseReviewers('codex,claude', 'claude')).toEqual([
+      'codex',
+      'claude',
+    ]);
+    expect(parseReviewers('codex,claude,gemini', 'claude')).toEqual([
+      'codex',
+      'claude',
+      'gemini',
+    ]);
+    expect(() =>
+      parseReviewers('codex,claude', 'claude', { excludeAuthor: true }),
+    ).toThrow(/author engine cannot also be listed/);
   });
 
   it('rejects duplicates and unsupported engines', () => {
@@ -162,7 +174,9 @@ describe('parseReviewers', () => {
     expect(() => parseReviewers('gemini,antigravity', 'codex')).toThrow(
       /gemini and antigravity are one engine/,
     );
-    expect(() => parseReviewers('antigravity', 'gemini')).toThrow(
+    expect(() =>
+      parseReviewers('antigravity', 'gemini', { excludeAuthor: true }),
+    ).toThrow(
       /author engine cannot also be listed.*antigravity and gemini are one engine/,
     );
     expect(() =>
@@ -183,10 +197,15 @@ describe('parseReviewers', () => {
     ]);
   });
 
-  it('rejects more than two reviewers', () => {
-    expect(() => parseReviewers('codex,gemini,antigravity', 'claude')).toThrow(
-      /at most two reviewers/,
-    );
+  it('enforces reviewer caps for both author-inclusion modes', () => {
+    expect(() =>
+      parseReviewers('codex,gemini,antigravity', 'claude', {
+        excludeAuthor: true,
+      }),
+    ).toThrow(/at most two reviewers/);
+    expect(() =>
+      parseReviewers('codex,claude,gemini,antigravity', 'claude'),
+    ).toThrow(/at most three reviewers/);
   });
 });
 
@@ -229,16 +248,93 @@ describe('buildRosterBody', () => {
     ).toThrow(/author must be one of/);
   });
 
-  it('refuses a roster with more than two reviewers', () => {
+  it('refuses a roster exceeding the reviewer cap', () => {
     expect(() =>
       buildRosterBody({
         author: 'claude',
         reviewers: ['codex', 'gemini', 'antigravity'],
         head: HEAD,
         supersedes: null,
+        excludeAuthor: true,
         content: 'Too many reviewers.',
       }),
     ).toThrow(/at most two reviewers/);
+    expect(() =>
+      buildRosterBody({
+        author: 'claude',
+        reviewers: ['codex', 'claude', 'gemini', 'antigravity'],
+        head: HEAD,
+        supersedes: null,
+        content: 'Too many reviewers.',
+      }),
+    ).toThrow(/at most three reviewers/);
+  });
+
+  it('supports three reviewers including the author by default and binds exclude-author in the hash', () => {
+    const included = buildRosterBody({
+      author: 'gemini',
+      reviewers: ['codex', 'claude', 'gemini'],
+      head: HEAD,
+      supersedes: null,
+      content: 'Three-engine roster.',
+    });
+    expect(included.marker).toContain('exclude-author=false');
+    expect(matchRoster(included.body)).toMatchObject({
+      version: 2,
+      author: 'gemini',
+      reviewers: ['codex', 'claude', 'gemini'],
+      excludeAuthor: false,
+    });
+
+    const excluded = buildRosterBody({
+      author: 'gemini',
+      reviewers: ['codex', 'claude'],
+      head: HEAD,
+      supersedes: null,
+      excludeAuthor: true,
+      content: 'Strict exclusion roster.',
+    });
+    expect(excluded.marker).toContain('exclude-author=true');
+    expect(matchRoster(excluded.body)).toMatchObject({
+      version: 2,
+      author: 'gemini',
+      reviewers: ['codex', 'claude'],
+      excludeAuthor: true,
+    });
+
+    // Tampering with exclude-author or stripping it must fail hash verification.
+    expect(() =>
+      matchRoster(
+        excluded.body.replace('exclude-author=true', 'exclude-author=false'),
+      ),
+    ).toThrow(/invalid declaration hash/);
+    expect(() =>
+      matchRoster(excluded.body.replace(' exclude-author=true', '')),
+    ).toThrow(/invalid declaration hash/);
+  });
+
+  it('verifies legacy roster:v2 markers without exclude-author= as strict author exclusion', () => {
+    const content = 'Legacy v2 roster.';
+    const legacyDigest = sha256Text(
+      rosterDigestInput({
+        author: 'claude',
+        reviewers: 'codex,gemini',
+        head: HEAD,
+        supersedes: null,
+        content,
+      }),
+    );
+    const legacyBody =
+      `<!-- local-review-roster:v2 author=claude reviewers=codex,gemini ` +
+      `head=${HEAD} supersedes=none declaration-sha256=${legacyDigest} -->\n${content}`;
+    expect(matchRoster(legacyBody)).toMatchObject({
+      version: 2,
+      author: 'claude',
+      reviewers: ['codex', 'gemini'],
+      head: HEAD,
+      supersedes: null,
+      excludeAuthor: true,
+    });
   });
 
   it('refuses a head that is not a full commit SHA', () => {
@@ -792,6 +888,79 @@ describe('coverageTier', () => {
     expect(coverageTier(1)).toBe('cross');
     expect(coverageTier(2)).toBe('full');
     expect(coverageTier(3)).toBe('full');
+  });
+});
+
+describe('author exclusion mode', () => {
+  const post = (
+    reviewers: readonly SupportedEngine[],
+    excludeAuthor?: boolean,
+  ) =>
+    postRoster({
+      repo: 'o/r',
+      pr: 1,
+      head: HEAD,
+      author: 'claude',
+      reviewers,
+      excludeAuthor,
+      content: `Roster ${reviewers.join('+')}.`,
+    });
+  const mode = () => readRoster({ repo: 'o/r', pr: 1 }).excludeAuthor;
+
+  it('defaults a first roster to author included', () => {
+    expect(post(['codex', 'claude']).exclude_author).toBe(false);
+    expect(mode()).toBe(false);
+  });
+
+  it('keeps a strict roster strict unless the mode is stated', () => {
+    expect(post(['codex'], true).exclude_author).toBe(true);
+    expect(post(['gemini']).exclude_author).toBe(true);
+    expect(() => post(['codex', 'claude'])).toThrow(
+      /author engine cannot also be listed/,
+    );
+    expect(mode()).toBe(true);
+    expect(post(['codex', 'claude'], false).exclude_author).toBe(false);
+    expect(mode()).toBe(false);
+  });
+
+  it('keeps a legacy roster strict when it is superseded without a mode', () => {
+    addComment(legacyRosterBody('claude', 'codex', 'Legacy.'));
+    expect(post(['gemini']).exclude_author).toBe(true);
+  });
+
+  it('reads both modes from the post-roster command line', () => {
+    const argv = ['post-roster', '--reviewers', 'codex'];
+    expect(parseCliArgs(argv).excludeAuthor).toBeUndefined();
+    expect(parseCliArgs([...argv, '--exclude-author']).excludeAuthor).toBe(
+      true,
+    );
+    expect(parseCliArgs([...argv, '--no-exclude-author']).excludeAuthor).toBe(
+      false,
+    );
+  });
+
+  it('refuses the author as the only reviewer, under either spelling', () => {
+    expect(() => post(['claude'])).toThrow(/--reviewers none/);
+    expect(() => parseReviewers('claude', 'claude')).toThrow(
+      /--reviewers none/,
+    );
+    expect(() => parseReviewers('antigravity', 'gemini')).toThrow(
+      /--reviewers none/,
+    );
+  });
+
+  it('requires a listed author to attest without counting it as cross-model', () => {
+    post(['codex', 'claude']);
+    addComment(passMarker('codex', 1, HEAD));
+    const params = { repo: 'o/r', pr: 1, head: HEAD };
+    expect(() => verifyCoverage(params)).toThrow(/not attested.*claude/);
+    addComment(passMarker('claude', 1, HEAD));
+    expect(verifyCoverage(params)).toMatchObject({
+      excludeAuthor: false,
+      nonAuthorAttested: ['codex'],
+      tier: 'cross',
+      roundComplete: true,
+    });
   });
 });
 

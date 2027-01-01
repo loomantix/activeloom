@@ -18,23 +18,22 @@ Throughout, `<ledger-helper>` stands for this engine's vendored copy of
 The protocol has two roles:
 
 - **author** — the engine that wrote the change. Exactly one per pull request.
-- **reviewer** — an engine that reads the change cold. Zero, one, or two.
+- **reviewer** — an engine that reads the change cold. A roster can name up
+  to three distinct reviewers, or up to two with strict author exclusion.
 
 `gemini` and `antigravity` are two spellings of one engine. Markers in either
 spelling parse, and an attestation in either spelling counts for that engine,
-but a roster cannot name both, and neither spelling can review a change the
-other authored. Coverage refuses an older roster that does; supersede it with
-`post-roster`.
+but the reviewer list cannot contain both. Strict exclusion applies to both
+spellings of the author. Supersede a conflicting roster with `post-roster`.
 
 Every ordering, restart, and convergence rule below is written against those
 roles. No rule names a specific engine, and adding a fourth engine changes no
 rule in this document.
 
-The author engine's own adversarial pass is worth materially less than a
-reviewer's: it re-reads the change while still holding the rationale that
-produced it, which is the opposite of the cold read the relay exists to obtain.
-The author engine may run the cleanup lane, where it is cheapest, but its pass
-never counts toward cross-model coverage.
+By default the author engine can participate as a declared reviewer in a fresh
+session. Its pass counts toward participation and eligible lens coverage.
+Only distinct non-author engines count toward the cross-model coverage tier.
+Set `review.exclude_author: true` in herd configuration for strict exclusion.
 
 ## Declare the review roster
 
@@ -48,14 +47,23 @@ Before the first reviewer runs, post the roster:
 ```bash
 node <ledger-helper> post-roster \
   --repo <owner/repo> --pr <number> --head <full-head-sha> \
-  --author <engine> --reviewers <engine[,engine]|none> \
-  --content-file <regular-utf8-file>
+  --author <engine> --reviewers <engine[,engine[,engine]]|none> \
+  --content-file <regular-utf8-file> [--exclude-author|--no-exclude-author]
 ```
 
-It writes one marker to the pull request:
+To include the author, list it in `--reviewers`; the helper never adds it. For
+strict exclusion, omit the author from the reviewer list and pass
+`--exclude-author`. Without a mode flag, a roster that supersedes another keeps
+that roster's mode, and a first roster records `exclude-author=false` even when
+the list omits the author. After an ownership transition the new owner's roster
+counts as a first roster: it inherits no mode, so pass `--exclude-author` again
+to stay strict. Otherwise only `--no-exclude-author` relaxes a strict roster.
+`post-roster` does not read herd configuration. The author cannot be the only
+reviewer: declare that as solo with `--reviewers none`. The helper writes one
+marker to the pull request:
 
 ```text
-<!-- local-review-roster:v2 author=<engine> reviewers=<engine[,engine]|none> head=<sha> supersedes=<comment-id|none> declaration-sha256=<hash> -->
+<!-- local-review-roster:v2 author=<engine> reviewers=<engine[,engine[,engine]]|none> head=<sha> supersedes=<comment-id|none> exclude-author=<true|false> declaration-sha256=<hash> -->
 ```
 
 `declaration-sha256` covers the declaration, not just the reason prose beneath
@@ -65,14 +73,15 @@ the content:
 ```text
 local-review-roster:v2
 author=<engine>
-reviewers=<engine[,engine]|none>
+reviewers=<engine[,engine[,engine]]|none>
 head=<sha>
 supersedes=<comment-id|none>
+exclude-author=<true|false>
 ```
 
-So `author=`, `reviewers=`, `head=`, and `supersedes=` cannot be edited in place
-after the fact. This is the whole point of the field: the roster's justification
-must not be left standing over a roster it no longer describes.
+The digest binds the policy to the declaration and its justification. Legacy
+v1 and v2 rosters without `exclude-author=` retain strict exclusion. Verify
+older v2 digests by omitting the entire `exclude-author=` line.
 
 `head=` binds the declaration to the commit it was made over. A roster declared
 while a branch held only documentation says nothing about the auth code that
@@ -1429,9 +1438,10 @@ Canonical lens IDs: `code-reviewer`, `silent-failure-hunter`,
   prompts to evade a refusal.
 - **Final-head cover:** One shared evaluator (`evaluate-lenses`) governs
   `next-pass`, `verify-coverage`, and `finish-run`. A declined lens is covered
-  only by a v4 `clean` pass at the final head from another non-author roster
-  reviewer (excluding the author and the last material fixer), read strictly
-  from each eligible engine's latest pass at that head. Solo acknowledgement,
+  only by a v4 `clean` pass at the final head from another roster reviewer.
+  Always exclude the last material fixer. Exclude the author when the roster
+  requires strict exclusion. Use each eligible engine's latest pass at that head.
+  Solo acknowledgement,
   blocked, recovery-only, `changed`, and v3 records cannot cover.
 - **Owed lenses and exhaustion:** `next-pass` reports `owed_lenses` and
   `suppressed_lenses` for the due engine; briefs include them, overriding Lean

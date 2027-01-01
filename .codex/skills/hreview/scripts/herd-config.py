@@ -134,6 +134,7 @@ REPO_SECTIONS = (
     "worktree",
     "gate_fix",
     "glance",
+    "review",
     "ship",
     "builds",
     "grill",
@@ -330,6 +331,14 @@ def validate_repo(config: Any) -> dict[str, Any]:
         errors.append("glance.auto: must be true or false")
         auto = False
     effective["glance"] = {"auto": auto}
+
+    review = _section(config, "review", errors) or {}
+    _check_keys(review, ("exclude_author",), "review", errors)
+    exclude_author = review.get("exclude_author", False)
+    if not isinstance(exclude_author, bool):
+        errors.append("review.exclude_author: must be true or false")
+        exclude_author = False
+    effective["review"] = {"exclude_author": exclude_author}
 
     ship = _section(config, "ship", errors)
     if ship is None:
@@ -2743,12 +2752,16 @@ def _resolves_as_worker(engine: str, repo: str) -> bool:
 
 
 def resolve_author(repo: str, author: str | None, trailer_engines: list[str], tier: str,
-                   builds_engines: Callable[[], list[str] | None]) -> dict[str, Any]:
-    """Decide the PR's author engine and its reviewers (order minus author).
+                   builds_engines: Callable[[], list[str] | None],
+                   *, exclude_author: bool | Callable[[], bool] = False) -> dict[str, Any]:
+    """Decide the PR's author engine and its reviewers.
 
     Explicit `--author` wins, then exactly one trailer engine. Without either,
     only protected full auto without the `author` stop infers one; otherwise the
-    caller asks for `--author` exactly as before.
+    caller asks for `--author` exactly as before. By default (`exclude_author`
+    false) all configured engines remain in `reviewers`; when `exclude_author`
+    is true, the author engine is omitted. An order without a non-author
+    engine refuses in both modes.
     """
     flat_repo(repo)
     named = sorted(set(trailer_engines))
@@ -2782,10 +2795,13 @@ def resolve_author(repo: str, author: str | None, trailer_engines: list[str], ti
         result.update(author=inferred, author_source="inferred", independence="unverified",
                       inferred_from=basis, policy_sha256=policy.get("policy_sha256"),
                       evidence=f"the commit trailers name {evidence}")
-    reviewers = [engine for engine in _profile_order(tier, repo) if engine != result["author"]]
-    if not reviewers:
-        raise AuthorError("no-reviewer", f"no engine in the {tier} review order remains after excluding"
+    should_exclude = exclude_author() if callable(exclude_author) else bool(exclude_author)
+    order = _profile_order(tier, repo)
+    reviewers = [engine for engine in order if engine != result["author"]] if should_exclude else list(order)
+    if all(engine == result["author"] for engine in order):
+        raise AuthorError("no-reviewer", f"no engine in the {tier} review order is independent of"
                           f" the author {result['author']} ({result['author_source']})")
+    result["exclude_author"] = should_exclude
     result["reviewers"] = reviewers
     return result
 
@@ -4088,6 +4104,8 @@ def main(argv: list[str] | None = None) -> int:
     author.add_argument("--trailer-engine", choices=ENGINES, action="append", default=[],
                         help="an engine the PR commits' Co-Authored-By trailers name; repeat for each")
     author.add_argument("--tier", choices=("lean", "deep"), default="lean")
+    author.add_argument("--exclude-author", action=argparse.BooleanOptionalAction, default=None,
+                        help="override review.exclude_author from repository config")
 
     validate = commands.add_parser("validate", help="validate a working-tree .activeloom-herd.json")
     validate.add_argument("file", nargs="?", default=REPO_FILE)
@@ -4278,12 +4296,27 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "policy":
             _emit(policy_report(args.repo, args.pr))
         elif args.command == "resolve-author":
+            loaded_repo: list[dict[str, Any]] = []
+
+            def load_repo() -> dict[str, Any]:
+                if not loaded_repo:
+                    loaded_repo.append(read_repo(args.repo_dir, args.remote, args.default_branch, not args.no_fetch))
+                return loaded_repo[0]
+
             def builds() -> list[str] | None:
-                loaded = read_repo(args.repo_dir, args.remote, args.default_branch, not args.no_fetch)
-                engines: list[str] | None = loaded["config"]["builds"]["engines"]
+                engines: list[str] | None = load_repo()["config"]["builds"]["engines"]
                 return engines
 
-            _emit(resolve_author(args.repo, args.author, args.trailer_engine, args.tier, builds))
+            def exclude_author_policy() -> bool:
+                if args.exclude_author is not None:
+                    return bool(args.exclude_author)
+                review_cfg = load_repo()["config"].get("review") or {}
+                return bool(review_cfg.get("exclude_author", False))
+
+            _emit(resolve_author(
+                args.repo, args.author, args.trailer_engine, args.tier,
+                builds, exclude_author=exclude_author_policy,
+            ))
         elif args.command == "record-policy-restart":
             _emit(record_policy_restart(args.repo, args.pr, args.head, args.scope_decision, args.declined_engine))
         elif args.command == "split-plan":

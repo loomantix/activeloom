@@ -73,13 +73,18 @@ def _make_run_row(
 
 
 def _roster_row(
-    comment_id: int, author: str = "claude", reviewers: str = "codex,gemini", head: str = HEAD1
+    comment_id: int,
+    author: str = "claude",
+    reviewers: str = "codex,gemini",
+    head: str = HEAD1,
+    exclude_author: bool | None = None,
 ) -> dict[str, Any]:
+    excl = "" if exclude_author is None else f" exclude-author={'true' if exclude_author else 'false'}"
     return {
         "id": comment_id,
         "body": (
             f"<!-- local-review-roster:v2 author={author} reviewers={reviewers} "
-            f"head={head} supersedes=none declaration-sha256={ROSTER_SHA} -->\n"
+            f"head={head} supersedes=none{excl} declaration-sha256={ROSTER_SHA} -->\n"
             f"author={author} author_source=flag\n"
         ),
     }
@@ -373,3 +378,72 @@ def test_convergence_sections_keep_owed_lenses(harness: str) -> None:
     skill = (REPO_ROOT / f".{harness}/skills/critique/SKILL.md").read_text(encoding="utf-8")
     section = skill.split("## Convergence Rounds", 1)[1].split("\n## ", 1)[0]
     assert "plus any lens the pass brief names as owed" in " ".join(section.split())
+
+
+def test_default_author_inclusion_converges_when_author_covers_declined_lens() -> None:
+    """#852: with [codex, claude, gemini] and exclude_author=false, when codex
+    declines security-reviewer and claude pushes a material fix, gemini (as PR
+    author) covers security-reviewer cleanly and converges."""
+    handoff = _load_module("handoff_i852_included", HANDOFF_PATH)
+    run_row, run = _make_run_row(handoff, sequence="codex,claude,gemini", pin_v4=True)
+    roster = _roster_row(
+        15,
+        author="gemini",
+        reviewers="codex,claude,gemini",
+        head=HEAD1,
+        exclude_author=False,
+    )
+    sec_decline = f"security-reviewer:policy-refusal:gpt-6.3-astra:{REFUSAL_SHA}:original"
+    sec_carried = f"security-reviewer:policy-refusal:gpt-6.3-astra:{REFUSAL_SHA}:carried"
+
+    p1 = _v4_pass_row(20, "codex", 1, HEAD1, "code-reviewer", sec_decline)
+    p2 = _v4_pass_row(
+        30,
+        "claude",
+        1,
+        HEAD2,
+        "code-reviewer,security-reviewer",
+        classification="material",
+        before=HEAD1,
+    )
+    d2 = handoff._sequence_decision([run_row, roster, p1, p2], run, HEAD2)
+    assert d2["status"] == "next"
+    assert d2["engine"] == "gemini"
+    assert d2["owed_lenses"] == ["security-reviewer"]
+
+    p3 = _v4_pass_row(40, "gemini", 1, HEAD2, "code-reviewer,security-reviewer")
+    d3 = handoff._sequence_decision([run_row, roster, p1, p2, p3], run, HEAD2)
+    assert d3["status"] == "next"
+    assert d3["engine"] == "codex"
+    assert d3["suppressed_lenses"] == ["security-reviewer"]
+
+    p4 = _v4_pass_row(50, "codex", 2, HEAD2, "code-reviewer", sec_carried)
+    d4 = handoff._sequence_decision([run_row, roster, p1, p2, p3, p4], run, HEAD2)
+    assert d4["status"] == "converged"
+    assert d4["uncovered_lenses"] == []
+    assert d4["declined_lenses"][0]["coveredBy"] == ["gemini"]
+
+
+@pytest.mark.parametrize(("exclude_author", "status", "uncovered"), [
+    (False, "converged", []),
+    (True, "exhausted", ["security-reviewer"]),
+    (None, "exhausted", ["security-reviewer"]),
+])
+def test_author_covers_a_declined_lens_only_when_the_roster_includes_it(
+    exclude_author: bool | None, status: str, uncovered: list[str]
+) -> None:
+    """#852: a listed author covers a declined lens by default, and never under
+    strict exclusion or on an older marker that names no mode."""
+    handoff = _load_module("handoff_i852_mode", HANDOFF_PATH)
+    run_row, run = _make_run_row(handoff, sequence="codex,claude", pin_v4=True)
+    roster = _roster_row(
+        15, author="claude", reviewers="codex,claude", head=HEAD1, exclude_author=exclude_author
+    )
+    sec_decline = f"security-reviewer:policy-refusal:gpt-6.3-astra:{REFUSAL_SHA}:original"
+    passes = [
+        _v4_pass_row(20, "codex", 1, HEAD1, "code-reviewer", sec_decline),
+        _v4_pass_row(30, "claude", 1, HEAD1, "code-reviewer,security-reviewer"),
+    ]
+    decision = handoff._sequence_decision([run_row, roster, *passes], run, HEAD1)
+    assert decision["status"] == status
+    assert decision["uncovered_lenses"] == uncovered
