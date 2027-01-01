@@ -90,7 +90,7 @@ def test_transition_succeeds_without_tty_prompt_and_cannot_replace_approval(
     assert captured.err == ""
     record = json.loads(captured.out)
     assert helper.main(base_args) == 4
-    capsys.readouterr()
+    assert capsys.readouterr().err.startswith("approval refused: transition approval already exists")
     with pytest.raises(helper.ApprovalError, match="already exists"):
         approve(helper)
     assert json.loads(Path(record["path"]).read_text())["used"] is None

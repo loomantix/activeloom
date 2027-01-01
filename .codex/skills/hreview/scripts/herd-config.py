@@ -55,7 +55,7 @@ prompt or key to that session only while the policy still allows it and herdr
 still reports the same session. Each refusal sends and starts nothing.
 
 Commands print JSON on stdout. Exit codes: 0 ok, 1 invalid configuration,
-2 usage or git error, 3 lock already held, 4 no valid restart approval,
+2 usage or git error, 3 lock already held, 4 no valid approval or one refused,
 5 split record refused, 6 agy launch or input blocked (stderr
 `agy launch|input blocked [<reason>]: ...`), 7 storage still belongs to an active
 run or a held lock (`release`; stderr or JSON reason `lock-held`, `pr-open`,
@@ -2975,8 +2975,8 @@ def _approve_restart_locked(
         # An expired reservation stays replaceable, so a restart that never published cannot block this head.
         if _parse_moment(target, previous["expires"]) > created:
             raise ApprovalError(
-                f"restart transaction pending for approval {previous['id']}; resume start-run with that ID "
-                "instead of replacing it"
+                f"restart transaction pending for approval {previous['id']}; resume the identical saved start-run "
+                f"command in the original session, or approve again after {previous['expires']}"
             )
     record = {
         "version": APPROVAL_VERSION,
@@ -4375,7 +4375,7 @@ def main(argv: list[str] | None = None) -> int:
 
     approve = commands.add_parser(
         "approve-restart",
-        help="for you to run in your own terminal: approve one restart of an ended review run",
+        help="human-only, in your own terminal: approve one restart of an ended review run",
     )
     check = commands.add_parser("check-restart", help="read-only: is there a valid restart approval")
     claim = commands.add_parser("claim-restart", help="verify and consume a restart approval (single use)")
@@ -4617,7 +4617,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     except ApprovalError as exc:
-        print(f"no valid restart approval: {exc}", file=sys.stderr)
+        approving = args.command in ("approve-restart", "approve-transition")
+        print(f"{'approval refused' if approving else 'no valid restart approval'}: {exc}", file=sys.stderr)
         return 4
     except SplitError as exc:
         print(f"split refused [{exc.reason}]: {exc}", file=sys.stderr)

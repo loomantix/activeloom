@@ -199,6 +199,12 @@ def test_skills_start_transaction_but_never_write_an_approval(root: str) -> None
     assert "<absolute path of $C> approve-restart" in chain
     assert "Never run `approve-restart` or write its record yourself" in chain
 
+    foreign = hreview.split("**Foreign active/ended or foreign transition:**", 1)[1].split("**Transitioned:**", 1)[0]
+    assert "Never run `approve-transition` or write an approval yourself" in foreign
+    assert "Never run `approve-transition` or write its record yourself" in " ".join(chain.split())
+    shared = (ROOT / root / "references/herdr.md").read_text()
+    assert "never run `approve-restart` or `approve-transition`, or write a user-approval record yourself" in shared
+
 
 def test_a_head_sharing_the_filename_prefix_is_refused() -> None:
     approve()

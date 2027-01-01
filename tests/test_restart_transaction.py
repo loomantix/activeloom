@@ -149,7 +149,9 @@ def test_reapproval_refuses_a_pending_transaction_until_it_expires(
     pending = path.read_bytes()
     args = ["approve-restart", "--repo", "acme/widgets", "--pr", "7", "--head", HEAD]
     assert herd.main(args) == 4
-    assert approval["id"] in capsys.readouterr().err
+    refusal = capsys.readouterr().err
+    assert refusal.startswith("approval refused: restart transaction pending")
+    assert approval["id"] in refusal and f"approve again after {approval['expires']}" in refusal
     assert path.read_bytes() == pending
 
     later = herd._now() + timedelta(hours=5)
