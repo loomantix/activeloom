@@ -134,9 +134,12 @@ def test_approve_refuses_bad_input_and_writes_nothing(
 
 
 def test_approve_succeeds_without_interactive_terminal_or_stdin_read(
-    config_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     class _UnreadableStdin(io.StringIO):
+        def read(self, *args: Any, **kwargs: Any) -> str:
+            raise AssertionError("approve-restart must not read stdin")
+
         def readline(self, *args: Any, **kwargs: Any) -> str:
             raise AssertionError("approve-restart must not read stdin")
 
@@ -208,8 +211,7 @@ def test_a_split_cannot_be_approved(config_home: Path) -> None:
     assert not (config_home / "activeloom/herd-approvals").exists()
 
 
-def test_approve_cli_stores_the_flags(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+def test_approve_cli_stores_the_flags() -> None:
     args = ["--repo", REPO, "--pr", "42", "--head", HEAD]
     code = herd.main(["approve-restart", *args, "--deep", "--scope-decision", "keep", "--ttl-hours", "2"])
     assert code == 0
