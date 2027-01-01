@@ -9,7 +9,7 @@ import os
 from datetime import timedelta
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 
@@ -143,10 +143,10 @@ def test_approve_succeeds_without_interactive_terminal_or_stdin_read(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     class _UnreadableStdin(io.StringIO):
-        def read(self, *args: Any, **kwargs: Any) -> str:
+        def read(self, *args: Any, **kwargs: Any) -> NoReturn:
             raise AssertionError("approve-restart must not read stdin")
 
-        def readline(self, *args: Any, **kwargs: Any) -> str:
+        def readline(self, *args: Any, **kwargs: Any) -> NoReturn:
             raise AssertionError("approve-restart must not read stdin")
 
     monkeypatch.setattr("sys.stdin", _UnreadableStdin(""))

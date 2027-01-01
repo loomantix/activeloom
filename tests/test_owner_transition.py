@@ -9,7 +9,7 @@ import shutil
 from datetime import timedelta
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 
@@ -53,10 +53,10 @@ def test_transition_succeeds_without_tty_prompt_and_cannot_replace_approval(
     _, helper = helpers
 
     class _UnreadableStdin(io.StringIO):
-        def read(self, *args: Any, **kwargs: Any) -> str:
+        def read(self, *args: Any, **kwargs: Any) -> NoReturn:
             raise AssertionError("approve-transition must not read stdin")
 
-        def readline(self, *args: Any, **kwargs: Any) -> str:
+        def readline(self, *args: Any, **kwargs: Any) -> NoReturn:
             raise AssertionError("approve-transition must not read stdin")
 
     monkeypatch.setattr("sys.stdin", _UnreadableStdin(""))
