@@ -54,14 +54,16 @@ def test_transition_refuses_trailing_newline_before_writing(helpers: tuple[Modul
     assert not helper.approvals_dir(SCOPE["repo"]).exists()
 
 
+@pytest.mark.parametrize("is_terminal", [False, True])
 def test_transition_succeeds_without_tty_prompt_and_cannot_replace_approval(
     helpers: tuple[ModuleType, ModuleType], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    is_terminal: bool,
 ) -> None:
     _, helper = helpers
 
     class _UnreadableStdin(io.StringIO):
         def isatty(self) -> bool:
-            return True
+            return is_terminal
 
         def read(self, *args: Any, **kwargs: Any) -> NoReturn:
             raise AssertionError("approve-transition must not read stdin")
