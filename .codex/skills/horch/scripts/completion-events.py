@@ -2,9 +2,11 @@
 """Durable completion-event inbox for the horch orchestrator.
 
 A session the orchestrator started records one event when it finishes (a build's
-draft PR, a review run's end, an auto-glance result, a ready flip). The orchestrator's blocking `wait`
-returns as soon as an unacknowledged event is in the inbox, and otherwise after
-the 300-second watchdog interval, so a lost event only costs latency.
+draft PR, a review run's end, an auto-glance result, a ready flip), and
+`herd-config.py` records an `approval` event when the user approves a restart or
+ownership transition. The orchestrator's blocking `wait` returns as soon as an
+unacknowledged event is in the inbox, and otherwise after the 300-second
+watchdog interval, so a lost event only costs latency.
 
 Contract:
 
@@ -58,9 +60,11 @@ from typing import Any, Iterator
 
 SCHEMA = "horch-completion-event:v1"
 WATCHDOG_SECONDS = 300
-KINDS = {"build", "review-run", "glance", "ready-flip", "dep-fix"}
+KINDS = {"build", "review-run", "glance", "ready-flip", "dep-fix", "approval"}
 # A glance's outcomes are its `auto-glance-result:v1` marker values.
 GLANCE_OUTCOMES = {"clean", "findings", "blocked"}
+# An approval's outcomes are recorded by `herd-config.py approve-restart` / `approve-transition`.
+APPROVAL_OUTCOMES = {"restart-approved", "transition-approved"}
 OUTCOMES = {
     "pr-opened",
     "question",
@@ -122,6 +126,9 @@ def validate(event: dict[str, Any]) -> dict[str, Any]:
     if event["kind"] == "glance":
         if event["outcome"] not in GLANCE_OUTCOMES:
             raise EventError("invalid outcome for glance")
+    elif event["kind"] == "approval":
+        if event["outcome"] not in APPROVAL_OUTCOMES:
+            raise EventError("invalid outcome for approval")
     elif event["outcome"] not in OUTCOMES:
         raise EventError("invalid outcome")
     if not isinstance(event["repo"], str) or not REPO_RE.fullmatch(event["repo"]):
@@ -135,7 +142,7 @@ def validate(event: dict[str, Any]) -> dict[str, Any]:
         raise EventError("issue or pr required")
     if pr is not None and head is None:
         raise EventError("head required with pr")
-    if event["kind"] in {"review-run", "glance", "ready-flip", "dep-fix"} and pr is None:
+    if event["kind"] in {"review-run", "glance", "ready-flip", "dep-fix", "approval"} and pr is None:
         raise EventError("pr required for this kind")
     if event["kind"] == "review-run" and event["run_id"] is None:
         raise EventError("run_id required for review-run")
@@ -376,7 +383,7 @@ def _parser() -> argparse.ArgumentParser:
     record = commands.add_parser("record", help="persist one completion event")
     record.add_argument("--kind", required=True, choices=sorted(KINDS))
     record.add_argument("--repo", required=True)
-    record.add_argument("--outcome", required=True, choices=sorted(OUTCOMES | GLANCE_OUTCOMES))
+    record.add_argument("--outcome", required=True, choices=sorted(OUTCOMES | GLANCE_OUTCOMES | APPROVAL_OUTCOMES))
     record.add_argument("--issue", type=int)
     record.add_argument("--pr", type=int)
     record.add_argument("--head")

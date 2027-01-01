@@ -209,6 +209,48 @@ def test_snapshot_is_read_only_and_locked(source: tuple[Path, str]) -> None:
     assert str(snapshot) in worktrees(source[0])
 
 
+def git_version() -> tuple[int, ...]:
+    return tuple(map(int, re.findall(r"\d+", git("version", cwd=ROOT))[:2]))
+
+
+def assert_snapshot_runs_no_hook(source: tuple[Path, str], env: Path) -> None:
+    # Plain Git must run the hook, or its absence from the snapshot proves nothing.
+    git("worktree", "add", "--detach", str(env / "control"), source[1], cwd=source[0])
+    assert (env / "control/hook-ran.txt").exists()
+    snapshot = Path(snap(source)["path"])
+    assert not (snapshot / "hook-ran.txt").exists()
+    assert herd._snapshot_ok(snapshot, source[1])
+
+
+@pytest.mark.parametrize("scope", ["global", "local"])
+def test_snapshot_ignores_post_checkout_hooks(
+    source: tuple[Path, str], env: Path, monkeypatch: pytest.MonkeyPatch, scope: str
+) -> None:
+    hooks_dir = env / f"hooks-{scope}"
+    hooks_dir.mkdir()
+    hook = hooks_dir / "post-checkout"
+    hook.write_text("#!/bin/sh\necho ran > hook-ran.txt\n")
+    hook.chmod(0o755)
+    if scope == "global":
+        global_config = env / "gitconfig"
+        global_config.write_text(f"[core]\n\thooksPath = {hooks_dir}\n")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_config))
+    else:
+        git("config", "--local", "core.hooksPath", str(hooks_dir), cwd=source[0])
+    assert_snapshot_runs_no_hook(source, env)
+
+
+@pytest.mark.skipif(git_version() < (2, 55), reason="Git before 2.55 has no per-event hook switch")
+@pytest.mark.parametrize("event", ["post-checkout", "post-index-change", "reference-transaction"])
+def test_snapshot_ignores_config_defined_hooks(
+    source: tuple[Path, str], env: Path, monkeypatch: pytest.MonkeyPatch, event: str
+) -> None:
+    global_config = env / "gitconfig"
+    global_config.write_text(f'[hook "setup"]\n\tevent = {event}\n\tcommand = echo ran > hook-ran.txt\n')
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_config))
+    assert_snapshot_runs_no_hook(source, env)
+
+
 def test_different_object_stores_get_different_snapshots(source: tuple[Path, str], env: Path) -> None:
     clone = env / "clone"
     subprocess.run(["git", "clone", "--quiet", str(source[0]), str(clone)], check=True)
