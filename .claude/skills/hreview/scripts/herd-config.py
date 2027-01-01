@@ -1561,10 +1561,18 @@ def _resolved(path: Path) -> Path:
 
 SNAPSHOT_LOCK_REASON = "activeloom-herd snapshot"
 
+# A user's hook that writes a file would make a new snapshot fail its clean check.
+# `core.hooksPath` covers hook files; hooks defined in Git config need the per-event
+# switch, which Git older than 2.55 ignores.
+NO_HOOKS = ("-c", "core.hooksPath=/dev/null", *(
+    arg for event in ("post-checkout", "post-index-change", "reference-transaction")
+    for arg in ("-c", f"hook.{event}.enabled=false")
+))
+
 
 def _store_git(*args: str | Path, cwd: Path | None = None) -> str:
     result = subprocess.run(
-        ["git", "-c", "core.hooksPath=/dev/null", *map(str, args)],
+        ["git", *NO_HOOKS, *map(str, args)],
         cwd=cwd, capture_output=True, text=True, check=False,
     )
     if result.returncode != 0:
