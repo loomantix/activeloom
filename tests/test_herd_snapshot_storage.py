@@ -209,6 +209,26 @@ def test_snapshot_is_read_only_and_locked(source: tuple[Path, str]) -> None:
     assert str(snapshot) in worktrees(source[0])
 
 
+@pytest.mark.parametrize("scope", ["global", "local"])
+def test_snapshot_ignores_post_checkout_hooks(
+    source: tuple[Path, str], env: Path, monkeypatch: pytest.MonkeyPatch, scope: str
+) -> None:
+    hooks_dir = env / f"hooks-{scope}"
+    hooks_dir.mkdir()
+    hook = hooks_dir / "post-checkout"
+    hook.write_text("#!/bin/sh\necho ran > hook-ran.txt\n")
+    hook.chmod(0o755)
+    if scope == "global":
+        global_config = env / "gitconfig"
+        global_config.write_text(f"[core]\n\thooksPath = {hooks_dir}\n")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_config))
+    else:
+        git("config", "--local", "core.hooksPath", str(hooks_dir), cwd=source[0])
+    snapshot = Path(snap(source, f"pr-hook-{scope}")["path"])
+    assert not (snapshot / "hook-ran.txt").exists()
+    assert herd._snapshot_ok(snapshot, source[1])
+
+
 def test_different_object_stores_get_different_snapshots(source: tuple[Path, str], env: Path) -> None:
     clone = env / "clone"
     subprocess.run(["git", "clone", "--quiet", str(source[0]), str(clone)], check=True)

@@ -1563,7 +1563,10 @@ SNAPSHOT_LOCK_REASON = "activeloom-herd snapshot"
 
 
 def _store_git(*args: str | Path, cwd: Path | None = None) -> str:
-    result = subprocess.run(["git", *map(str, args)], cwd=cwd, capture_output=True, text=True, check=False)
+    result = subprocess.run(
+        ["git", "-c", "core.hooksPath=/dev/null", *map(str, args)],
+        cwd=cwd, capture_output=True, text=True, check=False,
+    )
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip().splitlines()
         raise UsageError(f"git {args[0]} failed: {detail[-1] if detail else result.returncode}")
