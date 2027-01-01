@@ -424,31 +424,26 @@ def test_default_author_inclusion_converges_when_author_covers_declined_lens() -
     assert d4["declined_lenses"][0]["coveredBy"] == ["gemini"]
 
 
-def test_optin_strict_author_exclusion_blocks_author_from_covering_declined_lens() -> None:
-    """#852: with exclude_author=true, the PR author cannot cover a declined lens."""
-    handoff = _load_module("handoff_i852_excluded", HANDOFF_PATH)
+@pytest.mark.parametrize(("exclude_author", "status", "uncovered"), [
+    (False, "converged", []),
+    (True, "exhausted", ["security-reviewer"]),
+    (None, "exhausted", ["security-reviewer"]),
+])
+def test_author_covers_a_declined_lens_only_when_the_roster_includes_it(
+    exclude_author: bool | None, status: str, uncovered: list[str]
+) -> None:
+    """#852: a listed author covers a declined lens by default, and never under
+    strict exclusion or on an older marker that names no mode."""
+    handoff = _load_module("handoff_i852_mode", HANDOFF_PATH)
     run_row, run = _make_run_row(handoff, sequence="codex,claude", pin_v4=True)
     roster = _roster_row(
-        15,
-        author="gemini",
-        reviewers="codex,claude",
-        head=HEAD1,
-        exclude_author=True,
+        15, author="claude", reviewers="codex,claude", head=HEAD1, exclude_author=exclude_author
     )
     sec_decline = f"security-reviewer:policy-refusal:gpt-6.3-astra:{REFUSAL_SHA}:original"
-    sec_carried = f"security-reviewer:policy-refusal:gpt-6.3-astra:{REFUSAL_SHA}:carried"
-
-    p1 = _v4_pass_row(20, "codex", 1, HEAD1, "code-reviewer", sec_decline)
-    p2 = _v4_pass_row(
-        30,
-        "claude",
-        1,
-        HEAD2,
-        "code-reviewer,security-reviewer",
-        classification="material",
-        before=HEAD1,
-    )
-    p3 = _v4_pass_row(40, "codex", 2, HEAD2, "code-reviewer", sec_carried)
-    d3 = handoff._sequence_decision([run_row, roster, p1, p2, p3], run, HEAD2)
-    assert d3["status"] == "exhausted"
-    assert d3["uncovered_lenses"] == ["security-reviewer"]
+    passes = [
+        _v4_pass_row(20, "codex", 1, HEAD1, "code-reviewer", sec_decline),
+        _v4_pass_row(30, "claude", 1, HEAD1, "code-reviewer,security-reviewer"),
+    ]
+    decision = handoff._sequence_decision([run_row, roster, *passes], run, HEAD1)
+    assert decision["status"] == status
+    assert decision["uncovered_lenses"] == uncovered

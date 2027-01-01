@@ -51,10 +51,14 @@ node <ledger-helper> post-roster \
   --content-file <regular-utf8-file> [--exclude-author|--no-exclude-author]
 ```
 
-For strict exclusion, omit the author from the reviewer list and pass
+To include the author, list it in `--reviewers`; the helper never adds it. For
+strict exclusion, omit the author from the reviewer list and pass
 `--exclude-author`. Without a mode flag, a roster that supersedes another keeps
-that roster's mode; a first roster includes the author. Only
-`--no-exclude-author` relaxes a strict roster. The author cannot be the only
+that roster's mode, and a first roster records `exclude-author=false` even when
+the list omits the author. After an ownership transition the new owner's roster
+counts as a first roster: it inherits no mode, so pass `--exclude-author` again
+to stay strict. Otherwise only `--no-exclude-author` relaxes a strict roster.
+`post-roster` does not read herd configuration. The author cannot be the only
 reviewer: declare that as solo with `--reviewers none`. The helper writes one
 marker to the pull request:
 

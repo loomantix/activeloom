@@ -4180,15 +4180,16 @@ class Runner:
                 "--pr",
                 str(self.args.pr),
             )
-            # This runner posts strict rosters, but a roster already declared with
-            # the author included keeps its mode. A roster without one is strict.
-            include_author = (
+            reviewers = list(dict.fromkeys(e for e in engines if e != self.args.author))
+            # This runner posts strict rosters. A declared roster keeps its mode:
+            # one that allows the author may list it or leave it out. A roster
+            # without a mode is strict.
+            if (
                 roster_state.get("present") is True
                 and roster_state.get("excludeAuthor") is False
-            )
-            reviewers = list(
-                dict.fromkeys(e for e in engines if include_author or e != self.args.author)
-            )
+                and self.args.author in roster_state["reviewers"]
+            ):
+                reviewers = list(dict.fromkeys(engines))
             if roster_state.get("present") and (
                 roster_state["author"] != self.args.author
                 or set(roster_state["reviewers"]) != set(reviewers)

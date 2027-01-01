@@ -1864,9 +1864,15 @@ def test_one_invocation_runs_all_fixed_steps(harness: Any) -> None:
     assert len(runner.state["completed"]) == 4
 
 
-@pytest.mark.parametrize("excluded", [False, True])
+@pytest.mark.parametrize(("reviewers", "excluded", "accepted"), [
+    (["codex", "claude"], False, True),
+    (["codex", "claude"], True, False),
+    (["claude"], False, True),
+    (["claude"], True, True),
+    (["codex"], False, False),
+])
 def test_setup_honours_the_declared_author_exclusion_mode(
-    harness: Any, monkeypatch: pytest.MonkeyPatch, excluded: bool
+    harness: Any, monkeypatch: pytest.MonkeyPatch, reviewers: list[str], excluded: bool, accepted: bool
 ) -> None:
     h = harness
     original = h.runner.helper
@@ -1874,13 +1880,13 @@ def test_setup_honours_the_declared_author_exclusion_mode(
     def helper(self: Any, name: str, *parts: str) -> dict[str, Any]:
         if parts[0] == "read-roster":
             return {"present": True, "version": 2, "author": "codex", "head": "e" * 40,
-                    "reviewers": ["codex", "claude"], "excludeAuthor": excluded}
+                    "reviewers": reviewers, "excludeAuthor": excluded}
         assert parts[0] != "post-roster"
         return dict(original(self, name, *parts))
 
     monkeypatch.setattr(h.runner, "helper", helper)
     runner = h.runner(h.args, h.directory)
-    if excluded:
+    if not accepted:
         with pytest.raises(h.module.Blocked, match="existing roster differs"):
             runner.run()
     else:

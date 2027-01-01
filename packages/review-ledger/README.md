@@ -270,9 +270,14 @@ Participation is declared, never inferred: an engine that has not attested is
 otherwise indistinguishable from one that was never going to run.
 
 ```bash
-# Claude wrote the change; Codex and Gemini will review it
+# Claude wrote the change; all three engines will review it
 review-ledger post-roster --repo owner/repo --pr 123 --head <sha> \
-  --author claude --reviewers codex,gemini --content-file ./roster-reason.txt
+  --author claude --reviewers codex,claude,gemini --content-file ./roster-reason.txt
+
+# Strict exclusion: leave the author out of the list and record the mode
+review-ledger post-roster --repo owner/repo --pr 123 --head <sha> \
+  --author claude --reviewers codex,gemini --exclude-author \
+  --content-file ./roster-reason.txt
 
 # Solo review is allowed, but must be declared with a recorded reason
 review-ledger post-roster --repo owner/repo --pr 123 --head <sha> \

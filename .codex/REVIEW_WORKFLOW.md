@@ -273,8 +273,9 @@ engine in a fresh terminal.
    budget-preserving resume.
 
 3. Declare the roster with the ledger helper's `post-roster`, naming the author
-   engine and this PR's reviewer engines. Participation is declared, never
-   inferred: an engine that has not attested is otherwise indistinguishable from
+   engine and this PR's reviewer engines. List the author among the
+   reviewers when it takes part; otherwise pass `--exclude-author`.
+   Participation is declared, never inferred: an engine that has not attested is otherwise indistinguishable from
    one that was never going to run, so nothing downstream can tell an incomplete
    round from a finished one. A solo relay is `--reviewers none` with the reason
    in the content file.
