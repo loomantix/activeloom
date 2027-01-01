@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -692,6 +692,46 @@ describe('complete thread verification', () => {
 describe('historical comment id bounds', () => {
   it('fails closed when no bound is declared', () => {
     expect(loadHistoricalCommentIds()).toEqual(new Set());
+  });
+
+  it('loads a JSON array of unique positive integer comment IDs and accepts []', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'review-ledger-hist-'));
+    try {
+      const idsFile = join(dir, 'ids.json');
+      writeFileSync(idsFile, '[123, 456]\n', { mode: 0o600 });
+      expect(loadHistoricalCommentIds(idsFile)).toEqual(new Set([123, 456]));
+
+      const emptyFile = join(dir, 'empty.json');
+      writeFileSync(emptyFile, '[]\n', { mode: 0o600 });
+      expect(loadHistoricalCommentIds(emptyFile)).toEqual(new Set());
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects newline-delimited IDs, duplicates, and non-positive values', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'review-ledger-hist-bad-'));
+    try {
+      const linesFile = join(dir, 'lines.txt');
+      writeFileSync(linesFile, '123\n456\n', { mode: 0o600 });
+      expect(() => loadHistoricalCommentIds(linesFile)).toThrowError(
+        /valid UTF-8 JSON/,
+      );
+
+      const dupFile = join(dir, 'dups.json');
+      writeFileSync(dupFile, '[123, 123]\n', { mode: 0o600 });
+      expect(() => loadHistoricalCommentIds(dupFile)).toThrowError(
+        /unique positive integers/,
+      );
+
+      const zeroFile = join(dir, 'zero.json');
+      writeFileSync(zeroFile, '[0]\n', { mode: 0o600 });
+      expect(() => loadHistoricalCommentIds(zeroFile)).toThrowError(
+        /unique positive integers/,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
