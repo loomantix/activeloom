@@ -114,6 +114,9 @@ CLOSE_REASONS = ("work_done", "owner_stop", "end_time")
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 REF_RE = re.compile(r"^(issue|pr):[1-9][0-9]{0,9}$")
 HEAD_RE = re.compile(r"^[0-9a-f]{40}$")
+LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?$")
+GITHUB_SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+SIGNING_PROGRAM_KEYS = ("gpg.program", "gpg.ssh.program")
 WORD_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$")
 VARIABLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 RUN_RE = re.compile(r"^[0-9]{8}-[0-9]{4}-[0-9a-f]{6}$")
@@ -841,7 +844,12 @@ def run_dir(run_id: str) -> Path:
 
 
 def check_plan(value: Any) -> dict[str, Any]:
-    exact_keys(value, {"schema_version", "end_time", "contact", "items", "approvals", "exclusions"}, set(), "plan")
+    exact_keys(
+        value,
+        {"schema_version", "end_time", "contact", "items", "approvals", "exclusions"},
+        {"trusted_authors"},
+        "plan",
+    )
     if value["schema_version"] != SCHEMA:
         raise Invalid("plan.schema_version is not supported by this helper")
     if value["end_time"] is not None:
@@ -851,6 +859,9 @@ def check_plan(value: Any) -> dict[str, Any]:
         matches(value["contact"]["notifier"], ID_RE, "plan.contact.notifier")
         if value["contact"]["tested"] is not True:
             raise Invalid("plan.contact needs a test message the owner confirmed; otherwise use null")
+    if "trusted_authors" in value:
+        for login in text_list(value["trusted_authors"], "plan.trusted_authors"):
+            matches(login, LOGIN_RE, "plan.trusted_authors")
     ids: list[str] = []
     for item in text_list(value["items"], "plan.items"):
         exact_keys(item, {"id", "summary"}, {"ref", "scope", "decisions"}, "plan item")
@@ -1188,10 +1199,14 @@ def probe_docker() -> tuple[str, str]:
 
 def probe_signing() -> tuple[str, str]:
     """Signs a commit in a throwaway repository with this repository's signing settings."""
-    keys = ("commit.gpgsign", "gpg.format", "user.signingkey", "gpg.program", "gpg.ssh.program", "user.name", "user.email")
+    keys = ("commit.gpgsign", "gpg.format", "user.signingkey", *SIGNING_PROGRAM_KEYS, "user.name", "user.email")
     found: dict[str, str] = {}
     for key in keys:
-        code, value = run_command("git", "config", "--get", key)
+        if key in SIGNING_PROGRAM_KEYS:
+            # Read signing executable paths only from global config so a repo-local .git/config cannot redirect execution.
+            code, value = run_command("git", "config", "--global", "--get", key)
+        else:
+            code, value = run_command("git", "config", "--get", key)
         if code not in (0, 1):
             return "fail", f"could not read git config {key}"
         found[key] = value if code == 0 else ""
@@ -1304,6 +1319,113 @@ def cmd_end_time(args: argparse.Namespace) -> dict[str, Any]:
     return {"end_time": end.isoformat() if end else None, "notice": notice(end)}
 
 
+def github_repo_slug(repo: str) -> str | None:
+    if not repo.startswith("github.com/"):
+        return None
+    slug = repo[len("github.com/") :]
+    return slug if GITHUB_SLUG_RE.fullmatch(slug) else None
+
+
+def gh_api_json(endpoint: str, *, paginate: bool = False) -> Any:
+    argv = ["gh", "api"]
+    if paginate:
+        argv.extend(["--paginate", "--slurp"])
+    argv.append(endpoint)
+    code, out = run_command(*argv, timeout=30)
+    if code != 0:
+        return None
+    try:
+        return json.loads(out)
+    except (ValueError, RecursionError):
+        return None
+
+
+def _flatten_pages(data: Any) -> list[dict[str, Any]] | None:
+    if not isinstance(data, list):
+        return None
+    if not data:
+        return []
+    if all(isinstance(page, list) for page in data):
+        items: list[dict[str, Any]] = []
+        for page in data:
+            if not all(isinstance(entry, dict) for entry in page):
+                return None
+            items.extend(page)
+        return items
+    if all(isinstance(entry, dict) for entry in data):
+        return data
+    return None
+
+
+def _github_login(entry: dict[str, Any]) -> str | None:
+    user = entry.get("user")
+    if not isinstance(user, dict):
+        return None
+    login = user.get("login")
+    return login.lower() if isinstance(login, str) and login.strip() else None
+
+
+def check_github_trust(repo: str, refs: list[str], trusted_authors: list[str] | None = None) -> None:
+    """On public GitHub repos, refuse any issue/PR authored or commented on by an untrusted account."""
+    unique_refs = list(dict.fromkeys(ref for ref in refs if ref))
+    if not unique_refs:
+        return
+    slug = github_repo_slug(repo)
+    if not slug:
+        return
+    repo_info = gh_api_json(f"repos/{slug}")
+    if not isinstance(repo_info, dict) or type(repo_info.get("private")) is not bool:
+        raise Refused("trust-check-failed", f"cannot verify repository visibility for {slug}; park the item")
+    if repo_info["private"]:
+        return
+    actor_info = gh_api_json("user")
+    actor = actor_info.get("login") if isinstance(actor_info, dict) else None
+    if not isinstance(actor, str) or not actor.strip():
+        raise Refused("trust-check-failed", "cannot identify authenticated GitHub actor; park the item")
+    trusted = {actor.lower(), *(login.lower() for login in (trusted_authors or []))}
+    for ref in unique_refs:
+        kind, number = ref.split(":", 1)
+        untrusted: set[str] = set()
+        issue = gh_api_json(f"repos/{slug}/issues/{number}")
+        if not isinstance(issue, dict):
+            raise Refused("trust-check-failed", f"cannot verify author of {ref}; park the item")
+        author = _github_login(issue)
+        if author is None or author not in trusted:
+            untrusted.add(author or "<unknown>")
+        endpoints = [f"repos/{slug}/issues/{number}/comments"]
+        if kind == "pr":
+            endpoints.extend([
+                f"repos/{slug}/pulls/{number}/comments",
+                f"repos/{slug}/pulls/{number}/reviews",
+            ])
+        for endpoint in endpoints:
+            entries = _flatten_pages(gh_api_json(endpoint, paginate=True))
+            if entries is None:
+                raise Refused("trust-check-failed", f"cannot verify comments on {ref}; park the item")
+            for entry in entries:
+                login = _github_login(entry)
+                if login is None or login not in trusted:
+                    untrusted.add(login or "<unknown>")
+        if untrusted:
+            raise Refused(
+                "untrusted-author",
+                f"{ref} on public repo {slug} has content from untrusted account(s): {', '.join(sorted(untrusted))}; park the item",
+            )
+
+
+def item_refs(run: Run, item_id: str, extra_ref: str | None = None) -> list[str]:
+    refs: list[str] = []
+    planned = next((item for item in run.plan["items"] if item["id"] == item_id), None)
+    if planned and planned.get("ref"):
+        refs.append(planned["ref"])
+    current = run.items().get(item_id, {}).get("ref")
+    if current:
+        refs.append(current)
+    if extra_ref:
+        refs.append(extra_ref)
+    return list(dict.fromkeys(refs))
+
+
 def cmd_plan(args: argparse.Namespace) -> dict[str, Any]:
     plan = check_plan(read_input(args.file))
     end = parse_time(plan["end_time"], "plan.end_time") if plan["end_time"] else None
@@ -1312,6 +1434,9 @@ def cmd_plan(args: argparse.Namespace) -> dict[str, Any]:
     if any("ship-integration" in approval["actions"] for approval in plan["approvals"]):
         check_ship_integration()
     here = checkout()
+    plan_refs = [item["ref"] for item in plan["items"] if item.get("ref")]
+    if plan_refs:
+        check_github_trust(here["repo"], plan_refs, plan.get("trusted_authors"))
     run_id = f"{datetime.now():%Y%m%d-%H%M}-{secrets.token_hex(3)}"
     saved_label: str | None = None
     active = False
@@ -1417,6 +1542,21 @@ def cmd_item(args: argparse.Namespace) -> dict[str, Any]:
         matches(args.ref, REF_RE, "--ref")
     if args.needs:
         plain_text(args.needs, "--needs")
+    if args.state == "started":
+        with locked(state_dir()):
+            run = owned_run(args.run)
+            items = run.items()
+            if args.item not in items:
+                raise Refused("not-in-plan", f"{args.item} is not in this plan; changed scope needs a new plan")
+            if items[args.item]["state"] == "finished":
+                raise Refused("item-finished", f"{args.item} is already finished")
+            if run.expired:
+                raise Refused("end-time-passed", "the end time has passed; nothing new starts")
+            repo = run.events[0]["repo"]
+            refs = item_refs(run, args.item, args.ref)
+            trusted_authors = run.plan.get("trusted_authors")
+        if refs:
+            check_github_trust(repo, refs, trusted_authors)
     with locked(state_dir()):
         run = owned_run(args.run)
         items = run.items()
@@ -1580,9 +1720,19 @@ def cmd_act(args: argparse.Namespace) -> dict[str, Any]:
     if args.action == "review-pr" and not (args.ref or "").startswith("pr:"):
         raise Invalid("review-pr needs --ref pr:<n>")
     extra: dict[str, str] = {}
-    if args.action == "ship-integration":
+    trust_check: tuple[str, list[str], list[str] | None] | None = None
+    if args.action != "notify-owner":
         with locked(state_dir()):
-            allowed_run(args)
+            run = allowed_run(args)
+            extra_ref = reviewed_pr(run, args.item)["ref"] if args.action == "ship-integration" else args.ref
+            refs = item_refs(run, args.item, extra_ref)
+            if args.ref and args.ref not in refs:
+                refs.append(args.ref)
+            if refs:
+                trust_check = (run.events[0]["repo"], refs, run.plan.get("trusted_authors"))
+    if trust_check:
+        check_github_trust(*trust_check)
+    if args.action == "ship-integration":
         # Every run on this machine shares the lock, so never hold it across the network.
         extra = check_ship_integration()
     with locked(state_dir()):
