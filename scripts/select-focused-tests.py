@@ -150,7 +150,6 @@ GROUPS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             ".github/workflows/sync-from-upstream.yml.template",
             ".github/workflows/sync-from-upstream-token.yml.template",
             "scripts/check-agy-surface.py",
-            "scripts/agy-surface.sha",
             "scripts/require-regression-green.sh",
             *(f"{root}/skills/critique/scripts/**" for root in ROOTS),
             "packages/review-ledger/**",
