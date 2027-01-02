@@ -1332,14 +1332,22 @@ def cmd_end_time(args: argparse.Namespace) -> dict[str, Any]:
     return {"end_time": end.isoformat() if end else None, "notice": notice(end)}
 
 
-def ssh_host(url: str) -> str | None:
-    """The host as an SSH remote spells it, which may be an alias from the owner's SSH config."""
+def ssh_target(url: str) -> str | None:
+    """`[user@]host` as an SSH remote spells it, where the host may be an alias from the owner's SSH config."""
     if "://" in url:
         scheme, _, rest = url.partition("://")
         if scheme.lower() not in ("ssh", "git+ssh", "ssh+git"):
             return None
-        return re.sub(r":[0-9]*$", "", rest.split("/", 1)[0].rpartition("@")[2]) or None
-    return url.partition(":")[0].rpartition("@")[2] or None
+        return re.sub(r":[0-9]*$", "", rest.split("/", 1)[0]) or None
+    return url.partition(":")[0] or None
+
+
+def ssh_settings(target: str) -> tuple[int, str]:
+    """What SSH would use to reach this host, asked through the same SSH command git runs."""
+    command = os.environ.get("GIT_SSH_COMMAND") or run_command("git", "config", "--get", "core.sshCommand")[1]
+    if command:  # git hands this to a shell too
+        return run_command("sh", "-c", f'{command} "$@"', command, "-G", "--", target)
+    return run_command(os.environ.get("GIT_SSH") or "ssh", "-G", "--", target)
 
 
 def github_repo_slug(repo: str) -> str | None:
@@ -1355,9 +1363,9 @@ def github_repo_slug(repo: str) -> str | None:
         if not effective:
             raise unknown
         host, _, slug = effective.partition("/")
-        alias = ssh_host(url)
-        if host not in GITHUB_HOSTS and alias:
-            code, out = run_command("ssh", "-G", "--", alias)
+        target = ssh_target(url)
+        if host not in GITHUB_HOSTS and target:
+            code, out = ssh_settings(target)
             name = re.search(r"^hostname (\S+)$", out, re.MULTILINE)
             if code or not name:
                 raise unknown
@@ -1369,18 +1377,47 @@ def github_repo_slug(repo: str) -> str | None:
     return slug
 
 
-def gh_api_json(endpoint: str, *, paginate: bool = False) -> Any:
+def gh_failure(code: int, error: str) -> str:
+    """A short fixed cause for a failed `gh` call, never its own text."""
+    if code == 99:
+        return "gh is missing or did not answer in time"
+    if "rate limit" in error.lower():
+        return "GitHub rate limit"
+    if "get started with GitHub CLI" in error:
+        return "gh is not signed in"
+    status = re.search(r"\(HTTP ([0-9]{3})\)", error)
+    return f"HTTP {status.group(1)}" if status else "gh failed"
+
+
+def gh_api_json(endpoint: str, failure: str, *, paginate: bool = False) -> Any:
     argv = ["gh", "api", "--hostname", "github.com"]
     if paginate:
         argv.extend(["--paginate", "--slurp"])
     argv.append(endpoint)
-    code, out = run_command(*argv, timeout=30)
+    code, out = run_command(*argv, timeout=30, stderr_on_error=True)
     if code != 0:
-        return None
+        raise Refused("trust-check-failed", f"{failure}: {gh_failure(code, out)}")
     try:
         return json.loads(out)
     except (ValueError, RecursionError):
-        return None
+        raise Refused("trust-check-failed", f"{failure}: unexpected reply") from None
+
+
+def require_gh_reads(names: set[str]) -> None:
+    """Refuse when a plain `gh` command here would read another repository than the one being checked."""
+    code, url = run_command("gh", "repo", "view", "--json", "url", "--jq", ".url", timeout=30, stderr_on_error=True)
+    # `gh repo view` ignores GH_REPO, while `gh issue` and `gh pr` obey it.
+    reads = [name for name in (os.environ.get("GH_REPO"), url if code == 0 else None) if name]
+    if not reads and "known GitHub host" in url:
+        raise Refused("other-repository", "gh does not recognize origin; the owner can set GH_REPO to its owner/name")
+    if not reads:
+        raise Refused("trust-check-failed", f"cannot tell which repository gh reads here: {gh_failure(code, url)}")
+    for name in reads:
+        if re.sub(r"^(https://)?(www\.)?github\.com/", "", name.lower()).removesuffix(".git") not in names:
+            raise Refused(
+                "other-repository",
+                "gh reads a different repository here than origin; the owner can fix it with `gh repo set-default` or by unsetting GH_REPO",
+            )
 
 
 def _flatten_pages(data: Any) -> list[dict[str, Any]] | None:
@@ -1404,32 +1441,38 @@ def github_trust(repo: str, trusted_authors: list[str] | None = None) -> tuple[s
     slug = github_repo_slug(repo)
     if not slug:
         return None
-    repo_info = gh_api_json(f"repos/{slug}")
+    failure = f"cannot verify repository visibility for {slug}"
+    repo_info = gh_api_json(f"repos/{slug}", failure)
     if not isinstance(repo_info, dict) or type(repo_info.get("private")) is not bool:
-        raise Refused("trust-check-failed", f"cannot verify repository visibility for {slug}")
+        raise Refused("trust-check-failed", failure)
+    # A renamed repository still answers to its old name.
+    require_gh_reads({slug, str(repo_info.get("full_name")).lower()})
     if repo_info["private"]:
         return None
-    actor_info = gh_api_json("user")
+    failure = "cannot identify authenticated GitHub actor"
+    actor_info = gh_api_json("user", failure)
     actor = actor_info.get("login") if isinstance(actor_info, dict) else None
     if not isinstance(actor, str) or not actor.strip():
-        raise Refused("trust-check-failed", "cannot identify authenticated GitHub actor")
+        raise Refused("trust-check-failed", failure)
     return slug, {actor.lower(), *(login.lower() for login in (trusted_authors or []))}
 
 
 def check_ref_trust(slug: str, ref: str, trusted: set[str]) -> None:
     kind, number = ref.split(":", 1)
-    issue = gh_api_json(f"repos/{slug}/issues/{number}")
+    failure = f"cannot verify author of {ref}"
+    issue = gh_api_json(f"repos/{slug}/issues/{number}", failure)
     if not isinstance(issue, dict):
-        raise Refused("trust-check-failed", f"cannot verify author of {ref}")
+        raise Refused("trust-check-failed", failure)
     authors = [_github_login(issue)]
     endpoints = [f"repos/{slug}/issues/{number}/comments"]
     # GitHub's issues endpoint also serves pull requests.
     if kind == "pr" or "pull_request" in issue:
         endpoints.extend([f"repos/{slug}/pulls/{number}/comments", f"repos/{slug}/pulls/{number}/reviews"])
     for endpoint in endpoints:
-        entries = _flatten_pages(gh_api_json(f"{endpoint}?per_page=100", paginate=True))
+        failure = f"cannot verify comments on {ref}"
+        entries = _flatten_pages(gh_api_json(f"{endpoint}?per_page=100", failure, paginate=True))
         if entries is None:
-            raise Refused("trust-check-failed", f"cannot verify comments on {ref}")
+            raise Refused("trust-check-failed", failure)
         authors.extend(_github_login(entry) for entry in entries)
     untrusted = {login or "<unknown>" for login in authors if login not in trusted}
     if untrusted:

@@ -1832,11 +1832,15 @@ class FakeGitHub:
         self.pr_reviews = pr_reviews if pr_reviews is not None else {}
         self.fail_endpoints = set(fail_endpoints or ())
         self.calls: list[tuple[str, ...]] = []
+        self.gh_reads = (0, "https://github.com/Example/app")
+        monkeypatch.delenv("GH_REPO", raising=False)
         monkeypatch.setattr(afk, "check_github_trust", CHECK_GITHUB_TRUST)
         monkeypatch.setattr(afk, "run_command", self._run)
 
     def _run(self, *argv: str, **_: Any) -> tuple[int, str]:
         self.calls.append(argv)
+        if argv[:3] == ("gh", "repo", "view"):
+            return self.gh_reads
         if argv[:2] != ("gh", "api"):
             return 0, ""
         endpoint = argv[-1]
@@ -1852,7 +1856,7 @@ class FakeGitHub:
         if endpoint in self.fail_endpoints:
             return 1, ""
         if endpoint == "repos/example/app":
-            return 0, json.dumps({"private": self.private})
+            return 0, json.dumps({"private": self.private, "full_name": "Example/Renamed"})
         if endpoint == "user":
             return 0, json.dumps({"login": self.actor})
         match = re.fullmatch(r"repos/example/app/issues/(\d+)", endpoint)
@@ -2008,6 +2012,114 @@ def test_changed_origin_stops_trust_decisions(
     world.ok("item", run, "1", "parked", "--needs", "restore origin")
 
 
+def test_origin_changed_during_the_trust_command(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    run = world.plan()
+    gh = FakeGitHub(monkeypatch)
+
+    def move_origin(*argv: str, **kwargs: Any) -> tuple[int, str]:
+        world.here["repo"] = "github.com/example/other"
+        return gh._run(*argv, **kwargs)
+
+    monkeypatch.setattr(afk, "run_command", move_origin)
+    assert "other-checkout" in world.no("trust", "issue:12", "--run", run)
+
+
+def test_changed_origin_still_lets_the_owner_be_notified(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    FakeGitHub(monkeypatch)
+    run = world.started(
+        approvals=[{"quote": "ping me", "items": "all", "actions": ["notify-owner"]}],
+        contact={"notifier": "pager", "tested": True},
+    )
+    world.here["repo"] = "github.com/example/other"
+    assert "other-checkout" in world.no("act", run, "1", "notify-owner", "--ref", "issue:12")
+    assert world.ok("act", run, "1", "notify-owner")["allowed"]
+
+
+def test_push_rechecks_a_reference_recorded_only_by_an_action(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = FakeGitHub(monkeypatch)
+    gh.issues["10"] = {"user": {"login": "owner"}}
+    run = world.started()
+    world.ok("item", run, "1", "started")
+    action = world.ok("act", run, "1", "push-branch", "--ref", "pr:10")["action"]
+    world.ok("done", run, action, "done")
+    gh.pr_reviews["10"] = [{"user": {"login": "outsider"}}]
+    assert "untrusted-author" in world.no("act", run, "1", "push-branch")
+
+
+@pytest.mark.parametrize("private", [True, False])
+@pytest.mark.parametrize(
+    ("gh_repo", "gh_reads", "refusal"),
+    [
+        (None, (0, "https://github.com/example/upstream"), "other-repository"),
+        (None, (0, "https://ghe.example/example/app"), "other-repository"),
+        ("example/upstream", (0, "https://github.com/example/app"), "other-repository"),
+        ("example/app", (0, "https://github.com/example/upstream"), "other-repository"),
+        (None, (1, "no default repository"), "trust-check-failed"),
+        (None, (1, "none of the git remotes point to a known GitHub host. please use `gh auth login`"), "set GH_REPO"),
+        ("github.com/Example/app", (1, ""), None),
+        (None, (0, "https://github.com/example/renamed"), None),
+    ],
+)
+def test_trust_refuses_when_gh_would_read_another_repository(
+    world: World, monkeypatch: pytest.MonkeyPatch, private: bool, gh_repo: str | None, gh_reads: tuple[int, str], refusal: str | None
+) -> None:
+    gh = FakeGitHub(monkeypatch, private=private)
+    gh.gh_reads = gh_reads
+    if gh_repo:
+        monkeypatch.setenv("GH_REPO", gh_repo)
+    if refusal:
+        assert refusal in world.no("trust", "issue:12")
+    else:
+        assert world.ok("trust", "issue:12")["readable"] == ["issue:12"]
+
+
+@pytest.mark.parametrize(
+    ("reply", "cause"),
+    [
+        ((99, ""), "did not answer in time"),
+        ((1, "gh: API rate limit exceeded PAYLOAD (HTTP 403)"), "GitHub rate limit"),
+        ((4, "To get started with GitHub CLI, please run:  gh auth login"), "not signed in"),
+        ((1, "gh: PAYLOAD (HTTP 404)"), "HTTP 404"),
+        ((1, "PAYLOAD"), "gh failed"),
+        ((0, "PAYLOAD"), "unexpected reply"),
+    ],
+)
+def test_trust_refusals_name_their_cause(
+    world: World, monkeypatch: pytest.MonkeyPatch, reply: tuple[int, str], cause: str
+) -> None:
+    gh = FakeGitHub(monkeypatch)
+    monkeypatch.setattr(
+        afk, "run_command", lambda *argv, **_: reply if argv[-1] == "repos/example/app/issues/12" else gh._run(*argv)
+    )
+    err = world.no("plan", world.file(plan()))
+    assert "trust-check-failed" in err and cause in err and "PAYLOAD" not in err
+
+
+@pytest.mark.parametrize("source", ["config", "GIT_SSH_COMMAND", "GIT_SSH", "user"])
+def test_trust_asks_the_ssh_command_git_uses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    """The stand-in knows an alias that the plain `ssh` on this computer does not."""
+    for name in ("GIT_SSH", "GIT_SSH_COMMAND"):
+        monkeypatch.delenv(name, raising=False)
+    fake = tmp_path / "bin" / ("ssh" if source == "user" else "work-ssh")
+    fake.parent.mkdir()
+    fake.write_text('#!/bin/sh\nfor last; do :; done\n[ "$last" = git@gh.work ] && echo "hostname github.com" || echo "hostname $last"\n')
+    fake.chmod(0o755)
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", "git@gh.work:example/app.git"], check=True)
+    if source == "config":
+        subprocess.run(["git", "-C", str(repo), "config", "core.sshCommand", f"{fake} -F '$HOME/none'"], check=True)
+    elif source == "user":
+        monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
+    else:
+        monkeypatch.setenv(source, str(fake))
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(afk, "run_command", RUN_COMMAND)
+    assert afk.github_repo_slug("gh.work/example/app") == "example/app"
+
+
 @pytest.mark.parametrize("starting", [True, False])
 def test_changed_refs_require_another_trust_check(
     world: World, monkeypatch: pytest.MonkeyPatch, starting: bool
@@ -2053,9 +2165,10 @@ def test_private_repo_allows_external_author_and_comments(
     assert all("/issues/" not in call[-1] for call in gh.calls if call[:2] == ("gh", "api"))
 
 
+@pytest.mark.parametrize("scope", ["--local", "--worktree"])
 @pytest.mark.parametrize("key", afk.SIGNING_PROGRAM_KEYS)
 def test_probe_signing_refuses_a_repo_local_program_but_follows_the_owners_includes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str, scope: str
 ) -> None:
     repo, ran = tmp_path / "repo", tmp_path / "ran"
     signer = tmp_path / "signer.sh"
@@ -2077,13 +2190,14 @@ def test_probe_signing_refuses_a_repo_local_program_but_follows_the_owners_inclu
         git("config", name, value)
     monkeypatch.setattr(afk, "run_command", RUN_COMMAND)
 
-    git("config", key, str(signer))
+    git("config", "extensions.worktreeConfig", "true")
+    git("config", scope, key, str(signer))
     result, detail = afk.probe_signing()
     assert result == "fail" and key in detail
     assert not ran.exists()
 
     # The same program from the owner's conditional include is the one real commits use.
-    git("config", "--unset", key)
+    git("config", scope, "--unset", key)
     git("config", "--file", str(included), key, str(signer))
     assert afk.probe_signing() == ("fail", "signing failed or waited for a prompt")
     assert ran.exists()
@@ -2111,7 +2225,7 @@ def test_trust_resolves_the_host_behind_origin(
         if argv[:3] == ("git", "remote", "get-url"):
             return 0, url
         if argv[:2] == ("ssh", "-G"):
-            assert argv[-1] in ("github-Work", "gitlab.example")
+            assert argv[-1] in ("git@github-Work", "git@gitlab.example")
             return (0, f"user git\nhostname {ssh_name}\nport 22") if ssh_name else (255, "")
         return gh._run(*argv, **kwargs)
 
@@ -2174,6 +2288,9 @@ def test_trust_command_sorts_references_without_showing_their_text(world: World,
     run = world.plan(trusted_authors=["helper"])
     assert world.ok("trust", "issue:13", "--run", run)["readable"] == ["issue:13"]
     world.no("trust", "13", code=2)
+    gh.comments["12"] = [{"user": {"login": "example-ci[bot]"}}]
+    assert world.ok("trust", "issue:12", "--trusted", "example-ci[bot]")["readable"] == ["issue:12"]
+    world.plan(trusted_authors=["example-ci[bot]"])
     gh.fail_endpoints.add("user")
     assert "trust-check-failed" in world.no("trust", "issue:12")
     gh.private = True
