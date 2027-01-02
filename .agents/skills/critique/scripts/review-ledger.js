@@ -4285,7 +4285,7 @@ Run \`review-ledger ${command} --help\` for details; use only the flags it lists
 Run \`review-ledger <subcommand> --help\` for its flags.`;
 }
 
-// ../../node_modules/.pnpm/@babel+parser@8.1.8/node_modules/@babel/parser/lib/index.js
+// ../../node_modules/.pnpm/@babel+parser@8.1.9/node_modules/@babel/parser/lib/index.js
 var Position = class {
   constructor(line, col, index) {
     this.line = void 0;
@@ -10671,11 +10671,11 @@ var flow = (superClass) => class FlowParserMixin extends superClass {
   shouldParseArrow(params) {
     return this.match(10) || super.shouldParseArrow(params);
   }
-  setArrowFunctionParameters(node, params) {
+  setArrowFunctionParameters(node, params, trailingCommaLoc) {
     if (this.state.noArrowParamsConversionAt.includes(this.offsetToSourcePos(node.start))) {
       node.params = params;
     } else {
-      super.setArrowFunctionParameters(node, params);
+      super.setArrowFunctionParameters(node, params, trailingCommaLoc);
     }
   }
   checkParams(node, allowDuplicates, isArrowFunction, strictModeChanged = true) {
@@ -16839,7 +16839,7 @@ function typescript(superClass) {
       if (properties.declare) node.declare = true;
       if (tokenIsIdentifier(this.state.type)) {
         node.id = this.parseIdentifier();
-        this.checkIdentifier(node.id, 130);
+        this.declareNameFromIdentifier(node.id, 130);
       } else {
         node.id = null;
         this.raise(TSErrors.MissingInterfaceName, this.state.startLoc);
@@ -16855,7 +16855,7 @@ function typescript(superClass) {
     }
     tsParseTypeAliasDeclaration(node) {
       node.id = this.parseIdentifier();
-      this.checkIdentifier(node.id, 2);
+      this.declareNameFromIdentifier(node.id, 2);
       node.typeAnnotation = this.tsInType(() => {
         node.typeParameters = this.tsTryParseTypeParameters(parseInOutTypeParameter);
         this.expect(25);
@@ -18876,12 +18876,14 @@ var placeholders = (superClass) => class PlaceholdersParserMixin extends superCl
     this.next();
     const oldStrict = this.state.strict;
     const placeholder = this.parsePlaceholder("Identifier");
+    this.state.strict = true;
     if (placeholder) {
       if (this.match(77) || this.match(132) || this.match(2)) {
         node.id = placeholder;
       } else if (optionalId || !isStatement) {
         node.id = null;
         node.body = this.finishPlaceholder(placeholder, "ClassBody");
+        this.state.strict = oldStrict;
         return this.finishNode(node, type);
       } else {
         throw this.raise(PlaceholderErrors.ClassNameIsRequired, this.state.startLoc);
@@ -18890,7 +18892,12 @@ var placeholders = (superClass) => class PlaceholdersParserMixin extends superCl
       this.parseClassId(node, isStatement, optionalId);
     }
     super.parseClassSuper(node);
-    node.body = this.parsePlaceholder("ClassBody") || super.parseClassBody(!!node.superClass, oldStrict);
+    if (this.match(132)) {
+      this.state.strict = oldStrict;
+      node.body = this.parsePlaceholder("ClassBody");
+    } else {
+      node.body = super.parseClassBody(!!node.superClass, oldStrict);
+    }
     return this.finishNode(node, type);
   }
   parseExport(node, decorators) {
