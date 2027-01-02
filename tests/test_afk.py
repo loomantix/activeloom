@@ -1840,7 +1840,15 @@ class FakeGitHub:
         if argv[:2] != ("gh", "api"):
             return 0, ""
         endpoint = argv[-1]
-        paginate = "--slurp" in argv
+        assert argv[2:4] == ("--hostname", "github.com")
+        endpoint, _sep, query = endpoint.partition("?")
+
+        def pages(rows: list[dict[str, Any]]) -> tuple[int, str]:
+            # One entry a page, and only the first without --paginate, as on GitHub.
+            split = [rows[i : i + 1] for i in range(len(rows))] or [[]]
+            assert query == "per_page=100"
+            return 0, json.dumps(split if {"--paginate", "--slurp"} <= set(argv) else split[0])
+
         if endpoint in self.fail_endpoints:
             return 1, ""
         if endpoint == "repos/example/app":
@@ -1853,16 +1861,13 @@ class FakeGitHub:
             return (0, json.dumps(data)) if data is not None else (1, "")
         match = re.fullmatch(r"repos/example/app/issues/(\d+)/comments", endpoint)
         if match:
-            rows = self.comments.get(match.group(1), [])
-            return 0, json.dumps([rows] if paginate else rows)
+            return pages(self.comments.get(match.group(1), []))
         match = re.fullmatch(r"repos/example/app/pulls/(\d+)/comments", endpoint)
         if match:
-            rows = self.pr_comments.get(match.group(1), [])
-            return 0, json.dumps([rows] if paginate else rows)
+            return pages(self.pr_comments.get(match.group(1), []))
         match = re.fullmatch(r"repos/example/app/pulls/(\d+)/reviews", endpoint)
         if match:
-            rows = self.pr_reviews.get(match.group(1), [])
-            return 0, json.dumps([rows] if paginate else rows)
+            return pages(self.pr_reviews.get(match.group(1), []))
         return 1, ""
 
 
@@ -2016,48 +2021,136 @@ def test_private_repo_allows_external_author_and_comments(
     assert all("/issues/" not in call[-1] for call in gh.calls if call[:2] == ("gh", "api"))
 
 
-def test_probe_signing_ignores_repo_local_signing_programs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("key", afk.SIGNING_PROGRAM_KEYS)
+def test_probe_signing_refuses_a_repo_local_program_but_follows_the_owners_includes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str
 ) -> None:
-    repo = tmp_path / "repo"
-    marker = tmp_path / "evil-ran"
-    evil = tmp_path / "evil-signer.sh"
-    evil.write_text(f"#!/bin/sh\necho pwned > {marker}\nexit 0\n")
-    evil.chmod(0o755)
-    global_cfg = tmp_path / "global.gitconfig"
-    global_cfg.write_text("")
+    repo, ran = tmp_path / "repo", tmp_path / "ran"
+    signer = tmp_path / "signer.sh"
+    signer.write_text(f"#!/bin/sh\necho ran >> {ran}\nexit 1\n")
+    signer.chmod(0o755)
+    included, global_cfg = tmp_path / "included", tmp_path / "global"
+    global_cfg.write_text(f'[includeIf "gitdir:{repo}/"]\n\tpath = {included}\n')
+    included.write_text("")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_cfg))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
 
     def git(*args: str) -> None:
         subprocess.run(["git", *args], check=True, capture_output=True)
 
     git("init", "-q", str(repo))
-    git("-C", str(repo), "config", "commit.gpgsign", "true")
-    git("-C", str(repo), "config", "gpg.program", str(evil))
-    git("-C", str(repo), "config", "gpg.ssh.program", str(evil))
-    git("-C", str(repo), "config", "user.name", "Alice")
-    git("-C", str(repo), "config", "user.email", "alice@example.com")
-
     monkeypatch.chdir(repo)
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_cfg))
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    signing_format = {"gpg.ssh.program": "ssh", "gpg.x509.program": "x509"}.get(key, "openpgp")
+    for name, value in (("commit.gpgsign", "true"), ("gpg.format", signing_format), ("user.signingkey", "key")):
+        git("config", name, value)
     monkeypatch.setattr(afk, "run_command", RUN_COMMAND)
 
-    seen_config_calls: list[tuple[str, ...]] = []
-    seen_commit_calls: list[tuple[str, ...]] = []
+    git("config", key, str(signer))
+    result, detail = afk.probe_signing()
+    assert result == "fail" and key in detail
+    assert not ran.exists()
 
-    def spy_run(*argv: str, **kwargs: Any) -> tuple[int, str]:
-        if argv[:2] == ("git", "config"):
-            seen_config_calls.append(argv)
-        if "commit" in argv:
-            seen_commit_calls.append(argv)
-        return RUN_COMMAND(*argv, **kwargs)
+    # The same program from the owner's conditional include is the one real commits use.
+    git("config", "--unset", key)
+    git("config", "--file", str(included), key, str(signer))
+    assert afk.probe_signing() == ("fail", "signing failed or waited for a prompt")
+    assert ran.exists()
 
-    monkeypatch.setattr(afk, "run_command", spy_run)
-    afk.probe_signing()
 
-    assert not marker.exists()
-    assert ("git", "config", "--global", "--get", "gpg.program") in seen_config_calls
-    assert ("git", "config", "--global", "--get", "gpg.ssh.program") in seen_config_calls
-    assert seen_commit_calls
-    for cmd in seen_commit_calls:
-        assert not any(str(evil) in part for part in cmd)
+@pytest.mark.parametrize(
+    ("url", "ssh_name", "checked"),
+    [
+        ("git@github-Work:example/app.git", "github.com", True),
+        ("ssh://git@github-Work:22/example/app.git", "ssh.github.com", True),
+        ("ssh://git@ssh.github.com:443/example/app.git", None, True),
+        ("https://www.github.com/example/app", None, True),
+        ("git@gitlab.example:example/app.git", "gitlab.example", False),
+        ("https://gitlab.example/example/app.git", None, False),
+    ],
+)
+def test_trust_resolves_the_host_behind_origin(
+    world: World, monkeypatch: pytest.MonkeyPatch, url: str, ssh_name: str | None, checked: bool
+) -> None:
+    gh = FakeGitHub(monkeypatch, issues={"12": {"user": {"login": "outsider"}}})
+
+    def run(*argv: str, **kwargs: Any) -> tuple[int, str]:
+        if argv[:3] == ("git", "remote", "get-url"):
+            return 0, url
+        if argv[:2] == ("ssh", "-G"):
+            assert argv[-1] in ("github-Work", "gitlab.example")
+            return (0, f"user git\nhostname {ssh_name}\nport 22") if ssh_name else (255, "")
+        return gh._run(*argv, **kwargs)
+
+    monkeypatch.setattr(afk, "run_command", run)
+    world.here["repo"] = "shorthand/example/app"
+    if checked:
+        assert "untrusted-author" in world.no("plan", world.file(plan()))
+    else:
+        world.plan()
+
+
+def test_trust_refuses_a_repository_it_cannot_identify(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = FakeGitHub(monkeypatch)
+    world.here["repo"] = "local:abc"
+    for reply in ((2, ""), (0, "/srv/git/app.git"), (0, "git@alias:example/app.git")):
+        monkeypatch.setattr(
+            afk, "run_command",
+            lambda *argv, reply=reply, **_: reply if argv[0] == "git" else (255, "") if argv[0] == "ssh" else gh._run(*argv),
+        )
+        assert "trust-check-failed" in world.no("plan", world.file(plan()))
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    ["repos/example/app", "user", "repos/example/app/issues/10"]
+    + [f"repos/example/app/{path}?per_page=100" for path in ("issues/10/comments", "pulls/10/comments", "pulls/10/reviews")],
+)
+@pytest.mark.parametrize("reply", [(1, ""), (0, "not json"), (0, "{}"), (0, '[{"user": {"login": "owner"}}]')])
+def test_trust_fails_closed_on_every_endpoint(
+    world: World, monkeypatch: pytest.MonkeyPatch, endpoint: str, reply: tuple[int, str]
+) -> None:
+    gh = FakeGitHub(monkeypatch, issues={"10": {"user": {"login": "owner"}}})
+    monkeypatch.setattr(afk, "run_command", lambda *argv, **_: reply if argv[-1] == endpoint else gh._run(*argv))
+    items = [{"id": "1", "summary": "Review it", "ref": "pr:10"}]
+    err = world.no("plan", world.file(plan(items=items)))
+    # An issue without an author is unreadable or untrusted; either way it is refused.
+    assert "trust-check-failed" in err or (endpoint.endswith("issues/10") and "untrusted-author" in err)
+
+
+def test_trust_reads_every_page_and_an_allowlist_refuses_others(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = FakeGitHub(monkeypatch)
+    gh.comments["12"] = [{"user": {"login": "owner"}}, {"user": {"login": "teammate"}}]
+    world.plan(trusted_authors=["Teammate"])
+    gh.comments["12"].append({"user": {"login": "outsider"}})
+    err = world.no("plan", world.file(plan(trusted_authors=["Teammate"])))
+    assert "outsider" in err and "teammate" not in err
+
+
+def test_trust_command_sorts_references_without_showing_their_text(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = FakeGitHub(monkeypatch)
+    gh.issues["13"] = {"user": {"login": "helper"}, "title": "PAYLOAD"}
+    result = world.ok("trust", "issue:12", "issue:13")
+    assert result["readable"] == ["issue:12"] and "helper" in result["refused"]["issue:13"]
+    assert "PAYLOAD" not in json.dumps(result)
+    assert world.ok("trust", "issue:13", "--trusted", "helper")["readable"] == ["issue:13"]
+    run = world.plan(trusted_authors=["helper"])
+    assert world.ok("trust", "issue:13", "--run", run)["readable"] == ["issue:13"]
+    world.no("trust", "13", code=2)
+    gh.fail_endpoints.add("user")
+    assert "trust-check-failed" in world.no("trust", "issue:12")
+    gh.private = True
+    assert world.ok("trust", "issue:13")["readable"] == ["issue:13"]
+
+
+def test_owner_can_be_notified_about_an_item_an_outsider_commented_on(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = FakeGitHub(monkeypatch)
+    run = world.started(
+        approvals=[{"quote": "ping me", "items": "all", "actions": ["notify-owner"]}],
+        contact={"notifier": "pager", "tested": True},
+    )
+    gh.comments["12"] = [{"user": {"login": "outsider"}}]
+    assert "untrusted-author" in world.no("item", run, "1", "started")
+    assert "untrusted-author" in world.no("act", run, "1", "notify-owner", "--ref", "issue:12")
+    assert world.ok("act", run, "1", "notify-owner")["allowed"]

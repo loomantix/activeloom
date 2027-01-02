@@ -116,7 +116,8 @@ REF_RE = re.compile(r"^(issue|pr):[1-9][0-9]{0,9}$")
 HEAD_RE = re.compile(r"^[0-9a-f]{40}$")
 LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?$")
 GITHUB_SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
-SIGNING_PROGRAM_KEYS = ("gpg.program", "gpg.ssh.program")
+GITHUB_HOSTS = ("github.com", "ssh.github.com", "www.github.com")
+SIGNING_PROGRAM_KEYS = ("gpg.program", "gpg.openpgp.program", "gpg.ssh.program", "gpg.x509.program")
 WORD_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$")
 VARIABLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 RUN_RE = re.compile(r"^[0-9]{8}-[0-9]{4}-[0-9a-f]{6}$")
@@ -1201,17 +1202,22 @@ def probe_signing() -> tuple[str, str]:
     """Signs a commit in a throwaway repository with this repository's signing settings."""
     keys = ("commit.gpgsign", "gpg.format", "user.signingkey", *SIGNING_PROGRAM_KEYS, "user.name", "user.email")
     found: dict[str, str] = {}
+    repo_local: list[str] = []
     for key in keys:
-        if key in SIGNING_PROGRAM_KEYS:
-            # Read signing executable paths only from global config so a repo-local .git/config cannot redirect execution.
-            code, value = run_command("git", "config", "--global", "--get", key)
-        else:
-            code, value = run_command("git", "config", "--get", key)
+        scoped = ("--show-scope",) if key in SIGNING_PROGRAM_KEYS else ()
+        code, value = run_command("git", "config", *scoped, "--get", key)
         if code not in (0, 1):
             return "fail", f"could not read git config {key}"
+        if scoped:
+            scope, _, value = value.partition("\t")
+            if scope in ("local", "worktree"):
+                repo_local.append(key)
         found[key] = value if code == 0 else ""
     if found["commit.gpgsign"].lower() not in ("true", "yes", "on", "1"):
         return "pass", "commits are not signed here"
+    if repo_local:
+        # Real commits would run this program, so report it rather than run it or probe another one.
+        return "fail", f"this repository's own git config sets {', '.join(repo_local)}; remove it or set it globally"
     with tempfile.TemporaryDirectory() as scratch:
         run_command("git", "init", "-q", scratch)
         name = found.pop("user.name") or "afk"
@@ -1319,15 +1325,43 @@ def cmd_end_time(args: argparse.Namespace) -> dict[str, Any]:
     return {"end_time": end.isoformat() if end else None, "notice": notice(end)}
 
 
+def ssh_host(url: str) -> str | None:
+    """The host as an SSH remote spells it, which may be an alias from the owner's SSH config."""
+    if "://" in url:
+        scheme, _, rest = url.partition("://")
+        if scheme.lower() not in ("ssh", "git+ssh", "ssh+git"):
+            return None
+        return re.sub(r":[0-9]*$", "", rest.split("/", 1)[0].rpartition("@")[2]) or None
+    return url.partition(":")[0].rpartition("@")[2] or None
+
+
 def github_repo_slug(repo: str) -> str | None:
-    if not repo.startswith("github.com/"):
-        return None
-    slug = repo[len("github.com/") :]
-    return slug if GITHUB_SLUG_RE.fullmatch(slug) else None
+    """`owner/name` on github.com, or None on another forge. Refuses when it cannot tell which."""
+    unknown = Refused("trust-check-failed", "cannot identify the repository behind origin, so its issues and PRs cannot be checked")
+    host, _, slug = repo.partition("/")
+    if host not in GITHUB_HOSTS:
+        # The recorded name keeps URL shorthands and SSH aliases; this resolves both.
+        code, url = run_command("git", "remote", "get-url", "origin")
+        effective = canonical_remote(url) if code == 0 else None
+        if not effective:
+            raise unknown
+        host, _, slug = effective.partition("/")
+        alias = ssh_host(url)
+        if host not in GITHUB_HOSTS and alias:
+            code, out = run_command("ssh", "-G", "--", alias)
+            name = re.search(r"^hostname (\S+)$", out, re.MULTILINE)
+            if code or not name:
+                raise unknown
+            host = name.group(1).lower()
+        if host not in GITHUB_HOSTS:
+            return None
+    if not GITHUB_SLUG_RE.fullmatch(slug):
+        raise unknown
+    return slug
 
 
 def gh_api_json(endpoint: str, *, paginate: bool = False) -> Any:
-    argv = ["gh", "api"]
+    argv = ["gh", "api", "--hostname", "github.com"]
     if paginate:
         argv.extend(["--paginate", "--slurp"])
     argv.append(endpoint)
@@ -1341,20 +1375,11 @@ def gh_api_json(endpoint: str, *, paginate: bool = False) -> Any:
 
 
 def _flatten_pages(data: Any) -> list[dict[str, Any]] | None:
-    if not isinstance(data, list):
+    """The entries of a `--paginate --slurp` response, which is always a list of pages."""
+    if not isinstance(data, list) or not all(isinstance(page, list) for page in data):
         return None
-    if not data:
-        return []
-    if all(isinstance(page, list) for page in data):
-        items: list[dict[str, Any]] = []
-        for page in data:
-            if not all(isinstance(entry, dict) for entry in page):
-                return None
-            items.extend(page)
-        return items
-    if all(isinstance(entry, dict) for entry in data):
-        return data
-    return None
+    items = [entry for page in data for entry in page]
+    return items if all(isinstance(entry, dict) for entry in items) else None
 
 
 def _github_login(entry: dict[str, Any]) -> str | None:
@@ -1365,53 +1390,76 @@ def _github_login(entry: dict[str, Any]) -> str | None:
     return login.lower() if isinstance(login, str) and login.strip() else None
 
 
-def check_github_trust(repo: str, refs: list[str], trusted_authors: list[str] | None = None) -> None:
-    """On public GitHub repos, refuse any issue/PR authored or commented on by an untrusted account."""
-    unique_refs = list(dict.fromkeys(ref for ref in refs if ref))
-    if not unique_refs:
-        return
+def github_trust(repo: str, trusted_authors: list[str] | None = None) -> tuple[str, set[str]] | None:
+    """The public github.com repository to check and the logins it may hear from, or None when no check applies."""
     slug = github_repo_slug(repo)
     if not slug:
-        return
+        return None
     repo_info = gh_api_json(f"repos/{slug}")
     if not isinstance(repo_info, dict) or type(repo_info.get("private")) is not bool:
-        raise Refused("trust-check-failed", f"cannot verify repository visibility for {slug}; park the item")
+        raise Refused("trust-check-failed", f"cannot verify repository visibility for {slug}")
     if repo_info["private"]:
-        return
+        return None
     actor_info = gh_api_json("user")
     actor = actor_info.get("login") if isinstance(actor_info, dict) else None
     if not isinstance(actor, str) or not actor.strip():
-        raise Refused("trust-check-failed", "cannot identify authenticated GitHub actor; park the item")
-    trusted = {actor.lower(), *(login.lower() for login in (trusted_authors or []))}
-    for ref in unique_refs:
-        kind, number = ref.split(":", 1)
-        untrusted: set[str] = set()
-        issue = gh_api_json(f"repos/{slug}/issues/{number}")
-        if not isinstance(issue, dict):
-            raise Refused("trust-check-failed", f"cannot verify author of {ref}; park the item")
-        author = _github_login(issue)
-        if author is None or author not in trusted:
-            untrusted.add(author or "<unknown>")
-        endpoints = [f"repos/{slug}/issues/{number}/comments"]
-        # GitHub's issues endpoint also serves pull requests.
-        if kind == "pr" or "pull_request" in issue:
-            endpoints.extend([
-                f"repos/{slug}/pulls/{number}/comments",
-                f"repos/{slug}/pulls/{number}/reviews",
-            ])
-        for endpoint in endpoints:
-            entries = _flatten_pages(gh_api_json(endpoint, paginate=True))
-            if entries is None:
-                raise Refused("trust-check-failed", f"cannot verify comments on {ref}; park the item")
-            for entry in entries:
-                login = _github_login(entry)
-                if login is None or login not in trusted:
-                    untrusted.add(login or "<unknown>")
-        if untrusted:
-            raise Refused(
-                "untrusted-author",
-                f"{ref} on public repo {slug} has content from untrusted account(s): {', '.join(sorted(untrusted))}; park the item",
-            )
+        raise Refused("trust-check-failed", "cannot identify authenticated GitHub actor")
+    return slug, {actor.lower(), *(login.lower() for login in (trusted_authors or []))}
+
+
+def check_ref_trust(slug: str, ref: str, trusted: set[str]) -> None:
+    kind, number = ref.split(":", 1)
+    issue = gh_api_json(f"repos/{slug}/issues/{number}")
+    if not isinstance(issue, dict):
+        raise Refused("trust-check-failed", f"cannot verify author of {ref}")
+    authors = [_github_login(issue)]
+    endpoints = [f"repos/{slug}/issues/{number}/comments"]
+    # GitHub's issues endpoint also serves pull requests.
+    if kind == "pr" or "pull_request" in issue:
+        endpoints.extend([f"repos/{slug}/pulls/{number}/comments", f"repos/{slug}/pulls/{number}/reviews"])
+    for endpoint in endpoints:
+        entries = _flatten_pages(gh_api_json(f"{endpoint}?per_page=100", paginate=True))
+        if entries is None:
+            raise Refused("trust-check-failed", f"cannot verify comments on {ref}")
+        authors.extend(_github_login(entry) for entry in entries)
+    untrusted = {login or "<unknown>" for login in authors if login not in trusted}
+    if untrusted:
+        raise Refused(
+            "untrusted-author",
+            f"{ref} on public repo {slug} has content from untrusted account(s): {', '.join(sorted(untrusted))}",
+        )
+
+
+def check_github_trust(repo: str, refs: list[str], trusted_authors: list[str] | None = None) -> None:
+    """On public GitHub repos, refuse any issue/PR authored or commented on by an untrusted account."""
+    public = github_trust(repo, trusted_authors) if refs else None
+    if public:
+        for ref in dict.fromkeys(refs):
+            check_ref_trust(public[0], ref, public[1])
+
+
+def cmd_trust(args: argparse.Namespace) -> dict[str, Any]:
+    """Which references are safe to read, decided without showing any of their text."""
+    for ref in args.refs:
+        matches(ref, REF_RE, "ref")
+    trusted_authors = list(args.trusted)
+    for login in trusted_authors:
+        matches(login, LOGIN_RE, "--trusted")
+    here = checkout()
+    if args.run:
+        with locked(state_dir()):
+            trusted_authors.extend(Run(args.run).plan.get("trusted_authors") or [])
+    public = github_trust(here["repo"], trusted_authors)
+    readable: list[str] = []
+    refused: dict[str, str] = {}
+    for ref in dict.fromkeys(args.refs):
+        try:
+            if public:
+                check_ref_trust(public[0], ref, public[1])
+            readable.append(ref)
+        except Refused as error:
+            refused[ref] = str(error)
+    return {"readable": readable, "refused": refused}
 
 
 def item_refs(run: Run, item_id: str, extra_ref: str | None = None) -> list[str]:
@@ -1434,7 +1482,7 @@ def item_refs(run: Run, item_id: str, extra_ref: str | None = None) -> list[str]
 
 def require_checked_refs(run: Run, args: argparse.Namespace, checked: list[str]) -> None:
     if item_refs(run, args.item, args.ref) != checked:
-        raise Refused("trust-check-failed", "item references changed during the trust check; park the item")
+        raise Refused("trust-check-failed", "item references changed during the trust check")
 
 
 def cmd_plan(args: argparse.Namespace) -> dict[str, Any]:
@@ -1734,7 +1782,9 @@ def cmd_act(args: argparse.Namespace) -> dict[str, Any]:
     extra: dict[str, str] = {}
     with locked(state_dir()):
         run = allowed_run(args)
-        refs = item_refs(run, args.item, args.ref)
+        # An outsider's comment on the item must not stop the owner from hearing about it.
+        inherits = args.action != "notify-owner"
+        refs = item_refs(run, args.item, args.ref) if inherits else [args.ref] if args.ref else []
     if refs:
         check_github_trust(run.events[0]["repo"], refs, run.plan.get("trusted_authors"))
     if args.action == "ship-integration":
@@ -1742,7 +1792,8 @@ def cmd_act(args: argparse.Namespace) -> dict[str, Any]:
         extra = check_ship_integration()
     with locked(state_dir()):
         run = allowed_run(args)
-        require_checked_refs(run, args, refs)
+        if inherits:
+            require_checked_refs(run, args, refs)
         facts = {"ref": args.ref} if args.ref else {}
         if extra:
             facts = reviewed_pr(run, args.item)
@@ -2248,6 +2299,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--engine", choices=ENGINES, required=True)
     sub = add("end-time", cmd_end_time, "turn a duration or clock time into an end time and its notice", run=False)
     sub.add_argument("when", nargs="?")
+    sub = add("trust", cmd_trust, "which issues and PRs are safe to read, checked by author alone", run=False)
+    sub.add_argument("refs", nargs="+", help="issue:<n> or pr:<n>")
+    sub.add_argument("--run", help="also trust the accounts this run's plan names")
+    sub.add_argument("--trusted", action="append", default=[], metavar="LOGIN", help="an account the owner approved")
     sub = add("plan", cmd_plan, "store a confirmed plan and give it a run id", run=False)
     sub.add_argument("file")
     sub = add("start", cmd_start, "start or resume a run the owner typed the command for")
