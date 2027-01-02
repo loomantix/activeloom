@@ -505,10 +505,15 @@ def herdr_report_pane(binary: str, pane_id: str, *tokens: str) -> bool:
     return done is not None and done.returncode == 0
 
 
+def herdr_tab_id() -> str:
+    """The controlling tab's ID, or "" outside herdr."""
+    return os.environ.get("HERDR_TAB_ID", "") if os.environ.get("HERDR_ENV") == "1" else ""
+
+
 def _herdr_env() -> tuple[str | None, str, str]:
     if os.environ.get("HERDR_ENV") != "1":
         return None, "", ""
-    return herdr_binary(), os.environ.get("HERDR_TAB_ID", ""), os.environ.get("HERDR_PANE_ID", "")
+    return herdr_binary(), herdr_tab_id(), os.environ.get("HERDR_PANE_ID", "")
 
 
 def capture_tab_label() -> tuple[str, str] | None:
@@ -1292,8 +1297,9 @@ def cmd_plan(args: argparse.Namespace) -> dict[str, Any]:
     run_id = f"{datetime.now():%Y%m%d-%H%M}-{secrets.token_hex(3)}"
     saved_label: str | None = None
     with locked(state_dir()):
-        if os.environ.get("HERDR_ENV") == "1" and os.environ.get("HERDR_TAB_ID"):
-            saved_label = latest_saved_tab_label(here["checkout"], os.environ["HERDR_TAB_ID"])
+        tab_id = herdr_tab_id()
+        if tab_id:
+            saved_label = latest_saved_tab_label(here["checkout"], tab_id)
         target = private_dir(state_dir() / "runs") / run_id
         target.mkdir(mode=0o700)
         write_private(target / "handoff.json", plan)
@@ -1341,7 +1347,7 @@ def cmd_start(args: argparse.Namespace) -> dict[str, Any]:
             raise Refused("too-many-runs", f"{len(busy)} other runs count as active on this machine (limit {limit})")
         loaded = loaded_lessons(store, where)
         resumed = run.started
-        tab_id = os.environ.get("HERDR_TAB_ID", "") if os.environ.get("HERDR_ENV") == "1" else ""
+        tab_id = herdr_tab_id()
         original_label = saved_tab_label(run, tab_id) if tab_id else None
         if original_label is None and captured is not None and captured[0] == tab_id:
             original_label = captured[1]
@@ -1624,7 +1630,7 @@ def cmd_close(args: argparse.Namespace) -> dict[str, Any]:
             raise Refused("end-time-not-reached", "the end time has not passed")
         run.append("closed", reason=args.reason)
         run.redact_plan()
-        tab_id = os.environ.get("HERDR_TAB_ID", "") if os.environ.get("HERDR_ENV") == "1" else ""
+        tab_id = herdr_tab_id()
         original_label = saved_tab_label(run, tab_id) if tab_id else None
         run_id = run.id
     return {"run": run_id, "closed": args.reason, "not_reached": left, "herdr": herdr_set_done(original_label)}
@@ -1650,7 +1656,7 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
             until = round(gap.total_seconds() / 60, 1)
         closed = run.last("closed")
         start = parse_time(first["at"], "event time") if first else None
-        tab_id = os.environ.get("HERDR_TAB_ID", "") if os.environ.get("HERDR_ENV") == "1" else ""
+        tab_id = herdr_tab_id()
         original_label = saved_tab_label(run, tab_id) if (args.clear_indicator and tab_id) else None
         result = {
             "run": run.id,
