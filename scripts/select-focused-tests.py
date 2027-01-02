@@ -76,6 +76,10 @@ GROUPS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "tests/test_review_scope_checkpoint.py",
         ),
     ),
+    "orchestrator_restart": (
+        (*_skill("horch"), *_skill("hloop")),
+        ("tests/test_declined_engine.py", "tests/test_review_run_state.py"),
+    ),
     "review_runner": (
         (
             *_skill("critique"),
@@ -128,8 +132,23 @@ GROUPS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "tests/test_usage_snapshot.py",
         ),
     ),
+    "telemetry_contracts": (
+        (
+            *_skill("pr-critique"),
+            *_skill("critique"),
+            *_skill("deepcritique"),
+            *_skill("refactorpass"),
+            *(f"{root}/references/herdr.md" for root in ROOTS),
+            *(f"{root}/REVIEW_WORKFLOW.md" for root in ROOTS),
+        ),
+        ("tests/test_herd_telemetry_store.py",),
+    ),
     "agy_surface": (
         (
+            ".github/workflows/ci.yml",
+            ".github/workflows/publish-activeloom.yml",
+            ".github/workflows/sync-from-upstream.yml.template",
+            ".github/workflows/sync-from-upstream-token.yml.template",
             "scripts/check-agy-surface.py",
             "scripts/agy-surface.sha",
             "scripts/require-regression-green.sh",
