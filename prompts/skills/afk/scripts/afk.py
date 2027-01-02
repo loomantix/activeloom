@@ -489,9 +489,12 @@ def herdr_tab_get(binary: str, tab_id: str) -> str | None:
         return None
     try:
         label = json.loads(done.stdout)["result"]["tab"]["label"]
+        if not isinstance(label, str):
+            return None
+        label.encode("utf-8")  # JSON can decode lone surrogates that the session journal cannot store.
     except (ValueError, KeyError, TypeError, RecursionError):
         return None
-    return label if isinstance(label, str) else None
+    return label
 
 
 def herdr_tab_rename(binary: str, tab_id: str, label: str) -> bool:
@@ -1369,7 +1372,7 @@ def cmd_start(args: argparse.Namespace) -> dict[str, Any]:
             saved = saved_tab_label(run, tab_id)
             original_label = saved if saved is not None else original_label
         extra: dict[str, Any] = {}
-        if tab_id and original_label is not None:
+        if tab_id:
             extra["herdr"] = {"tab_id": tab_id, "tab_label": original_label}
         run.append("session", session=mine, engine=args.engine, lessons=[item["id"] for item in loaded], **extra)
         remaining = remaining_items(run)

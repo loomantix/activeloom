@@ -1669,6 +1669,24 @@ def test_herdr_plan_leaves_an_active_runs_indicator_alone(world: World, monkeypa
     assert herdr.label == "horch"
 
 
+def test_herdr_unencodable_label_does_not_block_start(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    FakeHerdr(monkeypatch, label="\ud800")
+    run = world.ok("plan", world.file(plan()))["run"]
+    started = world.ok("start", run, "--engine", "claude")
+    assert started["herdr"] == {"tab": "failed", "pane": "set"}
+    assert world.ok("report", run)["sessions"] == 1
+
+
+def test_herdr_failed_tab_read_keeps_live_pane_on_next_plan(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    herdr = FakeHerdr(monkeypatch, fail={"tab get"})
+    world.started()
+    assert "afk_state=running" in herdr.pane_calls()[-1]
+    herdr.fail.clear()
+    calls = len(herdr.calls)
+    assert world.ok("plan", world.file(plan()))["herdr"]["pane"] == "active-run"
+    assert len(herdr.calls) == calls
+
+
 def test_herdr_unclear_outcome_updates_the_remaining_count(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     herdr = FakeHerdr(monkeypatch)
     run = world.started()
