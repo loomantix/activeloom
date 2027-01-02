@@ -1390,7 +1390,7 @@ def gh_failure(code: int, error: str) -> str:
         return "GitHub rate limit"
     if code == 4 or "get started with GitHub CLI" in error or "set the GH_TOKEN environment variable" in error:
         return "gh is not signed in"
-    status = re.search(r"\(HTTP ([0-9]{3})\)", error)
+    status = re.search(r"\bHTTP ([0-9]{3})\b", error)
     return f"HTTP {status.group(1)}" if status else "gh failed"
 
 
@@ -1408,20 +1408,28 @@ def gh_api_json(endpoint: str, failure: str, *, paginate: bool = False) -> Any:
         raise Refused("trust-check-failed", f"{failure}: unexpected reply") from None
 
 
+def named_gh_repo() -> str:
+    """GH_REPO with the host `gh` gives it, or an empty string."""
+    named = os.environ.get("GH_REPO", "")
+    return f"{os.environ.get('GH_HOST') or 'github.com'}/{named}" if named.count("/") == 1 else named
+
+
 def require_gh_reads(names: set[str]) -> None:
     """Refuse when a plain `gh` command here would read another repository than the one being checked."""
     code, url = run_command("gh", "repo", "view", "--json", "url", "--jq", ".url", timeout=30, stderr_on_error=True)
     # `gh repo view` ignores GH_REPO, while `gh issue` and `gh pr` obey it.
-    reads = [name for name in (os.environ.get("GH_REPO"), url if code == 0 else None) if name]
+    reads = [name for name in (named_gh_repo(), url if code == 0 else None) if name]
     if not reads and "known GitHub host" in url:
         raise Refused("other-repository", "gh does not recognize origin; the owner can set GH_REPO to its owner/name")
+    if not reads and "GH_HOST environment variable" in url:
+        raise Refused("other-repository", "GH_HOST points gh at another host than origin; the owner can unset GH_HOST")
     if not reads:
         raise Refused("trust-check-failed", f"cannot tell which repository gh reads here: {gh_failure(code, url)}")
     for name in reads:
         if re.sub(r"^(https://)?(www\.)?github\.com/", "", name.lower()).removesuffix(".git") not in names:
             raise Refused(
                 "other-repository",
-                "gh reads a different repository here than origin; the owner can fix it with `gh repo set-default` or by unsetting GH_REPO",
+                "gh reads a different repository here than origin; the owner can fix it with `gh repo set-default` or by unsetting GH_REPO and GH_HOST",
             )
 
 
@@ -1430,10 +1438,7 @@ def require_no_github_reads() -> None:
     if shutil.which("gh") is None:
         return
     code, url = run_command("gh", "repo", "view", "--json", "url", "--jq", ".url", timeout=30, stderr_on_error=True)
-    named = os.environ.get("GH_REPO", "")
-    if named.count("/") == 1:
-        named = f"{os.environ.get('GH_HOST') or 'github.com'}/{named}"
-    if any(re.search(r"(^|[/@.])github\.com[/:]", name.lower()) for name in (named, url if code == 0 else "")):
+    if any(re.search(r"(^|[/@.])github\.com[/:]", name.lower()) for name in (named_gh_repo(), url if code == 0 else "")):
         raise Refused(
             "other-repository",
             "gh reads a github.com repository here but origin is not on GitHub; the owner can point origin at it or unset GH_REPO",
@@ -1441,6 +1446,7 @@ def require_no_github_reads() -> None:
     nothing_to_read = (
         "no git remotes found",
         "known GitHub host",
+        "GH_HOST environment variable",
         "get started with GitHub CLI",
         "set the GH_TOKEN environment variable",
     )

@@ -1809,6 +1809,11 @@ def test_herdr_call_errors_never_fail_a_command(
 # --- public-repo trust guard and signing config hardening ---------------------
 
 
+def as_run_command(reply: tuple[int, str], **kwargs: Any) -> tuple[int, str]:
+    """A failed command's text is on stderr, which `run_command` returns only when asked."""
+    return reply if reply[0] == 0 or kwargs.get("stderr_on_error") else (reply[0], "")
+
+
 class FakeGitHub:
     """In-memory stand-in for `gh api` calls used by `check_github_trust`."""
 
@@ -1833,11 +1838,15 @@ class FakeGitHub:
         self.fail_endpoints = set(fail_endpoints or ())
         self.calls: list[tuple[str, ...]] = []
         self.gh_reads = (0, "https://github.com/Example/app")
-        monkeypatch.delenv("GH_REPO", raising=False)
+        for name in ("GH_REPO", "GH_HOST", "GIT_SSH", "GIT_SSH_COMMAND"):
+            monkeypatch.delenv(name, raising=False)
         monkeypatch.setattr(afk, "check_github_trust", CHECK_GITHUB_TRUST)
         monkeypatch.setattr(afk, "run_command", self._run)
 
-    def _run(self, *argv: str, **_: Any) -> tuple[int, str]:
+    def _run(self, *argv: str, **kwargs: Any) -> tuple[int, str]:
+        return as_run_command(self._reply(*argv), **kwargs)
+
+    def _reply(self, *argv: str) -> tuple[int, str]:
         self.calls.append(argv)
         if argv[:3] == ("gh", "repo", "view"):
             return self.gh_reads
@@ -2082,6 +2091,7 @@ def test_trust_refuses_when_gh_would_read_another_repository(
         ((4, "gh: To use GitHub CLI in a GitHub Actions workflow, set the GH_TOKEN environment variable."), "not signed in"),
         ((4, "gh: To use GitHub CLI in automation, set the GH_TOKEN environment variable."), "not signed in"),
         ((1, "gh: PAYLOAD (HTTP 404)"), "HTTP 404"),
+        ((1, "HTTP 401: PAYLOAD (https://api.github.com/graphql)"), "HTTP 401"),
         ((1, "PAYLOAD"), "gh failed"),
         ((0, "PAYLOAD"), "unexpected reply"),
     ],
@@ -2091,7 +2101,9 @@ def test_trust_refusals_name_their_cause(
 ) -> None:
     gh = FakeGitHub(monkeypatch)
     monkeypatch.setattr(
-        afk, "run_command", lambda *argv, **_: reply if argv[-1] == "repos/example/app/issues/12" else gh._run(*argv)
+        afk, "run_command",
+        lambda *argv, **kwargs: as_run_command(reply, **kwargs)
+        if argv[-1] == "repos/example/app/issues/12" else gh._run(*argv, **kwargs),
     )
     err = world.no("plan", world.file(plan()))
     assert "trust-check-failed" in err and cause in err and "PAYLOAD" not in err
@@ -2102,17 +2114,18 @@ def test_trust_asks_the_ssh_command_git_uses(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
 ) -> None:
     """The stand-in knows an alias that the plain `ssh` on this computer does not."""
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     for name in ("GIT_SSH", "GIT_SSH_COMMAND"):
         monkeypatch.delenv(name, raising=False)
     fake = tmp_path / "bin" / ("ssh" if source == "user" else "work-ssh")
     fake.parent.mkdir()
-    fake.write_text('#!/bin/sh\nfor last; do :; done\n[ "$last" = git@gh.work ] && echo "hostname github.com" || echo "hostname $last"\n')
+    fake.write_text('#!/bin/sh\ncase " $* " in *" -G -- "*) ;; *) exit 1 ;; esac\nfor last; do :; done\n[ "$last" = git@gh.work ] && echo "hostname github.com" || echo "hostname $last"\n')
     fake.chmod(0o755)
     repo = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", "git@gh.work:example/app.git"], check=True)
     if source in ("local", "global"):
-        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
         subprocess.run(["git", "-C", str(repo), "config", f"--{source}", "core.sshCommand", f"{fake} -F '$HOME/none'"], check=True)
     elif source == "user":
         monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
@@ -2251,12 +2264,14 @@ def test_trust_resolves_the_host_behind_origin(
 def test_trust_refuses_a_repository_it_cannot_identify(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     gh = FakeGitHub(monkeypatch)
     world.here["repo"] = "local:abc"
-    for reply in ((2, ""), (0, "/srv/git/app.git"), (0, "git@alias:example/app.git")):
+    remotes = ((2, ""), (0, "/srv/git/app.git"), (0, "git@alias:example/app.git"), (0, "https://github.com/example/app/extra"))
+    for remote in remotes:
         monkeypatch.setattr(
             afk, "run_command",
-            lambda *argv, reply=reply, **_: reply if argv[0] == "git" else (255, "") if argv[0] == "ssh" else gh._run(*argv),
+            lambda *argv, remote=remote, **kwargs: (1, "") if argv[-1] == "core.sshCommand"
+            else remote if argv[0] == "git" else (255, "") if argv[0] == "ssh" else gh._run(*argv, **kwargs),
         )
-        assert "trust-check-failed" in world.no("plan", world.file(plan()))
+        assert "cannot identify the repository behind origin" in world.no("plan", world.file(plan()))
 
     # Without any remote there is no GitHub repository to read from.
     gh.gh_reads = (1, "no git remotes found")
@@ -2286,7 +2301,6 @@ def test_trust_asks_what_gh_reads_when_origin_is_not_on_github(
     gh_repo: str | None, gh_reads: tuple[int, str] | None, refusal: str | None,
 ) -> None:
     gh = FakeGitHub(monkeypatch)
-    monkeypatch.delenv("GH_HOST", raising=False)
     monkeypatch.setattr(afk.shutil, "which", lambda *_, **__: "/bin/gh" if gh_reads else None)
     gh.gh_reads = gh_reads or (99, "")
     if gh_repo:
@@ -2306,6 +2320,34 @@ def test_trust_asks_what_gh_reads_when_origin_is_not_on_github(
 
 
 @pytest.mark.parametrize(
+    ("on_github", "gh_repo", "refusal"),
+    [
+        (True, None, "unset GH_HOST"),
+        (True, "example/app", "other-repository"),
+        (True, "github.com/example/app", None),
+        (False, None, None),
+        (False, "example/app", None),
+        (False, "github.com/example/app", "other-repository"),
+    ],
+)
+def test_trust_follows_the_host_gh_is_told_to_use(
+    world: World, monkeypatch: pytest.MonkeyPatch, on_github: bool, gh_repo: str | None, refusal: str | None
+) -> None:
+    gh = FakeGitHub(monkeypatch)
+    gh.gh_reads = (1, "none of the git remotes configured for this repository correspond to the GH_HOST environment variable.")
+    monkeypatch.setenv("GH_HOST", "ghe.example")
+    monkeypatch.setattr(afk.shutil, "which", lambda *_, **__: "/bin/gh")
+    if gh_repo:
+        monkeypatch.setenv("GH_REPO", gh_repo)
+    if not on_github:
+        world.here["repo"] = "local:abc"  # no remotes
+    if refusal:
+        assert refusal in world.no("trust", "issue:12")
+    else:
+        assert world.ok("trust", "issue:12")["readable"] == ["issue:12"]
+
+
+@pytest.mark.parametrize(
     "endpoint",
     ["repos/example/app", "user", "repos/example/app/issues/10"]
     + [f"repos/example/app/{path}?per_page=100" for path in ("issues/10/comments", "pulls/10/comments", "pulls/10/reviews")],
@@ -2315,7 +2357,7 @@ def test_trust_fails_closed_on_every_endpoint(
     world: World, monkeypatch: pytest.MonkeyPatch, endpoint: str, reply: tuple[int, str]
 ) -> None:
     gh = FakeGitHub(monkeypatch, issues={"10": {"user": {"login": "owner"}}})
-    monkeypatch.setattr(afk, "run_command", lambda *argv, **_: reply if argv[-1] == endpoint else gh._run(*argv))
+    monkeypatch.setattr(afk, "run_command", lambda *argv, **kwargs: reply if argv[-1] == endpoint else gh._run(*argv, **kwargs))
     items = [{"id": "1", "summary": "Review it", "ref": "pr:10"}]
     err = world.no("plan", world.file(plan(items=items)))
     # An issue without an author is unreadable or untrusted; either way it is refused.
