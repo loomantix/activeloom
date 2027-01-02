@@ -2223,6 +2223,8 @@ def test_trust_resolves_the_host_behind_origin(
     world: World, monkeypatch: pytest.MonkeyPatch, url: str, ssh_name: str | None, checked: bool
 ) -> None:
     gh = FakeGitHub(monkeypatch, issues={"12": {"user": {"login": "outsider"}}})
+    if not checked:
+        gh.gh_reads = (1, "none of the git remotes point to a known GitHub host")
 
     def run(*argv: str, **kwargs: Any) -> tuple[int, str]:
         if argv == ("git", "remote"):
@@ -2255,8 +2257,48 @@ def test_trust_refuses_a_repository_it_cannot_identify(world: World, monkeypatch
         assert "trust-check-failed" in world.no("plan", world.file(plan()))
 
     # Without any remote there is no GitHub repository to read from.
-    monkeypatch.setattr(afk, "run_command", lambda *_, **__: (0, ""))
+    gh.gh_reads = (1, "no git remotes found")
+    monkeypatch.setattr(afk, "run_command", gh._run)
     world.plan()
+
+
+@pytest.mark.parametrize("origin", ["https://gitlab.example/example/app.git", None])
+@pytest.mark.parametrize(
+    ("gh_repo", "gh_reads", "refusal"),
+    [
+        (None, (0, "https://github.com/example/app"), "other-repository"),
+        ("example/app", (1, "no git remotes found"), "other-repository"),
+        ("github.com/example/app", (1, "no git remotes found"), "other-repository"),
+        (None, (99, ""), "trust-check-failed"),
+        (None, (1, "no default repository"), "trust-check-failed"),
+        (None, (0, "https://ghe.example/example/app"), None),
+        ("ghe.example/example/app", (1, "no git remotes found"), None),
+        (None, (4, "To get started with GitHub CLI, please run:  gh auth login"), None),
+        (None, None, None),
+    ],
+)
+def test_trust_asks_what_gh_reads_when_origin_is_not_on_github(
+    world: World, monkeypatch: pytest.MonkeyPatch, origin: str | None,
+    gh_repo: str | None, gh_reads: tuple[int, str] | None, refusal: str | None,
+) -> None:
+    gh = FakeGitHub(monkeypatch)
+    monkeypatch.delenv("GH_HOST", raising=False)
+    monkeypatch.setattr(afk.shutil, "which", lambda *_, **__: "/bin/gh" if gh_reads else None)
+    gh.gh_reads = gh_reads or (99, "")
+    if gh_repo:
+        monkeypatch.setenv("GH_REPO", gh_repo)
+
+    def run(*argv: str, **kwargs: Any) -> tuple[int, str]:
+        if argv[:2] == ("git", "remote"):
+            return 0, (origin or "") if len(argv) > 2 else "origin" if origin else ""
+        return gh._run(*argv, **kwargs)
+
+    monkeypatch.setattr(afk, "run_command", run)
+    world.here["repo"] = "shorthand/example/app"
+    if refusal:
+        assert refusal in world.no("trust", "issue:12")
+    else:
+        assert world.ok("trust", "issue:12")["readable"] == ["issue:12"]
 
 
 @pytest.mark.parametrize(

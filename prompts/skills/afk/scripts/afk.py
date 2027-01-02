@@ -1425,6 +1425,24 @@ def require_gh_reads(names: set[str]) -> None:
             )
 
 
+def require_no_github_reads() -> None:
+    """Origin is not on GitHub. Refuse when a plain `gh` command here would read github.com all the same."""
+    if shutil.which("gh") is None:
+        return
+    code, url = run_command("gh", "repo", "view", "--json", "url", "--jq", ".url", timeout=30, stderr_on_error=True)
+    named = os.environ.get("GH_REPO", "")
+    if named.count("/") == 1:
+        named = f"{os.environ.get('GH_HOST') or 'github.com'}/{named}"
+    if any(re.search(r"(^|[/@.])github\.com[/:]", name.lower()) for name in (named, url if code == 0 else "")):
+        raise Refused(
+            "other-repository",
+            "gh reads a github.com repository here but origin is not on GitHub; the owner can point origin at it or unset GH_REPO",
+        )
+    nothing_to_read = ("no git remotes found", "known GitHub host", "get started with GitHub CLI")
+    if not url or (code and not any(text in url for text in nothing_to_read)):
+        raise Refused("trust-check-failed", f"cannot tell which repository gh reads here: {gh_failure(code, url)}")
+
+
 def _flatten_pages(data: Any) -> list[dict[str, Any]] | None:
     """The entries of a `--paginate --slurp` response, which is always a list of pages."""
     if not isinstance(data, list) or not all(isinstance(page, list) for page in data):
@@ -1445,6 +1463,7 @@ def github_trust(repo: str, trusted_authors: list[str] | None = None) -> tuple[s
     """The public github.com repository to check and the logins it may hear from, or None when no check applies."""
     slug = github_repo_slug(repo)
     if not slug:
+        require_no_github_reads()
         return None
     failure = f"cannot verify repository visibility for {slug}"
     repo_info = gh_api_json(f"repos/{slug}", failure)
