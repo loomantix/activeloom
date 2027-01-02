@@ -17,6 +17,8 @@ from typing import Any
 
 import pytest
 
+pytestmark = pytest.mark.regression
+
 ROOT = Path(__file__).resolve().parents[1]
 HELPER = ROOT / "prompts/skills/hreview/scripts/herd-config.py"
 STORE = "LOOM_REVIEW_TELEMETRY_STORE"

@@ -21,6 +21,7 @@ else:
 ROOT = Path(__file__).resolve().parents[1]
 HEAD = "a" * 40
 BASE = "b" * 40
+pytestmark = pytest.mark.regression
 
 
 @pytest.fixture

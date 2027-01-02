@@ -20,6 +20,7 @@ else:
 
 HEAD = "a" * 40
 BASE = "b" * 40
+pytestmark = pytest.mark.regression
 
 
 @pytest.fixture

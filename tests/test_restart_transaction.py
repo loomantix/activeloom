@@ -22,7 +22,7 @@ else:
     ControllerRemote = remote_module.ControllerRemote
 
 ROOT = Path(__file__).resolve().parents[1]
-pytestmark = pytest.mark.usefixtures("offline_github")
+pytestmark = [pytest.mark.regression, pytest.mark.usefixtures("offline_github")]
 spec = importlib.util.spec_from_file_location("transaction_herd", ROOT / "prompts/skills/hreview/scripts/herd-config.py")
 assert spec and spec.loader
 herd = importlib.util.module_from_spec(spec)

@@ -6,6 +6,8 @@ import sys
 
 import pytest
 
+pytestmark = pytest.mark.regression
+
 ROOT = Path(__file__).resolve().parents[1]
 CHECK = ROOT / "scripts/check-agy-surface.py"
 LEDGER = "skills/critique/scripts/review-ledger.version"

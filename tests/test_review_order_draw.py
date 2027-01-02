@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HEAD = "a" * 40
 BASE = "b" * 40
 REPO = "example/repo"
-pytestmark = pytest.mark.usefixtures("offline_github")
+pytestmark = [pytest.mark.regression, pytest.mark.usefixtures("offline_github")]
 
 
 class NoDraw:

@@ -28,7 +28,7 @@ else:
 ROOT = Path(__file__).resolve().parents[1]
 REPO, PR, HEAD, BASE = "acme/widgets", 7, "a" * 40, "b" * 40
 REFUSAL = "I can't help with this review; it conflicts with my usage policies."
-pytestmark = pytest.mark.usefixtures("offline_github")
+pytestmark = [pytest.mark.regression, pytest.mark.usefixtures("offline_github")]
 
 
 def load(name: str, path: str) -> ModuleType:

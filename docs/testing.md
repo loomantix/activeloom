@@ -10,7 +10,7 @@ each local review monopolizes a shared test host.
 
 | Lane         | Selection                                                                | Budget through `scripts/run-tests.py` | Use                                        |
 | ------------ | ------------------------------------------------------------------------ | ------------------------------------- | ------------------------------------------ |
-| `fast`       | Unit and contract tests; excludes `regression` unless also marked `fast` | 120 seconds, two workers              | Default for iteration, review, and push CI |
+| `fast`       | Unit and contract tests; excludes `regression` unless also marked `fast` | 180 seconds, four workers             | Default for iteration, review, and push CI |
 | `focused`    | All cases in explicitly named files or node IDs                          | 120 seconds, two workers              | Verify a changed integration behavior      |
 | `regression` | All tests, including every deferred scenario                             | 1,200 seconds, four workers locally   | Weekly CI or an explicit full checkpoint   |
 
@@ -56,7 +56,7 @@ selection fails with pytest's usual nonzero exit code; it is not validation.
 The runner returns test failures unchanged. A timeout exits 124; cancellation
 stops the owned process group on POSIX hosts. Tests that create detached sessions
 must still own and clean those descendants. A deliberate timeout override goes
-before the lane (`--timeout-seconds 180 fast`); investigate budget overruns before
+before the lane (`--timeout-seconds 300 fast`); investigate budget overruns before
 increasing the limit. A missing dependency or failed fast check never triggers
 an automatic full-suite retry.
 

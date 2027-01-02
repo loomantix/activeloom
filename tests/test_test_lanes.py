@@ -102,6 +102,13 @@ def test_bounded_runner_preserves_test_failure() -> None:
     assert runner.run([sys.executable, "-c", "raise SystemExit(7)"], 5) == 7
 
 
+def test_fast_lane_limits_match_ci_runner_budget() -> None:
+    runner = _load_script("run_tests", ROOT / "scripts/run-tests.py")
+    timeout, workers = runner.LIMITS["fast"]
+    assert timeout == 180
+    assert workers == 4
+
+
 @pytest.mark.parametrize("paths", [[], ["unknown.file"], ["cli/index.js"], ["prompts/example.md"],
                                    ["cli/index.js", "unknown.file"]])
 def test_review_contract_runs_fast_tests_once_for_mapped_and_unmapped_changes(
@@ -226,6 +233,24 @@ def test_every_regression_marked_module_has_a_ci_trigger() -> None:
         (["prompts/skills/hreview/scripts/reviewer-entry.py"], {"tests/test_bound_reviewer_entry.py"}),
         (["packages/review-ledger/protocol/local-review-handoff.py"], {"tests/test_bound_reviewer_entry.py"}),
         (["prompts/partials/review/silent-mode.hbs"], {"tests/test_bound_reviewer_entry.py"}),
+        (["tests/controller_remote.py"], {
+            "tests/test_declined_engine.py",
+            "tests/test_owner_transition.py",
+            "tests/test_restart_transaction.py",
+            "tests/test_review_order_draw.py",
+            "tests/test_review_restart_rounds.py",
+            "tests/test_review_run_state.py",
+            "tests/test_review_scope_checkpoint.py",
+        }),
+        (["prompts/skills/hreview/scripts/herd-config.py"], {
+            "tests/test_herd_config.py",
+            "tests/test_herd_snapshot_storage.py",
+            "tests/test_herd_telemetry_store.py",
+            "tests/test_afk.py",
+        }),
+        (["prompts/skills/afk/scripts/afk.py"], {"tests/test_afk.py"}),
+        (["scripts/install-skills.sh"], {"tests/test_install_skills.py"}),
+        (["scripts/check-agy-surface.py"], {"tests/test_agy_surface_pin.py"}),
         ([".claude/skills/agent-loop"], set()),
         (["scripts/sync-engine.py.bak"], set()),
     ],

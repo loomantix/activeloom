@@ -25,7 +25,7 @@ else:
 
 
 VerifyCalls = list[tuple[str, tuple[Any, ...]]]
-pytestmark = pytest.mark.usefixtures("offline_github")
+pytestmark = [pytest.mark.regression, pytest.mark.usefixtures("offline_github")]
 
 
 @pytest.fixture
@@ -412,7 +412,6 @@ def test_start_run_rejects_trigger_that_does_not_match_tier(
 
 @pytest.mark.parametrize(("tier", "cap"), [("lean", 2), ("deep", 4)])
 @pytest.mark.parametrize("sequenced", [False, True])
-@pytest.mark.regression
 def test_restarted_controller_round_finalizes_with_published_ledger(
     handoff: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
