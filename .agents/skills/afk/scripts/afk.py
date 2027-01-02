@@ -458,7 +458,7 @@ def _herdr_run(binary: str, *argv: str) -> subprocess.CompletedProcess[str] | No
             stdin=subprocess.DEVNULL,
             check=False,
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, ValueError):  # ValueError: undecodable output or a NUL
         return None
 
 
@@ -533,14 +533,25 @@ def saved_tab_label(run: Run, tab_id: str) -> str | None:
     return None
 
 
-def latest_saved_tab_label(checkout_path: str, tab_id: str) -> str | None:
-    runs = [item for item in every_run()[0] if item.events[0]["checkout"] == checkout_path]
+def latest_saved_tab_label(runs: list[Run], checkout_path: str, tab_id: str) -> str | None:
+    runs = [item for item in runs if item.events[0]["checkout"] == checkout_path]
     runs.sort(key=lambda item: (parse_time(item.events[0]["at"], "event time"), item.id), reverse=True)
     for run in runs:
         label = saved_tab_label(run, tab_id)
         if label is not None:
             return label
     return None
+
+
+def tab_has_active_run(runs: list[Run], tab_id: str) -> bool:
+    """Whether an open run was last started in this tab by a session not known to be gone."""
+    for run in runs:
+        session = None if run.closed else run.last("session")
+        meta = session.get("herdr") if session else None
+        if session and isinstance(meta, dict) and meta.get("tab_id") == tab_id:
+            if session_state(session["session"]) != "gone":
+                return True
+    return False
 
 
 def remaining_items(run: Run) -> int:
@@ -589,10 +600,11 @@ def herdr_set_done(original_label: str | None) -> dict[str, str]:
     if not tab_id:
         tab_status = "unavailable"
     else:
-        label = original_label
-        if label is None:
-            current = herdr_tab_get(binary, tab_id)
-            label = strip_tab_prefix(current) if current is not None else None
+        # The owner or a skill may have renamed the tab mid-run, so the live label wins.
+        current = herdr_tab_get(binary, tab_id)
+        label = strip_tab_prefix(current) if current is not None else None
+        if not label and original_label is not None:
+            label = original_label
         if label is None:
             tab_status = "failed"
         else:
@@ -1296,10 +1308,13 @@ def cmd_plan(args: argparse.Namespace) -> dict[str, Any]:
     here = checkout()
     run_id = f"{datetime.now():%Y%m%d-%H%M}-{secrets.token_hex(3)}"
     saved_label: str | None = None
+    active = False
     with locked(state_dir()):
         tab_id = herdr_tab_id()
         if tab_id:
-            saved_label = latest_saved_tab_label(here["checkout"], tab_id)
+            runs = every_run()[0]
+            saved_label = latest_saved_tab_label(runs, here["checkout"], tab_id)
+            active = tab_has_active_run(runs, tab_id)
         target = private_dir(state_dir() / "runs") / run_id
         target.mkdir(mode=0o700)
         write_private(target / "handoff.json", plan)
@@ -1310,7 +1325,8 @@ def cmd_plan(args: argparse.Namespace) -> dict[str, Any]:
             handle.flush()
             os.fsync(handle.fileno())
         sync_dir(target)
-    return {"run": run_id, "notice": notice(end), "handoff": str(target / "handoff.json"), "herdr": herdr_clear_indicator(saved_label)}
+    indicator = {"tab": "active-run", "pane": "active-run"} if active else herdr_clear_indicator(saved_label)
+    return {"run": run_id, "notice": notice(end), "handoff": str(target / "handoff.json"), "herdr": indicator}
 
 
 # --- commands: the run --------------------------------------------------------
@@ -1348,9 +1364,10 @@ def cmd_start(args: argparse.Namespace) -> dict[str, Any]:
         loaded = loaded_lessons(store, where)
         resumed = run.started
         tab_id = herdr_tab_id()
-        original_label = saved_tab_label(run, tab_id) if tab_id else None
-        if original_label is None and captured is not None and captured[0] == tab_id:
-            original_label = captured[1]
+        original_label = captured[1] if captured is not None and captured[0] == tab_id else None
+        if not original_label and tab_id:
+            saved = saved_tab_label(run, tab_id)
+            original_label = saved if saved is not None else original_label
         extra: dict[str, Any] = {}
         if tab_id and original_label is not None:
             extra["herdr"] = {"tab_id": tab_id, "tab_label": original_label}
@@ -1591,7 +1608,13 @@ def cmd_done(args: argparse.Namespace) -> dict[str, Any]:
             if action.get("ref") != args.ref:
                 raise Invalid(f"review action {args.action} started for {action.get('ref')}")
         run.append("action-done", action=args.action, outcome=args.outcome, **facts)
-        return {"action": args.action, "outcome": args.outcome, "item": item, "state": run.items()[item]["state"]}
+        remaining = remaining_items(run)
+        result: dict[str, Any] = {
+            "action": args.action, "outcome": args.outcome, "item": item, "state": run.items()[item]["state"]
+        }
+    if args.outcome == "unclear":  # it parked the item
+        result["herdr"] = herdr_update_remaining(remaining)
+    return result
 
 
 def cmd_blocker(args: argparse.Namespace) -> dict[str, Any]:

@@ -1617,3 +1617,84 @@ def test_herdr_refused_commands_do_not_mutate_indicators(world: World, monkeypat
     assert "work-left" in world.no("close", run, "work_done")
     assert herdr.label == "\U0001f319 horch"
     assert len(herdr.calls) == calls_before
+
+
+def test_herdr_start_journals_the_original_label(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    FakeHerdr(monkeypatch, label="\u2b50 horch")
+    run = world.started()
+    events = [json.loads(line) for line in world.journal(run).read_text().splitlines()]
+    assert [e["herdr"] for e in events if e["event"] == "session"] == [{"tab_id": "w1:t1", "tab_label": "horch"}]
+
+
+def test_herdr_rename_during_a_run_survives_resume_close_and_plan(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    herdr = FakeHerdr(monkeypatch, label="horch")
+    run = world.started()
+    herdr.label = "payments"
+    world.kill()
+    world.ok("start", run, "--engine", "claude")
+    assert herdr.label == "\U0001f319 payments"
+    herdr.label = "billing"
+    world.ok("close", run, "owner_stop")
+    assert herdr.label == "\u2b50 billing"
+    world.ok("plan", world.file(plan()))
+    assert herdr.label == "billing"
+
+
+def test_herdr_saved_label_is_used_when_the_live_one_is_unusable(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    herdr = FakeHerdr(monkeypatch, label="horch")
+    run = world.started()
+    herdr.label = "\U0001f319"
+    world.kill()
+    world.ok("start", run, "--engine", "claude")
+    assert herdr.label == "\U0001f319 horch"
+    herdr.fail = {"tab get"}
+    assert world.ok("close", run, "owner_stop")["herdr"] == {"tab": "set", "pane": "set"}
+    assert herdr.label == "\u2b50 horch"
+    herdr.fail = set()
+    herdr.label = "\u2b50"
+    assert world.ok("plan", world.file(plan()))["herdr"]["tab"] == "restored"
+    assert herdr.label == "horch"
+
+
+def test_herdr_plan_leaves_an_active_runs_indicator_alone(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    herdr = FakeHerdr(monkeypatch, label="horch")
+    world.started()
+    calls = len(herdr.calls)
+    assert world.ok("plan", world.file(plan()))["herdr"] == {"tab": "active-run", "pane": "active-run"}
+    assert herdr.label == "\U0001f319 horch"
+    assert len(herdr.calls) == calls
+    # A run whose session is gone no longer holds the tab.
+    world.kill()
+    assert world.ok("plan", world.file(plan()))["herdr"] == {"tab": "restored", "pane": "cleared"}
+    assert herdr.label == "horch"
+
+
+def test_herdr_unclear_outcome_updates_the_remaining_count(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    herdr = FakeHerdr(monkeypatch)
+    run = world.started()
+    world.ok("item", run, "1", "started")
+    first = world.ok("act", run, "1", "push-branch")["action"]
+    assert "herdr" not in world.ok("done", run, first, "done")
+    second = world.ok("act", run, "1", "push-branch")["action"]
+    assert world.ok("done", run, second, "unclear")["herdr"] == {"pane": "set"}
+    assert herdr.pane_calls()[-1][-1] == "afk_remaining=1"
+
+
+@pytest.mark.parametrize("error", [
+    UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"),
+    ValueError("embedded null byte"),
+    OSError("exec failed"),
+    subprocess.TimeoutExpired("herdr", 5),
+])
+def test_herdr_call_errors_never_fail_a_command(
+    world: World, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    run = world.plan()
+    FakeHerdr(monkeypatch)
+
+    def broken(*_: Any, **__: Any) -> subprocess.CompletedProcess[str]:
+        raise error
+
+    monkeypatch.setattr(afk.subprocess, "run", broken)
+    assert world.ok("start", run, "--engine", "claude")["herdr"] == {"tab": "failed", "pane": "failed"}
+    assert world.ok("close", run, "owner_stop")["herdr"] == {"tab": "failed", "pane": "failed"}

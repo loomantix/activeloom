@@ -13,7 +13,7 @@ A pane is pinned by, in order:
 1. a manual override saved by ``--toggle`` (``pin`` or ``unpin``);
 2. otherwise, never if its session name looks like a worker;
 3. otherwise, if its session name has a ``horch``/``orchestrator`` segment or
-   its tab label starts with ``horch``.
+   its tab label starts with ``horch``, ignoring a leading ``afk`` mark.
 
 Python 3 standard library only; the local socket only.
 """
@@ -46,7 +46,8 @@ SORT: list[dict[str, Any]] = [
 ]
 RPC_TIMEOUT_SECS = 5.0
 
-HORCH_TAB_RE = re.compile(r"^horch(?:$|[\s_-])", re.IGNORECASE)
+# `afk` marks its tab with a moon (running) or a star (done); keep in step with TAB_PREFIXES in afk.py.
+HORCH_TAB_RE = re.compile(r"^(?:[\U0001f319\u2b50]\s)*horch(?:$|[\s_-])", re.IGNORECASE)
 HORCH_SESSION_RE = re.compile(r"(?:^|[\s_-])(?:horch|orchestrator)(?:$|[\s_-])", re.IGNORECASE)
 WORKER_SESSION_RE = re.compile(r"(?:^|[\s_-])(?:pr|i|g|up|mt)\d+(?:[\s_-]|$)", re.IGNORECASE)
 TRAILING_NUMBER_RE = re.compile(r"-\d+$")
