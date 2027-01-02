@@ -114,6 +114,10 @@ CLOSE_REASONS = ("work_done", "owner_stop", "end_time")
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 REF_RE = re.compile(r"^(issue|pr):[1-9][0-9]{0,9}$")
 HEAD_RE = re.compile(r"^[0-9a-f]{40}$")
+LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?$")
+GITHUB_SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+GITHUB_HOSTS = ("github.com", "ssh.github.com", "www.github.com")
+SIGNING_PROGRAM_KEYS = ("gpg.program", "gpg.openpgp.program", "gpg.ssh.program", "gpg.x509.program")
 WORD_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$")
 VARIABLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 RUN_RE = re.compile(r"^[0-9]{8}-[0-9]{4}-[0-9a-f]{6}$")
@@ -841,7 +845,12 @@ def run_dir(run_id: str) -> Path:
 
 
 def check_plan(value: Any) -> dict[str, Any]:
-    exact_keys(value, {"schema_version", "end_time", "contact", "items", "approvals", "exclusions"}, set(), "plan")
+    exact_keys(
+        value,
+        {"schema_version", "end_time", "contact", "items", "approvals", "exclusions"},
+        {"trusted_authors"},
+        "plan",
+    )
     if value["schema_version"] != SCHEMA:
         raise Invalid("plan.schema_version is not supported by this helper")
     if value["end_time"] is not None:
@@ -851,6 +860,9 @@ def check_plan(value: Any) -> dict[str, Any]:
         matches(value["contact"]["notifier"], ID_RE, "plan.contact.notifier")
         if value["contact"]["tested"] is not True:
             raise Invalid("plan.contact needs a test message the owner confirmed; otherwise use null")
+    if "trusted_authors" in value:
+        for login in text_list(value["trusted_authors"], "plan.trusted_authors"):
+            matches(login, LOGIN_RE, "plan.trusted_authors")
     ids: list[str] = []
     for item in text_list(value["items"], "plan.items"):
         exact_keys(item, {"id", "summary"}, {"ref", "scope", "decisions"}, "plan item")
@@ -1087,15 +1099,22 @@ def every_run() -> tuple[list[Run], list[str]]:
     return runs, broken
 
 
-def owned_run(run_id: str) -> Run:
+def require_run_checkout(run: Run, here: dict[str, str], *, check_repo: bool) -> None:
+    planned = run.events[0]
+    if here["checkout"] != planned["checkout"]:
+        raise Refused("other-checkout", "this run belongs to a different checkout")
+    if check_repo and here["repo"] != planned["repo"]:
+        raise Refused("other-checkout", "origin has changed since planning; restore it before checking references")
+
+
+def owned_run(run_id: str, *, check_repo: bool = False) -> Run:
     """An open, started run, addressed from the repository its plan was made in."""
     run = Run(run_id)
     if run.closed:
         raise Refused("closed", "the run is closed and every approval in it has ended")
     if not run.started:
         raise Refused("not-started", "only the owner's typed run command starts a plan")
-    if checkout()["checkout"] != run.events[0]["checkout"]:
-        raise Refused("other-checkout", "this run belongs to a different checkout")
+    require_run_checkout(run, checkout(), check_repo=check_repo)
     return run
 
 
@@ -1188,15 +1207,24 @@ def probe_docker() -> tuple[str, str]:
 
 def probe_signing() -> tuple[str, str]:
     """Signs a commit in a throwaway repository with this repository's signing settings."""
-    keys = ("commit.gpgsign", "gpg.format", "user.signingkey", "gpg.program", "gpg.ssh.program", "user.name", "user.email")
+    keys = ("commit.gpgsign", "gpg.format", "user.signingkey", *SIGNING_PROGRAM_KEYS, "user.name", "user.email")
     found: dict[str, str] = {}
+    repo_local: list[str] = []
     for key in keys:
-        code, value = run_command("git", "config", "--get", key)
+        scoped = ("--show-scope",) if key in SIGNING_PROGRAM_KEYS else ()
+        code, value = run_command("git", "config", *scoped, "--get", key)
         if code not in (0, 1):
             return "fail", f"could not read git config {key}"
+        if scoped:
+            scope, _, value = value.partition("\t")
+            if scope in ("local", "worktree"):
+                repo_local.append(key)
         found[key] = value if code == 0 else ""
     if found["commit.gpgsign"].lower() not in ("true", "yes", "on", "1"):
         return "pass", "commits are not signed here"
+    if repo_local:
+        # Real commits would run this program, so report it rather than run it or probe another one.
+        return "fail", f"this repository's own git config sets {', '.join(repo_local)}; remove it or set it globally"
     with tempfile.TemporaryDirectory() as scratch:
         run_command("git", "init", "-q", scratch)
         name = found.pop("user.name") or "afk"
@@ -1304,6 +1332,250 @@ def cmd_end_time(args: argparse.Namespace) -> dict[str, Any]:
     return {"end_time": end.isoformat() if end else None, "notice": notice(end)}
 
 
+def ssh_target(url: str) -> str | None:
+    """`[user@]host` as an SSH remote spells it, where the host may be an alias from the owner's SSH config."""
+    if "://" in url:
+        scheme, _, rest = url.partition("://")
+        if scheme.lower() not in ("ssh", "git+ssh", "ssh+git"):
+            return None
+        return re.sub(r":[0-9]*$", "", rest.split("/", 1)[0]) or None
+    return url.partition(":")[0] or None
+
+
+def ssh_settings(target: str) -> tuple[int, str]:
+    """What SSH would use to reach this host, asked through the same SSH command git runs."""
+    command = os.environ.get("GIT_SSH_COMMAND")
+    if command is None:
+        code, setting = run_command("git", "config", "--show-scope", "--get", "core.sshCommand")
+        scope, _, command = setting.partition("\t")
+        if code != 1 and (code or scope not in ("system", "global", "command") or not command):
+            raise Refused("trust-check-failed", "cannot safely resolve the SSH alias with this core.sshCommand")
+    if command:  # git hands this to a shell too
+        return run_command("sh", "-c", f'{command} "$@"', command, "-G", "--", target)
+    return run_command(os.environ.get("GIT_SSH") or "ssh", "-G", "--", target)
+
+
+def github_repo_slug(repo: str) -> str | None:
+    """`owner/name` on github.com, or None on another forge. Refuses when it cannot tell which."""
+    unknown = Refused("trust-check-failed", "cannot identify the repository behind origin, so its issues and PRs cannot be checked")
+    host, _, slug = repo.partition("/")
+    if host not in GITHUB_HOSTS:
+        if run_command("git", "remote") == (0, ""):
+            return None  # no remotes, so no GitHub repository stands behind this checkout
+        # The recorded name keeps URL shorthands and SSH aliases; this resolves both.
+        code, url = run_command("git", "remote", "get-url", "origin")
+        effective = canonical_remote(url) if code == 0 else None
+        if not effective:
+            raise unknown
+        host, _, slug = effective.partition("/")
+        target = ssh_target(url)
+        if host not in GITHUB_HOSTS and target:
+            code, out = ssh_settings(target)
+            name = re.search(r"^hostname (\S+)$", out, re.MULTILINE)
+            if code or not name:
+                raise unknown
+            host = name.group(1).lower()
+        if host not in GITHUB_HOSTS:
+            return None
+    if not GITHUB_SLUG_RE.fullmatch(slug):
+        raise unknown
+    return slug
+
+
+def gh_failure(code: int, error: str) -> str:
+    """A short fixed cause for a failed `gh` call, never its own text."""
+    if code == 99:
+        return "gh is missing or did not answer in time"
+    if "rate limit" in error.lower():
+        return "GitHub rate limit"
+    if code == 4 or "get started with GitHub CLI" in error or "set the GH_TOKEN environment variable" in error:
+        return "gh is not signed in"
+    status = re.search(r"\bHTTP ([0-9]{3})\b", error)
+    return f"HTTP {status.group(1)}" if status else "gh failed"
+
+
+def gh_api_json(endpoint: str, failure: str, *, paginate: bool = False) -> Any:
+    argv = ["gh", "api", "--hostname", "github.com"]
+    if paginate:
+        argv.extend(["--paginate", "--slurp"])
+    argv.append(endpoint)
+    code, out = run_command(*argv, timeout=30, stderr_on_error=True)
+    if code != 0:
+        raise Refused("trust-check-failed", f"{failure}: {gh_failure(code, out)}")
+    try:
+        return json.loads(out)
+    except (ValueError, RecursionError):
+        raise Refused("trust-check-failed", f"{failure}: unexpected reply") from None
+
+
+def named_gh_repo() -> str:
+    """GH_REPO with the host `gh` gives it, or an empty string."""
+    named = os.environ.get("GH_REPO", "")
+    return f"{os.environ.get('GH_HOST') or 'github.com'}/{named}" if named.count("/") == 1 else named
+
+
+def require_gh_reads(names: set[str]) -> None:
+    """Refuse when a plain `gh` command here would read another repository than the one being checked."""
+    code, url = run_command("gh", "repo", "view", "--json", "url", "--jq", ".url", timeout=30, stderr_on_error=True)
+    # `gh repo view` ignores GH_REPO, while `gh issue` and `gh pr` obey it.
+    reads = [name for name in (named_gh_repo(), url if code == 0 else None) if name]
+    if not reads and "known GitHub host" in url:
+        raise Refused("other-repository", "gh does not recognize origin; the owner can set GH_REPO to its owner/name")
+    if not reads and "GH_HOST environment variable" in url:
+        raise Refused("other-repository", "GH_HOST points gh at another host than origin; the owner can unset GH_HOST")
+    if not reads:
+        raise Refused("trust-check-failed", f"cannot tell which repository gh reads here: {gh_failure(code, url)}")
+    for name in reads:
+        if re.sub(r"^(https://)?(www\.)?github\.com/", "", name.lower()).removesuffix(".git") not in names:
+            raise Refused(
+                "other-repository",
+                "gh reads a different repository here than origin; the owner can fix it with `gh repo set-default` or by unsetting GH_REPO and GH_HOST",
+            )
+
+
+def require_no_github_reads() -> None:
+    """Origin is not on GitHub. Refuse when a plain `gh` command here would read github.com all the same."""
+    if shutil.which("gh") is None:
+        return
+    code, url = run_command("gh", "repo", "view", "--json", "url", "--jq", ".url", timeout=30, stderr_on_error=True)
+    if any(re.search(r"(^|[/@.])github\.com[/:]", name.lower()) for name in (named_gh_repo(), url if code == 0 else "")):
+        raise Refused(
+            "other-repository",
+            "gh reads a github.com repository here but origin is not on GitHub; the owner can point origin at it or unset GH_REPO",
+        )
+    nothing_to_read = (
+        "no git remotes found",
+        "known GitHub host",
+        "GH_HOST environment variable",
+        "get started with GitHub CLI",
+        "set the GH_TOKEN environment variable",
+    )
+    if not url or (code and not any(text in url for text in nothing_to_read)):
+        raise Refused("trust-check-failed", f"cannot tell which repository gh reads here: {gh_failure(code, url)}")
+
+
+def _flatten_pages(data: Any) -> list[dict[str, Any]] | None:
+    """The entries of a `--paginate --slurp` response, which is always a list of pages."""
+    if not isinstance(data, list) or not all(isinstance(page, list) for page in data):
+        return None
+    items = [entry for page in data for entry in page]
+    return items if all(isinstance(entry, dict) for entry in items) else None
+
+
+def _github_login(entry: dict[str, Any]) -> str | None:
+    user = entry.get("user")
+    if not isinstance(user, dict):
+        return None
+    login = user.get("login")
+    return login.lower() if isinstance(login, str) and login.strip() else None
+
+
+def github_trust(repo: str, trusted_authors: list[str] | None = None) -> tuple[str, set[str]] | None:
+    """The public github.com repository to check and the logins it may hear from, or None when no check applies."""
+    slug = github_repo_slug(repo)
+    if not slug:
+        require_no_github_reads()
+        return None
+    failure = f"cannot verify repository visibility for {slug}"
+    repo_info = gh_api_json(f"repos/{slug}", failure)
+    if not isinstance(repo_info, dict) or type(repo_info.get("private")) is not bool:
+        raise Refused("trust-check-failed", failure)
+    # A renamed repository still answers to its old name.
+    require_gh_reads({slug, str(repo_info.get("full_name")).lower()})
+    if repo_info["private"]:
+        return None
+    failure = "cannot identify authenticated GitHub actor"
+    actor_info = gh_api_json("user", failure)
+    actor = actor_info.get("login") if isinstance(actor_info, dict) else None
+    if not isinstance(actor, str) or not actor.strip():
+        raise Refused("trust-check-failed", failure)
+    return slug, {actor.lower(), *(login.lower() for login in (trusted_authors or []))}
+
+
+def check_ref_trust(slug: str, ref: str, trusted: set[str]) -> None:
+    kind, number = ref.split(":", 1)
+    failure = f"cannot verify author of {ref}"
+    issue = gh_api_json(f"repos/{slug}/issues/{number}", failure)
+    if not isinstance(issue, dict):
+        raise Refused("trust-check-failed", failure)
+    authors = [_github_login(issue)]
+    endpoints = [f"repos/{slug}/issues/{number}/comments"]
+    # GitHub's issues endpoint also serves pull requests.
+    if kind == "pr" or "pull_request" in issue:
+        endpoints.extend([f"repos/{slug}/pulls/{number}/comments", f"repos/{slug}/pulls/{number}/reviews"])
+    for endpoint in endpoints:
+        failure = f"cannot verify comments on {ref}"
+        entries = _flatten_pages(gh_api_json(f"{endpoint}?per_page=100", failure, paginate=True))
+        if entries is None:
+            raise Refused("trust-check-failed", failure)
+        authors.extend(_github_login(entry) for entry in entries)
+    untrusted = {login or "<unknown>" for login in authors if login not in trusted}
+    if untrusted:
+        raise Refused(
+            "untrusted-author",
+            f"{ref} on public repo {slug} has content from untrusted account(s): {', '.join(sorted(untrusted))}",
+        )
+
+
+def check_github_trust(repo: str, refs: list[str], trusted_authors: list[str] | None = None) -> None:
+    """On public GitHub repos, refuse any issue/PR authored or commented on by an untrusted account."""
+    public = github_trust(repo, trusted_authors) if refs else None
+    if public:
+        for ref in dict.fromkeys(refs):
+            check_ref_trust(public[0], ref, public[1])
+
+
+def cmd_trust(args: argparse.Namespace) -> dict[str, Any]:
+    """Which references are safe to read, decided without showing any of their text."""
+    for ref in args.refs:
+        matches(ref, REF_RE, "ref")
+    trusted_authors = list(args.trusted)
+    for login in trusted_authors:
+        matches(login, LOGIN_RE, "--trusted")
+    here = checkout()
+    if args.run:
+        with locked(state_dir()):
+            run = Run(args.run)
+            require_run_checkout(run, here, check_repo=True)
+            trusted_authors.extend(run.plan.get("trusted_authors") or [])
+    public = github_trust(here["repo"], trusted_authors)
+    readable: list[str] = []
+    refused: dict[str, str] = {}
+    for ref in dict.fromkeys(args.refs):
+        try:
+            if public:
+                check_ref_trust(public[0], ref, public[1])
+            readable.append(ref)
+        except Refused as error:
+            refused[ref] = str(error)
+    if args.run:
+        require_run_checkout(run, checkout(), check_repo=True)
+    return {"readable": readable, "refused": refused}
+
+
+def item_refs(run: Run, item_id: str, extra_ref: str | None = None) -> list[str]:
+    refs: list[str] = []
+    planned = next((item for item in run.plan["items"] if item["id"] == item_id), None)
+    if planned and planned.get("ref"):
+        refs.append(planned["ref"])
+    # A draft PR may first be known when its opening action completes.
+    actions = {event["n"] for event in run.all("action") if event["item"] == item_id}
+    for event in run.events:
+        belongs = (
+            event["event"] in ("item", "action") and event["item"] == item_id
+        ) or (event["event"] == "action-done" and event["action"] in actions)
+        if belongs and event.get("ref"):
+            refs.append(event["ref"])
+    if extra_ref:
+        refs.append(extra_ref)
+    return list(dict.fromkeys(refs))
+
+
+def require_checked_refs(run: Run, args: argparse.Namespace, checked: list[str]) -> None:
+    if item_refs(run, args.item, args.ref) != checked:
+        raise Refused("trust-check-failed", "item references changed during the trust check")
+
+
 def cmd_plan(args: argparse.Namespace) -> dict[str, Any]:
     plan = check_plan(read_input(args.file))
     end = parse_time(plan["end_time"], "plan.end_time") if plan["end_time"] else None
@@ -1312,6 +1584,9 @@ def cmd_plan(args: argparse.Namespace) -> dict[str, Any]:
     if any("ship-integration" in approval["actions"] for approval in plan["approvals"]):
         check_ship_integration()
     here = checkout()
+    plan_refs = [item["ref"] for item in plan["items"] if item.get("ref")]
+    if plan_refs:
+        check_github_trust(here["repo"], plan_refs, plan.get("trusted_authors"))
     run_id = f"{datetime.now():%Y%m%d-%H%M}-{secrets.token_hex(3)}"
     saved_label: str | None = None
     active = False
@@ -1417,8 +1692,23 @@ def cmd_item(args: argparse.Namespace) -> dict[str, Any]:
         matches(args.ref, REF_RE, "--ref")
     if args.needs:
         plain_text(args.needs, "--needs")
+    if args.state == "started":
+        with locked(state_dir()):
+            run = owned_run(args.run, check_repo=True)
+            items = run.items()
+            if args.item not in items:
+                raise Refused("not-in-plan", f"{args.item} is not in this plan; changed scope needs a new plan")
+            if items[args.item]["state"] == "finished":
+                raise Refused("item-finished", f"{args.item} is already finished")
+            if run.expired:
+                raise Refused("end-time-passed", "the end time has passed; nothing new starts")
+            repo = run.events[0]["repo"]
+            refs = item_refs(run, args.item, args.ref)
+            trusted_authors = run.plan.get("trusted_authors")
+        if refs:
+            check_github_trust(repo, refs, trusted_authors)
     with locked(state_dir()):
-        run = owned_run(args.run)
+        run = owned_run(args.run, check_repo=args.state == "started")
         items = run.items()
         if args.item not in items:
             raise Refused("not-in-plan", f"{args.item} is not in this plan; changed scope needs a new plan")
@@ -1428,6 +1718,7 @@ def cmd_item(args: argparse.Namespace) -> dict[str, Any]:
         if args.state == "started":
             if run.expired:
                 raise Refused("end-time-passed", "the end time has passed; nothing new starts")
+            require_checked_refs(run, args, refs)
         elif args.state == "finished" and before != "started":
             raise Refused("item-not-started", f"{args.item} is {before}")
         if args.state == "parked" and not args.needs:
@@ -1547,7 +1838,7 @@ def reviewed_pr(run: Run, item: str) -> dict[str, str]:
 
 def allowed_run(args: argparse.Namespace) -> Run:
     """The run, once its records allow this action. Call it while holding the state lock."""
-    run = owned_run(args.run)
+    run = owned_run(args.run, check_repo=args.action != "notify-owner" or bool(args.ref))
     if run.expired:
         raise Refused("end-time-passed", "the end time has passed; no outside action may start")
     items = run.items()
@@ -1580,13 +1871,20 @@ def cmd_act(args: argparse.Namespace) -> dict[str, Any]:
     if args.action == "review-pr" and not (args.ref or "").startswith("pr:"):
         raise Invalid("review-pr needs --ref pr:<n>")
     extra: dict[str, str] = {}
+    with locked(state_dir()):
+        run = allowed_run(args)
+        # An outsider's comment on the item must not stop the owner from hearing about it.
+        inherits = args.action != "notify-owner"
+        refs = item_refs(run, args.item, args.ref) if inherits else [args.ref] if args.ref else []
+    if refs:
+        check_github_trust(run.events[0]["repo"], refs, run.plan.get("trusted_authors"))
     if args.action == "ship-integration":
-        with locked(state_dir()):
-            allowed_run(args)
         # Every run on this machine shares the lock, so never hold it across the network.
         extra = check_ship_integration()
     with locked(state_dir()):
         run = allowed_run(args)
+        if inherits:
+            require_checked_refs(run, args, refs)
         facts = {"ref": args.ref} if args.ref else {}
         if extra:
             facts = reviewed_pr(run, args.item)
@@ -2092,6 +2390,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--engine", choices=ENGINES, required=True)
     sub = add("end-time", cmd_end_time, "turn a duration or clock time into an end time and its notice", run=False)
     sub.add_argument("when", nargs="?")
+    sub = add("trust", cmd_trust, "which issues and PRs are safe to read, checked by author alone", run=False)
+    sub.add_argument("refs", nargs="+", help="issue:<n> or pr:<n>")
+    sub.add_argument("--run", help="also trust the accounts this run's plan names")
+    sub.add_argument("--trusted", action="append", default=[], metavar="LOGIN", help="an account the owner approved")
     sub = add("plan", cmd_plan, "store a confirmed plan and give it a run id", run=False)
     sub.add_argument("file")
     sub = add("start", cmd_start, "start or resume a run the owner typed the command for")
