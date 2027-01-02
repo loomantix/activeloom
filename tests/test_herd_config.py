@@ -1780,6 +1780,7 @@ def test_a_missing_profile_helper_blocks_every_automated_agy_launch(agy: AgyHerd
     assert agy.sent() == []
 
 
+@pytest.mark.regression
 def test_a_checked_launch_records_its_session_and_forwards_input(agy: AgyHerd) -> None:
     agy.store("business-sign-in", "automated")
     record = agy.launch()
@@ -1798,6 +1799,7 @@ def test_a_checked_launch_records_its_session_and_forwards_input(agy: AgyHerd) -
     ]
 
 
+@pytest.mark.regression
 def test_a_same_named_agent_in_another_workspace_does_not_hide_the_session(agy: AgyHerd) -> None:
     # `herdr agent list` spans workspaces; names are unique only within one.
     agy.store("business-sign-in", "automated")
@@ -1808,6 +1810,7 @@ def test_a_same_named_agent_in_another_workspace_does_not_hide_the_session(agy: 
     assert [call[2] for call in agy.sent()] == [PANE, PANE]
 
 
+@pytest.mark.regression
 def test_an_api_key_launch_records_its_route_without_the_key(agy: AgyHerd) -> None:
     agy.store("api-key", "automated")
     agy.select_api_key()
@@ -1834,6 +1837,7 @@ def test_an_api_key_launch_records_its_route_without_the_key(agy: AgyHerd) -> No
         ("helper", "helper-missing"),
     ],
 )
+@pytest.mark.regression
 def test_blocked_input_sends_zero_prompts_and_zero_keystrokes(agy: AgyHerd, change: str, reason: str) -> None:
     agy.store("api-key", "automated")
     agy.select_api_key()
@@ -1932,6 +1936,7 @@ def test_a_check_refuses_a_shared_directory_without_changing_its_mode(agy: AgyHe
     assert not check.exists()
 
 
+@pytest.mark.regression
 def test_the_pane_check_runs_with_the_final_arguments_and_blocks_before_start(agy: AgyHerd) -> None:
     agy.store("consumer", "manual")
     check = agy.scratch / "agy-check-1.json"

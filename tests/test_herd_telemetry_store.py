@@ -17,6 +17,8 @@ from typing import Any
 
 import pytest
 
+pytestmark = pytest.mark.regression
+
 ROOT = Path(__file__).resolve().parents[1]
 HELPER = ROOT / "prompts/skills/hreview/scripts/herd-config.py"
 STORE = "LOOM_REVIEW_TELEMETRY_STORE"
@@ -141,6 +143,7 @@ def test_bundle_outside_a_herd_pane_still_resolves_to_pr(bundle: str) -> None:
     assert resolved_store(bundle, []) == "pr"
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize("root", ["prompts", *BUNDLES])
 def test_pane_rule_covers_every_engine(root: str) -> None:
     reference = (ROOT / root / "references/herdr.md").read_text()
@@ -298,6 +301,7 @@ def test_codex_relay_usage_commands_measure_the_pass(tmp_path: Path) -> None:
     assert (tokens["input"], tokens["output"]) == (25, 5)
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize("root", [".agents", ".codex"])
 def test_relay_prior_pass_pointer_resolves(root: str) -> None:
     skill = " ".join((ROOT / root / "skills/pr-critique/SKILL.md").read_text().split())
@@ -306,6 +310,7 @@ def test_relay_prior_pass_pointer_resolves(root: str) -> None:
     assert f"\n### {title}\n" in (ROOT / root / "REVIEW_WORKFLOW.md").read_text()
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize("bundle", [".agents", ".codex"])
 def test_relay_skill_owns_the_only_review_record(bundle: str) -> None:
     text = (ROOT / bundle / "skills/pr-critique/SKILL.md").read_text()
@@ -313,6 +318,7 @@ def test_relay_skill_owns_the_only_review_record(bundle: str) -> None:
     assert "Phase 1 reuses this boundary and key and emits nothing" in owner
 
 
+@pytest.mark.fast
 def test_store_schema_accepts_explicit_fallback() -> None:
     schema = json.loads(HELPER.with_suffix(".schema.json").read_text())
     store = schema["properties"]["telemetry"]["properties"]["store"]
@@ -413,6 +419,7 @@ def test_invalid_review_telemetry_json_fails_closed(
     assert key in result.stderr
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize(
     "skill",
     ["critique", "deepcritique", "pr-critique", "refactorpass"],
@@ -423,6 +430,7 @@ def test_agents_review_skills_include_explicit_telemetry_steps(skill: str) -> No
     assert "emit-telemetry" in text
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize(
     ("bundle", "skill"),
     [

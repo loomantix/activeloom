@@ -25,7 +25,7 @@ else:
 
 
 VerifyCalls = list[tuple[str, tuple[Any, ...]]]
-pytestmark = pytest.mark.usefixtures("offline_github")
+pytestmark = [pytest.mark.regression, pytest.mark.usefixtures("offline_github")]
 
 
 @pytest.fixture
@@ -123,6 +123,7 @@ def marker(engine: str, round_number: int) -> str:
     )
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize("returncode", [0, 1])
 def test_authorize_fix_checks_posted_finding_before_handoff(
     handoff: ModuleType,
@@ -168,6 +169,7 @@ def test_authorize_fix_checks_posted_finding_before_handoff(
     ]
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize("failure", ["stance", "ended-run"])
 def test_authorize_fix_rechecks_controller_after_finding_preflight(
     handoff: ModuleType, monkeypatch: pytest.MonkeyPatch, failure: str,
@@ -189,6 +191,7 @@ def test_authorize_fix_rechecks_controller_after_finding_preflight(
         handoff._authorize_fix(args)
 
 
+@pytest.mark.fast
 def test_authorize_fix_rejects_stale_run_before_finding_check(
     handoff: ModuleType, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -203,6 +206,7 @@ def test_authorize_fix_rejects_stale_run_before_finding_check(
         handoff._authorize_fix(args)
 
 
+@pytest.mark.fast
 def test_restart_authorizes_fresh_identity_not_occupied_round(
     handoff: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
@@ -227,6 +231,7 @@ def test_restart_authorizes_fresh_identity_not_occupied_round(
         handoff._authorize_pass(args)
 
 
+@pytest.mark.fast
 def test_restart_still_enforces_cap_and_no_skips(
     handoff: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
@@ -245,6 +250,7 @@ def test_restart_still_enforces_cap_and_no_skips(
         handoff._authorize_pass(args)
 
 
+@pytest.mark.fast
 def test_authorization_rejects_replacement_run_at_same_head_and_round(
     handoff: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
@@ -265,6 +271,7 @@ def test_authorization_rejects_replacement_run_at_same_head_and_round(
     handoff._authorize_pass(args)
 
 
+@pytest.mark.fast
 def test_first_run_and_duplicate_identity(
     handoff: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
@@ -282,6 +289,7 @@ def test_first_run_and_duplicate_identity(
         handoff._authorize_pass(args)
 
 
+@pytest.mark.fast
 def test_historical_changed_attestations_do_not_consume_new_run_budget(
     handoff: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
@@ -412,7 +420,6 @@ def test_start_run_rejects_trigger_that_does_not_match_tier(
 
 @pytest.mark.parametrize(("tier", "cap"), [("lean", 2), ("deep", 4)])
 @pytest.mark.parametrize("sequenced", [False, True])
-@pytest.mark.regression
 def test_restarted_controller_round_finalizes_with_published_ledger(
     handoff: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
@@ -729,6 +736,7 @@ def test_handoff_restart_isolated_and_replayable(
         handoff._post_handoff(args)
 
 
+@pytest.mark.fast
 def test_legacy_handoff_without_run_still_reads(
     handoff: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
@@ -763,6 +771,7 @@ def test_legacy_handoff_without_run_still_reads(
     assert json.loads(capsys.readouterr().out)["verified"] is True
 
 
+@pytest.mark.fast
 def test_ended_run_refuses_handoff_reads_and_writes(
     handoff: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
@@ -788,6 +797,7 @@ def test_ended_run_refuses_handoff_reads_and_writes(
         )
 
 
+@pytest.mark.fast
 def test_legacy_numbered_attestation_inside_run_is_refused(
     handoff: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
@@ -830,6 +840,7 @@ def test_legacy_numbered_attestation_inside_run_is_refused(
         )
 
 
+@pytest.mark.fast
 def test_round_equal_to_cap_authorizes(
     handoff: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
@@ -858,6 +869,7 @@ def test_round_equal_to_cap_authorizes(
         handoff._authorize_pass(args)
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize(
     ("tier", "cap", "stances"),
     [
@@ -937,6 +949,7 @@ def complete_marker(engine: str, round_number: int) -> str:
     )
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize(("tier", "round_number"), [("lean", 2), ("deep", 3)])
 def test_late_joiner_gets_an_adversarial_first_read(
     handoff: ModuleType,
@@ -960,6 +973,7 @@ def test_late_joiner_gets_an_adversarial_first_read(
                    round_number=round_number, rows=own + others) == "convergence"
 
 
+@pytest.mark.fast
 def test_unattributable_attestation_fails_closed_to_convergence(
     handoff: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
@@ -979,6 +993,7 @@ def test_unattributable_attestation_fails_closed_to_convergence(
                    round_number=2, rows=malformed_complete) == "convergence"
 
 
+@pytest.mark.fast
 def test_late_joiner_parses_crlf_complete_and_alias_and_fails_closed_on_bad_id(
     handoff: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
@@ -1047,6 +1062,7 @@ def run_comment(
     return {"id": comment_id, "body": body, "user": {"login": "reviewer"}}
 
 
+@pytest.mark.fast
 def test_run_records_authenticates_the_marker(real_handoff: ModuleType) -> None:
     """The run marker is the root of trust; parse it for real, not from a stub."""
     valid = run_comment(real_handoff, comment_id=20)
@@ -1101,6 +1117,7 @@ def test_lifecycle_consumers_refuse_foreign_run_without_mutation(
     assert capsys.readouterr().out == ""
 
 
+@pytest.mark.fast
 def test_run_records_enforces_duplicate_and_supersession_rules(
     real_handoff: ModuleType,
 ) -> None:
@@ -1175,6 +1192,7 @@ def test_handoff_guards_run_base_and_round_bounds(
     assert rows == []
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize(
     ("field", "value"),
     [("base", "c" * 40), ("max_rounds", 2)],
@@ -1237,6 +1255,7 @@ HEAD_SHA = "a" * 40
 EXPECTED_CALL = ("example/repo", 7, HEAD_SHA)
 
 
+@pytest.mark.fast
 def test_authorize_pass_verifies_signed_history_at_the_reviewed_head(
     handoff: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
@@ -1299,6 +1318,7 @@ def test_start_run_verifies_signed_history_before_and_after_publication(
     )
 
 
+@pytest.mark.fast
 def test_post_handoff_verifies_signed_history_at_the_reviewed_head(
     handoff: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
@@ -1326,6 +1346,7 @@ def test_post_handoff_verifies_signed_history_at_the_reviewed_head(
     assert ("history", EXPECTED_CALL) in verify_calls
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize(
     ("outcome", "expects_history"),
     [("converged", True), ("exhausted", False), ("aborted", False)],

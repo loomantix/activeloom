@@ -21,6 +21,7 @@ else:
 ROOT = Path(__file__).resolve().parents[1]
 HEAD = "a" * 40
 BASE = "b" * 40
+pytestmark = pytest.mark.regression
 
 
 @pytest.fixture
@@ -193,6 +194,7 @@ def test_state_comes_from_the_latest_run(
     assert ended["restart_required"] is True
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize("root", [".claude", ".codex", ".agents"])
 def test_orchestrator_alerts_instead_of_relaying_a_restart(root: str) -> None:
     def skill(name: str) -> str:

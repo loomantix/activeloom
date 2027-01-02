@@ -27,6 +27,7 @@ GROUPS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         (*_skill("agent-loop"), "scripts/agent-loop-*.inc"),
         (
             "tests/test_agent_loop.py",
+            "tests/test_agent_loop_budget.py",
             "tests/test_agent_loop_doctor.py",
             "tests/test_agent_loop_isolation.py",
             "tests/test_agent_loop_state.py",
@@ -35,6 +36,7 @@ GROUPS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "tests/test_codex_agent_loop.py",
             "tests/test_codex_agent_loop_blocked_round.py",
             "tests/test_codex_agent_loop_doctor.py",
+            "tests/test_codex_agent_loop_review_launcher.py",
             "tests/test_codex_review_push.py",
             "tests/test_process_supervisor.py",
             "tests/test_review_push.py",
@@ -56,6 +58,28 @@ GROUPS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         ),
         ("tests/test_bound_reviewer_entry.py", "tests/test_unsupported_branch_rules.py"),
     ),
+    "review_controller": (
+        (
+            *_skill("critique"),
+            *_skill("hreview"),
+            *_skill("review-setup"),
+            "packages/review-ledger/**",
+            "tests/controller_remote.py",
+        ),
+        (
+            "tests/test_declined_engine.py",
+            "tests/test_owner_transition.py",
+            "tests/test_restart_transaction.py",
+            "tests/test_review_order_draw.py",
+            "tests/test_review_restart_rounds.py",
+            "tests/test_review_run_state.py",
+            "tests/test_review_scope_checkpoint.py",
+        ),
+    ),
+    "orchestrator_restart": (
+        (*_skill("horch"), *_skill("hloop")),
+        ("tests/test_declined_engine.py", "tests/test_review_run_state.py"),
+    ),
     "review_runner": (
         (
             *_skill("critique"),
@@ -63,6 +87,7 @@ GROUPS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             *_skill("reviewit"),
             ".codex/references/review-chain-runner.md",
             ".activeloom-review.json",
+            "tests/controller_remote.py",
         ),
         (
             "tests/test_review_chain_runner.py",
@@ -70,7 +95,29 @@ GROUPS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "tests/test_review_settings.py",
             "tests/test_agy_review_launcher.py",
             "tests/test_claude_review_launcher.py",
+            "tests/test_codex_agent_loop_review_launcher.py",
         ),
+    ),
+    "herd_config": (
+        (
+            *_skill("hreview"),
+            *_skill("horch"),
+            *_skill("hloop"),
+            *_skill("hgrill"),
+            *_skill("hpromote"),
+            *_skill("hred-team"),
+            *_skill("review-setup"),
+            "prompts/references/herdr.md",
+        ),
+        (
+            "tests/test_herd_config.py",
+            "tests/test_herd_snapshot_storage.py",
+            "tests/test_herd_telemetry_store.py",
+        ),
+    ),
+    "afk": (
+        (*_skill("afk"), *_skill("hreview")),
+        ("tests/test_afk.py",),
     ),
     "telemetry": (
         (
@@ -80,10 +127,39 @@ GROUPS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "scripts/review-telemetry.json.template",
         ),
         (
+            "tests/test_herd_telemetry_store.py",
             "tests/test_telemetry_gates.py",
             "tests/test_telemetry_pass_key.py",
             "tests/test_usage_snapshot.py",
         ),
+    ),
+    "telemetry_contracts": (
+        (
+            *_skill("pr-critique"),
+            *_skill("critique"),
+            *_skill("deepcritique"),
+            *_skill("refactorpass"),
+            *(f"{root}/references/herdr.md" for root in ROOTS),
+            *(f"{root}/REVIEW_WORKFLOW.md" for root in ROOTS),
+        ),
+        ("tests/test_herd_telemetry_store.py",),
+    ),
+    "agy_surface": (
+        (
+            ".github/workflows/ci.yml",
+            ".github/workflows/publish-activeloom.yml",
+            ".github/workflows/sync-from-upstream.yml.template",
+            ".github/workflows/sync-from-upstream-token.yml.template",
+            "scripts/check-agy-surface.py",
+            "scripts/require-regression-green.sh",
+            *(f"{root}/skills/critique/scripts/**" for root in ROOTS),
+            "packages/review-ledger/**",
+        ),
+        ("tests/test_agy_surface_pin.py",),
+    ),
+    "install_skills": (
+        ("scripts/install-skills.sh", "scripts/sync-targets.yml"),
+        ("tests/test_install_skills.py",),
     ),
     "prompt_stack": (
         (

@@ -20,6 +20,7 @@ else:
 
 HEAD = "a" * 40
 BASE = "b" * 40
+pytestmark = pytest.mark.regression
 
 
 @pytest.fixture
@@ -454,6 +455,7 @@ def test_a_herder_split_is_refused_before_publication(
     assert "by=user decision=split" in record["content"]
 
 
+@pytest.mark.fast
 def test_omitted_decider_preserves_legacy_restart_fingerprint(controller: ModuleType) -> None:
     argv = [
         "start-run", "--repo", "example/repo", "--pr", "1", "--head", HEAD,
@@ -505,6 +507,7 @@ def approved_start(
     return started[0]
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize("source", ["user-approval", "autonomy-policy"])
 def test_an_approval_without_a_scope_admits_a_herder_keep(
     controller: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, source: str
@@ -521,6 +524,7 @@ def test_an_approval_without_a_scope_admits_a_herder_keep(
         approved_start(controller, monkeypatch, tmp_path, record, scope_decision="split")
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize("source", ["user-approval", "autonomy-policy"])
 def test_scope_stop_blocks_added_herder_keep_before_reservation(
     controller: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, source: str
@@ -534,6 +538,7 @@ def test_scope_stop_blocks_added_herder_keep_before_reservation(
         started.restart_reserve("e" * 64)
 
 
+@pytest.mark.fast
 def test_a_recorded_scope_binds_the_restart(
     controller: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -557,6 +562,7 @@ def test_a_recorded_scope_binds_the_restart(
     )
 
 
+@pytest.mark.fast
 def test_a_policy_restart_refuses_a_self_asserted_user_decider(
     controller: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -569,6 +575,7 @@ def test_a_policy_restart_refuses_a_self_asserted_user_decider(
             )
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize("decider", [{"scope_decided_by": "herder"}, {}])
 def test_scope_stop_blocks_any_keep_the_user_did_not_make(
     controller: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
@@ -583,6 +590,7 @@ def test_scope_stop_blocks_any_keep_the_user_did_not_make(
         started.restart_reserve("e" * 64)
 
 
+@pytest.mark.fast
 def test_scope_stop_reserves_the_users_own_keep(
     controller: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -629,6 +637,7 @@ def test_scope_stop_on_a_first_run_refuses_any_keep_the_user_did_not_make(
         assert len(posted) == 1
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize(
     ("report", "reserved"),
     [

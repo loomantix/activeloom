@@ -14,7 +14,7 @@ from types import FrameType
 
 
 ROOT = Path(__file__).resolve().parents[1]
-LIMITS = {"fast": (120, 2), "focused": (120, 2), "regression": (1200, 4)}
+LIMITS = {"fast": (180, 4), "focused": (120, 2), "regression": (1200, 4)}
 
 
 class StopRequested(BaseException):

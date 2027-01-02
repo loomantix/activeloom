@@ -21,6 +21,8 @@ from typing import Any
 
 import pytest
 
+pytestmark = pytest.mark.regression
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "prompts/skills/hreview/scripts"
 REPO = "acme/widgets"
@@ -109,6 +111,7 @@ def age(path: Path, seconds: float) -> None:
 # --- paths and configuration -------------------------------------------------------
 
 
+@pytest.mark.fast
 def test_default_root_is_the_user_cache_not_tmp(env: Path) -> None:
     paths = herd.state_paths(REPO, "hreview", "pr-3")
     assert paths["scratch"] == str(storage(env) / "scratch/acme__widgets/hreview/pr-3")
@@ -120,12 +123,14 @@ def test_default_root_is_the_user_cache_not_tmp(env: Path) -> None:
     assert custom["approvals"] == paths["approvals"]
 
 
+@pytest.mark.fast
 def test_default_root_without_xdg_is_home_cache(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("XDG_CACHE_HOME")
     monkeypatch.setenv("HOME", str(env / "home"))
     assert herd.default_storage_root() == env / "home/.cache/activeloom-herd"
 
 
+@pytest.mark.fast
 def test_configured_root_moves_scratch_and_snapshots(env: Path, capsys: pytest.CaptureFixture[str]) -> None:
     (env / "herd.json").write_text(json.dumps({"schema_version": 1, "storage": {"root": str(env / "disk/herd")}}))
     assert herd.main(["paths", "--repo", REPO, "--skill", "hreview", "--key", "pr-4"]) == 0
@@ -135,6 +140,7 @@ def test_configured_root_moves_scratch_and_snapshots(env: Path, capsys: pytest.C
     assert printed["state"].startswith(str(env / "cache"))
 
 
+@pytest.mark.fast
 def test_user_storage_defaults_and_home_expansion(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HOME", str(env / "home"))
     config = herd.validate_user({"schema_version": 1})
@@ -144,6 +150,7 @@ def test_user_storage_defaults_and_home_expansion(env: Path, monkeypatch: pytest
     assert herd.validate_user(tilde) == tilde
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize(
     ("storage_value", "message"),
     [
@@ -468,6 +475,7 @@ def test_release_keeps_private_red_team_findings(source: tuple[Path, str], env: 
     assert herd.release_scratch(REPO, "hred-team", "pr-5", storage(env))["removed"] is True
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize("operation", ["gc", "release"])
 def test_cleanup_refuses_scratch_alias_to_state(env: Path, monkeypatch: pytest.MonkeyPatch, operation: str) -> None:
     states(monkeypatch, {1: "MERGED"})
@@ -489,6 +497,7 @@ def test_cleanup_refuses_scratch_alias_to_state(env: Path, monkeypatch: pytest.M
     assert (state / "state.md").is_file()
 
 
+@pytest.mark.fast
 def test_release_of_other_keys_waits_for_idle(env: Path) -> None:
     scratch = Path(herd.state_paths(REPO, "hgrill", "issue-8", storage(env))["scratch"])
     scratch.mkdir(parents=True)
@@ -735,6 +744,7 @@ def test_migrate_legacy_removes_only_inactive_runs_and_prunes_worktrees(
     assert not (legacy / "hgrill").exists()
 
 
+@pytest.mark.fast
 def test_migration_refuses_durable_cache(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     state = storage(env) / "acme__widgets/hreview/pr-1"
     state.mkdir(parents=True)
@@ -748,6 +758,7 @@ def test_migration_refuses_durable_cache(env: Path, monkeypatch: pytest.MonkeyPa
     assert (state / "state.md").exists()
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize("legacy", [True, False])
 def test_lock_acquired_during_state_lookup_protects_run(
     env: Path, monkeypatch: pytest.MonkeyPatch, legacy: bool
@@ -789,10 +800,12 @@ def test_gc_skips_scratch_with_busy_store(
     assert not Path(herd.state_paths(REPO, "hreview", "pr-1")["lock"]).exists()
 
 
+@pytest.mark.fast
 def test_migrate_legacy_with_no_legacy_root_is_a_no_op(env: Path) -> None:
     assert herd.migrate_legacy(env / "missing")["entries"] == []
 
 
+@pytest.mark.fast
 def test_lock_and_unlock_succeed_when_user_config_is_invalid(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     bad = env / "config/activeloom/herd.json"
     bad.parent.mkdir(parents=True, exist_ok=True)
@@ -802,6 +815,7 @@ def test_lock_and_unlock_succeed_when_user_config_is_invalid(env: Path, monkeypa
     assert herd.main(["unlock", "--repo", REPO, "--skill", "hreview", "--key", "pr-1"]) == 0
 
 
+@pytest.mark.fast
 def test_github_state_handles_missing_gh_and_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     def missing(*_args: object, **_kwargs: object) -> object:
         raise FileNotFoundError("gh")
@@ -838,6 +852,7 @@ def test_remove_snapshot_cleans_broken_symlink_and_unlocks_missing_locked_worktr
     assert target.is_dir() and not target.is_symlink()
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize("legacy", [True, False])
 def test_private_findings_written_during_state_lookup_are_preserved(
     env: Path, monkeypatch: pytest.MonkeyPatch, legacy: bool
@@ -892,6 +907,7 @@ def test_migrate_legacy_rejects_symlink_and_nested_or_custom_storage_overlap(
     assert herd.main(["migrate-legacy", "--legacy-root", str(link)]) == 2
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize("bad", ["nan", "-1", "inf"])
 def test_idle_hours_rejects_nan_and_negative(env: Path, bad: str) -> None:
     assert herd.main(["gc", "--idle-hours", bad]) == 2

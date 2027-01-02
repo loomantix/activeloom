@@ -478,6 +478,7 @@ def test_ship_integration_refused_without_owner_approval(world: World) -> None:
         ("main", None, {}, True, "ship-production-forbidden"),
     ],
 )
+@pytest.mark.regression
 def test_ship_uses_live_herd_config(
     world: World, monkeypatch: pytest.MonkeyPatch, default: str, target: str | None,
     ship: dict[str, Any] | None, installed: bool, reason: str | None,
@@ -1380,6 +1381,7 @@ def test_repository_names_agree_across_url_forms(url: str, name: str | None) -> 
     assert afk.canonical_remote(url) == name
 
 
+@pytest.mark.regression
 def test_worktrees_share_one_identity_and_the_command_line_works(tmp_path: Path) -> None:
     env = {**os.environ, "XDG_CONFIG_HOME": str(tmp_path / "c"), "XDG_STATE_HOME": str(tmp_path / "s")}
     repo, tree = tmp_path / "repo", tmp_path / "tree"

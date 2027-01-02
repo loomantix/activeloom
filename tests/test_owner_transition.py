@@ -13,6 +13,8 @@ from typing import Any, NoReturn
 
 import pytest
 
+pytestmark = pytest.mark.regression
+
 ROOT = Path(__file__).resolve().parents[1]
 HEAD = "a" * 40
 RUN = "b" * 64

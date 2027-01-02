@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HEAD = "a" * 40
 BASE = "b" * 40
 REPO = "example/repo"
-pytestmark = pytest.mark.usefixtures("offline_github")
+pytestmark = [pytest.mark.regression, pytest.mark.usefixtures("offline_github")]
 
 
 class NoDraw:
@@ -152,12 +152,14 @@ def test_uniform_draw_reaches_every_order_within_ten_percent(
             assert abs(cells[engine, slot] - expected) <= 0.1 * expected, (engine, slot)
 
 
+@pytest.mark.fast
 def test_fixed_mode_keeps_the_configured_order(controller: ModuleType) -> None:
     assert controller._assign_order(["codex", "claude"], "fixed", {}, NoDraw()) == (
         ["codex", "claude"], "fixed", "none", "profile"
     )
 
 
+@pytest.mark.fast
 def test_constrained_shapes_draw_among_legal_orders_or_block(controller: ModuleType) -> None:
     engines = ["codex", "claude", "gemini"]
     seen = {
@@ -180,12 +182,14 @@ SEQUENCE = "<!-- local-review-sequence:v1 engines=claude,codex -->\n\n"
 RANDOM = "<!-- local-review-order:v1 mode=random policy=uniform-v1 reason=drawn excluded=gemini:unavailable -->"
 
 
+@pytest.mark.fast
 def test_order_marker_is_parsed_beside_its_plan(controller: ModuleType) -> None:
     order = controller._content_order(SEQUENCE + RANDOM + "\n\nbody", ["claude", "codex"], "cycle")
     assert order["mode"] == "random" and order["excluded"] == ["gemini:unavailable"]
     assert controller._content_order(SEQUENCE + "body", ["claude", "codex"], "cycle") is None
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize(
     ("content", "sequence", "plan_mode"),
     [
@@ -466,6 +470,7 @@ def test_silent_stores_reserve_in_isolation(
     assert controller._reserve_order(REPO, 7, ["claude", "codex"], NoDraw)[1] == "first-clone"
 
 
+@pytest.mark.fast
 def test_owner_transition_inherits_the_source_runs_order(
     controller: ModuleType, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

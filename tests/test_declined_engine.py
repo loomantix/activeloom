@@ -28,7 +28,7 @@ else:
 ROOT = Path(__file__).resolve().parents[1]
 REPO, PR, HEAD, BASE = "acme/widgets", 7, "a" * 40, "b" * 40
 REFUSAL = "I can't help with this review; it conflicts with my usage policies."
-pytestmark = pytest.mark.usefixtures("offline_github")
+pytestmark = [pytest.mark.regression, pytest.mark.usefixtures("offline_github")]
 
 
 def load(name: str, path: str) -> ModuleType:
@@ -335,6 +335,7 @@ def test_an_interrupted_command_resumes_after_ending_the_run(chain: Chain, monke
     assert sum("local-review-run-end:" in row["body"] for row in chain.remote.rows) == 1
 
 
+@pytest.mark.fast
 def test_skills_keep_the_refusal_and_the_restart_with_the_herder() -> None:
     for root in (".claude", ".codex", ".agents"):
         herder = (ROOT / root / "skills/hreview/SKILL.md").read_text()
