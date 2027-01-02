@@ -342,14 +342,13 @@ def test_approve_transition_accepts_gitlab_usernames(
     run_id = "a" * 64
     from_actor = "first.last"
     to_actor = "project_42_bot_deadbeef"
-    phrase = f"transition 7 101 {from_actor} to {to_actor} at {HEAD}"
-    result = herd.approve_transition("example/dogfood", 7, HEAD, run_id, 101, from_actor, to_actor, 4, phrase)
+    result = herd.approve_transition("example/dogfood", 7, HEAD, run_id, 101, from_actor, to_actor, 4)
     assert result["binding"]["from_actor"] == from_actor
     assert result["binding"]["to_actor"] == to_actor
 
     monkeypatch.setattr(fake, "FORGE_KIND", "github")
     with pytest.raises(herd.UsageError, match="invalid transition run or actors"):
-        herd.approve_transition("example/dogfood", 7, HEAD, run_id, 102, from_actor, to_actor, 4, phrase)
+        herd.approve_transition("example/dogfood", 7, HEAD, run_id, 102, from_actor, to_actor, 4)
 
 
 def test_herd_gc_uses_each_units_snapshot_forge_not_cwd(

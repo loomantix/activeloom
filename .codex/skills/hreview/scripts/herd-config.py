@@ -19,10 +19,11 @@ A third, user-owned file family holds restart approvals: one record per
 `<repo>#<pr>` at an exact head, created by `approve-restart`, which the user
 runs in their own terminal. A herder claims a record (single use) before it
 restarts an ended review run; an orchestrator may print the command but never
-runs it. The terminal prompt guards against accidents; it is not a barrier
-against a process running as the same user, so the skills' rule that agents
-never approve or write a user-approval record is the control. The only record
-an agent creates is a policy-sourced one, through `record-policy-restart`.
+runs it. Running the command with explicit `--repo`, `--pr`, and exact 40-char
+`--head` writes the record immediately without an interactive stdin prompt;
+the skills' rule that agents never run `approve-restart` (or
+`approve-transition`) or write a user-approval record is the control. The only
+record an agent creates is a policy-sourced one, through `record-policy-restart`.
 
 The protected system policy is a separate, human-installed authority. `policy`
 reports it read-only; `record-policy-restart` creates a policy-sourced record
@@ -54,7 +55,7 @@ prompt or key to that session only while the policy still allows it and herdr
 still reports the same session. Each refusal sends and starts nothing.
 
 Commands print JSON on stdout. Exit codes: 0 ok, 1 invalid configuration,
-2 usage or git error, 3 lock already held, 4 no valid restart approval,
+2 usage or git error, 3 lock already held, 4 no valid approval or one refused,
 5 split record refused, 6 agy launch or input blocked (stderr
 `agy launch|input blocked [<reason>]: ...`), 7 storage still belongs to an active
 run or a held lock (`release`; stderr or JSON reason `lock-held`, `pr-open`,
@@ -2866,7 +2867,7 @@ def approvals_dir(repo: str) -> Path:
 def _approval_target(repo: str, pr: int, head: str) -> Path:
     if pr < 1:
         raise UsageError("--pr must be positive")
-    if not SHA_RE.match(head):
+    if not SHA_RE.fullmatch(head):
         raise UsageError("--head must be a full 40-character lowercase SHA")
     return approvals_dir(repo) / f"pr-{pr}-{head[:12]}.json"
 
@@ -2949,26 +2950,34 @@ def approve_restart(
     ttl_hours: int,
     deep: bool,
     scope_decision: str | None,
-    confirm: str,
 ) -> dict[str, Any]:
     if not 1 <= ttl_hours <= APPROVAL_MAX_TTL_HOURS:
         raise UsageError(f"--ttl-hours must be between 1 and {APPROVAL_MAX_TTL_HOURS}")
     if scope_decision == "split":
         raise UsageError("a split must be done before a restart; approve the new PR's head instead")
-    if confirm.strip() != f"restart {pr}":
-        raise UsageError("confirmation did not match; nothing written")
     with _approval_lock(_approval_target(repo, pr, head)):
-        result = _approve_restart_locked(repo, pr, head, ttl_hours, deep, scope_decision, confirm)
+        result = _approve_restart_locked(repo, pr, head, ttl_hours, deep, scope_decision)
     _emit_approval_event(repo, pr, head, result["id"], "restart-approved")
     return result
 
 
 def _approve_restart_locked(
     repo: str, pr: int, head: str, ttl_hours: int, deep: bool,
-    scope_decision: str | None, confirm: str,
+    scope_decision: str | None,
 ) -> dict[str, Any]:
     target = _approval_target(repo, pr, head)
     created = _now()
+    try:
+        previous = _load_approval(target, repo, pr, head, transaction=True)
+    except ApprovalError:
+        previous = None  # Absent, expired or unreadable: this approval replaces it.
+    if previous is not None and previous.get("intent") is not None and previous.get("used") is None:
+        # An expired reservation stays replaceable, so a restart that never published cannot block this head.
+        if _parse_moment(target, previous["expires"]) > created:
+            raise ApprovalError(
+                f"restart transaction pending for approval {previous['id']}; resume the identical saved start-run "
+                f"command in the original session, or approve again after {previous['expires']}"
+            )
     record = {
         "version": APPROVAL_VERSION,
         "id": secrets.token_hex(8),
@@ -3189,13 +3198,6 @@ def _transition_target(repo: str, pr: int, head: str, run_comment_id: int,
     return approvals_dir(repo) / f"transition-{pr}-{run_comment_id}-{head}{suffix}.json"
 
 
-def transition_phrase(pr: int, run_comment_id: int, from_actor: str, to_actor: str, head: str,
-                      supersedes: str | None = None) -> str:
-    """The exact words the user types; a superseding approval names what it replaces."""
-    phrase = f"transition {pr} {run_comment_id} {from_actor} to {to_actor} at {head}"
-    return phrase if supersedes is None else f"{phrase} superseding {supersedes}"
-
-
 def _transition_login_pattern() -> str:
     try:
         on_gitlab = _review_controller()._on_gitlab()
@@ -3211,7 +3213,7 @@ def _valid_transition_identity(login: str, run_id: Any, from_actor: Any, to_acto
 
 
 def approve_transition(repo: str, pr: int, head: str, run_id: str, run_comment_id: int,
-                       from_actor: str, to_actor: str, ttl_hours: int, confirm: str,
+                       from_actor: str, to_actor: str, ttl_hours: int,
                        supersedes: str | None = None) -> dict[str, Any]:
     """Record only a human-approved ownership transition, never restart authority.
 
@@ -3224,9 +3226,6 @@ def approve_transition(repo: str, pr: int, head: str, run_id: str, run_comment_i
         raise UsageError("invalid transition run or actors")
     if not 1 <= ttl_hours <= APPROVAL_MAX_TTL_HOURS:
         raise UsageError("transition TTL out of range")
-    expected = transition_phrase(pr, run_comment_id, from_actor, to_actor, head, supersedes)
-    if confirm.strip() != expected:
-        raise UsageError("transition confirmation did not match; nothing written")
     now = _now()
     identifier = secrets.token_hex(8)
     binding = dict(version=1, approval_id=identifier, repo=repo, pr=pr, head=head,
@@ -4376,7 +4375,7 @@ def main(argv: list[str] | None = None) -> int:
 
     approve = commands.add_parser(
         "approve-restart",
-        help="for you to run in your own terminal: approve one restart of an ended review run",
+        help="human-only, in your own terminal: approve one restart of an ended review run",
     )
     check = commands.add_parser("check-restart", help="read-only: is there a valid restart approval")
     claim = commands.add_parser("claim-restart", help="verify and consume a restart approval (single use)")
@@ -4425,14 +4424,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == "approve-transition":
-            if not sys.stdin.isatty():
-                raise UsageError("approve-transition requires the user's interactive terminal; nothing written")
-            expected = transition_phrase(args.pr, args.run_comment_id, args.from_actor, args.to_actor, args.head,
-                                         args.supersedes)
-            print(f"Authorize abandonment/ownership transition only for {args.repo}; no restart or coverage is granted. Type '{expected}': ", end="", file=sys.stderr, flush=True)
             _emit(approve_transition(args.repo, args.pr, args.head, args.run_id, args.run_comment_id,
-                                     args.from_actor, args.to_actor, args.ttl_hours, sys.stdin.readline(),
-                                     args.supersedes))
+                                     args.from_actor, args.to_actor, args.ttl_hours, args.supersedes))
             return 0
         if args.command == "check-transition":
             _emit(check_transition(args.repo, args.pr, args.head, args.approval_id, args.run_comment_id))
@@ -4540,19 +4533,9 @@ def main(argv: list[str] | None = None) -> int:
             elif args.command == "claim-restart":
                 _emit(claim_restart(args.repo, args.pr, args.head))
             else:
-                if not sys.stdin.isatty():
-                    raise UsageError("approve-restart reads your confirmation from an interactive terminal; nothing written")
-                print(
-                    f"Approve one restart of the review run on {args.repo}#{args.pr} at {args.head[:12]}"
-                    f" (expires in {args.ttl_hours}h). Type 'restart {args.pr}' to confirm: ",
-                    end="",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                confirm = sys.stdin.readline()
                 _emit(
                     approve_restart(
-                        args.repo, args.pr, args.head, args.ttl_hours, args.deep, args.scope_decision, confirm
+                        args.repo, args.pr, args.head, args.ttl_hours, args.deep, args.scope_decision
                     )
                 )
         elif args.command == "permissions":
@@ -4634,7 +4617,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     except ApprovalError as exc:
-        print(f"no valid restart approval: {exc}", file=sys.stderr)
+        approving = args.command in ("approve-restart", "approve-transition")
+        print(f"{'approval refused' if approving else 'no valid restart approval'}: {exc}", file=sys.stderr)
         return 4
     except SplitError as exc:
         print(f"split refused [{exc.reason}]: {exc}", file=sys.stderr)

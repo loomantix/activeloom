@@ -90,7 +90,8 @@ Before starting one, read `python3 -I $H run-state --repo $repo --pr <n>`. A fai
 Check `transition_required` first. A foreign active or ended run is never `none`:
 stop and report its actor, comment identity and run identity. Use the protocol's
 [Cross-actor lifecycle](../../references/local-review-ledger.md#cross-actor-lifecycle)
-only after the user's exact transition approval. Do not terminalize another
+only after the user's exact transition approval. Never run `approve-transition`
+or write its record yourself. Do not terminalize another
 actor's run, overwrite pins, or launch a replacement chain. State `transitioned`
 still requires a separate restart approval, and a scope `keep` the herder
 supplies or the user gives; it conveys no

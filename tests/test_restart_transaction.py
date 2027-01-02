@@ -35,7 +35,7 @@ RUN = "c" * 64
 @pytest.fixture
 def approval(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    return herd.approve_restart("acme/widgets", 7, HEAD, 4, False, None, "restart 7")  # type: ignore[no-any-return]
+    return herd.approve_restart("acme/widgets", 7, HEAD, 4, False, None)  # type: ignore[no-any-return]
 
 
 def start(approval: dict[str, Any], operation: Any, fingerprint: str = FINGERPRINT) -> Any:
@@ -134,6 +134,43 @@ def test_returning_owner_can_restart_after_abandoning_an_active_run(
     assert controller._run_end(actor_rows, original) is None
     records = controller._run_records(actor_rows)
     assert records[-1]["supersedes"] == 10
+
+
+def test_reapproval_refuses_a_pending_transaction_until_it_expires(
+    approval: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def publish(record: Any, reserve: Any) -> None:
+        reserve(RUN)
+        raise OSError("response lost")
+
+    with pytest.raises(OSError):
+        start(approval, publish)
+    path = Path(approval["path"])
+    pending = path.read_bytes()
+    args = ["approve-restart", "--repo", "acme/widgets", "--pr", "7", "--head", HEAD]
+    assert herd.main(args) == 4
+    refusal = capsys.readouterr().err
+    assert refusal.startswith("approval refused: restart transaction pending")
+    assert approval["id"] in refusal and f"approve again after {approval['expires']}" in refusal
+    assert path.read_bytes() == pending
+
+    later = herd._now() + timedelta(hours=5)
+    with monkeypatch.context() as expired:
+        expired.setattr(herd, "_now", lambda: later)
+        assert herd.main(args) == 0
+    path.write_bytes(pending)
+    assert start(approval, lambda record, reserve: RUN) == RUN
+
+
+@pytest.mark.parametrize("state", ["unused", "used", "unreadable"])
+def test_reapproval_replaces_a_record_with_no_pending_transaction(approval: dict[str, Any], state: str) -> None:
+    if state == "used":
+        start(approval, lambda record, reserve: reserve(RUN))
+    elif state == "unreadable":
+        Path(approval["path"]).write_text("{")
+    renewed = herd.approve_restart("acme/widgets", 7, HEAD, 4, True, None)
+    assert renewed["id"] != approval["id"]
+    assert herd.check_restart("acme/widgets", 7, HEAD)["deep"] is True
 
 
 def test_uncertain_publish_cannot_change_arguments(approval: dict[str, Any]) -> None:
