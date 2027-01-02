@@ -1344,7 +1344,12 @@ def ssh_target(url: str) -> str | None:
 
 def ssh_settings(target: str) -> tuple[int, str]:
     """What SSH would use to reach this host, asked through the same SSH command git runs."""
-    command = os.environ.get("GIT_SSH_COMMAND") or run_command("git", "config", "--get", "core.sshCommand")[1]
+    command = os.environ.get("GIT_SSH_COMMAND")
+    if command is None:
+        code, setting = run_command("git", "config", "--show-scope", "--get", "core.sshCommand")
+        scope, _, command = setting.partition("\t")
+        if code != 1 and (code or scope not in ("system", "global", "command") or not command):
+            raise Refused("trust-check-failed", "cannot safely resolve the SSH alias with this core.sshCommand")
     if command:  # git hands this to a shell too
         return run_command("sh", "-c", f'{command} "$@"', command, "-G", "--", target)
     return run_command(os.environ.get("GIT_SSH") or "ssh", "-G", "--", target)

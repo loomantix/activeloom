@@ -2095,7 +2095,7 @@ def test_trust_refusals_name_their_cause(
     assert "trust-check-failed" in err and cause in err and "PAYLOAD" not in err
 
 
-@pytest.mark.parametrize("source", ["config", "GIT_SSH_COMMAND", "GIT_SSH", "user"])
+@pytest.mark.parametrize("source", ["local", "global", "GIT_SSH_COMMAND", "GIT_SSH", "user"])
 def test_trust_asks_the_ssh_command_git_uses(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
 ) -> None:
@@ -2109,14 +2109,19 @@ def test_trust_asks_the_ssh_command_git_uses(
     repo = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", "git@gh.work:example/app.git"], check=True)
-    if source == "config":
-        subprocess.run(["git", "-C", str(repo), "config", "core.sshCommand", f"{fake} -F '$HOME/none'"], check=True)
+    if source in ("local", "global"):
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+        subprocess.run(["git", "-C", str(repo), "config", f"--{source}", "core.sshCommand", f"{fake} -F '$HOME/none'"], check=True)
     elif source == "user":
         monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
     else:
         monkeypatch.setenv(source, str(fake))
     monkeypatch.chdir(repo)
     monkeypatch.setattr(afk, "run_command", RUN_COMMAND)
+    if source == "local":
+        with pytest.raises(afk.Refused, match="core.sshCommand"):
+            afk.github_repo_slug("gh.work/example/app")
+        return
     assert afk.github_repo_slug("gh.work/example/app") == "example/app"
 
 
@@ -2224,6 +2229,8 @@ def test_trust_resolves_the_host_behind_origin(
             return 0, "origin"
         if argv[:3] == ("git", "remote", "get-url"):
             return 0, url
+        if argv[-1] == "core.sshCommand":
+            return 1, ""
         if argv[:2] == ("ssh", "-G"):
             assert argv[-1] in ("git@github-Work", "git@gitlab.example")
             return (0, f"user git\nhostname {ssh_name}\nport 22") if ssh_name else (255, "")
