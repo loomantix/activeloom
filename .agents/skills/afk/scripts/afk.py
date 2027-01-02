@@ -1340,6 +1340,8 @@ def github_repo_slug(repo: str) -> str | None:
     unknown = Refused("trust-check-failed", "cannot identify the repository behind origin, so its issues and PRs cannot be checked")
     host, _, slug = repo.partition("/")
     if host not in GITHUB_HOSTS:
+        if run_command("git", "remote") == (0, ""):
+            return None  # no remotes, so no GitHub repository stands behind this checkout
         # The recorded name keeps URL shorthands and SSH aliases; this resolves both.
         code, url = run_command("git", "remote", "get-url", "origin")
         effective = canonical_remote(url) if code == 0 else None

@@ -2074,6 +2074,8 @@ def test_trust_resolves_the_host_behind_origin(
     gh = FakeGitHub(monkeypatch, issues={"12": {"user": {"login": "outsider"}}})
 
     def run(*argv: str, **kwargs: Any) -> tuple[int, str]:
+        if argv == ("git", "remote"):
+            return 0, "origin"
         if argv[:3] == ("git", "remote", "get-url"):
             return 0, url
         if argv[:2] == ("ssh", "-G"):
@@ -2098,6 +2100,10 @@ def test_trust_refuses_a_repository_it_cannot_identify(world: World, monkeypatch
             lambda *argv, reply=reply, **_: reply if argv[0] == "git" else (255, "") if argv[0] == "ssh" else gh._run(*argv),
         )
         assert "trust-check-failed" in world.no("plan", world.file(plan()))
+
+    # Without any remote there is no GitHub repository to read from.
+    monkeypatch.setattr(afk, "run_command", lambda *_, **__: (0, ""))
+    world.plan()
 
 
 @pytest.mark.parametrize(
