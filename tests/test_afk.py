@@ -1976,6 +1976,38 @@ def test_push_rechecks_draft_recorded_by_done(world: World, monkeypatch: pytest.
     assert not afk.Run(run).open_actions()
 
 
+@pytest.mark.parametrize("field", ["checkout", "repo"])
+def test_run_trust_stays_in_the_planned_repository(world: World, monkeypatch: pytest.MonkeyPatch, field: str) -> None:
+    run = world.plan(trusted_authors=["helper"])
+    gh = FakeGitHub(monkeypatch)
+    world.here[field] = "/work/other/.git" if field == "checkout" else "github.com/example/other"
+    assert "other-checkout" in world.no("trust", "issue:12", "--run", run)
+    assert not gh.calls
+
+
+@pytest.mark.parametrize("starting", [True, False])
+@pytest.mark.parametrize("during_check", [True, False])
+def test_changed_origin_stops_trust_decisions(
+    world: World, monkeypatch: pytest.MonkeyPatch, starting: bool, during_check: bool
+) -> None:
+    run = world.started()
+    if not starting:
+        world.ok("item", run, "1", "started")
+
+    def change_origin(*args: Any) -> None:
+        world.here["repo"] = "github.com/example/other"
+
+    if during_check:
+        monkeypatch.setattr(afk, "check_github_trust", change_origin)
+    else:
+        change_origin()
+    command = ("item", run, "1", "started") if starting else ("act", run, "1", "push-branch")
+    before = world.journal(run).read_bytes()
+    assert "other-checkout" in world.no(*command)
+    assert world.journal(run).read_bytes() == before
+    world.ok("item", run, "1", "parked", "--needs", "restore origin")
+
+
 @pytest.mark.parametrize("starting", [True, False])
 def test_changed_refs_require_another_trust_check(
     world: World, monkeypatch: pytest.MonkeyPatch, starting: bool

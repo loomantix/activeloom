@@ -1099,15 +1099,22 @@ def every_run() -> tuple[list[Run], list[str]]:
     return runs, broken
 
 
-def owned_run(run_id: str) -> Run:
+def require_run_checkout(run: Run, here: dict[str, str], *, check_repo: bool) -> None:
+    planned = run.events[0]
+    if here["checkout"] != planned["checkout"]:
+        raise Refused("other-checkout", "this run belongs to a different checkout")
+    if check_repo and here["repo"] != planned["repo"]:
+        raise Refused("other-checkout", "origin has changed since planning; restore it before checking references")
+
+
+def owned_run(run_id: str, *, check_repo: bool = False) -> Run:
     """An open, started run, addressed from the repository its plan was made in."""
     run = Run(run_id)
     if run.closed:
         raise Refused("closed", "the run is closed and every approval in it has ended")
     if not run.started:
         raise Refused("not-started", "only the owner's typed run command starts a plan")
-    if checkout()["checkout"] != run.events[0]["checkout"]:
-        raise Refused("other-checkout", "this run belongs to a different checkout")
+    require_run_checkout(run, checkout(), check_repo=check_repo)
     return run
 
 
@@ -1450,7 +1457,9 @@ def cmd_trust(args: argparse.Namespace) -> dict[str, Any]:
     here = checkout()
     if args.run:
         with locked(state_dir()):
-            trusted_authors.extend(Run(args.run).plan.get("trusted_authors") or [])
+            run = Run(args.run)
+            require_run_checkout(run, here, check_repo=True)
+            trusted_authors.extend(run.plan.get("trusted_authors") or [])
     public = github_trust(here["repo"], trusted_authors)
     readable: list[str] = []
     refused: dict[str, str] = {}
@@ -1461,6 +1470,8 @@ def cmd_trust(args: argparse.Namespace) -> dict[str, Any]:
             readable.append(ref)
         except Refused as error:
             refused[ref] = str(error)
+    if args.run:
+        require_run_checkout(run, checkout(), check_repo=True)
     return {"readable": readable, "refused": refused}
 
 
@@ -1605,7 +1616,7 @@ def cmd_item(args: argparse.Namespace) -> dict[str, Any]:
         plain_text(args.needs, "--needs")
     if args.state == "started":
         with locked(state_dir()):
-            run = owned_run(args.run)
+            run = owned_run(args.run, check_repo=True)
             items = run.items()
             if args.item not in items:
                 raise Refused("not-in-plan", f"{args.item} is not in this plan; changed scope needs a new plan")
@@ -1619,7 +1630,7 @@ def cmd_item(args: argparse.Namespace) -> dict[str, Any]:
         if refs:
             check_github_trust(repo, refs, trusted_authors)
     with locked(state_dir()):
-        run = owned_run(args.run)
+        run = owned_run(args.run, check_repo=args.state == "started")
         items = run.items()
         if args.item not in items:
             raise Refused("not-in-plan", f"{args.item} is not in this plan; changed scope needs a new plan")
@@ -1749,7 +1760,7 @@ def reviewed_pr(run: Run, item: str) -> dict[str, str]:
 
 def allowed_run(args: argparse.Namespace) -> Run:
     """The run, once its records allow this action. Call it while holding the state lock."""
-    run = owned_run(args.run)
+    run = owned_run(args.run, check_repo=args.action != "notify-owner" or bool(args.ref))
     if run.expired:
         raise Refused("end-time-passed", "the end time has passed; no outside action may start")
     items = run.items()
