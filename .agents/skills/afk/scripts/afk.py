@@ -57,7 +57,7 @@ LOCK_SECONDS = 10.0
 
 # Outside actions a plan may approve. Merging to production, promoting,
 # deploying, publishing and releasing are absent on purpose: afk never does them.
-# `ship-integration` is gated in `cmd_act` to a non-production integration branch.
+# `ship-integration` is gated in `cmd_plan` and `cmd_act` to a non-production integration branch.
 ACTIONS = (
     "push-branch", "open-draft-pr", "update-pr", "review-pr", "ship-integration",
     "comment", "label", "create-issue", "close-issue", "run-workflow", "notify-owner",
@@ -328,7 +328,9 @@ def notice(end: datetime | None) -> str:
 # --- where this session is ----------------------------------------------------
 
 
-def run_command(*argv: str, timeout: float = 20, cwd: str | None = None) -> tuple[int, str]:
+def run_command(
+    *argv: str, timeout: float = 20, cwd: str | None = None, stderr_on_error: bool = False
+) -> tuple[int, str]:
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
     try:
         done = subprocess.run(
@@ -336,7 +338,8 @@ def run_command(*argv: str, timeout: float = 20, cwd: str | None = None) -> tupl
         )
     except (OSError, subprocess.TimeoutExpired):
         return 99, ""
-    return done.returncode, done.stdout.strip()
+    output = done.stderr if stderr_on_error and done.returncode else done.stdout
+    return done.returncode, output.strip()
 
 
 def canonical_remote(url: str) -> str | None:
@@ -1007,6 +1010,14 @@ def sibling_runs(runs: list[Run], but: str = "") -> list[dict[str, Any]]:
     return out
 
 
+def probe_ship_integration() -> tuple[str, str]:
+    try:
+        info = check_ship_integration()
+    except Refused as error:
+        return "warn", str(error)
+    return "pass", f"can ship to {info['integration_branch']}"
+
+
 def cmd_preflight(args: argparse.Namespace) -> dict[str, Any]:
     where = context(args.engine)
     here = checkout()
@@ -1028,6 +1039,7 @@ def cmd_preflight(args: argparse.Namespace) -> dict[str, Any]:
         "github": probe_github,
         "signing": probe_signing,
         "sleep": probe_sleep,
+        "ship_integration": probe_ship_integration,
         "load": lambda: probe_load(settings["max_load_percent"]["value"]),
         "disk": lambda: probe_disk(settings["min_free_disk_gb"]["value"]),
     }
@@ -1069,6 +1081,8 @@ def cmd_plan(args: argparse.Namespace) -> dict[str, Any]:
     end = parse_time(plan["end_time"], "plan.end_time") if plan["end_time"] else None
     if end and end <= now():
         raise Refused("end-time-passed", "the plan's end time has already passed")
+    if any("ship-integration" in approval["actions"] for approval in plan["approvals"]):
+        check_ship_integration()
     here = checkout()
     run_id = f"{datetime.now():%Y%m%d-%H%M}-{secrets.token_hex(3)}"
     with locked(state_dir()):
@@ -1184,6 +1198,14 @@ def default_branch() -> str | None:
     return match.group(1) if code == 0 and match else None
 
 
+def origin_has_branch(branch: str) -> bool | None:
+    """Whether `refs/heads/<branch>` exists on origin, or None when origin cannot be queried."""
+    code, refs = run_command("git", "ls-remote", "--heads", "origin", f"refs/heads/{branch}")
+    if code != 0:
+        return None
+    return bool(re.search(rf"^[0-9a-f]{{40,}}\s+refs/heads/{re.escape(branch)}$", refs, re.MULTILINE))
+
+
 def ship_staging_skill() -> Path | None:
     """The installed `ship-staging` instructions, this skill root's own copy first."""
     roots = [Path(__file__).resolve().parents[2]]
@@ -1204,9 +1226,15 @@ def check_ship_integration() -> dict[str, str]:
     reader = Path(__file__).resolve().parents[2] / "hreview" / "scripts" / "herd-config.py"
     if not reader.is_file():
         raise Refused("ship-not-configured", "hreview is not installed beside afk; leave the PR unmerged")
-    code, raw = run_command(sys.executable, "-IB", str(reader), "repo", "--default-branch", default, timeout=60)
+    code, raw = run_command(
+        sys.executable, "-IB", str(reader), "repo", "--default-branch", default, timeout=60, stderr_on_error=True
+    )
     detail = f"`{reader} repo --default-branch {default}` shows why"
     if code == 1:  # the reader's exit for settings it read and rejected
+        # The reader rejects both explicit and defaulted collisions before emitting JSON.
+        collision = "promotion.production_branch: must differ from integration_branch"
+        if any(line.endswith(": " + collision) for line in raw.splitlines()):
+            raise Refused("ship-production-forbidden", "integration_branch is the production branch; leave the PR unmerged")
         raise Refused("ship-not-configured", f"origin's herd configuration is invalid; {detail}")
     try:
         config = json.loads(raw)["config"] if code == 0 else None
@@ -1215,11 +1243,33 @@ def check_ship_integration() -> dict[str, str]:
     if not isinstance(config, dict):
         raise Refused("ship-check-failed", f"cannot read herd configuration from origin; retry; {detail}")
     integration = config.get("integration_branch")
-    if integration in {"main", default}:
+    promotion = config.get("promotion")
+    production = promotion.get("production_branch") if isinstance(promotion, dict) else None
+    if not isinstance(production, str) or not production:
+        production = None
+    if integration in {"main", "master"} or (production is not None and integration == production):
         raise Refused(
             "ship-production-forbidden",
-            f"integration_branch {integration!r} is not distinct from the production or default branch; leave the PR unmerged",
+            f"integration_branch {integration!r} is a production branch; leave the PR unmerged",
         )
+    if integration == default:
+        if integration != "staging":
+            raise Refused(
+                "ship-production-forbidden",
+                f"integration_branch {integration!r} is not distinct from the default branch; leave the PR unmerged",
+            )
+        if production is None:
+            has_main = origin_has_branch("main")
+            if has_main is None:
+                raise Refused(
+                    "ship-check-failed",
+                    "cannot check whether origin/main exists; retry, then leave the PR unmerged",
+                )
+            if not has_main:
+                raise Refused(
+                    "ship-production-forbidden",
+                    "integration_branch 'staging' is the default branch with no distinct production branch or origin/main; leave the PR unmerged",
+                )
     if integration != "staging":
         raise Refused(
             "ship-branch-unsupported", f"ship-staging merges only into 'staging', not {integration!r}; leave the PR unmerged"
