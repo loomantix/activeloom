@@ -1393,7 +1393,8 @@ def check_github_trust(repo: str, refs: list[str], trusted_authors: list[str] | 
         if author is None or author not in trusted:
             untrusted.add(author or "<unknown>")
         endpoints = [f"repos/{slug}/issues/{number}/comments"]
-        if kind == "pr":
+        # GitHub's issues endpoint also serves pull requests.
+        if kind == "pr" or "pull_request" in issue:
             endpoints.extend([
                 f"repos/{slug}/pulls/{number}/comments",
                 f"repos/{slug}/pulls/{number}/reviews",
@@ -1418,12 +1419,22 @@ def item_refs(run: Run, item_id: str, extra_ref: str | None = None) -> list[str]
     planned = next((item for item in run.plan["items"] if item["id"] == item_id), None)
     if planned and planned.get("ref"):
         refs.append(planned["ref"])
-    current = run.items().get(item_id, {}).get("ref")
-    if current:
-        refs.append(current)
+    # A draft PR may first be known when its opening action completes.
+    actions = {event["n"] for event in run.all("action") if event["item"] == item_id}
+    for event in run.events:
+        belongs = (
+            event["event"] in ("item", "action") and event["item"] == item_id
+        ) or (event["event"] == "action-done" and event["action"] in actions)
+        if belongs and event.get("ref"):
+            refs.append(event["ref"])
     if extra_ref:
         refs.append(extra_ref)
     return list(dict.fromkeys(refs))
+
+
+def require_checked_refs(run: Run, args: argparse.Namespace, checked: list[str]) -> None:
+    if item_refs(run, args.item, args.ref) != checked:
+        raise Refused("trust-check-failed", "item references changed during the trust check; park the item")
 
 
 def cmd_plan(args: argparse.Namespace) -> dict[str, Any]:
@@ -1568,6 +1579,7 @@ def cmd_item(args: argparse.Namespace) -> dict[str, Any]:
         if args.state == "started":
             if run.expired:
                 raise Refused("end-time-passed", "the end time has passed; nothing new starts")
+            require_checked_refs(run, args, refs)
         elif args.state == "finished" and before != "started":
             raise Refused("item-not-started", f"{args.item} is {before}")
         if args.state == "parked" and not args.needs:
@@ -1720,23 +1732,17 @@ def cmd_act(args: argparse.Namespace) -> dict[str, Any]:
     if args.action == "review-pr" and not (args.ref or "").startswith("pr:"):
         raise Invalid("review-pr needs --ref pr:<n>")
     extra: dict[str, str] = {}
-    trust_check: tuple[str, list[str], list[str] | None] | None = None
-    if args.action != "notify-owner":
-        with locked(state_dir()):
-            run = allowed_run(args)
-            extra_ref = reviewed_pr(run, args.item)["ref"] if args.action == "ship-integration" else args.ref
-            refs = item_refs(run, args.item, extra_ref)
-            if args.ref and args.ref not in refs:
-                refs.append(args.ref)
-            if refs:
-                trust_check = (run.events[0]["repo"], refs, run.plan.get("trusted_authors"))
-    if trust_check:
-        check_github_trust(*trust_check)
+    with locked(state_dir()):
+        run = allowed_run(args)
+        refs = item_refs(run, args.item, args.ref)
+    if refs:
+        check_github_trust(run.events[0]["repo"], refs, run.plan.get("trusted_authors"))
     if args.action == "ship-integration":
         # Every run on this machine shares the lock, so never hold it across the network.
         extra = check_ship_integration()
     with locked(state_dir()):
         run = allowed_run(args)
+        require_checked_refs(run, args, refs)
         facts = {"ref": args.ref} if args.ref else {}
         if extra:
             facts = reviewed_pr(run, args.item)

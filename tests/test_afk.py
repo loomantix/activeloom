@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -253,7 +254,7 @@ def test_review_pr_requires_explicit_owner_approval(world: World) -> None:
     assert "not-approved" in world.no("act", run, "2", "review-pr", "--ref", "pr:10")
 
 
-RUN_COMMAND = afk.run_command
+RUN_COMMAND: Callable[..., tuple[int, str]] = afk.run_command
 PROBE_SHIP_INTEGRATION = afk.probe_ship_integration
 CHECK_GITHUB_TRUST = afk.check_github_trust
 HEAD = "a" * 40
@@ -1946,6 +1947,56 @@ def test_public_repo_refuses_external_author_and_mid_run_external_comment(
     gh.pr_comments["10"] = []
     gh.fail_endpoints.add("repos/example/app")
     assert "trust-check-failed" in world.no("act", run, "1", "push-branch")
+
+
+@pytest.mark.parametrize("surface", ["pr_comments", "pr_reviews"])
+def test_issue_ref_to_pull_request_checks_reviews(
+    world: World, monkeypatch: pytest.MonkeyPatch, surface: str
+) -> None:
+    gh = FakeGitHub(monkeypatch)
+    gh.issues["12"]["pull_request"] = {}
+    getattr(gh, surface)["12"] = [{"user": {"login": "outsider"}}]
+    assert "untrusted-author" in world.no("plan", world.file(plan()))
+
+
+def test_push_rechecks_draft_recorded_by_done(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = FakeGitHub(monkeypatch)
+    run = world.started()
+    world.ok("item", run, "1", "started")
+    action = world.ok("act", run, "1", "open-draft-pr")["action"]
+    world.ok("done", run, action, "done", "--ref", "pr:10")
+    gh.issues["10"] = {"user": {"login": "owner"}}
+    gh.pr_reviews["10"] = [{"user": {"login": "outsider"}}]
+    assert "untrusted-author" in world.no("act", run, "1", "push-branch")
+    assert not afk.Run(run).open_actions()
+
+
+@pytest.mark.parametrize("starting", [True, False])
+def test_changed_refs_require_another_trust_check(
+    world: World, monkeypatch: pytest.MonkeyPatch, starting: bool
+) -> None:
+    run = world.started()
+    if not starting:
+        world.ok("item", run, "1", "started")
+
+    def change_ref(*args: Any) -> None:
+        afk.Run(run).append("item", item="1", state="started", ref="pr:10")
+
+    monkeypatch.setattr(afk, "check_github_trust", change_ref)
+    command = ("item", run, "1", "started") if starting else ("act", run, "1", "push-branch")
+    assert "trust-check-failed" in world.no(*command)
+    assert not afk.Run(run).open_actions()
+
+
+def test_notify_owner_checks_explicit_ref(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = FakeGitHub(monkeypatch)
+    run = world.started(
+        approvals=[{"quote": "ping me", "items": "all", "actions": ["notify-owner"]}],
+        contact={"notifier": "pager", "tested": True},
+    )
+    gh.issues["10"] = {"user": {"login": "outsider"}}
+    assert "untrusted-author" in world.no("act", run, "2", "notify-owner", "--ref", "issue:10")
+    assert world.ok("act", run, "2", "notify-owner")["allowed"]
 
 
 def test_private_repo_allows_external_author_and_comments(
