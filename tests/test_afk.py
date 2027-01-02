@@ -1445,7 +1445,7 @@ class FakeHerdr:
     def __init__(self, monkeypatch: pytest.MonkeyPatch, *, label: str = "horch", fail: set[str] | None = None) -> None:
         self.tab_id = "w1:t1"
         self.pane_id = "w1:p1"
-        self.label = label
+        self.labels = {self.tab_id: label}
         self.fail = set(fail or ())
         self.calls: list[list[str]] = []
         monkeypatch.setenv("HERDR_ENV", "1")
@@ -1454,6 +1454,14 @@ class FakeHerdr:
         monkeypatch.setattr(afk, "herdr_binary", lambda: "/usr/bin/herdr")
         monkeypatch.setattr(afk.subprocess, "run", self._run)
 
+    @property
+    def label(self) -> str:
+        return self.labels[self.tab_id]
+
+    @label.setter
+    def label(self, value: str) -> None:
+        self.labels[self.tab_id] = value
+
     def _run(self, argv: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
         cmd = argv[1:]
         self.calls.append(cmd)
@@ -1461,11 +1469,13 @@ class FakeHerdr:
         if verb in self.fail or "all" in self.fail:
             return subprocess.CompletedProcess(argv, 1, "", "boom")
         if cmd[:2] == ["tab", "get"]:
-            payload = {"result": {"tab": {"tab_id": cmd[2], "label": self.label}}}
+            assert cmd[2] in self.labels, f"read of an unknown tab: {argv}"
+            payload = {"result": {"tab": {"tab_id": cmd[2], "label": self.labels[cmd[2]]}}}
             return subprocess.CompletedProcess(argv, 0, json.dumps(payload), "")
         if cmd[:2] == ["tab", "rename"]:
             rest = cmd[3:] if cmd[2] == "--" else cmd[2:]
-            self.label = rest[1]
+            assert rest[0] in self.labels, f"rename of an unknown tab: {argv}"
+            self.labels[rest[0]] = rest[1]
             return subprocess.CompletedProcess(argv, 0, "{}", "")
         if cmd[:2] == ["pane", "report-metadata"]:
             return subprocess.CompletedProcess(argv, 0, "{}", "")
@@ -1667,6 +1677,57 @@ def test_herdr_plan_leaves_an_active_runs_indicator_alone(world: World, monkeypa
     world.kill()
     assert world.ok("plan", world.file(plan()))["herdr"] == {"tab": "restored", "pane": "cleared"}
     assert herdr.label == "horch"
+
+
+def test_herdr_report_clear_leaves_an_active_runs_indicator_alone(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    herdr = FakeHerdr(monkeypatch, label="horch")
+    old = world.started()
+    world.ok("close", old, "owner_stop")
+    current = world.started()
+    calls = len(herdr.calls)
+    for run in (old, current):
+        cleared = world.ok("report", run, "--clear-indicator")
+        assert cleared["herdr"] == {"tab": "active-run", "pane": "active-run"}
+    assert herdr.label == "\U0001f319 horch"
+    assert len(herdr.calls) == calls
+    # A run whose session is gone no longer holds the tab.
+    world.kill()
+    assert world.ok("report", current, "--clear-indicator")["herdr"] == {"tab": "restored", "pane": "cleared"}
+    assert herdr.label == "horch"
+
+
+def test_herdr_commands_touch_only_the_controlling_tab(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    herdr = FakeHerdr(monkeypatch, label="horch")
+    world.started()
+    herdr.tab_id = "w1:t2"
+    herdr.labels["w1:t2"] = "\u2b50"
+    monkeypatch.setenv("HERDR_TAB_ID", "w1:t2")
+    # The first tab's live run neither holds this tab nor lends it a label.
+    assert world.ok("plan", world.file(plan()))["herdr"] == {"tab": "unchanged", "pane": "cleared"}
+    assert herdr.labels == {"w1:t1": "\U0001f319 horch", "w1:t2": "\u2b50"}
+    herdr.label = "\u2b50 payments"
+    assert world.ok("plan", world.file(plan()))["herdr"] == {"tab": "restored", "pane": "cleared"}
+    assert herdr.labels == {"w1:t1": "\U0001f319 horch", "w1:t2": "payments"}
+
+
+def test_herdr_binary_is_found_on_path_then_by_its_variable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    empty, found, named = tmp_path / "empty", tmp_path / "bin", tmp_path / "named-herdr"
+    empty.mkdir()
+    found.mkdir()
+    for stub in (found / "herdr", named):
+        stub.write_text("#!/bin/sh\nexit 0\n")
+        stub.chmod(0o755)
+    monkeypatch.setenv("HERDR_BIN_PATH", str(named))
+    monkeypatch.setenv("PATH", str(found))
+    assert afk.herdr_binary() == str(found / "herdr")
+    monkeypatch.setenv("PATH", str(empty))
+    assert afk.herdr_binary() == str(named)
+    named.chmod(0o644)
+    assert afk.herdr_binary() is None
+    monkeypatch.delenv("HERDR_BIN_PATH")
+    assert afk.herdr_binary() is None
 
 
 def test_herdr_unencodable_label_does_not_block_start(world: World, monkeypatch: pytest.MonkeyPatch) -> None:

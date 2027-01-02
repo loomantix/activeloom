@@ -61,6 +61,7 @@ HERDR_REMAINING_TOKEN = "afk_remaining"
 TAB_RUNNING_PREFIX = "\U0001f319 "
 TAB_DONE_PREFIX = "\u2b50 "
 TAB_PREFIXES = (TAB_RUNNING_PREFIX, TAB_DONE_PREFIX)
+ACTIVE_RUN_INDICATOR = {"tab": "active-run", "pane": "active-run"}  # left alone: a run still holds this tab
 
 # Outside actions a plan may approve. Merging to production, promoting,
 # deploying, publishing and releasing are absent on purpose: afk never does them.
@@ -1328,7 +1329,7 @@ def cmd_plan(args: argparse.Namespace) -> dict[str, Any]:
             handle.flush()
             os.fsync(handle.fileno())
         sync_dir(target)
-    indicator = {"tab": "active-run", "pane": "active-run"} if active else herdr_clear_indicator(saved_label)
+    indicator = dict(ACTIVE_RUN_INDICATOR) if active else herdr_clear_indicator(saved_label)
     return {"run": run_id, "notice": notice(end), "handoff": str(target / "handoff.json"), "herdr": indicator}
 
 
@@ -1683,7 +1684,11 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
         closed = run.last("closed")
         start = parse_time(first["at"], "event time") if first else None
         tab_id = herdr_tab_id()
-        original_label = saved_tab_label(run, tab_id) if (args.clear_indicator and tab_id) else None
+        original_label: str | None = None
+        active = False
+        if args.clear_indicator and tab_id:
+            original_label = saved_tab_label(run, tab_id)
+            active = tab_has_active_run(every_run()[0], tab_id)
         result = {
             "run": run.id,
             "phase": run.phase,
@@ -1705,7 +1710,7 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
             "learned": run.last("learned") is not None,
         }
     if args.clear_indicator:
-        result["herdr"] = herdr_clear_indicator(original_label)
+        result["herdr"] = dict(ACTIVE_RUN_INDICATOR) if active else herdr_clear_indicator(original_label)
     return result
 
 
