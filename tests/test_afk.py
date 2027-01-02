@@ -42,6 +42,8 @@ class World:
         self.states: dict[Any, str] = {}
         monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp / "config"))
         monkeypatch.setenv("XDG_STATE_HOME", str(tmp / "state"))
+        for var in ("HERDR_ENV", "HERDR_TAB_ID", "HERDR_PANE_ID", "HERDR_BIN_PATH"):
+            monkeypatch.delenv(var, raising=False)
         monkeypatch.setattr(afk, "now", lambda: self.time)
         monkeypatch.setattr(afk, "machine", lambda: "box")
         monkeypatch.setattr(afk, "this_session", lambda: dict(self.session))
@@ -1381,7 +1383,8 @@ def test_repository_names_agree_across_url_forms(url: str, name: str | None) -> 
 
 
 def test_worktrees_share_one_identity_and_the_command_line_works(tmp_path: Path) -> None:
-    env = {**os.environ, "XDG_CONFIG_HOME": str(tmp_path / "c"), "XDG_STATE_HOME": str(tmp_path / "s")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("HERDR_")}
+    env.update({"XDG_CONFIG_HOME": str(tmp_path / "c"), "XDG_STATE_HOME": str(tmp_path / "s")})
     repo, tree = tmp_path / "repo", tmp_path / "tree"
 
     def git(*argv: str) -> None:
@@ -1431,3 +1434,186 @@ def test_the_skill_names_only_commands_the_helper_has(harness: str) -> None:
     named = set(re.findall(r"`A ([a-z][a-z-]*)", text))
     assert named and named <= commands
     assert "herdr" not in text
+
+
+# --- herdr display indicators -------------------------------------------------
+
+
+class FakeHerdr:
+    """In-memory stand-in for `herdr` tab and pane metadata commands."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, label: str = "horch", fail: set[str] | None = None) -> None:
+        self.tab_id = "w1:t1"
+        self.pane_id = "w1:p1"
+        self.label = label
+        self.fail = set(fail or ())
+        self.calls: list[list[str]] = []
+        monkeypatch.setenv("HERDR_ENV", "1")
+        monkeypatch.setenv("HERDR_TAB_ID", self.tab_id)
+        monkeypatch.setenv("HERDR_PANE_ID", self.pane_id)
+        monkeypatch.setattr(afk, "herdr_binary", lambda: "/usr/bin/herdr")
+        monkeypatch.setattr(afk.subprocess, "run", self._run)
+
+    def _run(self, argv: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+        cmd = argv[1:]
+        self.calls.append(cmd)
+        verb = " ".join(cmd[:2])
+        if verb in self.fail or "all" in self.fail:
+            return subprocess.CompletedProcess(argv, 1, "", "boom")
+        if cmd[:2] == ["tab", "get"]:
+            payload = {"result": {"tab": {"tab_id": cmd[2], "label": self.label}}}
+            return subprocess.CompletedProcess(argv, 0, json.dumps(payload), "")
+        if cmd[:2] == ["tab", "rename"]:
+            rest = cmd[3:] if cmd[2] == "--" else cmd[2:]
+            self.label = rest[1]
+            return subprocess.CompletedProcess(argv, 0, "{}", "")
+        if cmd[:2] == ["pane", "report-metadata"]:
+            return subprocess.CompletedProcess(argv, 0, "{}", "")
+        raise AssertionError(f"unexpected herdr call: {argv}")
+
+    def pane_calls(self) -> list[list[str]]:
+        return [call for call in self.calls if call[:2] == ["pane", "report-metadata"]]
+
+
+def test_herdr_indicators_start_resume_close_and_next_plan(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    herdr = FakeHerdr(monkeypatch, label="horch")
+
+    first = world.ok("plan", world.file(plan()))
+    assert first["herdr"] == {"tab": "unchanged", "pane": "cleared"}
+    assert herdr.label == "horch"
+    assert herdr.pane_calls()[-1] == [
+        "pane", "report-metadata", "w1:p1", "--source", "activeloom.afk",
+        "--clear-token", "afk_state", "--clear-token", "afk_remaining",
+    ]
+
+    started = world.ok("start", first["run"], "--engine", "claude")
+    assert started["herdr"] == {"tab": "set", "pane": "set"}
+    assert herdr.label == "\U0001f319 horch"
+    assert herdr.pane_calls()[-1] == [
+        "pane", "report-metadata", "w1:p1", "--source", "activeloom.afk",
+        "--token", "afk_state=running", "--token", "afk_remaining=2",
+    ]
+
+    item_started = world.ok("item", first["run"], "1", "started")
+    assert item_started["herdr"] == {"pane": "set"}
+    assert herdr.pane_calls()[-1] == [
+        "pane", "report-metadata", "w1:p1", "--source", "activeloom.afk",
+        "--token", "afk_state=running", "--token", "afk_remaining=2",
+    ]
+
+    item_done = world.ok("item", first["run"], "1", "finished", "--ref", "pr:12")
+    assert item_done["herdr"] == {"pane": "set"}
+    assert herdr.pane_calls()[-1] == [
+        "pane", "report-metadata", "w1:p1", "--source", "activeloom.afk",
+        "--token", "afk_state=running", "--token", "afk_remaining=1",
+    ]
+
+    # Resuming never double-prefixes the tab label.
+    world.kill()
+    resumed = world.ok("start", first["run"], "--engine", "claude")
+    assert resumed["resumed"] is True
+    assert resumed["herdr"] == {"tab": "set", "pane": "set"}
+    assert herdr.label == "\U0001f319 horch"
+    assert herdr.pane_calls()[-1] == [
+        "pane", "report-metadata", "w1:p1", "--source", "activeloom.afk",
+        "--token", "afk_state=running", "--token", "afk_remaining=1",
+    ]
+
+    world.ok("item", first["run"], "2", "parked", "--needs", "an answer")
+    assert herdr.pane_calls()[-1] == [
+        "pane", "report-metadata", "w1:p1", "--source", "activeloom.afk",
+        "--token", "afk_state=running", "--token", "afk_remaining=0",
+    ]
+
+    closed = world.ok("close", first["run"], "work_done")
+    assert closed["herdr"] == {"tab": "set", "pane": "set"}
+    assert herdr.label == "\u2b50 horch"
+    assert herdr.pane_calls()[-1] == [
+        "pane", "report-metadata", "w1:p1", "--source", "activeloom.afk",
+        "--token", "afk_state=done", "--clear-token", "afk_remaining",
+    ]
+
+    # Next plan restores the original tab label and clears pane metadata.
+    second = world.ok("plan", world.file(plan()))
+    assert second["herdr"] == {"tab": "restored", "pane": "cleared"}
+    assert herdr.label == "horch"
+    assert herdr.pane_calls()[-1] == [
+        "pane", "report-metadata", "w1:p1", "--source", "activeloom.afk",
+        "--clear-token", "afk_state", "--clear-token", "afk_remaining",
+    ]
+
+
+@pytest.mark.parametrize("initial", ["\U0001f319 horch", "\u2b50 horch", "\U0001f319 \u2b50 horch"])
+def test_herdr_start_strips_existing_prefixes(world: World, monkeypatch: pytest.MonkeyPatch, initial: str) -> None:
+    herdr = FakeHerdr(monkeypatch, label=initial)
+    run = world.plan()
+    assert herdr.label == "horch"
+    herdr.label = initial
+    world.ok("start", run, "--engine", "claude")
+    assert herdr.label == "\U0001f319 horch"
+
+
+def test_herdr_report_clear_indicator_restores_tab_and_clears_pane(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    herdr = FakeHerdr(monkeypatch, label="horch")
+    run = world.started()
+    world.ok("close", run, "owner_stop")
+    assert herdr.label == "\u2b50 horch"
+
+    plain = world.ok("report", run)
+    assert "herdr" not in plain
+    assert herdr.label == "\u2b50 horch"
+
+    cleared = world.ok("report", run, "--clear-indicator")
+    assert cleared["herdr"] == {"tab": "restored", "pane": "cleared"}
+    assert herdr.label == "horch"
+
+
+def test_herdr_plan_does_not_overwrite_manually_renamed_tab(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    herdr = FakeHerdr(monkeypatch, label="horch")
+    run = world.started()
+    world.ok("close", run, "owner_stop")
+    herdr.label = "custom-name"
+    res = world.ok("plan", world.file(plan()))
+    assert res["herdr"] == {"tab": "unchanged", "pane": "cleared"}
+    assert herdr.label == "custom-name"
+
+
+def test_herdr_indicators_degrade_gracefully_outside_herdr_and_on_failure(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Outside herdr (HERDR_ENV unset): succeeds unchanged, reports unavailable.
+    run = world.ok("plan", world.file(plan()))
+    assert run["herdr"] == {"tab": "unavailable", "pane": "unavailable"}
+    started = world.ok("start", run["run"], "--engine", "claude")
+    assert started["herdr"] == {"tab": "unavailable", "pane": "unavailable"}
+    closed = world.ok("close", run["run"], "owner_stop")
+    assert closed["herdr"] == {"tab": "unavailable", "pane": "unavailable"}
+
+    # HERDR_ENV=1 but binary missing: succeeds unchanged, reports unavailable.
+    monkeypatch.setenv("HERDR_ENV", "1")
+    monkeypatch.setenv("HERDR_TAB_ID", "w1:t1")
+    monkeypatch.setenv("HERDR_PANE_ID", "w1:p1")
+    monkeypatch.setattr(afk, "herdr_binary", lambda: None)
+    run2 = world.ok("plan", world.file(plan()))
+    assert run2["herdr"] == {"tab": "unavailable", "pane": "unavailable"}
+
+    # Binary present but every herdr command fails: afk still exits 0.
+    FakeHerdr(monkeypatch, label="horch", fail={"all"})
+    started2 = world.ok("start", run2["run"], "--engine", "claude")
+    assert started2["herdr"] == {"tab": "failed", "pane": "failed"}
+    item2 = world.ok("item", run2["run"], "1", "started")
+    assert item2["herdr"] == {"pane": "failed"}
+    closed2 = world.ok("close", run2["run"], "owner_stop")
+    assert closed2["herdr"] == {"tab": "failed", "pane": "failed"}
+    next_plan = world.ok("plan", world.file(plan()))
+    assert next_plan["herdr"] == {"tab": "failed", "pane": "failed"}
+
+
+def test_herdr_refused_commands_do_not_mutate_indicators(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    herdr = FakeHerdr(monkeypatch, label="horch")
+    run = world.started()
+    assert herdr.label == "\U0001f319 horch"
+    calls_before = len(herdr.calls)
+    assert "work-left" in world.no("close", run, "work_done")
+    assert herdr.label == "\U0001f319 horch"
+    assert len(herdr.calls) == calls_before
