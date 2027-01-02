@@ -151,6 +151,7 @@ def test_release_gate_rejects_skew_before_querying_regression(repo: Path) -> Non
     assert "Agy surface check failed" in result.stderr
 
 
+@pytest.mark.fast
 def test_workflow_gates_run_before_distribution() -> None:
     for name in ("sync-from-upstream.yml.template", "sync-from-upstream-token.yml.template"):
         source = (ROOT / ".github/workflows" / name).read_text()

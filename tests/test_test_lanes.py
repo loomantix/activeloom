@@ -237,6 +237,7 @@ def test_every_regression_marked_module_has_a_ci_trigger() -> None:
             "tests/test_declined_engine.py",
             "tests/test_owner_transition.py",
             "tests/test_restart_transaction.py",
+            "tests/test_review_chain_runner.py",
             "tests/test_review_order_draw.py",
             "tests/test_review_restart_rounds.py",
             "tests/test_review_run_state.py",

@@ -87,6 +87,7 @@ GROUPS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             *_skill("reviewit"),
             ".codex/references/review-chain-runner.md",
             ".activeloom-review.json",
+            "tests/controller_remote.py",
         ),
         (
             "tests/test_review_chain_runner.py",

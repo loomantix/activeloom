@@ -59,6 +59,7 @@ def load_module(helper: Path) -> ModuleType:
     return module
 
 
+@pytest.mark.fast
 def test_macos_boot_identity(helper: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import sys
 
@@ -77,6 +78,7 @@ def test_macos_boot_identity(helper: Path, monkeypatch: pytest.MonkeyPatch) -> N
     assert calls[0][1]["timeout"] == 5
 
 
+@pytest.mark.fast
 def test_linux_budget_probes_keep_proc_evidence(helper: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import sys
 
@@ -99,6 +101,7 @@ def test_linux_budget_probes_keep_proc_evidence(helper: Path, monkeypatch: pytes
     assert not module._budget_owner_exists(54321)
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize("output", ["", "unknown", "a" * 32])
 def test_macos_invalid_boot_identity_fails_closed(
     helper: Path, monkeypatch: pytest.MonkeyPatch, output: str
@@ -112,6 +115,7 @@ def test_macos_invalid_boot_identity_fails_closed(
         module._budget_boot()
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize("error", [FileNotFoundError(), subprocess.TimeoutExpired("sysctl", 5),
                                    subprocess.CalledProcessError(1, "sysctl")])
 def test_macos_unavailable_boot_identity_keeps_reservation(
@@ -134,6 +138,7 @@ def test_macos_unavailable_boot_identity_keeps_reservation(
     assert path.read_bytes() == before
 
 
+@pytest.mark.fast
 @pytest.mark.parametrize("error,exists", [(None, True), (ProcessLookupError(), False),
                                          (PermissionError(), True)])
 def test_macos_controller_probe(helper: Path, monkeypatch: pytest.MonkeyPatch,
@@ -291,6 +296,7 @@ def test_invalid_accounting_or_unsafe_state_fails_closed(helper: Path, tmp_path:
     assert run(helper, "budget-show", "--file", str(path)).returncode != 0
 
 
+@pytest.mark.fast
 def test_monotonic_rollback_or_reboot_never_refunds(helper: Path, tmp_path: Path,
                                                   monkeypatch: pytest.MonkeyPatch) -> None:
     import time
@@ -318,6 +324,7 @@ def test_monotonic_rollback_or_reboot_never_refunds(helper: Path, tmp_path: Path
     assert path.read_bytes() == before
 
 
+@pytest.mark.fast
 def test_generated_budget_regions_match_the_canonical_sources() -> None:
     for suffix, name in (("py", "agent-loop-state.py"), ("sh", "agent-loop.sh")):
         expected = (ROOT / "scripts" / f"agent-loop-budget.{suffix}.inc").read_text()

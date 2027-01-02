@@ -70,10 +70,11 @@ PR runs.
 | Focused    | A changed integration behavior needs a specific regression case | `python3 scripts/run-tests.py focused tests/test_agent_loop.py::test_v3_clean_results_attest_and_converge` |
 | Regression | Weekly or a deliberate full checkpoint                          | `gh workflow run regression.yml --ref <branch>`                                                            |
 
-Bare `python3 -m pytest` also selects the fast lane. Fast and focused local runs
-use two workers and a 120-second deadline through `run-tests.py`. The full local
-suite requires `python3 scripts/run-tests.py regression` (four workers, 20-minute
-deadline). A timeout fails the command and stops its worker process group.
+Bare `python3 -m pytest` also selects the fast lane. Through `run-tests.py`, fast
+runs use four workers and a 180-second deadline, and focused runs use two workers
+and a 120-second deadline. The full local suite requires
+`python3 scripts/run-tests.py regression` (four workers, 20-minute deadline). A
+timeout fails the command and stops its worker process group.
 
 Ordinary `ci.yml` runs the fast lane on PRs, pushes to `main`, and manual
 dispatches. The required `Python types + tests` check includes mypy and fast

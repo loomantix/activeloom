@@ -335,6 +335,7 @@ def test_an_interrupted_command_resumes_after_ending_the_run(chain: Chain, monke
     assert sum("local-review-run-end:" in row["body"] for row in chain.remote.rows) == 1
 
 
+@pytest.mark.fast
 def test_skills_keep_the_refusal_and_the_restart_with_the_herder() -> None:
     for root in (".claude", ".codex", ".agents"):
         herder = (ROOT / root / "skills/hreview/SKILL.md").read_text()

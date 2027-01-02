@@ -42,6 +42,7 @@ def start(approval: dict[str, Any], operation: Any, fingerprint: str = FINGERPRI
     return herd.restart_transaction("acme/widgets", 7, HEAD, approval["id"], fingerprint, operation)
 
 
+@pytest.mark.fast
 def test_prepublication_validation_failure_preserves_approval(approval: dict[str, Any]) -> None:
     def invalid(record: Any, reserve: Any) -> None:
         raise ValueError("invalid scope")
@@ -51,6 +52,7 @@ def test_prepublication_validation_failure_preserves_approval(approval: dict[str
     assert herd.check_restart("acme/widgets", 7, HEAD)["used"] is None
 
 
+@pytest.mark.fast
 def test_uncertain_publish_reconciles_one_run(approval: dict[str, Any]) -> None:
     remote: list[str] = []
 
@@ -204,6 +206,7 @@ def test_expired_intent_can_only_reconcile(approval: dict[str, Any], monkeypatch
     assert start(approval, lambda record, reserve: RUN) == RUN
 
 
+@pytest.mark.fast
 def test_different_run_is_refused(approval: dict[str, Any]) -> None:
     def publish(record: Any, reserve: Any) -> None:
         reserve(RUN)
