@@ -26,6 +26,15 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 ISSUES_SCRIPTS_DIR = REPO_ROOT / ".claude" / "skills" / "issues" / "scripts"
 
 
+@pytest.fixture(autouse=True)
+def _no_conditional_read_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep review helpers out of the user's conditional-request cache.
+
+    Tests of the cache opt back in with a temporary directory.
+    """
+    monkeypatch.setenv("ACTIVELOOM_GH_CACHE", "off")
+
+
 @pytest.fixture
 def offline_github(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Reject unmocked gh calls; individual fake transports may shadow this guard."""

@@ -104,8 +104,9 @@ Solo review is permitted but must be declared with a recorded reason.
 2. Push the feature branch and open or reuse its draft PR. Record the PR number,
    head SHA, and all existing review threads before any reviewer runs.
 3. Declare the roster with the ledger helper's `post-roster`, naming the author
-   engine and this PR's reviewer engines. Participation is declared, never
-   inferred: an engine that has not attested is otherwise indistinguishable from
+   engine and this PR's reviewer engines. List the author among the
+   reviewers when it takes part; otherwise pass `--exclude-author`.
+   Participation is declared, never inferred: an engine that has not attested is otherwise indistinguishable from
    one that was never going to run, so nothing downstream can tell an incomplete
    round from a finished one. A solo relay is `--reviewers none` with the reason
    in the content file.
@@ -161,11 +162,16 @@ Solo review is permitted but must be declared with a recorded reason.
    every local-review thread contains a disposition reply and is resolved.
    Revalidate the exact PR head, then mark the PR ready.
 
-The author engine's own adversarial pass never counts toward coverage. It
-re-reads the change while still holding the rationale that produced it, which is
-the opposite of the cold read the relay exists to obtain. `coverage` reports it
-as `authorAttested` so the fact stays visible, but the tier counts distinct
-non-author engines only.
+By default (`review.exclude_author: false`), a fresh independent review session
+by the PR author engine participates in the roster and can cover declined lenses
+as long as it was not the `lastMaterialFixer`. When strict author exclusion is
+enabled (`review.exclude_author: true`, or on legacy rosters without
+`exclude-author=`), the author engine is excluded from the roster and cannot
+cover declined lenses. Only `hreview` reads that setting, for a PR without a
+roster; an existing roster keeps its mode, and a manual `post-roster` needs
+`--exclude-author`. In both modes, `coverage` reports the author's own
+attestation as `authorAttested` and reports `nonAuthorAttested` separately so
+cross-engine coverage stays visible.
 
 ## Finding severity
 
@@ -555,7 +561,8 @@ into every harness root. Invoke this root's copy:
 
 Every root's copy is the same bytes, so an engine reviewing from another root
 runs the same controller against the same markers. Its commands are `start-run`, `next-pass`,
-`authorize-pass`, `finish-run`, `post-handoff`, `show-handoff`, and the read-only `run-state`
+`authorize-pass`, `recover-pass`, `decline-pass`, `finish-run`, `transition-run`, `post-handoff`, `show-handoff`,
+and the read-only `authorize-fix`, `user-handoff`, `user-pass-status`, and `run-state`
 (latest run state, restart and scope-decision requirements). It implements neither `status` nor `resume-run`. For legacy unsequenced runs, select one past this engine's highest completed round inside
 the active run (1 when it has none), then confirm it with `authorize-pass`.
 An aborted run is terminal in this controller. Preserve its evidence; a new
@@ -581,6 +588,10 @@ round trip. List the initiating engine first. A clean first cycle can converge
 without a return pass when every participant holds evidence at the exact
 current head. For literal
 repeated steps, use the runner's finite `--chain` instead of `--cycle`.
+
+`next-pass` can also return `owed_lenses` and `suppressed_lenses`. Put both in
+the pass brief: the pass runs every owed lens, even in a Lean or convergence
+round that would drop it, and does not ask for a suppressed lens again.
 
 Convergence requires every participant's latest attestation on the current
 head. Any material fix requires a later clean or minor pass by a different
@@ -684,6 +695,16 @@ reply, or resolve contract.
 to `critique`; typing the deep skill does not select the deep path. `reviewit`'s
 iteration cap matches the tier's round cap numerically — two at Lean, four at
 Deep.
+
+### Read the prior pass before every review
+
+Before running any lane, read what earlier reviewers left on the PR, as
+"Rebuild context from GitHub" in `.agents/references/local-review-ledger.md`
+lists. This does not depend on the session mode or on the user asking to
+continue. The attestations are the authority: a `local-review-handoff:v1`
+comment only adds to them, and a missing one never stops a pass. Where one
+exists, `local-review-handoff.py show-handoff` verifies it. A handoff that
+targets another engine is a stop.
 
 ## Recover a blocked pass
 
@@ -880,6 +901,12 @@ When `emit` is true, invoke the ledger's `emit-telemetry` command with:
 - `--status clean`, `changed`, or `blocked` as actually observed;
 - `--token-source unavailable`, omitting token/model/version arguments;
 - `--findings-file` pointing to an explicit numeric findings object below.
+
+For a finished v4 result, also pass `--completed-lens <id>` for each entry of its
+`completedLenses`, `--model-id <id>` when the model is known, and
+`--declined-lenses-file <file>` holding its `declinedLenses` array as JSON
+(`jq .declinedLenses <result-file>`). Omit all three for a cleanup, a blocked
+pass or a v3 result.
 
 Omit `--changeset-file` to use the package's changeset classifier. A cleanup
 that stops at its previously spent latch reports `clean`. Pass the original

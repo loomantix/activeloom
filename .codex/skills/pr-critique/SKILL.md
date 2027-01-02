@@ -17,16 +17,9 @@ resolved threads are required input to this pass, not optional background.
 Telemetry markers are not: exclude them by marker prefix and never carry them
 into a lane prompt or packet.
 
-Take the pass telemetry snapshot before reading or classifying anything, per
-`.codex/REVIEW_WORKFLOW.md` "Pass Telemetry". A relay leg is a full review pass
-and costs like one; leaving it out would make cross-engine review look free. The
-helper is a no-op when extraction is not enabled for this repository, and it
-reports the separate emission gate that decides whether this pass may publish a
-record at all.
-
 Read the prior pass before running any lane, per
 `.codex/REVIEW_WORKFLOW.md` "Read the prior pass before every
-review". Read existing `local-review-pass:v3` / `local-review-complete:v3`
+review". Read existing `local-review-pass` / `local-review-complete` (v3 or v4)
 attestations, their bodies, and the inline threads they name. Their absence is
 normal before the first reviewer and does not itself block a pass. Follow the
 current run and any authenticated handoff; do not re-litigate a fingerprint
@@ -82,6 +75,13 @@ overrode a small-change recommendation, when a small change's open PR already
 carries a tier marker, or when
 `$AGENT_LOOP_REVIEW_RESULT_FILE` is set and the controller that scheduled this
 pass owns the gate.
+
+Only measure passes that continue past Step 0. Resolve the pass identity per
+`.codex/REVIEW_WORKFLOW.md` "Pass Telemetry", then run
+`node .codex/skills/critique/scripts/usage-snapshot.js snapshot --out "<telemetry-dir>/usage-start.json"`
+before reviewing the diff. Reuse a runner-owned review boundary when present. This skill owns the
+pass's one `review` record: the `critique` run in Phase 1 reuses this boundary and
+key and emits nothing, and Phase 4 emits once, also when the pass stops blocked.
 
 ## Review profile preflight
 
@@ -268,12 +268,15 @@ commit or push. Report the clean result.
 
 ## Phase 4: Hand back
 
-Once the pass result is finalized and any fix commits are pushed, take the
-prompt-stack digests and emit this pass's telemetry record per
+Once the pass result is finalized and any fix commits are pushed, run
+`node .codex/skills/critique/scripts/usage-snapshot.js delta --start "<telemetry-dir>/usage-start.json" --out-dir "<telemetry-dir>"`,
+take the prompt-stack digests, and when `emit` is true invoke
+`node .codex/skills/critique/scripts/review-ledger.js emit-telemetry` per
 `.codex/REVIEW_WORKFLOW.md` "Pass Telemetry", with `--pass-type review` and the
 status this pass reached. A record that cannot name the prompt generation it ran
 on cannot be compared against the next one, so the two digests are part of
-emitting, not an optional extra. Emission exits zero
+emitting, not an optional extra. Skip emission when the helper reports
+`emit: false`. Emission exits zero
 whether or not it succeeded: report the outcome and move on. Reporting this
 pass's own measured spend in the summary below is permitted; reading any earlier
 pass's record is not.

@@ -201,8 +201,9 @@ session that implemented the feature before review started.
    including resolved and outdated threads. Telemetry markers are not review
    context: exclude them by marker prefix and never carry them into a lane's
    prompt or packet. Where any remaining thread carries a v3 finding or
-   disposition record, write its comment ID to an owner-only file before
-   running a lane: that snapshot is the ledger's
+   disposition record, write its comment IDs before running a lane to an
+   owner-only regular file as a JSON array of unique positive integers (for
+   example `[123, 456]`, or `[]` when none exist): that snapshot is the ledger's
    `--historical-comment-ids-file`, and it is the one attestation input that
    cannot be reconstructed once this pass has posted its own findings.
 

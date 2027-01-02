@@ -492,6 +492,25 @@ describe('silent summary', () => {
     expect(summary.summary).not.toMatch(/<!--|claude|round/i);
   });
 
+  it('names declined lenses that nobody covered', () => {
+    const store = new LocalStore(root, REPO, PR);
+    const state = store.read();
+    const end = (attribute: string) => ({
+      ...state,
+      issue_comments: [
+        {
+          body: `<!-- local-review-run-end:v1 id=${'a'.repeat(64)} outcome=exhausted head=${HEAD}${attribute} -->\nEnded.`,
+        },
+      ] as typeof state.issue_comments,
+    });
+    expect(renderSummary(store, end('')).summary).not.toContain('Declined');
+    expect(
+      renderSummary(store, end(' uncovered-lenses=security-reviewer')).summary,
+    ).toContain(
+      'Declined lenses no other reviewer covered: security-reviewer.',
+    );
+  });
+
   it('renders corrected severity when an upward severity correction precedes the fix', () => {
     const posted = finding(
       'null-guard',

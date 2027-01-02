@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import {
   CANONICAL_TOKEN_BUCKETS,
+  DECLINED_LENS_REASONS,
+  MODEL_ID_RE,
   OPEN_TOKEN_RE,
   PROVIDER_BUCKET_KEY_RE,
   SHA_64_RE,
@@ -17,6 +19,7 @@ import {
   TOKEN_RE,
   isCanonicalUtcTimestamp,
 } from './constants.js';
+import { isSupportedLens } from './lens-coverage.js';
 import { errorMessage, fail, LedgerError } from './errors.js';
 import {
   assertActor,
@@ -42,8 +45,11 @@ import type {
   BuildTelemetryParams,
   Changeset,
   ChangesetLines,
+  DeclinedLensReason,
   EmitTelemetryResult,
+  SupportedLens,
   SupportedSeverity,
+  TelemetryDeclinedLens,
   TelemetryFindings,
   TelemetryFindingsInput,
   TelemetryLane,
@@ -475,6 +481,74 @@ export function validateTelemetryRecord(value: unknown): TelemetryRecord {
     ? rawLanes.map(validateLane)
     : undefined;
 
+  let completedLenses: SupportedLens[] | undefined;
+  if (source['completedLenses'] !== undefined) {
+    const rawCompleted = source['completedLenses'];
+    if (!Array.isArray(rawCompleted)) {
+      fail('telemetry completedLenses must be an array when present');
+    }
+    const seen = new Set<SupportedLens>();
+    completedLenses = [];
+    for (const item of rawCompleted) {
+      if (!isSupportedLens(item)) {
+        fail(`telemetry completedLenses has unknown lens: ${String(item)}`);
+      }
+      if (seen.has(item)) {
+        fail(`telemetry completedLenses has duplicate lens: ${item}`);
+      }
+      seen.add(item);
+      completedLenses.push(item);
+    }
+  }
+
+  let declinedLenses: TelemetryDeclinedLens[] | undefined;
+  if (source['declinedLenses'] !== undefined) {
+    const rawDeclined = source['declinedLenses'];
+    if (!Array.isArray(rawDeclined)) {
+      fail('telemetry declinedLenses must be an array when present');
+    }
+    const completedSet = new Set<SupportedLens>(completedLenses ?? []);
+    const seen = new Set<SupportedLens>();
+    declinedLenses = [];
+    for (const item of rawDeclined) {
+      const row = requireObject(item, 'declinedLenses[]');
+      const lens = row['lens'];
+      if (!isSupportedLens(lens)) {
+        fail(`telemetry declinedLenses[] has unknown lens: ${String(lens)}`);
+      }
+      if (lens === 'code-reviewer') {
+        fail('telemetry declinedLenses[] cannot include code-reviewer');
+      }
+      if (seen.has(lens)) {
+        fail(`telemetry declinedLenses[] has duplicate lens: ${lens}`);
+      }
+      if (completedSet.has(lens)) {
+        fail(
+          `telemetry lens ${lens} cannot appear in both completedLenses and declinedLenses`,
+        );
+      }
+      const reason = requireEnum(
+        row['reason'],
+        DECLINED_LENS_REASONS,
+        'declinedLenses[].reason',
+      ) as DeclinedLensReason;
+      if (typeof row['carried'] !== 'boolean') {
+        fail('telemetry declinedLenses[].carried must be a boolean');
+      }
+      const model = row['model'];
+      if (typeof model !== 'string' || !MODEL_ID_RE.test(model)) {
+        fail('telemetry declinedLenses[].model must be a model ID or unknown');
+      }
+      seen.add(lens);
+      declinedLenses.push({ lens, reason, carried: row['carried'], model });
+    }
+  }
+
+  let modelId: string | null | undefined;
+  if (source['modelId'] !== undefined) {
+    modelId = requireNullableToken(source['modelId'], 'modelId');
+  }
+
   const changeset = validateChangeset(source['changeset']);
   if (status === 'skipped' && changeset.reviewSignificantFiles > 0) {
     fail('a skipped pass cannot carry review-significant files');
@@ -527,6 +601,9 @@ export function validateTelemetryRecord(value: unknown): TelemetryRecord {
     tokenSource,
     tokens,
     ...(lanes === undefined ? {} : { lanes }),
+    ...(completedLenses === undefined ? {} : { completedLenses }),
+    ...(declinedLenses === undefined ? {} : { declinedLenses }),
+    ...(modelId === undefined ? {} : { modelId }),
     truncated,
     durationSeconds: durationSeconds as number | null,
     changeset,
@@ -626,6 +703,13 @@ export function buildTelemetryRecord(
     tokenSource: params.tokenSource,
     tokens,
     ...(lanes === undefined ? {} : { lanes }),
+    ...(params.completedLenses === undefined
+      ? {}
+      : { completedLenses: [...params.completedLenses] }),
+    ...(params.declinedLenses === undefined
+      ? {}
+      : { declinedLenses: [...params.declinedLenses] }),
+    ...(params.modelId === undefined ? {} : { modelId: params.modelId }),
     truncated: params.truncated,
     durationSeconds: params.durationSeconds ?? null,
     changeset: params.changeset,
@@ -657,6 +741,13 @@ function knownTelemetryRecord(value: unknown): TelemetryRecord {
     tokenSource: record.tokenSource,
     tokens: record.tokens,
     ...(!record.lanes ? {} : { lanes: record.lanes }),
+    ...(record.completedLenses === undefined
+      ? {}
+      : { completedLenses: record.completedLenses }),
+    ...(record.declinedLenses === undefined
+      ? {}
+      : { declinedLenses: record.declinedLenses }),
+    ...(record.modelId === undefined ? {} : { modelId: record.modelId }),
     truncated: record.truncated,
     durationSeconds: record.durationSeconds,
     changeset: record.changeset,

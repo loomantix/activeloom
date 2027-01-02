@@ -1,7 +1,10 @@
 import {
   COMPLETE_V3_RE,
+  COMPLETE_V4_RE,
   engineIdentity,
   PASS_V3_RE,
+  PASS_V4_RE,
+  RECOVERY_V1_RE,
   ROSTER_ANY_MARKER,
   ROSTER_V1_MARKER,
   ROSTER_V1_RE,
@@ -22,6 +25,11 @@ import {
   verifyIssueComment,
 } from './github.js';
 import { requireSha, sha256Text } from './hash.js';
+import {
+  evaluateLensCoverage,
+  parseCompletedLensesMarker,
+  parseDeclinedLensesMarker,
+} from './lens-coverage.js';
 import { reviewRunForComment, reviewRuns } from './runs.js';
 import {
   matchMarkerLine,
@@ -34,26 +42,55 @@ import type {
   CoverageParams,
   CoverageResult,
   CoverageTier,
+  DeclinedLensEntry,
+  LensCoveragePass,
   PostRosterParams,
   PostRosterResult,
   RosterMatch,
   RosterReport,
   SupportedEngine,
+  SupportedLens,
 } from './types.js';
 
 /** Parse the `reviewers=` field into a validated engine list. */
 export function parseReviewers(
   raw: string,
   author: SupportedEngine,
+  options?: { excludeAuthor?: boolean | undefined },
 ): SupportedEngine[] {
   if (raw === 'none') {
     return [];
   }
-  return validateReviewers(raw.split(','), author);
+  const reviewers = validateReviewers(
+    raw.split(','),
+    author,
+    engineIdentity,
+    options,
+  );
+  requireIndependentReviewer(reviewers, author);
+  return reviewers;
+}
+
+/** Refuse a new roster whose only reviewer is the author: that is solo review. */
+function requireIndependentReviewer(
+  reviewers: readonly SupportedEngine[],
+  author: SupportedEngine,
+): void {
+  if (
+    reviewers.length > 0 &&
+    reviewers.every(
+      (engine) => engineIdentity(engine) === engineIdentity(author),
+    )
+  ) {
+    fail(
+      'the author engine cannot be the only reviewer; declare a solo relay with --reviewers none',
+    );
+  }
 }
 
 /**
- * Validate that reviewers are supported engines, distinct, and exclude the author.
+ * Validate that reviewers are supported engines, distinct, and respect
+ * `excludeAuthor` when enabled.
  *
  * A stored roster passes `sameSpelling`: one naming both spellings of an engine
  * must still parse so that a new roster can supersede it. Coverage refuses it.
@@ -62,9 +99,16 @@ function validateReviewers(
   reviewers: readonly string[],
   author: SupportedEngine,
   identity: (engine: string) => string = engineIdentity,
+  options?: { excludeAuthor?: boolean | undefined },
 ): SupportedEngine[] {
-  if (reviewers.length > 2) {
-    fail('a roster may declare at most two reviewers');
+  const excludeAuthor = options?.excludeAuthor ?? false;
+  const maxReviewers = excludeAuthor ? 2 : 3;
+  if (reviewers.length > maxReviewers) {
+    fail(
+      excludeAuthor
+        ? 'a roster may declare at most two reviewers'
+        : 'a roster may declare at most three reviewers',
+    );
   }
   const validated: SupportedEngine[] = [];
   for (const candidate of reviewers) {
@@ -72,7 +116,7 @@ function validateReviewers(
       fail(`reviewer must be one of: ${SUPPORTED_ENGINES.join(', ')}`);
     }
     const engine = candidate as SupportedEngine;
-    if (identity(engine) === identity(author)) {
+    if (excludeAuthor && identity(engine) === identity(author)) {
       fail(
         engine === author
           ? 'the author engine cannot also be listed as a reviewer'
@@ -102,17 +146,25 @@ function sameSpelling(engine: string): string {
 function parseStoredReviewers(
   raw: string,
   author: SupportedEngine,
+  excludeAuthor: boolean,
 ): SupportedEngine[] {
   return raw === 'none'
     ? []
-    : validateReviewers(raw.split(','), author, sameSpelling);
+    : validateReviewers(raw.split(','), author, sameSpelling, {
+        excludeAuthor,
+      });
 }
 
 /** Refuse an effective roster that counts one engine twice. */
 function requireDistinctEngines(roster: RosterReport): void {
   if (roster.author === null) return;
-  const identities = [roster.author, ...roster.reviewers].map(engineIdentity);
-  if (new Set(identities).size === identities.length) return;
+  const reviewerIdentities = roster.reviewers.map(engineIdentity);
+  const distinctReviewers =
+    new Set(reviewerIdentities).size === reviewerIdentities.length;
+  const authorExcluded =
+    !roster.excludeAuthor ||
+    !reviewerIdentities.includes(engineIdentity(roster.author));
+  if (distinctReviewers && authorExcluded) return;
   fail(
     `roster comment ${roster.commentId} names gemini and antigravity, which are one engine; declare a corrected roster with post-roster`,
   );
@@ -124,17 +176,21 @@ export function rosterDigestInput(fields: {
   reviewers: string;
   head: string;
   supersedes: number | null;
+  excludeAuthor?: boolean | undefined;
   content: string;
 }): string {
-  return [
+  const lines = [
     'local-review-roster:v2',
     `author=${fields.author}`,
     `reviewers=${fields.reviewers}`,
     `head=${fields.head}`,
     `supersedes=${fields.supersedes === null ? 'none' : fields.supersedes}`,
-    '',
-    fields.content,
-  ].join('\n');
+  ];
+  if (fields.excludeAuthor !== undefined) {
+    lines.push(`exclude-author=${fields.excludeAuthor}`);
+  }
+  lines.push('', fields.content);
+  return lines.join('\n');
 }
 
 /** Render a validated reviewer list as the marker's `reviewers=` value. */
@@ -173,12 +229,16 @@ function matchRosterV2(body: string): RosterMatch {
   if (supersedes !== null && !Number.isSafeInteger(supersedes)) {
     fail('local-review roster supersedes must be a comment id');
   }
+  const rawExcludeAuthor = groups['exclude_author'];
+  const explicitExcludeAuthor =
+    rawExcludeAuthor === undefined ? undefined : rawExcludeAuthor === 'true';
   const expected = sha256Text(
     rosterDigestInput({
       author,
       reviewers: groups['reviewers']!,
       head: groups['head']!,
       supersedes,
+      excludeAuthor: explicitExcludeAuthor,
       content: matched.content,
     }),
   );
@@ -187,12 +247,19 @@ function matchRosterV2(body: string): RosterMatch {
       'authenticated local-review-roster:v2 record has an invalid declaration hash',
     );
   }
+  // Legacy v2 markers without exclude-author= preserve strict author exclusion.
+  const excludeAuthor = explicitExcludeAuthor ?? true;
   return {
     version: 2,
     author,
-    reviewers: parseStoredReviewers(groups['reviewers']!, author),
+    reviewers: parseStoredReviewers(
+      groups['reviewers']!,
+      author,
+      excludeAuthor,
+    ),
     head: groups['head']!,
     supersedes,
+    excludeAuthor,
     digest: groups['declaration_sha']!,
   };
 }
@@ -206,9 +273,10 @@ function matchRosterV1(body: string): RosterMatch {
   return {
     version: 1,
     author,
-    reviewers: parseStoredReviewers(match.groups['reviewers']!, author),
+    reviewers: parseStoredReviewers(match.groups['reviewers']!, author, true),
     head: null,
     supersedes: null,
+    excludeAuthor: true,
     digest: match.groups['content_sha']!,
   };
 }
@@ -219,13 +287,18 @@ export function buildRosterBody(params: {
   reviewers: readonly SupportedEngine[];
   head: string;
   supersedes: number | null;
+  excludeAuthor?: boolean | undefined;
   content: string;
 }): { marker: string; body: string } {
   if (!SUPPORTED_ENGINES.includes(params.author)) {
     fail(`author must be one of: ${SUPPORTED_ENGINES.join(', ')}`);
   }
+  const excludeAuthor = params.excludeAuthor ?? false;
   validateContentString(params.content);
-  validateReviewers(params.reviewers, params.author);
+  validateReviewers(params.reviewers, params.author, engineIdentity, {
+    excludeAuthor,
+  });
+  requireIndependentReviewer(params.reviewers, params.author);
   requireSha(params.head, 'head');
   if (
     params.supersedes !== null &&
@@ -240,6 +313,7 @@ export function buildRosterBody(params: {
       reviewers,
       head: params.head,
       supersedes: params.supersedes,
+      excludeAuthor,
       content: params.content,
     }),
   );
@@ -247,6 +321,7 @@ export function buildRosterBody(params: {
     `${ROSTER_V2_MARKER} author=${params.author} reviewers=${reviewers} ` +
     `head=${params.head} ` +
     `supersedes=${params.supersedes === null ? 'none' : params.supersedes} ` +
+    `exclude-author=${excludeAuthor} ` +
     `declaration-sha256=${declarationSha} -->`;
   return { marker, body: `${marker}\n${params.content}` };
 }
@@ -260,6 +335,7 @@ function absentRoster(): RosterReport {
     head: null,
     commentId: null,
     supersedes: null,
+    excludeAuthor: null,
     chain: [],
   };
 }
@@ -360,6 +436,7 @@ export function resolveRoster(
     head: tip.match.head,
     commentId: tip.id,
     supersedes: tip.match.supersedes,
+    excludeAuthor: tip.match.excludeAuthor,
     chain,
   };
 }
@@ -378,6 +455,7 @@ function resolveLegacyRoster(candidates: RosterCandidate[]): RosterReport {
     head: null,
     commentId: only.id,
     supersedes: null,
+    excludeAuthor: true,
     chain: [only.id],
   };
 }
@@ -440,6 +518,9 @@ export function postRoster(params: PostRosterParams): PostRosterResult {
     (existing.commentId ?? 0) <= currentRun.commentId,
   );
 
+  // An omitted mode keeps the superseded roster's; only an explicit one changes it.
+  const inherited = needsFreshRoster ? null : existing.excludeAuthor;
+  const excludeAuthor = params.excludeAuthor ?? inherited ?? false;
   const replayCandidate =
     existing.present && existing.version === 2 && !needsFreshRoster
       ? buildRosterBody({
@@ -447,6 +528,7 @@ export function postRoster(params: PostRosterParams): PostRosterResult {
           reviewers: params.reviewers,
           head: params.head,
           supersedes: existing.supersedes,
+          excludeAuthor,
           content: params.content,
         })
       : null;
@@ -466,6 +548,7 @@ export function postRoster(params: PostRosterParams): PostRosterResult {
         reviewers: params.reviewers,
         head: params.head,
         supersedes,
+        excludeAuthor,
         content: params.content,
       });
 
@@ -542,6 +625,7 @@ export function postRoster(params: PostRosterParams): PostRosterResult {
     head: params.head,
     supersedes,
     superseded: supersedes !== null,
+    exclude_author: excludeAuthor,
     chain,
     replayed,
     verified: true,
@@ -567,6 +651,67 @@ function matchAttestationMarker(
   return match;
 }
 
+/** Parse one v3 or v4 pass/complete attestation marker at line 1. */
+function parseAttestationRow(
+  body: string,
+): {
+  rawMarker: string;
+  engine: SupportedEngine;
+  round: number;
+  head: string;
+  status: 'clean' | 'changed';
+  classification: 'clean' | 'minor' | 'material';
+  protocolVersion: 3 | 4;
+  completedLenses?: SupportedLens[] | undefined;
+  declinedLenses?: DeclinedLensEntry[] | undefined;
+} | null {
+  const passV4 = matchAttestationMarker(body, PASS_V4_RE);
+  const completeV4 = matchAttestationMarker(body, COMPLETE_V4_RE);
+  const passV3 = matchAttestationMarker(body, PASS_V3_RE);
+  const completeV3 = matchAttestationMarker(body, COMPLETE_V3_RE);
+  const match = passV4 ?? completeV4 ?? passV3 ?? completeV3;
+  if (!match?.groups) {
+    return null;
+  }
+  const engine = match.groups['engine'] as SupportedEngine;
+  const round = parseInt(match.groups['round']!, 10);
+  const head = match.groups['head']!;
+  const isV4 = match === passV4 || match === completeV4;
+  const isClean = match === passV4 || match === passV3;
+  const classification = isClean
+    ? 'clean'
+    : (match.groups['classification'] as 'minor' | 'material');
+  if (isV4) {
+    const completedLenses = parseCompletedLensesMarker(
+      match.groups['completed']!,
+    );
+    const declinedLenses = parseDeclinedLensesMarker(
+      match.groups['declined']!,
+      completedLenses,
+    );
+    return {
+      rawMarker: match[0],
+      engine,
+      round,
+      head,
+      status: isClean ? 'clean' : 'changed',
+      classification,
+      protocolVersion: 4,
+      completedLenses,
+      declinedLenses,
+    };
+  }
+  return {
+    rawMarker: match[0],
+    engine,
+    round,
+    head,
+    status: isClean ? 'clean' : 'changed',
+    classification,
+    protocolVersion: 3,
+  };
+}
+
 /** Collect actor-owned pass and completion attestations naming an exact head. */
 export function attestationsAtHead(
   rows: Array<Record<string, unknown>>,
@@ -579,31 +724,111 @@ export function attestationsAtHead(
   for (const row of rows) {
     if (Number(row['id']) <= minimumCommentId) continue;
     const body = String(row['body'] ?? '');
-    const pass = matchAttestationMarker(body, PASS_V3_RE);
-    const complete = matchAttestationMarker(body, COMPLETE_V3_RE);
-    const match = pass ?? complete;
-    if (!match?.groups) {
+    const parsed = parseAttestationRow(body);
+    if (!parsed) {
       continue;
     }
-    const engine = match.groups['engine'] as SupportedEngine;
-    const round = parseInt(match.groups['round']!, 10);
     const run = reviewRunForComment(runs, row['id']);
-    const identity = `${run?.id ?? 'legacy'}|${engineIdentity(engine)}|${round}`;
+    if (run?.lensProtocolVersion === 4 && parsed.protocolVersion !== 4) {
+      fail(
+        'v4 review run rejects downgraded v3 attestation marker; all passes in a v4 run must record structured lenses',
+      );
+    }
+    const identity = `${run?.id ?? 'legacy'}|${engineIdentity(parsed.engine)}|${parsed.round}`;
     const prior = identities.get(identity);
-    if (prior !== undefined && prior !== match[0]) {
+    if (prior !== undefined && prior !== parsed.rawMarker) {
       fail('local-review attestation identity is duplicated');
     }
     if (prior !== undefined) continue;
-    identities.set(identity, match[0]);
-    if (match.groups['head'] === head) {
+    identities.set(identity, parsed.rawMarker);
+    if (parsed.head === head) {
       found.push({
-        engine,
-        round,
-        status: pass === match ? 'clean' : 'changed',
+        engine: parsed.engine,
+        round: parsed.round,
+        status: parsed.status,
+        protocolVersion: parsed.protocolVersion,
+        ...(parsed.completedLenses
+          ? { completedLenses: parsed.completedLenses }
+          : {}),
+        ...(parsed.declinedLenses
+          ? { declinedLenses: parsed.declinedLenses }
+          : {}),
       });
     }
   }
   return found;
+}
+
+/** Collect all passes in the active run (or PR if legacy) for lens evaluation. */
+export function collectRunLensPasses(
+  rows: Array<Record<string, unknown>>,
+  minimumCommentId = 0,
+): LensCoveragePass[] {
+  const runs = reviewRuns(rows);
+  const latestRun = runs.at(-1);
+  const floorId = Math.max(minimumCommentId, latestRun?.commentId ?? 0);
+  const ordered = [...rows].sort((a, b) => Number(a['id']) - Number(b['id']));
+  const identities = new Map<string, string>();
+  const passes: LensCoveragePass[] = [];
+  for (const row of ordered) {
+    if (Number(row['id']) <= floorId) continue;
+    const body = String(row['body'] ?? '');
+    const recovery = RECOVERY_V1_RE.exec(body)?.groups;
+    if (recovery && latestRun && recovery['run'] === latestRun.id) {
+      // A recovered pass covers nothing and supersedes the engine's earlier pass.
+      passes.push({
+        engine: recovery['engine'] as SupportedEngine,
+        round: Number(recovery['round']),
+        head: recovery['head']!,
+        status: 'blocked',
+        classification: 'blocked',
+        protocolVersion: latestRun.lensProtocolVersion,
+      });
+      continue;
+    }
+    const parsed = parseAttestationRow(body);
+    if (!parsed) continue;
+    if (latestRun?.lensProtocolVersion === 4 && parsed.protocolVersion !== 4) {
+      fail(
+        'v4 review run rejects downgraded v3 attestation marker; all passes in a v4 run must record structured lenses',
+      );
+    }
+    const identity = `${latestRun?.id ?? 'legacy'}|${engineIdentity(parsed.engine)}|${parsed.round}`;
+    const prior = identities.get(identity);
+    if (prior !== undefined && prior !== parsed.rawMarker) {
+      fail('local-review attestation identity is duplicated');
+    }
+    if (prior !== undefined) continue;
+    identities.set(identity, parsed.rawMarker);
+    passes.push({
+      engine: parsed.engine,
+      round: parsed.round,
+      head: parsed.head,
+      status: parsed.status,
+      classification: parsed.classification,
+      protocolVersion: parsed.protocolVersion,
+      completedLenses: parsed.completedLenses,
+      declinedLenses: parsed.declinedLenses,
+    });
+  }
+  return passes;
+}
+
+/**
+ * Whether a pass from an earlier round recorded v4 lenses. A pull request with
+ * no run comment has no version pin, so this stops a later v3 result from
+ * dropping an attested refusal.
+ */
+export function hasEarlierV4Pass(
+  rows: Array<Record<string, unknown>>,
+  round: number,
+): boolean {
+  const floorId = reviewRuns(rows).at(-1)?.commentId ?? 0;
+  return rows.some((row) => {
+    if (Number(row['id']) <= floorId) return false;
+    const parsed = parseAttestationRow(String(row['body'] ?? ''));
+    return parsed?.protocolVersion === 4 && parsed.round < round;
+  });
 }
 
 /** Classify how many distinct non-author engines reviewed the exact head. */
@@ -629,6 +854,7 @@ export function coverage(params: CoverageParams): CoverageResult {
       : resolvedRoster;
   requireDistinctEngines(roster);
   const attested = attestationsAtHead(rows, params.head, minimumCommentId);
+  const runPasses = collectRunLensPasses(rows, minimumCommentId);
 
   const attestedEngines = [
     ...new Set(attested.map((row) => row.engine)),
@@ -638,7 +864,12 @@ export function coverage(params: CoverageParams): CoverageResult {
   const attestedIdentities = new Set(attestedEngines.map(engineIdentity));
   const attestedBy = (engine: string): boolean =>
     attestedIdentities.has(engineIdentity(engine));
-  const nonAuthorAttested = roster.reviewers.filter(attestedBy);
+  const nonAuthorAttested = roster.reviewers.filter(
+    (engine) =>
+      attestedBy(engine) &&
+      (roster.author === null ||
+        engineIdentity(engine) !== engineIdentity(roster.author)),
+  );
   const missingReviewers = roster.reviewers.filter(
     (engine) => !attestedBy(engine),
   );
@@ -647,6 +878,14 @@ export function coverage(params: CoverageParams): CoverageResult {
   const rosterStale = roster.present && roster.head !== params.head;
   const soloDeclared = roster.present && roster.reviewers.length === 0;
   const soloAcknowledged = soloDeclared && roster.version === 2 && !rosterStale;
+  const lensEval = evaluateLensCoverage({
+    head: params.head,
+    author: roster.author,
+    reviewers: roster.reviewers,
+    excludeAuthor: roster.excludeAuthor ?? true,
+    soloDeclared,
+    passes: runPasses,
+  });
   const report: CoverageResult = {
     head: params.head,
     rosterPresent: roster.present,
@@ -656,6 +895,7 @@ export function coverage(params: CoverageParams): CoverageResult {
     rosterChain: roster.chain,
     author: roster.author,
     reviewers: [...roster.reviewers],
+    excludeAuthor: roster.excludeAuthor,
     attestedAtHead: attestedEngines,
     nonAuthorAttested,
     missingReviewers,
@@ -663,10 +903,18 @@ export function coverage(params: CoverageParams): CoverageResult {
     tier: coverageTier(nonAuthorAttested.length),
     soloDeclared,
     soloAcknowledged,
+    ...(lensEval.declinedLenses.length > 0
+      ? {
+          declinedLenses: lensEval.declinedLenses,
+          uncoveredLenses: lensEval.uncoveredLenses,
+          allDeclinedCovered: lensEval.allDeclinedCovered,
+        }
+      : {}),
     roundComplete:
       roster.present &&
       missingReviewers.length === 0 &&
-      (!soloDeclared || (soloAcknowledged && authorAttested)),
+      (!soloDeclared || (soloAcknowledged && authorAttested)) &&
+      lensEval.allDeclinedCovered,
     verified: true,
   };
   verifyHead(params.repo, params.pr, params.head);
@@ -702,6 +950,11 @@ export function verifyCoverage(params: CoverageParams): CoverageResult {
   if (report.soloAcknowledged && !report.authorAttested) {
     fail(
       'a declared solo relay still requires the author engine to attest this head',
+    );
+  }
+  if (report.uncoveredLenses && report.uncoveredLenses.length > 0) {
+    fail(
+      `declined lenses lack independent clean coverage at ${report.head}: ${report.uncoveredLenses.join(', ')}`,
     );
   }
   return report;

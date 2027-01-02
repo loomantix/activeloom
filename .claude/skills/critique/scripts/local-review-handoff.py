@@ -14,8 +14,10 @@ import os
 import re
 import secrets
 import shlex
+import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, NoReturn, cast
 from urllib.parse import quote
@@ -94,7 +96,34 @@ RUN_END_V1_RE = re.compile(
     r"^<!-- local-review-run-end:v1 "
     r"id=(?P<run_id>[0-9a-f]{64}) "
     r"outcome=(?P<outcome>converged|exhausted|aborted) "
-    r"head=(?P<head>[0-9a-f]{40}) -->$",
+    r"head=(?P<head>[0-9a-f]{40})"
+    r"(?: uncovered-lenses=(?P<uncovered>[a-z0-9,-]+))? -->$",
+    re.MULTILINE,
+)
+LENS_PROTOCOL_V4_MARKER = "<!-- local-review-lenses:v4 -->"
+SUPPORTED_LENSES = (
+    "code-reviewer",
+    "silent-failure-hunter",
+    "type-design-analyzer",
+    "comment-analyzer",
+    "pr-test-analyzer",
+    "security-reviewer",
+    "tenant-coupling",
+)
+ROSTER_V1_RE = re.compile(
+    r"^<!-- local-review-roster:v1 "
+    r"author=(?P<author>codex|claude|gemini|antigravity) "
+    r"reviewers=(?P<reviewers>none|(?:codex|claude|gemini|antigravity)(?:,(?:codex|claude|gemini|antigravity))?) "
+    r"content-sha256=[0-9a-f]{64} -->$",
+    re.MULTILINE,
+)
+ROSTER_V2_RE = re.compile(
+    r"^<!-- local-review-roster:v2 "
+    r"author=(?P<author>codex|claude|gemini|antigravity) "
+    r"reviewers=(?P<reviewers>none|(?:codex|claude|gemini|antigravity)(?:,(?:codex|claude|gemini|antigravity)){0,2}) "
+    r"head=[0-9a-f]{40} supersedes=(?:none|[1-9][0-9]*)"
+    r"(?: exclude-author=(?P<exclude_author>true|false))? "
+    r"declaration-sha256=[0-9a-f]{64} -->$",
     re.MULTILINE,
 )
 # Reviewer order provenance (ADR 0023), bound beside the sequence or plan
@@ -102,6 +131,9 @@ RUN_END_V1_RE = re.compile(
 # before assignment, each with an allowlisted reason.
 ORDER_SOURCES = ("profile", "explicit")
 EXCLUDE_REASONS = ("unavailable", "policy-ineligible", "authorship-ineligible")
+# Never a start-run flag: only a policy restart whose recorded parent run holds
+# this engine's policy refusal writes it.
+DECLINED_REASON = "declined"
 ORDER_POLICY = "uniform-v1"
 ORDER_V1_RE = re.compile(
     r"<!-- local-review-order:v1 mode=(?P<mode>random|fixed|explicit) "
@@ -121,6 +153,32 @@ ORDER_PREFIX_RE = r"(?:<!-- local-review-order:v1 [^\n]* -->\n\n)?"
 # Tests inject a seeded random.Random here; production always draws from
 # secrets.SystemRandom. There is deliberately no flag or environment variable.
 _ORDER_RNG: Any = None
+# An engine that refused its pass on policy grounds. The blocked result carries
+# exactly this blocker, so an outage, a quota stop, a finding or an ordinary
+# blocked pass is never read as a refusal.
+DECLINED_BLOCKER = "engine-declined: policy-refusal"
+DECLINED_PREFIX = "<!-- local-review-declined:"
+DECLINED_V1_RE = re.compile(
+    r"<!-- local-review-declined:v1 run=(?P<run_id>[0-9a-f]{64}) "
+    r"engine=(?P<engine>codex|claude|gemini) round=(?P<round>[1-9][0-9]*) "
+    r"base=(?P<base>[0-9a-f]{40}) head=(?P<head>[0-9a-f]{40}) "
+    r"reason=policy-refusal result-sha256=(?P<result_sha>[0-9a-f]{64}) "
+    r"refusal-sha256=(?P<refusal_sha>[0-9a-f]{64}) content-sha256=[0-9a-f]{64} -->"
+)
+# A floor under the herder's reading of the session, not a classifier: text that
+# names no refusal, or that names an outage or a limit, goes to the user.
+REFUSAL_TEXT_RE = re.compile(
+    r"\bdeclin(?:e|es|ed|ing)\b|\brefus(?:e|es|ed|al|ing)\b|\bpolic(?:y|ies)\b|\bsafeguards?\b"
+    r"|\b(?:can(?:no|['\u2019])t|won['\u2019]t|unable to|not able to) (?:help|assist|continue|do|perform|review)\b",
+    re.IGNORECASE,
+)
+OUTAGE_TEXT_RE = re.compile(
+    r"rate.?limit|usage.?limit|session.?limit|limit reached|quota|too many requests|out of credits"
+    r"|overloaded|at capacity|service unavailable|internal server error|bad gateway"
+    r"|timed? ?out|connection (?:error|reset|refused|closed)|network error|not logged in"
+    r"|authentication (?:error|failed)|\b(?:429|500|502|503|504|529)\b",
+    re.IGNORECASE,
+)
 # Every Deep trigger the change matched, as the tier marker records them.
 TRIGGER_RE = re.compile(r"none|[1-6](?:,[1-6])*")
 PASS_V3_RE = re.compile(
@@ -136,6 +194,26 @@ COMPLETE_V3_RE = re.compile(
     r"round=(?P<round>[1-9][0-9]*) base=(?P<base>[0-9a-f]{40}) "
     r"before=[0-9a-f]{40} head=(?P<head>[0-9a-f]{40}) "
     r"classification=(?P<classification>minor|material) fingerprints=[A-Za-z0-9._:/,-]* "
+    r"result-sha256=[0-9a-f]{64} -->$",
+    re.MULTILINE,
+)
+PASS_V4_RE = re.compile(
+    r"^<!-- local-review-pass:v4 "
+    r"engine=(?P<engine>codex|claude|gemini|antigravity) "
+    r"round=(?P<round>[1-9][0-9]*) base=(?P<base>[0-9a-f]{40}) "
+    r"head=(?P<head>[0-9a-f]{40}) completed=(?P<completed>[a-z0-9,-]+) "
+    r"declined=(?P<declined>none|[A-Za-z0-9._/@:,-]+) "
+    r"result-sha256=[0-9a-f]{64} -->$",
+    re.MULTILINE,
+)
+COMPLETE_V4_RE = re.compile(
+    r"^<!-- local-review-complete:v4 "
+    r"engine=(?P<engine>codex|claude|gemini|antigravity) "
+    r"round=(?P<round>[1-9][0-9]*) base=(?P<base>[0-9a-f]{40}) "
+    r"before=[0-9a-f]{40} head=(?P<head>[0-9a-f]{40}) "
+    r"classification=(?P<classification>minor|material) fingerprints=[A-Za-z0-9._:/,-]* "
+    r"completed=(?P<completed>[a-z0-9,-]+) "
+    r"declined=(?P<declined>none|[A-Za-z0-9._/@:,-]+) "
     r"result-sha256=[0-9a-f]{64} -->$",
     re.MULTILINE,
 )
@@ -160,6 +238,25 @@ def _recovery_body(
     return (
         f"<!-- local-review-recovery:v1 run={run_id} engine={engine} round={number} "
         f"base={base} before={before} head={head} result-sha256={result_sha} "
+        f"content-sha256={digest} -->\n{content}"
+    )
+
+
+def _declined_body(
+    run_id: str, engine: str, number: int, base: str, head: str, result_sha: str, refusal_sha: str,
+) -> str:
+    """The complete public record; the session's own words stay in private scratch."""
+    content = (
+        f"{ENGINE_LABELS[engine]} declined this pass on policy grounds. The pass is blocked: it is not "
+        "an attestation, and no other engine's evidence changes.\n"
+    )
+    digest = _canonical_digest(dict(
+        run_id=run_id, engine=engine, round=number, base=base, head=head,
+        result_sha=result_sha, refusal_sha=refusal_sha, content=content,
+    ))
+    return (
+        f"{DECLINED_PREFIX}v1 run={run_id} engine={engine} round={number} base={base} head={head} "
+        f"reason=policy-refusal result-sha256={result_sha} refusal-sha256={refusal_sha} "
         f"content-sha256={digest} -->\n{content}"
     )
 
@@ -326,9 +423,302 @@ def _enter_silent_scope(args: argparse.Namespace) -> None:
         SILENT_SCOPE = (repo, pr)
 
 
+# Conditional GitHub reads, sharing review-ledger.js's cache (gh-cache.ts):
+# same directory, entry key and entry format. GitHub does not count an
+# authorized 304 against the primary rate limit; every read still reaches
+# GitHub, which validates the cached copy, so account switches and fresh writes
+# are always seen. Anything wrong with the cache falls back to a plain request.
+GH_CACHE_DIR_ENV = "ACTIVELOOM_GH_CACHE_DIR"
+GH_CACHE_ENV = "ACTIVELOOM_GH_CACHE"
+GH_REQUEST_LOG_ENV = "ACTIVELOOM_GH_REQUEST_LOG"
+GH_CACHED_PAGE_SIZE = 100
+_GH_MAX_PAGES = 1000
+_GH_COMMENT_LIST = re.compile(
+    r"repos/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(?:issues|pulls)/[1-9][0-9]*/comments\?per_page=100"
+)
+_GH_ETAG = re.compile(r'(?:W/)?"[\x21\x23-\x7e]{0,256}"')
+_GH_USER_LOGIN = ["api", "user", "--jq", ".login"]
+_GH_CREDENTIAL: str | None = None
+_GH_CREDENTIAL_READ = False
+REQUEST_COUNTS: dict[str, Any] = {
+    "ghRuns": {"rest": 0, "graphql": 0},
+    "conditional": {"modified": 0, "notModified": 0, "fallback": 0},
+    "rateLimit": None,
+}
+
+
+class _GhFallback(Exception):
+    """The conditional route cannot answer; send the plain request."""
+
+
+def _count_gh_run(args: list[str]) -> None:
+    kind = "graphql" if "graphql" in args or args[:1] == ["pr"] else "rest"
+    REQUEST_COUNTS["ghRuns"][kind] += 1
+
+
+def _write_request_log(command: str) -> None:
+    """Append this command's counts when the request-log variable names a file."""
+    target = os.environ.get(GH_REQUEST_LOG_ENV)
+    if not target:
+        return
+    name = command if re.fullmatch(r"[a-z][a-z0-9-]{0,63}", command) else "unknown"
+    record = {"tool": "local-review-handoff", "command": name, **REQUEST_COUNTS}
+    try:
+        fd = os.open(target, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, separators=(",", ":")) + "\n")
+    except OSError:
+        pass
+
+
+def _exec_gh(args: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["gh", *args], capture_output=True, text=True, encoding="utf-8", check=False
+    )
+
+
+def _gh_credential() -> str | None:
+    """Hash of the credential gh will send, read once; None disables the cache."""
+    global _GH_CREDENTIAL, _GH_CREDENTIAL_READ
+    if not _GH_CREDENTIAL_READ:
+        _GH_CREDENTIAL_READ = True
+        try:
+            result = _exec_gh(["auth", "token"])
+        except OSError:
+            return None
+        token = result.stdout.strip() if result.returncode == 0 else ""
+        if re.fullmatch(r"[\x21-\x7e]{1,1024}", token):
+            _GH_CREDENTIAL = hashlib.sha256(token.encode()).hexdigest()
+    return _GH_CREDENTIAL
+
+
+def _gh_cache_dir() -> Path | None:
+    if os.environ.get(GH_CACHE_ENV) == "off":
+        return None
+    try:
+        base = os.environ.get(GH_CACHE_DIR_ENV) or os.path.join(
+            os.environ.get("XDG_CACHE_HOME") or os.path.join(Path.home(), ".cache"),
+            "activeloom",
+            "gh-conditional",
+        )
+        os.makedirs(base, mode=0o700, exist_ok=True)
+        stat = os.lstat(base)
+    except (OSError, RuntimeError):
+        return None
+    if (
+        not (stat.st_mode & 0o170000 == 0o040000)
+        or stat.st_uid != os.getuid()
+        or stat.st_mode & 0o077
+    ):
+        return None
+    return Path(base)
+
+
+def _gh_entry_key(host: str, credential: str, url: str) -> str:
+    material = json.dumps(["v1", host, credential, url], separators=(",", ":"))
+    return hashlib.sha256(material.encode()).hexdigest()
+
+
+def _gh_read_entry(path: Path) -> tuple[str, str] | None:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        stat = os.fstat(fd)
+        if (
+            stat.st_mode & 0o170000 != 0o100000
+            or stat.st_mode & 0o077
+            or stat.st_uid != os.getuid()
+        ):
+            return None
+        with os.fdopen(fd, encoding="utf-8") as handle:
+            fd = -1
+            value = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    finally:
+        if fd != -1:
+            os.close(fd)
+    if (
+        not isinstance(value, dict)
+        or value.get("v") != 1
+        or not isinstance(value.get("etag"), str)
+        or not _GH_ETAG.fullmatch(value["etag"])
+        or not isinstance(value.get("body"), str)
+    ):
+        return None
+    return value["etag"], value["body"]
+
+
+def _gh_write_entry(path: Path, etag: str, body: str) -> None:
+    temporary = path.with_name(f"{path.stem}.{secrets.token_hex(8)}.tmp")
+    try:
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps({"v": 1, "etag": etag, "body": body}, separators=(",", ":")))
+        os.replace(temporary, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
+
+
+def _gh_parse_included(stdout: str) -> tuple[int, dict[str, str], str] | None:
+    split = re.search(r"\r?\n\r?\n", stdout)
+    head = stdout[: split.start()] if split else stdout
+    body = stdout[split.end():] if split else ""
+    lines = re.split(r"\r?\n", head)
+    status_match = re.match(r"HTTP/[0-9.]+ ([0-9]{3})(?: |$)", lines[0] if lines else "")
+    if not status_match:
+        return None
+    status = int(status_match.group(1))
+    if split is None and status != 304:
+        return None
+    headers: dict[str, str] = {}
+    for line in lines[1:]:
+        name, colon, value = line.partition(":")
+        if colon and name.strip():
+            headers[name.strip().lower()] = value.strip()
+    return status, headers, body
+
+
+def _gh_record_rejection(status: int, headers: dict[str, str]) -> None:
+    if status not in (403, 429):
+        return
+
+    def number(name: str) -> int | None:
+        value = headers.get(name, "")
+        return int(value) if re.fullmatch(r"[0-9]{1,15}", value) else None
+
+    resource = headers.get("x-ratelimit-resource", "")
+    REQUEST_COUNTS["rateLimit"] = {
+        "status": status,
+        "resource": resource if re.fullmatch(r"[a-z_]{1,32}", resource) else None,
+        "remaining": number("x-ratelimit-remaining"),
+        "reset": number("x-ratelimit-reset"),
+    }
+
+
+def _gh_valid_body(body: str, paginate: bool) -> bool:
+    try:
+        parsed = json.loads(body)
+    except ValueError:
+        return False
+    if paginate:
+        return isinstance(parsed, list)
+    return (
+        isinstance(parsed, dict)
+        and isinstance(parsed.get("login"), str)
+        and bool(parsed["login"].strip())
+    )
+
+
+def _gh_fetch_one(
+    directory: Path, host: str, credential: str, url: str, *, paginate: bool
+) -> str:
+    path = directory / f"{_gh_entry_key(host, credential, url)}.json"
+    entry = _gh_read_entry(path)
+    args = ["api", url, "--include"]
+    if entry is not None:
+        args.extend(["-H", f"If-None-Match: {entry[0]}"])
+    result = _exec_gh(args)
+    detail = result.stderr.strip() or "no diagnostic returned"
+    parsed = _gh_parse_included(result.stdout)
+    if parsed is None:
+        if result.returncode != 0:
+            _fail(f"GitHub operation failed: {detail}")
+        raise _GhFallback
+    status, headers, body = parsed
+    if status == 304:
+        if entry is None:
+            _fail("GitHub answered an unconditional read with 304")
+        if not _gh_valid_body(entry[1], paginate):
+            raise _GhFallback
+        REQUEST_COUNTS["conditional"]["notModified"] += 1
+        return entry[1]
+    # gh may print the headers before a body transfer fails.
+    if result.returncode == 0 and 200 <= status < 300:
+        if not _gh_valid_body(body, paginate):
+            raise _GhFallback
+        REQUEST_COUNTS["conditional"]["modified"] += 1
+        etag = headers.get("etag", "")
+        if _GH_ETAG.fullmatch(etag):
+            _gh_write_entry(path, etag, body)
+        return body
+    _gh_record_rejection(status, headers)
+    _fail(f"GitHub operation failed: {detail}")
+
+
+def _conditional_gh(args: list[str]) -> str | None:
+    """Answer `api user` (with or without `--jq .login`) and PR comment lists
+    conditionally, in the plain call's output shape; None sends the plain call.
+
+    Pages are requested one by one with their own ETags. A 304 carries no Link
+    header, so the next page is read whenever a page is full: a list that grew
+    by a page is noticed, and the first short page ends it.
+    """
+    login_only = args == _GH_USER_LOGIN
+    if args == ["api", "user"] or login_only:
+        endpoint, paginate = "user", False
+    elif (
+        len(args) == 4
+        and args[:3] == ["api", "--paginate", "--slurp"]
+        and _GH_COMMENT_LIST.fullmatch(args[3])
+    ):
+        endpoint, paginate = args[3], True
+    else:
+        return None
+    directory = _gh_cache_dir()
+    credential = None if directory is None else _gh_credential()
+    if credential is None or directory is None:
+        return None
+    host = os.environ.get("GH_HOST") or "github.com"
+    try:
+        if not paginate:
+            body = _gh_fetch_one(directory, host, credential, endpoint, paginate=False)
+            if not login_only:
+                return body
+            try:
+                parsed = json.loads(body)
+            except ValueError:
+                raise _GhFallback from None
+            login = parsed.get("login") if isinstance(parsed, dict) else None
+            if not isinstance(login, str) or not login.strip():
+                raise _GhFallback
+            return f"{login}\n"
+        pages: list[Any] = []
+        for page in range(1, _GH_MAX_PAGES + 2):
+            if page > _GH_MAX_PAGES:
+                _fail("GitHub list pagination did not end")
+            url = endpoint if page == 1 else f"{endpoint}&page={page}"
+            try:
+                rows = json.loads(
+                    _gh_fetch_one(directory, host, credential, url, paginate=True)
+                )
+            except ValueError:
+                raise _GhFallback from None
+            if not isinstance(rows, list):
+                raise _GhFallback
+            if not rows and page > 1:
+                break
+            pages.append(rows)
+            if len(rows) < GH_CACHED_PAGE_SIZE:
+                break
+        return json.dumps(pages)
+    except _GhFallback:
+        REQUEST_COUNTS["conditional"]["fallback"] += 1
+        return None
+
+
 def _run_gh(args: list[str], payload: dict[str, Any] | None = None) -> str:
-    command = ["gh", *args]
-    if SILENT_SCOPE is not None:
+    if SILENT_SCOPE is None and payload is None:
+        cached = _conditional_gh(args)
+        if cached is not None:
+            return cached
+    if SILENT_SCOPE is None:
+        _count_gh_run(args)
+        command = ["gh", *args]
+    else:
         repo, pr = SILENT_SCOPE
         command = [
             "node", _ledger_helper(), "local-gh", "--repo", repo, "--pr", str(pr), "--", *args,
@@ -922,11 +1312,13 @@ def _run_record(row: dict[str, Any]) -> dict[str, Any] | None:
     sequence = _content_sequence(content)
     plan_mode = _content_mode(content)
     order = _content_order(content, sequence, plan_mode)
+    lens_protocol_version = _content_lens_protocol(content)
     return {
         "base": marker.group("base"),
         "body": body,
         "comment_id": comment_id,
         "content": content,
+        "lens_protocol_version": lens_protocol_version,
         "max_rounds": max_rounds,
         "run_id": marker.group("run_id"),
         "start_head": marker.group("start_head"),
@@ -936,6 +1328,16 @@ def _run_record(row: dict[str, Any]) -> dict[str, Any] | None:
         "plan_mode": plan_mode,
         "order": order,
     }
+
+
+def _content_lens_protocol(content: str) -> int:
+    prefix = "<!-- local-review-lenses:"
+    if prefix not in content:
+        return 3
+    matches = re.findall(r"^<!-- local-review-lenses:v4 -->$", content, re.MULTILINE)
+    if len(matches) != 1 or content.count(prefix) != 1:
+        _fail("local-review lens protocol marker is malformed or duplicated")
+    return 4
 
 
 def _run_records(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -967,9 +1369,18 @@ def _run_records(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return records
 
 
-def _run_end_body(marker: str, outcome: str, head: str) -> str:
+def _run_end_body(
+    marker: str,
+    outcome: str,
+    head: str,
+    uncovered_lenses: list[str] | None = None,
+) -> str:
     suffix = "" if outcome == "converged" else " This run does not establish convergence."
-    return f"{marker}\n\nReview {outcome} at `{head[:12]}`.{suffix}"
+    uncovered = ""
+    if uncovered_lenses:
+        formatted = ", ".join(f"`{lens}`" for lens in uncovered_lenses)
+        uncovered = f" Uncovered declined lenses: {formatted}."
+    return f"{marker}\n\nReview {outcome} at `{head[:12]}`.{suffix}{uncovered}"
 
 
 def _run_end(rows: list[dict[str, Any]], run_id: str) -> dict[str, Any] | None:
@@ -980,21 +1391,33 @@ def _run_end(rows: list[dict[str, Any]], run_id: str) -> dict[str, Any] | None:
         if not isinstance(body, str) or not isinstance(comment_id, int):
             continue
         marker = RUN_END_V1_RE.fullmatch(body.split("\n", 1)[0])
-        if (
-            marker is not None
-            and marker.group("run_id") == run_id
-            and body in (
-                marker.group(0),
-                _run_end_body(marker.group(0), marker["outcome"], marker["head"]),
-            )
-        ):
-            matches.append(
-                {
-                    "comment_id": comment_id,
-                    "head": marker.group("head"),
-                    "outcome": marker.group("outcome"),
-                }
-            )
+        if marker is None or marker.group("run_id") != run_id:
+            continue
+        raw_uncovered = marker.group("uncovered")
+        uncovered_lenses: list[str] = []
+        if raw_uncovered is not None:
+            if marker["outcome"] != "exhausted":
+                _fail("uncovered-lenses is only valid on exhausted run-end markers")
+            parts = raw_uncovered.split(",")
+            if (
+                not parts
+                or any(lens not in SUPPORTED_LENSES for lens in parts)
+                or len(set(parts)) != len(parts)
+            ):
+                _fail("terminal marker has invalid uncovered-lenses")
+            uncovered_lenses = parts
+        expected_body = _run_end_body(
+            marker.group(0), marker["outcome"], marker["head"], uncovered_lenses
+        )
+        if body in (marker.group(0), expected_body):
+            entry: dict[str, Any] = {
+                "comment_id": comment_id,
+                "head": marker.group("head"),
+                "outcome": marker.group("outcome"),
+            }
+            if uncovered_lenses:
+                entry["uncovered_lenses"] = uncovered_lenses
+            matches.append(entry)
     if len(matches) > 1:
         _fail("local-review run has more than one terminal marker")
     return matches[0] if matches else None
@@ -1397,6 +1820,13 @@ def _start_run(args: argparse.Namespace) -> None:
         ):
             # No user takes part in a policy restart, so no decider is the user.
             _fail("an autonomy-policy restart carries no user scope decision")
+        if record.get("declined_engine") is not None and (
+            any(getattr(args, name, None) is not None for name in ("sequence", "cycle", "chain", "order_source"))
+            or getattr(args, "exclude", None)
+        ):
+            _fail("a restart after an engine declined inherits the ended run's plan without that engine; "
+                  "pass no plan, --order-source or --exclude")
+
         def reserve_checked(run_id: str) -> None:
             # The approval gate sees only the recorded scope. Check an added
             # keep here so reconciliation of a published run stays read-only.
@@ -1437,6 +1867,39 @@ def _restart_marker(record: dict[str, Any], repo: str, pr: int, head: str,
     if not RESTART_V1_RE.fullmatch(marker):
         _fail("malformed restart provenance")
     return marker
+
+
+def _restart_stamp(record: dict[str, Any], repo: str, pr: int, head: str,
+                   previous: dict[str, Any] | None, end: dict[str, Any] | None) -> str:
+    """The provenance marker, plus the engine a policy restart left out and why."""
+    marker = _restart_marker(record, repo, pr, head, previous, end)
+    declined = record.get("declined_engine")
+    if declined is None:
+        return marker
+    return (f"{marker}\n\n{ENGINE_LABELS[declined]} is left out of this run: it declined its pass "
+            "in the ended run on policy grounds.")
+
+
+def _plan_without(pinned: dict[str, Any], engine: str) -> tuple[str, str, str | None]:
+    """The pinned plan minus an engine that declined, in the same relative order.
+
+    A replay reads the successor's own plan, which already lacks the engine.
+    """
+    plan = cast(list[str], pinned["sequence"])
+    mode = cast(str, pinned.get("plan_mode", "cycle"))
+    order = pinned.get("order")
+    marker = cast("str | None", (order or {}).get("marker"))
+    if engine not in plan:
+        return ",".join(plan), mode, marker
+    remaining = [item for item in plan if item != engine]
+    if not remaining:
+        _fail(f"no engine remains of this PR's plan without {engine}; the user decides how to continue")
+    excluded = [*(order or {}).get("excluded", []), f"{engine}:{DECLINED_REASON}"]
+    if len(set(remaining)) == 1:
+        return remaining[0], "chain", _order_marker("fixed", "none", "single", excluded)
+    if order is not None:
+        marker = _order_marker(order["mode"], order["policy"], order["reason"], excluded)
+    return ",".join(remaining), mode, marker
 
 
 def _with_restart_marker(content: str, marker: str) -> str:
@@ -1491,6 +1954,7 @@ def _build_run_content(
     mode: str,
     order_marker: str | None,
     transition_id: str | None,
+    pin_lenses: bool = True,
 ) -> str:
     content = base_content
     trigger = getattr(args, "trigger", None)
@@ -1505,6 +1969,9 @@ def _build_run_content(
             f"up to {TIER_CAPS[args.tier]} passes per engine.\n\n"
             f"<details>\n<summary>Scope and authorization</summary>\n\n{content}\n\n</details>"
         )
+    # Pin v4 structured lens recording at new run creation.
+    if pin_lenses:
+        content = f"{LENS_PROTOCOL_V4_MARKER}\n\n{content}"
     if sequence is not None:
         # Run v1 hashes arbitrary content, so this policy and its order
         # provenance are bound without changing the vendored ledger's marker or
@@ -1543,6 +2010,18 @@ def _start_run_checked(args: argparse.Namespace) -> None:
     order_marker: str | None = None
     requested: list[str] | None = None
     pending_profile: tuple[list[str], str, list[str]] | None = None
+    declined = (getattr(args, "restart_record", None) or {}).get("declined_engine")
+    if (
+        (getattr(args, "restart_record", None) or {}).get("source") == "autonomy-policy"
+        and previous_end is not None
+        and previous_end.get("uncovered_lenses")
+    ):
+        lenses = ", ".join(previous_end["uncovered_lenses"])
+        _fail(
+            f"automatic restart denied: the ended run exhausted with uncovered declined lenses ({lenses}); explicit user approval is required"
+        )
+    if declined is not None and not (pinned or {}).get("sequence"):
+        _fail("the ended run's plan cannot be read, so no engine can be left out of it")
     if (
         sequence is None and args.restart and pinned is not None
         and getattr(args, "order_source", None) is None
@@ -1555,6 +2034,9 @@ def _start_run_checked(args: argparse.Namespace) -> None:
         sequence = ",".join(requested)
         mode = pinned.get("plan_mode", "cycle")
         order_marker = (pinned.get("order") or {}).get("marker")
+        if declined is not None:
+            sequence, mode, order_marker = _plan_without(pinned, declined)
+            requested = _parse_plan(sequence, mode)
     else:
         # A replay of this unended run at the same inputs is not a fresh start.
         replay_candidate = (
@@ -1608,8 +2090,10 @@ def _start_run_checked(args: argparse.Namespace) -> None:
         and previous["base"] == args.base
         and previous["start_head"] == args.head
     ):
+        # A run started before the lens pin existed must still replay unchanged.
         replay_content = _build_run_content(
-            base_content, args, sequence, mode, order_marker, transition_id
+            base_content, args, sequence, mode, order_marker, transition_id,
+            pin_lenses=previous["lens_protocol_version"] == 4,
         )
         scope_match = re.search(
             r"<!-- local-review-scope:v1 [^\n]*decision=(?P<decision>keep|split) -->\n\n",
@@ -1635,7 +2119,7 @@ def _start_run_checked(args: argparse.Namespace) -> None:
         if restart_record is not None:
             parent = records[-2] if len(records) > 1 else None
             parent_end = _run_end(rows, parent["run_id"]) if parent else None
-            replay_content = _with_restart_marker(replay_content, _restart_marker(
+            replay_content = _with_restart_marker(replay_content, _restart_stamp(
                 restart_record, args.repo, args.pr, args.head, parent, parent_end,
             ))
         if previous["content"] == replay_content:
@@ -1721,7 +2205,7 @@ def _start_run_checked(args: argparse.Namespace) -> None:
             content, scope_signals, scope_decision, getattr(args, "scope_decided_by", None)
         )
     if restart_record is not None:
-        content = _with_restart_marker(content, _restart_marker(
+        content = _with_restart_marker(content, _restart_stamp(
             restart_record, args.repo, args.pr, args.head, previous, previous_end,
         ))
     order_fields = _order_output(sequence, mode, order_marker, requested)
@@ -1771,7 +2255,12 @@ def _start_run_checked(args: argparse.Namespace) -> None:
     )
 
 
-ATTESTATION_PREFIXES = ("<!-- local-review-pass:v3", "<!-- local-review-complete:v3")
+ATTESTATION_PREFIXES = (
+    "<!-- local-review-pass:v3",
+    "<!-- local-review-complete:v3",
+    "<!-- local-review-pass:v4",
+    "<!-- local-review-complete:v4",
+)
 
 
 def _reader_identity(engine: str) -> str:
@@ -1842,14 +2331,25 @@ def _pass_authorization(args: argparse.Namespace) -> dict[str, Any]:
         normalized_body = body.replace("\r\n", "\n")
         if normalized_body.startswith(ATTESTATION_PREFIXES):
             first_line = normalized_body.split("\n", 1)[0]
-            attestation = PASS_V3_RE.match(first_line) or COMPLETE_V3_RE.match(first_line)
+            attestation = (
+                PASS_V4_RE.match(first_line)
+                or COMPLETE_V4_RE.match(first_line)
+                or PASS_V3_RE.match(first_line)
+                or COMPLETE_V3_RE.match(first_line)
+            )
             if attestation is None:
                 unattributed_read = True
             else:
                 reader = _reader_identity(attestation.group("engine"))
                 read_round = int(attestation.group("round"))
                 read_rounds[reader] = min(read_rounds.get(reader, read_round), read_round)
-        for marker in (*PASS_V3_RE.finditer(normalized_body), *COMPLETE_V3_RE.finditer(normalized_body), *RECOVERY_V1_RE.finditer(normalized_body)):
+        for marker in (
+            *PASS_V4_RE.finditer(normalized_body),
+            *COMPLETE_V4_RE.finditer(normalized_body),
+            *PASS_V3_RE.finditer(normalized_body),
+            *COMPLETE_V3_RE.finditer(normalized_body),
+            *RECOVERY_V1_RE.finditer(normalized_body),
+        ):
             engine = marker.group("engine")
             if engine == "antigravity":
                 engine = "gemini"
@@ -1933,13 +2433,7 @@ def _finish_run(args: argparse.Namespace) -> None:
         _fail("active review run changed during finalization")
     verify = _verify_reviewable_head if args.outcome == "converged" else _verify_head
     existing = _run_end(rows, cast(str, run["run_id"]))
-    marker = (
-        f"<!-- local-review-run-end:v1 id={run['run_id']} "
-        f"outcome={args.outcome} head={args.head} -->"
-    )
-    if existing is not None:
-        if existing["head"] != args.head or existing["outcome"] != args.outcome:
-            _fail("local-review run already ended with a different result")
+    uncovered_lenses: list[str] = []
     if args.outcome == "converged":
         if run.get("sequence"):
             decision = _sequence_decision(rows, run, args.head)
@@ -1947,11 +2441,35 @@ def _finish_run(args: argparse.Namespace) -> None:
                 _fail("review sequence has not converged; inspect next-pass")
         _verify_convergence_ledger(args)
     elif args.outcome == "exhausted" and run.get("sequence"):
-        if _sequence_decision(rows, run, args.head)["status"] not in (
+        decision = _sequence_decision(rows, run, args.head)
+        if decision["status"] not in (
             "exhausted",
             "plan-complete",
         ):
             _fail("review sequence has not exhausted its cap")
+        uncovered_lenses = list(decision.get("uncovered_lenses") or [])
+    elif args.outcome == "exhausted" and run.get("lens_protocol_version") == 4:
+        # No sequence to decide from, but the marker must still name the gap.
+        report = _ledger_json(
+            ["coverage", "--repo", args.repo, "--pr", str(args.pr), "--head", args.head]
+        )
+        uncovered_lenses = list(report.get("uncoveredLenses") or [])
+    uncovered_attr = (
+        f" uncovered-lenses={','.join(uncovered_lenses)}"
+        if uncovered_lenses
+        else ""
+    )
+    marker = (
+        f"<!-- local-review-run-end:v1 id={run['run_id']} "
+        f"outcome={args.outcome} head={args.head}{uncovered_attr} -->"
+    )
+    if existing is not None:
+        if (
+            existing["head"] != args.head
+            or existing["outcome"] != args.outcome
+            or list(existing.get("uncovered_lenses") or []) != uncovered_lenses
+        ):
+            _fail("local-review run already ended with a different result")
     verify(args.repo, args.pr, args.head)
     if existing is not None:
         print(
@@ -1960,22 +2478,20 @@ def _finish_run(args: argparse.Namespace) -> None:
             )
         )
         return
-    body = _run_end_body(marker, args.outcome, args.head)
+    body = _run_end_body(marker, args.outcome, args.head, uncovered_lenses)
     comment_id, replayed = _post_issue_comment(args.repo, args.pr, marker, body)
     verify(args.repo, args.pr, args.head)
-    print(
-        json.dumps(
-            {
-                "comment_id": comment_id,
-                "head": args.head,
-                "outcome": args.outcome,
-                "replayed": replayed,
-                "run_id": run["run_id"],
-                "verified": True,
-            },
-            sort_keys=True,
-        )
-    )
+    output: dict[str, Any] = {
+        "comment_id": comment_id,
+        "head": args.head,
+        "outcome": args.outcome,
+        "replayed": replayed,
+        "run_id": run["run_id"],
+        "verified": True,
+    }
+    if uncovered_lenses:
+        output["uncovered_lenses"] = uncovered_lenses
+    print(json.dumps(output, sort_keys=True))
 
 
 def _handoff_content(args: argparse.Namespace, context: str) -> str:
@@ -2361,8 +2877,9 @@ def _content_order(
         shape not in ORDER_SHAPES
         or ORDER_SHAPES[shape] not in (None, plan_mode)
         or (match["reason"] == "single") != (plan_mode == "chain" and len(sequence) == 1)
-        or (excluded and match["mode"] == "explicit")
-        or any(item.split(":", 1)[1] not in EXCLUDE_REASONS for item in excluded)
+        or any(item.split(":", 1)[1] != DECLINED_REASON
+               and (match["mode"] == "explicit" or item.split(":", 1)[1] not in EXCLUDE_REASONS)
+               for item in excluded)
         or any(engine not in ENGINES or engine in sequence for engine in engines)
         or len(set(engines)) != len(engines)
     ):
@@ -2661,6 +3178,90 @@ def _resolve_order(
     return sequence, mode, marker, requested
 
 
+def _declined_pass(rows: list[dict[str, Any]], run: dict[str, Any]) -> dict[str, Any] | None:
+    """This run's verified policy refusal, or None. Anything malformed fails closed."""
+    found: dict[str, Any] | None = None
+    for row in rows:
+        body = row.get("body")
+        if (
+            not isinstance(body, str) or not body.startswith(DECLINED_PREFIX)
+            or cast(int, row.get("id", 0)) <= run["comment_id"]
+        ):
+            continue
+        match = DECLINED_V1_RE.fullmatch(body.split("\n", 1)[0])
+        if match is None or match["run_id"] != run["run_id"] or match["base"] != run["base"] or body != _declined_body(
+            match["run_id"], match["engine"], int(match["round"]), match["base"], match["head"],
+            match["result_sha"], match["refusal_sha"],
+        ):
+            _fail(f"declined-pass record is malformed or names another run in comment {row.get('id')}")
+        if found is not None and found["body"] != body:
+            _fail("this run holds conflicting declined-pass records")
+        found = found or {"engine": match["engine"], "round": int(match["round"]), "head": match["head"],
+                          "comment_id": row["id"], "body": body}
+    return found
+
+
+def _latest_roster_from_rows(
+    rows: list[dict[str, Any]],
+) -> tuple[str | None, list[str], bool, bool] | None:
+    """Extract (author, reviewers, soloDeclared, excludeAuthor) from the latest roster marker."""
+    latest: tuple[str | None, list[str], bool, bool] | None = None
+    for row in sorted(rows, key=lambda item: cast(int, item.get("id", 0))):
+        body = row.get("body")
+        if not isinstance(body, str):
+            continue
+        first_line = body.split("\n", 1)[0]
+        match = ROSTER_V2_RE.fullmatch(first_line) or ROSTER_V1_RE.fullmatch(first_line)
+        if match is None:
+            continue
+        author = match.group("author").replace("antigravity", "gemini")
+        raw_rev = match.group("reviewers")
+        raw_excl = match.groupdict().get("exclude_author")
+        # Legacy v1/v2 roster markers without exclude-author= preserve strict author exclusion.
+        exclude_author = True if raw_excl is None else (raw_excl == "true")
+        if raw_rev == "none":
+            latest = (author, [], True, exclude_author)
+        else:
+            revs = [
+                item.replace("antigravity", "gemini")
+                for item in raw_rev.split(",")
+            ]
+            latest = (author, revs, False, exclude_author)
+    return latest
+
+
+def _parse_declined_marker_entries(raw: str) -> list[dict[str, Any]]:
+    if raw == "none":
+        return []
+    entries: list[dict[str, Any]] = []
+    for token in raw.split(","):
+        parts = token.split(":")
+        if len(parts) != 5 or parts[4] not in ("original", "carried"):
+            _fail(f"malformed declined lens token in v4 marker: {token}")
+        lens, reason, model, refusal_sha, status = parts
+        entries.append(
+            {
+                "lens": lens,
+                "reason": reason,
+                "model": model,
+                "refusalSha256": refusal_sha,
+                "carried": status == "carried",
+            }
+        )
+    return entries
+
+
+def _evaluate_lenses_shared(payload: dict[str, Any]) -> dict[str, Any]:
+    """Invoke the single shared TypeScript evaluator in review-ledger.js."""
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json") as tmp:
+        json.dump(payload, tmp)
+        tmp.flush()
+        return cast(
+            dict[str, Any],
+            _ledger_json(["evaluate-lenses", "--json-file", tmp.name]),
+        )
+
+
 def _sequence_decision(
     rows: list[dict[str, Any]], run: dict[str, Any], head: str
 ) -> dict[str, Any]:
@@ -2670,9 +3271,12 @@ def _sequence_decision(
             "run has no engine sequence; preserve it or explicitly authorize a restart"
         )
     events: list[dict[str, Any]] = []
+    lens_passes: list[dict[str, Any]] = []
     fixed = run.get("plan_mode") == "chain"
+    run_lens_version = int(run.get("lens_protocol_version", 3))
     seen: dict[tuple[str, int], str] = {}
     latest: dict[str, dict[str, Any]] = {}
+    has_v4 = False
     for row in sorted(rows, key=lambda row: cast(int, row.get("id", 0))):
         comment_id = cast(int, row.get("id", 0))
         if comment_id <= run["comment_id"]:
@@ -2681,7 +3285,11 @@ def _sequence_decision(
         if not isinstance(body, str):
             continue
         recoveries = list(RECOVERY_V1_RE.finditer(body))
-        markers = [*PASS_V3_RE.finditer(body), *COMPLETE_V3_RE.finditer(body), *recoveries]
+        v4_pass = list(PASS_V4_RE.finditer(body))
+        v4_complete = list(COMPLETE_V4_RE.finditer(body))
+        v3_pass = list(PASS_V3_RE.finditer(body))
+        v3_complete = list(COMPLETE_V3_RE.finditer(body))
+        markers = [*v4_pass, *v4_complete, *v3_pass, *v3_complete, *recoveries]
         if not markers:
             if (
                 "<!-- local-review-pass:" in body
@@ -2700,6 +3308,12 @@ def _sequence_decision(
             )
         marker = markers[0]
         recovered = bool(recoveries)
+        is_v4 = bool(v4_pass or v4_complete)
+        if not recovered and run_lens_version == 4 and not is_v4:
+            _fail(
+                "v4 review run rejects downgraded v3 attestation marker "
+                f"in comment {comment_id}"
+            )
         if recovered:
             content = body[marker.end() + 1:]
             expected = _recovery_body(
@@ -2745,15 +3359,35 @@ def _sequence_decision(
                 "sequence attestation exceeds its cap or names a different base "
                 f"in comment {comment_id}"
             )
+        classification = "blocked" if recovered else marker.groupdict().get("classification", "clean")
         event = {
             "engine": engine,
             "round": number,
             "head": marker.group("head"),
-            "classification": "blocked" if recovered else marker.groupdict().get("classification", "clean"),
+            "classification": classification,
         }
         seen[identity] = marker.group(0)
         events.append(event)
         latest[engine] = event
+        pass_record: dict[str, Any] = {
+            "engine": engine,
+            "round": number,
+            "head": marker.group("head"),
+            "status": (
+                "blocked"
+                if recovered
+                else ("clean" if classification == "clean" else "changed")
+            ),
+            "classification": classification,
+            "protocolVersion": 4 if is_v4 else 3,
+        }
+        if is_v4:
+            has_v4 = True
+            pass_record["completedLenses"] = marker.group("completed").split(",")
+            pass_record["declinedLenses"] = _parse_declined_marker_entries(
+                marker.group("declined")
+            )
+        lens_passes.append(pass_record)
     result: dict[str, Any] = {
         "run_id": run["run_id"],
         "head": head,
@@ -2761,7 +3395,65 @@ def _sequence_decision(
         "passes": events,
         "max_rounds": run["max_rounds"],
         "mode": "chain" if fixed else "cycle",
+        "lens_protocol_version": run_lens_version,
     }
+    declined = _declined_pass(rows, run)
+    if declined is not None:
+        # A pass that also attested is a pass, never a refusal.
+        position = len(events) if fixed else len(events) % len(sequence)
+        if (
+            position >= len(sequence) or declined["engine"] != sequence[position]
+            or declined["round"] != 1 + sum(event["engine"] == declined["engine"] for event in events)
+        ):
+            _fail("a declined-pass record conflicts with this run's attestations")
+        return {**result, "status": "declined", "engine": declined["engine"], "round": declined["round"],
+                "declined_head": declined["head"], "reason": "policy-refusal"}
+
+    lens_eval: dict[str, Any] | None = None
+    if has_v4:
+        roster = _latest_roster_from_rows(rows)
+        if roster is None and len(set(sequence)) == 1:
+            # One engine cannot cover its own refusal, so no roster is needed.
+            roster = (sequence[0], [], True, True)
+        if roster is None and any(item.get("declinedLenses") for item in lens_passes):
+            # Without a declared roster, coverage cannot determine participating engines or author policy.
+            _fail("declined lenses need a declared roster; run post-roster first")
+        author, reviewers, solo_declared, exclude_author = roster or (None, [], False, False)
+        lens_eval = _evaluate_lenses_shared(
+            {
+                "head": head,
+                "author": author,
+                "reviewers": reviewers,
+                "excludeAuthor": exclude_author,
+                "soloDeclared": solo_declared,
+                "passes": lens_passes,
+                "sequence": sequence,
+                "planMode": "chain" if fixed else "cycle",
+                "maxRounds": run["max_rounds"],
+            }
+        )
+    all_declined_covered = (
+        True if lens_eval is None else bool(lens_eval["allDeclinedCovered"])
+    )
+    uncovered_lenses: list[str] = (
+        [] if lens_eval is None else list(lens_eval.get("uncoveredLenses") or [])
+    )
+    declined_lenses_summary: list[dict[str, Any]] = (
+        [] if lens_eval is None else list(lens_eval.get("declinedLenses") or [])
+    )
+    owed_by_engine: dict[str, list[str]] = (
+        {} if lens_eval is None else dict(lens_eval.get("owedByEngine") or {})
+    )
+    suppressed_by_engine: dict[str, list[str]] = (
+        {} if lens_eval is None else dict(lens_eval.get("suppressedByEngine") or {})
+    )
+    eligible_cover_reachable = (
+        True if lens_eval is None else bool(lens_eval["eligibleCoverReachable"])
+    )
+    if declined_lenses_summary:
+        result["declined_lenses"] = declined_lenses_summary
+        result["uncovered_lenses"] = uncovered_lenses
+
     # The fixing engine's final-lane attestation covers its post-fix head, but a
     # different engine must finish a non-material pass after the last material fix.
     last_material = next(
@@ -2782,20 +3474,38 @@ def _sequence_decision(
         and independently_reviewed
     )
     if fixed and len(events) == len(sequence):
+        if clean and len(latest) > 1 and all_declined_covered:
+            return {**result, "status": "converged"}
         return {
             **result,
-            "status": "converged" if clean and len(latest) > 1 else "plan-complete",
+            "status": "exhausted" if uncovered_lenses else "plan-complete",
         }
-    if not fixed and clean:
+    if not fixed and clean and all_declined_covered:
         return {**result, "status": "converged"}
+    if not fixed and clean and not all_declined_covered and not eligible_cover_reachable:
+        return {**result, "status": "exhausted"}
     engine = sequence[len(events) if fixed else len(events) % len(sequence)]
     number = 1 + sum(event["engine"] == engine for event in events)
-    return {
+    if number > run["max_rounds"]:
+        return {
+            **result,
+            "status": "exhausted",
+            "engine": engine,
+            "round": number,
+        }
+    next_result: dict[str, Any] = {
         **result,
-        "status": "exhausted" if number > run["max_rounds"] else "next",
+        "status": "next",
         "engine": engine,
         "round": number,
     }
+    owed = owed_by_engine.get(engine, [])
+    suppressed = suppressed_by_engine.get(engine, [])
+    if owed:
+        next_result["owed_lenses"] = owed
+    if suppressed:
+        next_result["suppressed_lenses"] = suppressed
+    return next_result
 
 
 def _next_pass(args: argparse.Namespace) -> None:
@@ -2820,6 +3530,197 @@ USER_LAUNCH = {
     "gemini": {"cli": "agy", "root": ".agents"},
 }
 INHERIT_MODEL = "inherit"
+
+BLOCKED_RESULT_KEYS = frozenset({
+    "version",
+    "status",
+    "engine",
+    "round",
+    "baseSha",
+    "beforeSha",
+    "afterSha",
+    "classification",
+    "findingFingerprints",
+    "finalLaneComplete",
+    "blocker",
+})
+SHA_HEX_RE = re.compile(r"^[0-9a-f]{40}$")
+PROTOCOL_TOKEN_RE = re.compile(r"^[A-Za-z0-9._:/-]+$")
+ANSI_ESCAPE_RE = re.compile(
+    r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])"
+)
+CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+MAX_BLOCKED_RESULT_BYTES = 256 * 1024
+MAX_BLOCKED_REASON_CHARS = 400
+
+
+def _validate_user_result_file(result_file: str, worktree: Path) -> Path:
+    """Read-only validation for a fresh, owner-only per-attempt result path."""
+    if any(ch in result_file for ch in ("\r", "\n", "\x00")):
+        _fail("--result-file must not contain control characters")
+    path = Path(result_file)
+    if not path.is_absolute():
+        _fail("--result-file must be an absolute path")
+    lexical_path = Path(os.path.normpath(str(path)))
+    lexical_worktree = Path(os.path.normpath(str(worktree)))
+    resolved_worktree = worktree.resolve(strict=False)
+    resolved_path = path.resolve(strict=False)
+    if (
+        lexical_path == lexical_worktree
+        or lexical_worktree in lexical_path.parents
+        or resolved_path == resolved_worktree
+        or resolved_worktree in resolved_path.parents
+    ):
+        _fail("--result-file must be outside the review worktree")
+    parent = path.parent
+    try:
+        parent_stat = parent.lstat()
+    except OSError:
+        _fail("--result-file parent directory must exist and be owner-only")
+    if stat.S_ISLNK(parent_stat.st_mode) or not stat.S_ISDIR(parent_stat.st_mode):
+        _fail("--result-file parent must be a real directory")
+    if os.name == "posix" and (
+        parent_stat.st_uid != os.getuid() or (parent_stat.st_mode & 0o077) != 0
+    ):
+        _fail("--result-file parent directory must be owner-only (mode 0700)")
+    if path.is_symlink() or path.exists():
+        _fail("--result-file must be a fresh, unused path")
+    return path
+
+
+def _sanitize_blocked_reason(raw_blocker: str) -> str:
+    """Return a single-line terminal-safe local summary of a blocker string."""
+    stripped = ANSI_ESCAPE_RE.sub(" ", raw_blocker)
+    cleaned = CONTROL_CHAR_RE.sub(" ", stripped)
+    collapsed = " ".join(cleaned.split())
+    if len(collapsed) > MAX_BLOCKED_REASON_CHARS:
+        return collapsed[: MAX_BLOCKED_REASON_CHARS - 3].rstrip() + "..."
+    return collapsed
+
+
+def _read_matching_blocked_result(
+    result_file: str,
+    *,
+    engine: str,
+    round_number: int,
+    base_sha: str,
+    before_sha: str,
+) -> dict[str, Any] | None:
+    """Read and validate a v3 blocked result file; ignore malformed or mismatched files."""
+    path = Path(result_file)
+    if not path.is_absolute():
+        _fail("--result-file must be an absolute path")
+    parent = path.parent
+    try:
+        parent_stat = parent.lstat()
+    except OSError:
+        return None
+    if stat.S_ISLNK(parent_stat.st_mode) or not stat.S_ISDIR(parent_stat.st_mode):
+        return None
+    if os.name == "posix" and (
+        parent_stat.st_uid != os.getuid() or (parent_stat.st_mode & 0o077) != 0
+    ):
+        return None
+    open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    # A FIFO can block before fstat gets a chance to reject it.
+    open_flags |= getattr(os, "O_NONBLOCK", 0)
+    fd: int | None = None
+    try:
+        fd = os.open(path, open_flags)
+        file_stat = os.fstat(fd)
+        if not stat.S_ISREG(file_stat.st_mode):
+            return None
+        if os.name == "posix" and (
+            file_stat.st_uid != os.getuid() or (file_stat.st_mode & 0o022) != 0
+        ):
+            return None
+        if file_stat.st_size > MAX_BLOCKED_RESULT_BYTES:
+            return None
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_BLOCKED_RESULT_BYTES:
+                return None
+            chunks.append(chunk)
+        raw = b"".join(chunks)
+    except OSError:
+        return None
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        # Includes UTF-8, JSON syntax, integer length and nesting failures.
+        return None
+    if not isinstance(data, dict) or set(data.keys()) != BLOCKED_RESULT_KEYS:
+        return None
+    version = data.get("version")
+    round_value = data.get("round")
+    if (
+        type(version) is not int
+        or version not in (3, 4)
+        or type(round_value) is not int
+        or round_value != round_number
+        or round_value < 1
+    ):
+        return None
+    if data.get("status") != "blocked":
+        return None
+    if data.get("engine") != engine or engine not in ENGINES:
+        return None
+    file_base = data.get("baseSha")
+    file_before = data.get("beforeSha")
+    file_after = data.get("afterSha")
+    if (
+        not isinstance(file_base, str)
+        or not SHA_HEX_RE.fullmatch(file_base)
+        or file_base != base_sha
+        or not isinstance(file_before, str)
+        or not SHA_HEX_RE.fullmatch(file_before)
+        or file_before != before_sha
+        or not isinstance(file_after, str)
+        or not SHA_HEX_RE.fullmatch(file_after)
+    ):
+        return None
+    if data.get("classification") is not None:
+        return None
+    if data.get("finalLaneComplete") is not False:
+        return None
+    fingerprints = data.get("findingFingerprints")
+    if (
+        not isinstance(fingerprints, list)
+        or any(
+            not isinstance(item, str) or not PROTOCOL_TOKEN_RE.fullmatch(item)
+            for item in fingerprints
+        )
+        or len(set(fingerprints)) != len(fingerprints)
+    ):
+        return None
+    blocker = data.get("blocker")
+    if (
+        not isinstance(blocker, str)
+        or not blocker.strip()
+        or "\x00" in blocker
+        or "<!-- local-review" in blocker
+    ):
+        return None
+    reason = _sanitize_blocked_reason(blocker)
+    if not reason:
+        return None
+    return {
+        "after_sha": file_after,
+        "reason": reason,
+        "result_file": str(path),
+        "result_sha256": hashlib.sha256(raw).hexdigest(),
+    }
 
 
 ENV_ENTRY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=[^\r\n]*")
@@ -2912,6 +3813,11 @@ def _user_handoff(args: argparse.Namespace) -> None:
     worktree = Path(args.worktree)
     if not worktree.is_absolute():
         _fail("--worktree must be an absolute path")
+    result_path = (
+        _validate_user_result_file(args.result_file, worktree)
+        if getattr(args, "result_file", None) is not None
+        else None
+    )
     silent = SILENT_SCOPE is not None
     skills = (
         ["deepcritique"]
@@ -2920,6 +3826,50 @@ def _user_handoff(args: argparse.Namespace) -> None:
     )
     context = _read_context(args.context_file).strip() if args.context_file else ""
     target = f"{args.pr}{' silent' if silent else ''}"
+    # A session whose helper or entry command failed may never have read the schema.
+    blocked_template = json.dumps({
+        "version": 3,
+        "status": "blocked",
+        "engine": engine,
+        "round": number,
+        "baseSha": run["base"],
+        "beforeSha": args.head,
+        "afterSha": "<current full HEAD SHA>",
+        "classification": None,
+        "findingFingerprints": [],
+        "finalLaneComplete": False,
+        "blocker": "<reason>",
+    })
+    stop_instruction = (
+        " If a preflight check or a helper refuses, report the command and its exact "
+        "error, post nothing, and stop."
+        if result_path is None
+        else (
+            " If you stop for any reason without publishing the normal review result — "
+            "including a preflight check or helper refusal — report the command and its "
+            "exact error locally, post nothing new to the PR, and when safe and possible "
+            f"write a valid v3 blocked result to {shlex.quote(str(result_path))} "
+            "(use write-blocked-result with an owner-only blocker file, or, if the helper "
+            "cannot run, write exactly this JSON with mode 0600, replacing only the two "
+            f"<...> values: {blocked_template}; "
+            f"base {run['base']}, before {args.head}, current head as afterSha, "
+            f"engine {engine}, round {number}; keep command and error details private "
+            "under existing content checks and free of local-review markers), then stop."
+        )
+    )
+    owed_lenses = list(decision.get("owed_lenses") or [])
+    suppressed_lenses = list(decision.get("suppressed_lenses") or [])
+    lens_directives = ""
+    if owed_lenses:
+        lens_directives += (
+            f" Owed lenses for this pass (must run even in Lean or convergence rounds; "
+            f"convergence fix rules still apply): {', '.join(owed_lenses)}."
+        )
+    if suppressed_lenses:
+        lens_directives += (
+            f" Suppressed lenses for this pass (previously declined by this engine in "
+            f"this run; do not run or re-request them): {', '.join(suppressed_lenses)}."
+        )
     prompt = (
         f"Review pass for {args.repo} PR #{args.pr}, run {run['run_id']}, round "
         f"{number}, pinned base {run['base']}, exact head {args.head}. Post verified "
@@ -2934,11 +3884,11 @@ def _user_handoff(args: argparse.Namespace) -> None:
             )
             if silent else ""
         )
+        + lens_directives
         + (f" {context}" if context else "")
         + " This session owns exactly this one pass: do not launch another engine, "
-        "start or finish the run, mark the PR ready, merge, or force-push. If a "
-        "preflight check or a helper refuses, report the command and its exact "
-        "error, post nothing, and stop."
+        "start or finish the run, mark the PR ready, merge, or force-push."
+        + stop_instruction
     )
     lines = [
         f"USER PASS: {args.repo}#{args.pr} {engine} r{number} at {args.head[:12]}",
@@ -2959,12 +3909,107 @@ def _user_handoff(args: argparse.Namespace) -> None:
             _fail("bound entry instructions must be present")
         lines.extend(["2. Give the session this plain prompt:", "", entry])
     lines.append("   " + prompt)
+    wait_target = (
+        f"the {engine} round {number} pass record at this head"
+        if result_path is None
+        else (
+            f"the {engine} round {number} pass record (or a valid blocked result at "
+            f"{result_path})"
+        )
+    )
     lines += [
         "",
-        f"The herder waits for the {engine} round {number} pass record at this head and "
+        f"The herder waits for {wait_target} and "
         "continues on its own. It posts, attests and edits nothing for this pass.",
     ]
     print("\n".join(lines))
+
+
+def _user_pass_status(args: argparse.Namespace) -> None:
+    """Read-only: poll authoritative run state first, then a per-attempt blocked result."""
+    rows = _issue_comments(args.repo, args.pr)
+    records = _run_records(rows)
+    if not records:
+        _fail("no authenticated local-review run exists")
+    run = records[-1]
+    if _run_end(rows, cast(str, run["run_id"])) is not None:
+        _fail("the current local-review run has ended")
+    decision = _sequence_decision(rows, run, args.head)
+    _verify_head(args.repo, args.pr, args.head)
+    landed = next(
+        (
+            item
+            for item in decision["passes"]
+            if item["engine"] == args.engine and item["round"] == args.round
+        ),
+        None,
+    )
+    if landed is not None:
+        print(
+            json.dumps(
+                {
+                    "status": "landed",
+                    "run_id": run["run_id"],
+                    "head": args.head,
+                    "engine": args.engine,
+                    "round": args.round,
+                    "pass": landed,
+                    "next_pass": decision,
+                },
+                sort_keys=True,
+            )
+        )
+        return
+    if (
+        decision["status"] != "next"
+        or decision.get("engine") != args.engine
+        or decision.get("round") != args.round
+    ):
+        _fail(
+            f"pass {args.engine} round {args.round} is no longer due: "
+            f"the run reports {decision['status']}"
+        )
+    if args.result_file is not None:
+        blocked = _read_matching_blocked_result(
+            args.result_file,
+            engine=args.engine,
+            round_number=args.round,
+            base_sha=cast(str, run["base"]),
+            before_sha=args.before,
+        )
+        if blocked is not None:
+            print(
+                json.dumps(
+                    {
+                        "status": "blocked",
+                        "run_id": run["run_id"],
+                        "head": args.head,
+                        "before": args.before,
+                        "after_sha": blocked["after_sha"],
+                        "engine": args.engine,
+                        "round": args.round,
+                        "reason": blocked["reason"],
+                        "result_file": blocked["result_file"],
+                        "result_sha256": blocked["result_sha256"],
+                    },
+                    sort_keys=True,
+                )
+            )
+            return
+    print(
+        json.dumps(
+            {
+                "status": "waiting",
+                "run_id": run["run_id"],
+                "head": args.head,
+                "before": args.before,
+                "head_moved": args.head != args.before,
+                "engine": args.engine,
+                "round": args.round,
+            },
+            sort_keys=True,
+        )
+    )
 
 
 def _recover_pass(args: argparse.Namespace) -> None:
@@ -3020,6 +4065,64 @@ def _recover_pass(args: argparse.Namespace) -> None:
     _verify_reviewable_head(args.repo, args.pr, args.head)
     comment_id, replayed = _post_issue_comment(args.repo, args.pr, marker, body)
     _verify_reviewable_head(args.repo, args.pr, args.head)
+    _verify_handoff_run(args.repo, args.pr, args.run_id)
+    print(json.dumps(dict(verified=True, comment_id=comment_id, replayed=replayed)))
+
+
+def _decline_pass(args: argparse.Namespace) -> None:
+    """Record that the engine due next refused its pass on policy grounds.
+
+    The caller has read the refusal in the session. This checks what evidence
+    can show: the pass is due and unattested at the exact head, it changed
+    nothing, no finding is open, and the saved words name a refusal rather than
+    an outage or a limit. It grants nothing; ending or restarting is separate.
+    """
+    try:
+        refusal = Path(args.refusal_file).read_bytes()
+        text = refusal.decode("utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        raise HandoffError("cannot read the saved refusal") from error
+    if OUTAGE_TEXT_RE.search(text):
+        _fail("the saved text names an outage or a limit, not a policy refusal")
+    if not REFUSAL_TEXT_RE.search(text):
+        _fail("the saved text states no refusal")
+    rows = _issue_comments(args.repo, args.pr)
+    run = _handoff_run(rows)
+    if run is None or run["run_id"] != args.run_id or run["base"] != args.base:
+        _fail("the declined pass names a different active run")
+    if not run.get("sequence"):
+        _fail("a run without an engine sequence cannot record a declined pass")
+    refusal_sha = hashlib.sha256(refusal).hexdigest()
+    prior = _declined_pass(rows, run)
+    if prior is not None:
+        match = DECLINED_V1_RE.match(prior["body"])
+        assert match is not None
+        if (prior["engine"], prior["round"], prior["head"], match["refusal_sha"]) != (
+            args.engine, args.round, args.head, refusal_sha
+        ):
+            _fail("this run already records a different declined pass")
+        _sequence_decision(rows, run, args.head)
+        _verify_head(args.repo, args.pr, args.head)
+        print(json.dumps(dict(verified=True, comment_id=prior["comment_id"], replayed=True)))
+        return
+    _pass_authorization(args)
+    # An open or undisposed finding is review work to settle, not a refusal.
+    _ledger_json(["verify-ledger", "--repo", args.repo, "--pr", str(args.pr), "--head", args.head])
+    identity = ["--head", args.head, "--base", args.base, "--before", args.head,
+                "--engine", args.engine, "--round", str(args.round), "--result-file", args.result_file]
+    if not Path(args.result_file).exists():
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".txt") as blocker:
+            blocker.write(DECLINED_BLOCKER + "\n")
+            blocker.flush()
+            _ledger_json(["write-blocked-result", *identity, "--blocker-file", blocker.name])
+    result = _ledger_json(["validate-result", *identity])
+    if result.get("status") != "blocked" or result.get("blocker") != DECLINED_BLOCKER:
+        _fail("this pass already has another result; only a policy refusal is recorded as declined")
+    body = _declined_body(args.run_id, args.engine, args.round, args.base, args.head,
+                          result["resultSha256"], refusal_sha)
+    _verify_head(args.repo, args.pr, args.head)
+    comment_id, replayed = _post_issue_comment(args.repo, args.pr, body.split("\n", 1)[0], body)
+    _verify_head(args.repo, args.pr, args.head)
     _verify_handoff_run(args.repo, args.pr, args.run_id)
     print(json.dumps(dict(verified=True, comment_id=comment_id, replayed=replayed)))
 
@@ -3189,7 +4292,27 @@ def _parser() -> argparse.ArgumentParser:
     )
     user.add_argument("--context-file", help="extra prompt text, such as carried findings")
     user.add_argument("--bound-entry-file", help="verified entry commands and instructions for the assigned lanes")
+    user.add_argument(
+        "--result-file",
+        help="fresh, never-reused owner-only path outside the worktree for a blocked result",
+    )
     user.set_defaults(handler=_user_handoff)
+
+    user_status = commands.add_parser(
+        "user-pass-status",
+        help="read-only: check authoritative run state first, then a per-attempt blocked result file",
+    )
+    user_status.add_argument("--repo", required=True)
+    user_status.add_argument("--pr", required=True, type=int)
+    user_status.add_argument("--head", required=True, type=_sha)
+    user_status.add_argument("--before", required=True, type=_sha)
+    user_status.add_argument("--engine", required=True, choices=ENGINES)
+    user_status.add_argument("--round", required=True, type=int)
+    user_status.add_argument(
+        "--result-file",
+        help="per-attempt blocked result path to check when the pass has not landed",
+    )
+    user_status.set_defaults(handler=_user_pass_status)
 
     recover = commands.add_parser("recover-pass")
     recover.add_argument("--repo", required=True)
@@ -3202,6 +4325,21 @@ def _parser() -> argparse.ArgumentParser:
     recover.add_argument("--run-id", required=True)
     recover.add_argument("--result-file", required=True)
     recover.set_defaults(handler=_recover_pass)
+
+    decline = commands.add_parser(
+        "decline-pass", help="record that the engine due next refused its pass on policy grounds"
+    )
+    decline.add_argument("--repo", required=True)
+    decline.add_argument("--pr", required=True, type=int)
+    decline.add_argument("--head", required=True, type=_sha)
+    decline.add_argument("--base", required=True, type=_sha)
+    decline.add_argument("--engine", required=True, choices=ENGINES)
+    decline.add_argument("--round", required=True, type=int)
+    decline.add_argument("--run-id", required=True)
+    decline.add_argument("--refusal-file", required=True,
+                         help="private file holding the session's refusal verbatim; only its digest is published")
+    decline.add_argument("--result-file", required=True, help="private path for the blocked result")
+    decline.set_defaults(handler=_decline_pass)
 
     finish = commands.add_parser("finish-run")
     finish.add_argument("--repo", required=True)
@@ -3227,6 +4365,9 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    import atexit
+
+    atexit.register(_write_request_log, sys.argv[1] if len(sys.argv) > 1 else "")
     try:
         raise SystemExit(main())
     except HandoffError as error:

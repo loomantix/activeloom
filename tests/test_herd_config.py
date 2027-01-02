@@ -30,6 +30,7 @@ INVALID = {
     "unknown-section.json": "unknown key 'shipping'",
     "shell-string.json": "looks like a shell string",
     "flat-argv.json": "worktree.bootstrap[0]: must be an array",
+    "merge-methods.json": "ship.merge_methods: must list one or more of merge, squash, rebase",
     "label-missing.json": "ship.label: required",
     "unknown-engine.json": "unknown engine 'gpt'",
     "escaping-glob.json": "without '..'",
@@ -162,6 +163,21 @@ def test_getting_started_auto_glance_example_validates(tmp_path: Path) -> None:
         assert effective["integration_branch"] == "main"
 
 
+def test_review_exclude_author_config_defaults_and_validation() -> None:
+    default = herd.validate_repo({"schema_version": 1})
+    assert default["review"] == {"exclude_author": False}
+    assert herd.validate_repo({"schema_version": 1, "review": {"exclude_author": False}})["review"] == {
+        "exclude_author": False
+    }
+    assert herd.validate_repo({"schema_version": 1, "review": {"exclude_author": True}})["review"] == {
+        "exclude_author": True
+    }
+    with pytest.raises(herd.ConfigError, match="review.exclude_author: must be true or false"):
+        herd.validate_repo({"schema_version": 1, "review": {"exclude_author": "yes"}})
+    with pytest.raises(herd.ConfigError, match="review: unknown key 'extra'"):
+        herd.validate_repo({"schema_version": 1, "review": {"extra": True}})
+
+
 def fixture(kind: str, name: str) -> Any:
     return json.loads((FIXTURES / kind / name).read_text())
 
@@ -184,6 +200,8 @@ def test_schema_sections_match_the_helper() -> None:
     assert repo_schema["$defs"]["engine"]["enum"] == list(herd.ENGINES)
     assert repo_schema["properties"]["ship"]["properties"]["on_ship"]["enum"] == list(herd.ON_SHIP)
     assert repo_schema["properties"]["ship"]["properties"]["checks"]["enum"] == list(herd.CHECKS)
+    methods = repo_schema["properties"]["ship"]["properties"]["merge_methods"]
+    assert methods["items"]["enum"] == list(herd.MERGE_METHODS)
 
 
 # --- repository config validation -------------------------------------------------
@@ -245,7 +263,14 @@ def test_present_ship_section_defaults_to_the_stricter_check() -> None:
         "label": None,
         "checks": "all-runs",
         "post_ship_checks": [],
+        "merge_methods": None,
     }
+
+
+@pytest.mark.parametrize("methods", [None, [], "merge", ["merge", "merge"], ["merge", 1], [["merge"]]])
+def test_invalid_merge_methods_are_refused(methods: Any) -> None:
+    with pytest.raises(herd.ConfigError, match="ship.merge_methods"):
+        herd.validate_repo({"schema_version": 1, "ship": {"merge_methods": methods}})
 
 
 def test_production_branch_must_differ_from_integration_branch() -> None:

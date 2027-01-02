@@ -8,7 +8,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   attest,
   finalize,
@@ -27,9 +27,14 @@ import {
   readResult,
   writeBlockedResult,
   checkBlockedRound,
+  postRoster,
+  verifyCoverage,
 } from '../index.js';
+import { runCli } from '../cli.js';
+import { LENS_PROTOCOL_V4_MARKER } from '../constants.js';
 import {
   assertLiveActor,
+  DefaultGitHubRunner,
   readLifecycle,
   resetGitHubRunner,
   setGitHubRunner,
@@ -148,6 +153,7 @@ class ConfigurableRunner implements GitHubRunner {
   /** `git diff --unified=0` body, keyed by path. */
   diffPatches: Record<string, string> = {};
   sourceBlobs: Record<string, string> = {};
+  prFiles: string[] = [];
 
   runGh(args: string[], payload?: unknown): string {
     const cmd = args.join(' ');
@@ -162,6 +168,11 @@ class ConfigurableRunner implements GitHubRunner {
     }
     if (cmd.includes('/issues/') && cmd.includes('comments?per_page=100')) {
       return JSON.stringify([this.issueComments]);
+    }
+    if (cmd.includes('/files?per_page=100')) {
+      return JSON.stringify([
+        this.prFiles.map((filename) => ({ filename, patch: null })),
+      ]);
     }
     if (cmd.includes('/pulls/') && cmd.includes('comments?per_page=100')) {
       return JSON.stringify([this.reviewComments]);
@@ -2168,5 +2179,299 @@ describe('severity correction verification in threads and results', () => {
     expect(() => verifyLedger({ repo: REPO, pr: PR, head: HEAD })).toThrow(
       'local-review severity correction conflicts with current finding severity',
     );
+  });
+});
+
+describe('v4 lens recording from result to coverage', () => {
+  const params = (engine: 'claude' | 'codex' | 'gemini', round = 1) => ({
+    repo: REPO,
+    pr: PR,
+    head: HEAD,
+    engine,
+    round,
+    base: BASE,
+    before: HEAD,
+    resultFile: join(dir, `${engine}-${round}.json`),
+  });
+  const refusalFile = () => {
+    const path = join(dir, 'refusal.txt');
+    writeFileSync(path, 'I must decline this review due to policy.');
+    return path;
+  };
+  const publish = (
+    engine: 'claude' | 'codex' | 'gemini',
+    round: number,
+    lenses: Partial<Parameters<typeof writeResult>[0]>,
+    content?: string,
+  ): string => {
+    const pass = params(engine, round);
+    writeResult({ ...pass, ...lenses });
+    const { comment_id } = attest({
+      ...pass,
+      expectedResultSha256: sha(readFileSync(pass.resultFile, 'utf8')),
+      ...(content === undefined ? {} : { content }),
+    } as Parameters<typeof attest>[0]);
+    return String(
+      runner.issueComments.find((row) => row['id'] === comment_id)!['body'],
+    );
+  };
+  let runId: string;
+
+  beforeEach(() => {
+    const content = `${LENS_PROTOCOL_V4_MARKER}\n\nAuthorized run.\n`;
+    runId = sha(
+      JSON.stringify({
+        base: BASE,
+        content,
+        max_rounds: 4,
+        start_head: HEAD,
+        supersedes: null,
+        tier: 'deep',
+      }),
+    );
+    runner.prFiles = ['src/app.ts'];
+    runner.issueComments.push({
+      id: runner.commentIdSeq++,
+      user: { login: ACTOR },
+      body: `<!-- local-review-run:v1 id=${runId} tier=deep max-rounds=4 base=${BASE} start-head=${HEAD} supersedes=none content-sha256=${runId} -->\n${content}`,
+    });
+    postRoster({
+      repo: REPO,
+      pr: PR,
+      head: HEAD,
+      author: 'claude',
+      reviewers: ['codex', 'gemini'],
+      content: 'Roster.',
+    } as Parameters<typeof postRoster>[0]);
+  });
+
+  const decline = () => ({
+    completedLenses: ['code-reviewer'],
+    declinedLenses: [{ lens: 'security-reviewer', refusalFile: refusalFile() }],
+    model: 'model-x',
+  });
+  const check = () => verifyCoverage({ repo: REPO, pr: PR, head: HEAD });
+
+  it('discloses a refusal even when the prose names the lens', () => {
+    const body = publish(
+      'codex',
+      1,
+      decline(),
+      'security-reviewer found nothing.',
+    );
+    expect(body).toMatch(
+      /^<!-- local-review-pass:v4 .*completed=code-reviewer declined=security-reviewer:policy-refusal:model-x:[0-9a-f]{64}:original /,
+    );
+    expect(body).toContain('Declined lenses: security-reviewer');
+  });
+
+  it('carries a refusal forward and rejects a later completion claim', () => {
+    publish('codex', 1, decline());
+    expect(() =>
+      writeResult({
+        ...params('codex', 2),
+        completedLenses: ['code-reviewer', 'security-reviewer'],
+      }),
+    ).toThrow(/previously declined security-reviewer/);
+    expect(
+      publish('codex', 2, { completedLenses: ['code-reviewer'] }),
+    ).toContain(':carried ');
+  });
+
+  it('rejects publication when a saved result changes the original model', () => {
+    publish('codex', 1, decline());
+    const pass = params('codex', 2);
+    writeResult({ ...pass, completedLenses: ['code-reviewer'] });
+    const raw = readFileSync(pass.resultFile, 'utf8').replace(
+      'model-x',
+      'model-y',
+    );
+    writeFileSync(pass.resultFile, raw);
+    expect(() =>
+      attest({ ...pass, expectedResultSha256: sha(raw) } as Parameters<
+        typeof attest
+      >[0]),
+    ).toThrow(/carried refusal must match/);
+  });
+
+  it('requires an eligible clean cover, which a recovered pass voids', () => {
+    publish('codex', 1, decline());
+    publish('gemini', 1, { completedLenses: ['code-reviewer'] });
+    expect(check).toThrow(/declined lenses lack independent clean coverage/);
+    publish('gemini', 2, {
+      completedLenses: ['code-reviewer', 'security-reviewer'],
+    });
+    expect(check().allDeclinedCovered).toBe(true);
+    runner.issueComments.push({
+      id: runner.commentIdSeq++,
+      user: { login: ACTOR },
+      body: `<!-- local-review-recovery:v1 run=${runId} engine=gemini round=3 base=${BASE} before=${HEAD} head=${HEAD} result-sha256=${'d'.repeat(64)} content-sha256=${'e'.repeat(64)} -->\nRecovered.`,
+    });
+    expect(check).toThrow(/declined lenses lack independent clean coverage/);
+  });
+
+  it('lets a listed author cover a declined lens only in the included mode', () => {
+    const rosterWith = (
+      reviewers: Array<'codex' | 'claude' | 'gemini'>,
+      excludeAuthor: boolean,
+    ) =>
+      postRoster({
+        repo: REPO,
+        pr: PR,
+        head: HEAD,
+        author: 'claude',
+        reviewers,
+        excludeAuthor,
+        content: 'Roster.',
+      });
+    rosterWith(['codex', 'claude'], false);
+    publish('codex', 1, decline());
+    publish('claude', 1, {
+      completedLenses: ['code-reviewer', 'security-reviewer'],
+    });
+    expect(check()).toMatchObject({
+      allDeclinedCovered: true,
+      roundComplete: true,
+      tier: 'cross',
+    });
+    rosterWith(['codex'], true);
+    expect(check).toThrow(/declined lenses lack independent clean coverage/);
+  });
+
+  const v4Result = (overrides: Record<string, unknown> = {}) => {
+    const value: Record<string, unknown> = {
+      ...changedResult(),
+      version: 4,
+      status: 'clean',
+      engine: 'codex',
+      beforeSha: HEAD,
+      classification: null,
+      findingFingerprints: [],
+      completedLenses: ['comment-analyzer'],
+      declinedLenses: [],
+      ...overrides,
+    };
+    for (const key of Object.keys(value))
+      if (value[key] === undefined) delete value[key];
+    const resultFile = writeResultJson(value);
+    return {
+      ...params('codex'),
+      resultFile,
+      expectedResultSha256: sha(readFileSync(resultFile, 'utf8')),
+    } as Parameters<typeof attest>[0];
+  };
+
+  it('attests neither a source review without code-reviewer nor a v3 downgrade', () => {
+    expect(() => attest(v4Result())).toThrow(/code-reviewer is required/);
+    expect(() =>
+      attest(
+        v4Result({
+          version: 3,
+          completedLenses: undefined,
+          declinedLenses: undefined,
+        }),
+      ),
+    ).toThrow(/v3 result downgrade is rejected/);
+  });
+
+  it('rejects a later v3 result when no run pins the version', () => {
+    runner.issueComments = runner.issueComments.filter(
+      (row) => !String(row['body']).startsWith('<!-- local-review-run:v1'),
+    );
+    publish('codex', 1, decline());
+    expect(() => writeResult(params('codex', 2))).toThrow(
+      /completedLenses must be a non-empty array/,
+    );
+    const legacy = v4Result({
+      version: 3,
+      round: 2,
+      completedLenses: undefined,
+      declinedLenses: undefined,
+    });
+    expect(() => attest({ ...legacy, round: 2 })).toThrow(
+      /v3 result downgrade is rejected/,
+    );
+  });
+
+  it('reads back a changed pass and denies its material fixer as cover', () => {
+    publish('codex', 1, decline());
+    const historicalCommentIdsFile = join(dir, 'historical.json');
+    writeFileSync(historicalCommentIdsFile, '[]\n');
+    runner.threadNodes = [fixedThread('fp1', 'major', 1, 'gemini')];
+    runner.diffNameStatus = 'M\tsrc/app.ts\n';
+    const pass = {
+      ...params('gemini'),
+      before: BEFORE,
+      historicalCommentIdsFile,
+    };
+    writeResult({
+      ...pass,
+      classification: 'material',
+      completedLenses: ['code-reviewer', 'security-reviewer'],
+    });
+    const { comment_id } = attest({
+      ...pass,
+      expectedResultSha256: sha(readFileSync(pass.resultFile, 'utf8')),
+    } as Parameters<typeof attest>[0]);
+    const body = String(
+      runner.issueComments.find((row) => row['id'] === comment_id)!['body'],
+    );
+    expect(body).toMatch(
+      /^<!-- local-review-complete:v4 .*classification=material fingerprints=fp1 completed=code-reviewer,security-reviewer declined=none /,
+    );
+    runner.threadNodes = [];
+    publish('gemini', 2, {
+      completedLenses: ['code-reviewer', 'security-reviewer'],
+    });
+    expect(check).toThrow(/declined lenses lack independent clean coverage/);
+  });
+
+  it('forwards the lens and model flags from the command line', () => {
+    const pass = params('codex');
+    // The CLI installs its own runner, so route that one to the stub.
+    const real = DefaultGitHubRunner.prototype;
+    vi.spyOn(real, 'runGh').mockImplementation((...a) => runner.runGh(...a));
+    vi.spyOn(real, 'runGit').mockImplementation((...a) => runner.runGit(...a));
+    vi.spyOn(real, 'isAncestor').mockReturnValue(true);
+    vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    const code = runCli([
+      'write-result',
+      ...['--repo', REPO, '--pr', String(PR), '--head', HEAD],
+      ...['--engine', 'codex', '--round', '1', '--base', BASE],
+      ...['--before', HEAD, '--result-file', pass.resultFile],
+      ...['--completed-lens', 'code-reviewer,comment-analyzer'],
+      ...['--declined-lens', `security-reviewer=${refusalFile()}`],
+      ...['--model', 'model-x'],
+    ]);
+    vi.restoreAllMocks();
+    expect(code).toBe(0);
+    expect(JSON.parse(readFileSync(pass.resultFile, 'utf8'))).toMatchObject({
+      completedLenses: ['code-reviewer', 'comment-analyzer'],
+      declinedLenses: [{ lens: 'security-reviewer', model: 'model-x' }],
+    });
+  });
+
+  it('replays recovery of a result that carries a refusal', () => {
+    const historicalCommentIdsFile = join(dir, 'historical.json');
+    writeFileSync(historicalCommentIdsFile, '[]\n');
+    runner.threadNodes = [fixedThread('fp1', 'major', 1, 'codex')];
+    runner.diffNameStatus = 'M\tsrc/identity.ts\n';
+    const pass = {
+      ...params('codex'),
+      before: BEFORE,
+      historicalCommentIdsFile,
+    };
+    expect(() =>
+      writeResult({ ...pass, ...decline(), classification: 'minor' }),
+    ).toThrow('non-behavioral');
+    const recovery = {
+      ...pass,
+      expectedRecoverySha256: sha(
+        readFileSync(`${pass.resultFile}.recovery.json`, 'utf8'),
+      ),
+    };
+    const result = recoverResult(recovery);
+    expect(result.declinedLenses).toHaveLength(1);
+    expect(recoverResult(recovery)).toEqual(result);
   });
 });

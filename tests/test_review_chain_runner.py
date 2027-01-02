@@ -1415,6 +1415,8 @@ sys.exit(int(sys.argv[2]))
             if "--restart" in arguments:
                 arguments.remove("--restart")
                 controls.start_restart = True
+            if "--exclude-author" in arguments:
+                arguments.remove("--exclude-author")
             options = dict(zip(arguments[::2], arguments[1::2], strict=True))
             plan = {
                 "comment_id": 1,
@@ -1561,6 +1563,45 @@ def test_changed_candidate_validation_repairs_preserve_original_transition(
     )
     assert len(runner.state["completed"]) == 2
     assert runner.state["run_id"] == "d" * 64
+
+
+FIRST_REFUSAL = {
+    "lens": "comment-analyzer", "reason": "policy-refusal", "model": "unknown",
+    "refusalSha256": "a" * 64, "carried": False,
+}
+
+
+@pytest.mark.parametrize("conflict", [False, True])
+def test_validation_retry_preserves_declines(
+    validation_repair_harness: Any, monkeypatch: pytest.MonkeyPatch, conflict: bool,
+) -> None:
+    h = validation_repair_harness.harness
+    wrapped = h.module.managed
+
+    def managed(argv: list[str], log: Path, env: dict[str, str], *args: Any, **kwargs: Any) -> None:
+        wrapped(argv, log, env, *args, **kwargs)
+        if "AGENT_LOOP_REVIEW_RESULT_FILE" not in env or len(h.launches) > 2:
+            return
+        retry = len(h.launches) == 2
+        if retry:
+            assert env["ACTIVELOOM_SUPPRESSED_LENSES"] == "comment-analyzer"
+        path = Path(env["AGENT_LOOP_REVIEW_RESULT_FILE"])
+        result = h.module.read(path)
+        result.update(
+            version=4, declinedLenses=[] if retry else [FIRST_REFUSAL],
+            completedLenses=["code-reviewer"] + (["comment-analyzer"] if retry and conflict else []),
+        )
+        h.module.save(path, result)
+
+    monkeypatch.setattr(h.module, "managed", managed)
+    runner = h.runner(h.args, h.directory)
+    if conflict:
+        with pytest.raises(h.module.Blocked, match="previously declined"):
+            runner.run()
+    else:
+        runner.run()
+        combined = h.module.read(h.directory / "pass-1/validation-retry/combined-result.json")
+        assert combined["declinedLenses"] == [FIRST_REFUSAL]
 
 
 def test_blocked_changed_candidate_repair_is_not_recovered_automatically(
@@ -1823,6 +1864,35 @@ def test_one_invocation_runs_all_fixed_steps(harness: Any) -> None:
     assert len(runner.state["completed"]) == 4
 
 
+@pytest.mark.parametrize(("reviewers", "excluded", "accepted"), [
+    (["codex", "claude"], False, True),
+    (["codex", "claude"], True, False),
+    (["claude"], False, True),
+    (["claude"], True, True),
+    (["codex"], False, False),
+])
+def test_setup_honours_the_declared_author_exclusion_mode(
+    harness: Any, monkeypatch: pytest.MonkeyPatch, reviewers: list[str], excluded: bool, accepted: bool
+) -> None:
+    h = harness
+    original = h.runner.helper
+
+    def helper(self: Any, name: str, *parts: str) -> dict[str, Any]:
+        if parts[0] == "read-roster":
+            return {"present": True, "version": 2, "author": "codex", "head": "e" * 40,
+                    "reviewers": reviewers, "excludeAuthor": excluded}
+        assert parts[0] != "post-roster"
+        return dict(original(self, name, *parts))
+
+    monkeypatch.setattr(h.runner, "helper", helper)
+    runner = h.runner(h.args, h.directory)
+    if not accepted:
+        with pytest.raises(h.module.Blocked, match="existing roster differs"):
+            runner.run()
+    else:
+        assert runner.run() == "converged"
+
+
 @pytest.mark.parametrize("existing", [False, True])
 def test_setup_combines_tier_and_reuses_unchanged_cross_engine_roster(
     harness: Any, monkeypatch: pytest.MonkeyPatch, existing: bool
@@ -1845,9 +1915,26 @@ def test_setup_combines_tier_and_reuses_unchanged_cross_engine_roster(
     assert not any(parts[0] == "post-pr-comment" for parts in calls)
     assert sum(parts[0] == "post-roster" for parts in calls) == int(not existing)
     if not existing:
+        posted = next(parts for parts in calls if parts[0] == "post-roster")
+        assert "--exclude-author" in posted
         assert (h.directory / "roster.txt").read_text() == (
             "Review author: Codex. Independent reviewers: Claude.\n"
         )
+
+
+@pytest.mark.parametrize("covered", [True, False])
+def test_terminal_report_names_lens_cover_or_gap(harness: Any, covered: bool) -> None:
+    status = "converged" if covered else "exhausted"
+    state: dict[str, Any] = {"completed": [], "head": HEAD}
+    report = harness.module.terminal_report
+    assert report(status, state) == {"passes": [], "head": HEAD, "status": status}
+    lens = "comment-analyzer"
+    state["declined_lenses"] = [{"lens": lens, "coveredBy": ["claude"] if covered else []}]
+    if not covered:
+        state["uncovered_lenses"] = [lens]
+    result = report(status, state)
+    assert result["declined_lenses"] == state["declined_lenses"]
+    assert result["uncovered_lenses"] == ([] if covered else [lens])
 
 
 def test_restart_authorization_reaches_start_run(harness: Any) -> None:
@@ -1941,7 +2028,7 @@ def test_restart_preserves_checkpoint_when_archive_already_exists(
 
 
 @pytest.fixture
-def classification_harness(harness: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
+def classification_harness(harness: Any, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> Any:
     h = harness
     managed_before = h.module.managed
     helper_before = h.runner.helper
@@ -1955,6 +2042,8 @@ def classification_harness(harness: Any, monkeypatch: pytest.MonkeyPatch) -> Any
             h.controls.head = "c" * 40
             result.update(status="changed", afterSha=h.controls.head,
                           classification="minor", findingFingerprints=["finding"])
+            if getattr(request, "param", False):
+                result.update(version=4, completedLenses=["code-reviewer"], declinedLenses=[FIRST_REFUSAL])
             h.module.save(path, result)
 
     def helper(self: Any, name: str, *parts: str) -> dict[str, Any]:
@@ -1969,6 +2058,9 @@ def classification_harness(harness: Any, monkeypatch: pytest.MonkeyPatch) -> Any
             path = Path(options["--result-file"])
             original = h.module.read(path.parent.parent / "result.json")
             assert options["--classification"] == "material"
+            if original.get("version") == 4:
+                assert options["--completed-lens"] == "code-reviewer"
+                original["declinedLenses"] = []
             h.module.save(path, {**original, "classification": "material"})
             return {"verified": True}
         return dict(helper_before(self, name, *parts))
@@ -1982,6 +2074,7 @@ def classification_harness(harness: Any, monkeypatch: pytest.MonkeyPatch) -> Any
     return SimpleNamespace(harness=h, controls=controls)
 
 
+@pytest.mark.parametrize("classification_harness", [False, True], indirect=True)
 def test_late_classification_recovery_preserves_result_validation_and_budget(classification_harness: Any) -> None:
     h = classification_harness.harness
     before = h.module.read(h.directory / "state.json")
@@ -3456,6 +3549,8 @@ else: pathlib.Path(os.environ["CAPTURE"]).write_text(json.dumps(args))
             "STALE": "1" if stale else "0",
             "ACTIVELOOM_REVIEW_MODEL": "inherit",
             "ACTIVELOOM_REVIEW_EFFORT": "high",
+            "ACTIVELOOM_OWED_LENSES": "security-reviewer",
+            "ACTIVELOOM_SUPPRESSED_LENSES": "comment-analyzer",
             **({"ACTIVELOOM_VALIDATION_FAILURE_LOG": "/private/check-0.log"} if repair else {}),
         },
         capture_output=True,
@@ -3484,6 +3579,8 @@ else: pathlib.Path(os.environ["CAPTURE"]).write_text(json.dumps(args))
         assert "absolute paths" not in argv[-1]
         assert "Do not launch another engine" in argv[-1]
         assert ("one bounded repair attempt" in argv[-1]) is repair
+        assert "rules still apply): security-reviewer." in argv[-1]
+        assert "re-request them): comment-analyzer." in argv[-1]
 
 
 def test_codex_launcher_records_execution_and_forwards_run_id(
@@ -6872,6 +6969,8 @@ def test_runner_recovers_inherited_slip_then_requires_fresh_reviews(
 
     def helper(self: Any, name: str, *parts: str) -> dict[str, Any]:
         nonlocal recovered, interrupted
+        if parts[0] not in ("check-blocked-round", "recover-pass"):
+            return dict(original(self, name, *parts))
         options = dict(zip(parts[1::2], parts[2::2], strict=True))
         if parts[0] == "check-blocked-round":
             commands.append((parts[0], options))
@@ -6889,7 +6988,7 @@ def test_runner_recovers_inherited_slip_then_requires_fresh_reviews(
                 interrupted = False
                 raise h.module.Blocked("interrupted after posting recovery")
             return dict(verified=True)
-        return dict(original(self, name, *parts))
+        raise AssertionError(parts[0])
 
     monkeypatch.setattr(h.module, "managed", managed)
     monkeypatch.setattr(h.runner, "helper", helper)

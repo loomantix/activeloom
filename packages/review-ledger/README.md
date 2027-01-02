@@ -8,7 +8,7 @@ The review ledger uses an open draft pull request as a durable ledger of actor-o
 
 - **Strict Protocol Validation**: Deterministic v3 marker serialization, SHA-256 content hashing, sequential occurrence verification, and blocker resolution enforcement.
 - **Multi-Engine Support**: Unified contract for `codex`, `claude`, `gemini`, and `antigravity` reviewer engines.
-- **Declared Rosters & Coverage**: A pull request declares its author engine and zero, one, or two reviewer engines; coverage is then derived from attestations naming the exact current head.
+- **Declared Rosters & Coverage**: A pull request declares its author engine and up to three reviewer engines; coverage is then derived from attestations naming the exact current head.
 - **Vendored Protocol**: The engine-neutral contract every engine follows lives at [`protocol/local-review-ledger.md`](./protocol/local-review-ledger.md). Each harness root's `references/local-review-ledger.md` is rendered from it by `scripts/render-prompts.py`, so the copies cannot drift from this file.
 - **Standalone CLI & TypeScript API**: Self-contained vendored CLI, dual ESM/CJS distribution, and CLI executable (`review-ledger`).
 
@@ -145,7 +145,7 @@ The `review-ledger` binary exposes all subcommands:
 
 ```bash
 review-ledger --version           # e.g. 1.0.2 — this package's version
-review-ledger --protocol-version  # 3 — the ledger protocol it speaks
+review-ledger --protocol-version  # 4 — the ledger protocol it speaks
 ```
 
 The two are independent: `--protocol-version` is the cross-engine compatibility
@@ -158,7 +158,7 @@ build sitting on its own in a consumer repo.
 
 ```bash
 review-ledger --protocol-version
-# 3
+# 4
 ```
 
 ### Preflight Diff Anchor
@@ -270,9 +270,14 @@ Participation is declared, never inferred: an engine that has not attested is
 otherwise indistinguishable from one that was never going to run.
 
 ```bash
-# Claude wrote the change; Codex and Gemini will review it
+# Claude wrote the change; all three engines will review it
 review-ledger post-roster --repo owner/repo --pr 123 --head <sha> \
-  --author claude --reviewers codex,gemini --content-file ./roster-reason.txt
+  --author claude --reviewers codex,claude,gemini --content-file ./roster-reason.txt
+
+# Strict exclusion: leave the author out of the list and record the mode
+review-ledger post-roster --repo owner/repo --pr 123 --head <sha> \
+  --author claude --reviewers codex,gemini --exclude-author \
+  --content-file ./roster-reason.txt
 
 # Solo review is allowed, but must be declared with a recorded reason
 review-ledger post-roster --repo owner/repo --pr 123 --head <sha> \
@@ -293,13 +298,14 @@ review-ledger verify-coverage --repo owner/repo --pr 123 --head <sha>
 ```
 
 The roster marker is `local-review-roster:v2`. Its `declaration-sha256` covers
-`author`, `reviewers`, `head`, and `supersedes` together with the recorded
-reason, so no field can be edited in place after the fact; `head=` binds the
-declaration to the commit it was made over; and `supersedes=` chains each
-replacement to the roster it replaces. Pull requests carrying the older
-`local-review-roster:v1` marker still read, but v1 puts the declaration outside
-its own hash and names no commit, so a v1 roster is advisory: re-post it to
-record the same choice as v2 evidence.
+`author`, `reviewers`, `head`, `supersedes`, and `exclude-author` together with
+the recorded reason, so no field can be edited in place after the fact; `head=`
+binds the declaration to the commit it was made over; `supersedes=` chains each
+replacement to the roster it replaces; and `exclude-author=` records whether the
+author engine is excluded (`--exclude-author`; a re-post without a mode flag
+keeps the superseded roster's mode, and a first roster defaults to `false`). Pull requests
+carrying older `local-review-roster:v1` or `v2` markers without `exclude-author=`
+continue to verify under strict author exclusion (`excludeAuthor: true`).
 
 Neither `coverage` nor `verify-coverage` is a merge gate, and neither should be
 wired into one. A developer who has looked at a change and judged its review
@@ -308,9 +314,12 @@ legitimate outcome, not a degraded one — what these commands owe you is an
 accurate record of what happened, not a verdict on it.
 
 `coverage` reports a `tier` over distinct **non-author** engines that attested
-the exact head: `solo` (none), `cross` (one), `full` (two or more). The author
-engine's own pass is reported as `authorAttested` but never counted — it re-reads
-a change while still holding the rationale that produced it.
+the exact head: `solo` (none), `cross` (one), `full` (two or more). By default
+(`excludeAuthor: false`), the author engine may appear in `reviewers` and cover
+declined lenses (as long as it is not the `lastMaterialFixer`). Pass
+`--exclude-author` to `post-roster` to opt into strict author exclusion. In both
+modes, the author engine's own pass is reported as `authorAttested` and
+`nonAuthorAttested` counts distinct non-author engines.
 
 Because coverage is keyed to the exact head, it is also the invalidation rule.
 An engine whose newest attestation names an earlier commit has not reviewed what

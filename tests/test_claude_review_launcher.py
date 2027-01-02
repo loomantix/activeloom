@@ -158,6 +158,15 @@ def test_validation_repair_evidence_reaches_claude_prompt(tmp_path: Path) -> Non
     assert "do not weaken or skip gates" in argv[-1]
 
 
+def test_owed_and_suppressed_lenses_reach_claude_prompt(tmp_path: Path) -> None:
+    _write_profile(tmp_path / "review-profile.json", model="opus", effort="medium")
+    _invoke(tmp_path, {"ACTIVELOOM_OWED_LENSES": "security-reviewer",
+                       "ACTIVELOOM_SUPPRESSED_LENSES": "comment-analyzer"})
+    prompt = json.loads((tmp_path / "invocation.json").read_text())["argv"][-1]
+    assert "rules still apply): security-reviewer." in prompt
+    assert "re-request them): comment-analyzer." in prompt
+
+
 def test_launcher_omits_the_model_flag_for_an_inherited_model(tmp_path: Path) -> None:
     _write_profile(tmp_path / "review-profile.json", model="inherit", effort="xhigh")
     _invoke(tmp_path, {})

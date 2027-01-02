@@ -1369,7 +1369,11 @@ def test_aborted_restart_replays_only_its_matching_successor(
     h = lifecycle_handoff
     authorization = tmp_path / 'authorization.txt'
     authorization.write_text('Explicit new budget for synthetic review.')
-    content = '<!-- local-review-plan:v1 mode=chain engines=codex,claude -->\n\n' + authorization.read_text()
+    content = (
+        '<!-- local-review-plan:v1 mode=chain engines=codex,claude -->\n\n'
+        f'{h.LENS_PROTOCOL_V4_MARKER}\n\n'
+        + authorization.read_text()
+    )
     parent = run_comment(h, comment_id=1)
     successor = run_comment(h, comment_id=3,
                             supersedes=2 if conflict == 'parent' else 1,

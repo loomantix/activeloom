@@ -18,23 +18,22 @@ Throughout, `<ledger-helper>` stands for this engine's vendored copy of
 The protocol has two roles:
 
 - **author** — the engine that wrote the change. Exactly one per pull request.
-- **reviewer** — an engine that reads the change cold. Zero, one, or two.
+- **reviewer** — an engine that reads the change cold. A roster can name up
+  to three distinct reviewers, or up to two with strict author exclusion.
 
 `gemini` and `antigravity` are two spellings of one engine. Markers in either
 spelling parse, and an attestation in either spelling counts for that engine,
-but a roster cannot name both, and neither spelling can review a change the
-other authored. Coverage refuses an older roster that does; supersede it with
-`post-roster`.
+but the reviewer list cannot contain both. Strict exclusion applies to both
+spellings of the author. Supersede a conflicting roster with `post-roster`.
 
 Every ordering, restart, and convergence rule below is written against those
 roles. No rule names a specific engine, and adding a fourth engine changes no
 rule in this document.
 
-The author engine's own adversarial pass is worth materially less than a
-reviewer's: it re-reads the change while still holding the rationale that
-produced it, which is the opposite of the cold read the relay exists to obtain.
-The author engine may run the cleanup lane, where it is cheapest, but its pass
-never counts toward cross-model coverage.
+By default the author engine can participate as a declared reviewer in a fresh
+session. Its pass counts toward participation and eligible lens coverage.
+Only distinct non-author engines count toward the cross-model coverage tier.
+Set `review.exclude_author: true` in herd configuration for strict exclusion.
 
 ## Declare the review roster
 
@@ -48,14 +47,23 @@ Before the first reviewer runs, post the roster:
 ```bash
 node <ledger-helper> post-roster \
   --repo <owner/repo> --pr <number> --head <full-head-sha> \
-  --author <engine> --reviewers <engine[,engine]|none> \
-  --content-file <regular-utf8-file>
+  --author <engine> --reviewers <engine[,engine[,engine]]|none> \
+  --content-file <regular-utf8-file> [--exclude-author|--no-exclude-author]
 ```
 
-It writes one marker to the pull request:
+To include the author, list it in `--reviewers`; the helper never adds it. For
+strict exclusion, omit the author from the reviewer list and pass
+`--exclude-author`. Without a mode flag, a roster that supersedes another keeps
+that roster's mode, and a first roster records `exclude-author=false` even when
+the list omits the author. After an ownership transition the new owner's roster
+counts as a first roster: it inherits no mode, so pass `--exclude-author` again
+to stay strict. Otherwise only `--no-exclude-author` relaxes a strict roster.
+`post-roster` does not read herd configuration. The author cannot be the only
+reviewer: declare that as solo with `--reviewers none`. The helper writes one
+marker to the pull request:
 
 ```text
-<!-- local-review-roster:v2 author=<engine> reviewers=<engine[,engine]|none> head=<sha> supersedes=<comment-id|none> declaration-sha256=<hash> -->
+<!-- local-review-roster:v2 author=<engine> reviewers=<engine[,engine[,engine]]|none> head=<sha> supersedes=<comment-id|none> exclude-author=<true|false> declaration-sha256=<hash> -->
 ```
 
 `declaration-sha256` covers the declaration, not just the reason prose beneath
@@ -65,14 +73,15 @@ the content:
 ```text
 local-review-roster:v2
 author=<engine>
-reviewers=<engine[,engine]|none>
+reviewers=<engine[,engine[,engine]]|none>
 head=<sha>
 supersedes=<comment-id|none>
+exclude-author=<true|false>
 ```
 
-So `author=`, `reviewers=`, `head=`, and `supersedes=` cannot be edited in place
-after the fact. This is the whole point of the field: the roster's justification
-must not be left standing over a roster it no longer describes.
+The digest binds the policy to the declaration and its justification. Legacy
+v1 and v2 rosters without `exclude-author=` retain strict exclusion. Verify
+older v2 digests by omitting the entire `exclude-author=` line.
 
 `head=` binds the declaration to the commit it was made over. A roster declared
 while a branch held only documentation says nothing about the auth code that
@@ -211,6 +220,10 @@ marker:
 <!-- local-review-order:v1 mode=random|fixed|explicit policy=uniform-v1|none reason=drawn|profile|constrained|single|named excluded=<engine:reason[,…]|none> -->
 ```
 
+`excluded` also carries `<engine>:declined`, under any mode, for an engine a
+policy restart left out ([An engine that declines](#an-engine-that-declines)).
+It is never an `--exclude` reason.
+
 A run without it is unrecorded, never `fixed`. A duplicated marker, or one that
 disagrees with its plan, fails closed. `start-run` returns the realized
 `sequence` separately from the `requested` plan. Rosters, panes, announcements
@@ -232,6 +245,32 @@ machine is refused as a competing run and blocks the PR; no order is redrawn. A
 silent PR reserves inside its local store, so two silent stores for one PR
 cannot see each other's order. A controller older than this marker ignores
 `order_mode` and runs the fixed order. See decision record 0023.
+
+## An engine that declines
+
+A reviewer may refuse its pass on policy grounds. The answer stands: nobody
+prompts the session again, rephrases the request or relaunches the pass.
+`decline-pass` records the refusal as a blocked pass whose result carries the
+blocker `engine-declined: policy-refusal`, and posts:
+
+```text
+<!-- local-review-declined:v1 run=<run-id> engine=<engine> round=<n> base=<sha> head=<sha> reason=policy-refusal result-sha256=<sha256> refusal-sha256=<sha256> content-sha256=<sha256> -->
+```
+
+It is not an attestation. The session's words stay private; only their digest is
+published. The command refuses unless the pass is due and unattested at the
+exact head, no finding is open, and the saved text names a refusal and no outage
+or limit. An outage, a quota stop, a finding and a clean result keep their own
+routes. `next-pass` then reports `declined`, and no further pass is authorized
+in that run.
+
+The run stays active and blocked until the user decides, except in a herd chain
+under protected full auto: `herd-config.py record-policy-restart
+--declined-engine <engine>` ends it as aborted and records one budgeted policy
+restart. It requires every automatic-restart guard, the same head, and another
+engine that the roster lists as a reviewer and is not the author. The new run
+inherits the ended run's plan and order without that engine, and says which
+engine was left out and why.
 
 ## Coverage and completeness
 
@@ -543,9 +582,9 @@ Resolve this engine's round number before selecting lanes. Use
 run controller's `status` command for `next_round`: it counts only the
 attestations inside the current authorized run, so a restarted run never
 inherits historical rounds. `reason=no_run` alone is not a legacy signal: on a
-PR that holds no v3 attestation it means `start-run`, and no pass runs before
+PR that holds no attestation it means `start-run`, and no pass runs before
 that authorized run marker exists. Only a legacy PR — one that already carries
-`local-review-pass:v3` or `local-review-complete:v3` markers but no run
+`local-review-pass` or `local-review-complete` markers (v3 or v4) but no run
 boundary — counts the markers naming this engine; that pass is one past the
 count.
 
@@ -587,7 +626,7 @@ current head and any material fix has a later independent non-material pass.
 A clean first cycle is enough — the cap is a ceiling, not a target.
 
 A reviewer joining a run late is the exception at both tiers. When this engine
-holds no `local-review-pass:v3` or `local-review-complete:v3` attestation from
+holds no `local-review-pass` or `local-review-complete` attestation (v3 or v4) from
 an earlier round of the current run, posted by the authenticated actor, its pass
 is adversarial whatever the round number. `authorize-pass` reports that stance,
 and the ledger's fix preflights, result writing and result verification apply
@@ -1054,8 +1093,10 @@ node <ledger-helper> finalize --repo <owner/repo> --pr <number> \
   --historical-comment-ids-file <original-pre-pass-snapshot.json>
 ```
 
-Omit the snapshot only when the pass inherited no v3 records. Do not reconstruct
-it after posting findings. `finalize` reads identity and the result digest from
+The snapshot file must be an owner-only regular file containing a JSON array of
+unique positive integer comment IDs (for example `[123, 456]`, or `[]` when none
+exist). Omit the snapshot only when the pass inherited no v3 records. Do not
+reconstruct it after posting findings. `finalize` reads identity and the result digest from
 the saved result, which it trusts as the original, and rechecks every normal
 attestation invariant; a caller holding the pre-pass digest uses `attest`
 instead. It never converts a
@@ -1114,8 +1155,29 @@ A scoped run is the right validation for a _fix_. It is never sufficient
 evidence for a _pass_. Before writing any pass or completion attestation,
 verify a successful unfiltered run of the repository's required gating suite
 at the exact final head, and state its command, configuration, gates, and SHA
-in the attestation. Actual full-suite CI at that head satisfies this requirement
-and should be reused; do not rerun a broad local suite solely to duplicate it.
+in the attestation.
+
+A pass runs focused tests for what it checks. It runs the full gating suite
+itself only when it changed code, or when no recorded pass of that suite exists
+for the exact tree. Otherwise it cites the recorded one: its command,
+configuration, SHA and source. The final head always needs such a run, whichever
+pass made it.
+
+A recorded pass of the suite is one of:
+
+- an attestation on this pull request, by the authenticated review actor, that
+  names a completed, passing, unfiltered run with its command, configuration and
+  SHA. If it cites an earlier run, that run is the evidence;
+- a CI run whose jobs actually ran the full gating suite and passed.
+
+Either counts only when `git rev-parse <sha>^{tree}` for the tested commit equals
+the tree at the head under review, with the same command and configuration. A
+suite that reads commit history or compares with the base needs the same commit
+and base, not only the same tree. These are not evidence: a focused or filtered
+run, a run on another tree, an interrupted or partly failed run, a green check
+list whose jobs did not run the suite, and a statement in chat or in a pull
+request description. When it is unclear whether a record qualifies, run the
+suite.
 
 Under agent-loop (`AGENT_LOOP_REVIEW_CONTRACT_VERSION` is set) the wrapper's
 validation hook is the gating run, and the wrapper, which writes the canonical
@@ -1164,14 +1226,16 @@ Every pass writes `$AGENT_LOOP_REVIEW_RESULT_FILE` when that variable is set.
 For a clean or changed pass, call the ledger helper's `write-result` command so
 it fetches the complete thread ledger, derives the forward transition, and
 atomically writes the canonical result. Supply `--classification
-minor|material` only when the head moved:
+minor|material` only when the head moved, and repeat `--completed-lens` for each
+finished lens ([v4 runs](#structured-lens-recording-and-declined-lenses-v4)
+require it):
 
 ```bash
 node <ledger-helper> write-result \
   --repo "$GH_REPO" --pr "$AGENT_LOOP_PR_NUMBER" \
   --head "$(git rev-parse HEAD)" --engine "$AGENT_LOOP_REVIEW_ENGINE" \
   --round "$AGENT_LOOP_REVIEW_ROUND" --base "$AGENT_LOOP_REVIEW_BASE_SHA" \
-  --before "$AGENT_LOOP_PR_HEAD_SHA" \
+  --before "$AGENT_LOOP_PR_HEAD_SHA" --completed-lens <lens-id> \
   --result-file "$AGENT_LOOP_REVIEW_RESULT_FILE"
 ```
 
@@ -1220,7 +1284,7 @@ exactly this contract:
 
 ```json
 {
-  "version": 3,
+  "version": 4,
   "status": "clean|changed|blocked",
   "engine": "<engine>",
   "round": 1,
@@ -1229,9 +1293,14 @@ exactly this contract:
   "afterSha": "<sha>",
   "classification": null,
   "findingFingerprints": [],
-  "finalLaneComplete": true
+  "finalLaneComplete": true,
+  "completedLenses": ["code-reviewer"],
+  "declinedLenses": []
 }
 ```
+
+A `blocked` result omits both lens arrays. A legacy run's result has version 3
+and neither array.
 
 For `changed`, classification is `minor` or `material`, fingerprints is the
 complete same-round disposition set, at least one disposition is `fixed`, and
@@ -1242,8 +1311,8 @@ complete same-round disposition set, at least one disposition is `fixed`, and
 The deterministic helper validates this file against the observed before/after
 Git state, verifies that its fingerprint set exactly matches the actor-owned
 fixed findings, and requires structured dispositions on every actor-owned v3
-thread before it posts the canonical `local-review-pass:v3` or
-`local-review-complete:v3` attestation. The automated wrapper invokes that
+thread before it posts the canonical `local-review-pass` or
+`local-review-complete` attestation. The automated wrapper invokes that
 attestation after its draft-PR boundary checks; standalone reviewers receive the
 same evidence validation from the helper. Review hooks never post their own
 pass/completion markers. A missing or invalid result and a valid `blocked`
@@ -1274,7 +1343,8 @@ Result ownership depends on the caller:
   node <ledger-helper> write-result \
     --repo <owner/repo> --pr <number> --head <head> \
     --engine <engine> --round <n> --base <review-base-sha> --before <before> \
-    --classification <minor|material> --result-file <dir>/result.json
+    --classification <minor|material> --completed-lens <lens-id> \
+    --result-file <dir>/result.json
 
   node <ledger-helper> validate-result \
     --head <head> --engine <engine> --round <n> \
@@ -1338,6 +1408,51 @@ Two rules bind readers:
 - **Unavailable is not zero.** A pass with no usable usage data records
   `tokenSource: "unavailable"` and no buckets. A zero would make that engine
   look free and skew every average in its favour.
+
+## Structured lens recording and declined lenses (v4)
+
+New runs pin `<!-- local-review-lenses:v4 -->` at run creation. Every
+completed v4 pass records its canonical `completedLenses` and `declinedLenses` post-pass via
+`write-result --completed-lens <id>...` (and `--declined-lens <id>=<refusal-file>`
+plus `--model <id>` when a lens was refused on policy grounds). Legacy v3 runs
+and markers remain valid for participation ("lenses unknown") and never count
+as lens cover; v4 runs reject downgraded v3 results and markers.
+
+Canonical lens IDs: `code-reviewer`, `silent-failure-hunter`,
+`type-design-analyzer`, `comment-analyzer`, `pr-test-analyzer`,
+`security-reviewer`, `tenant-coupling`.
+
+- **Minimum completion:** At least one canonical lens must complete.
+  `code-reviewer` is required whenever source code changed and is never
+  declinable; refactor-only work cannot satisfy `code-reviewer`. If
+  `code-reviewer` is refused or zero lenses complete, route through whole-pass
+  `decline-pass` when permitted, else block.
+- **Private refusal evidence:** Save the refusal text privately and pass its
+  path to `--declined-lens <lens>=<file>`, only for a refusal first made in this
+  pass: the helper adds carried refusals itself and rejects a repeat. The helper checks that the text
+  states a policy refusal and names no outage, usage limit, crash, or
+  unexplained omission, then publishes only structured metadata
+  (`lens`, `policy-refusal`, `model` or `unknown`, `refusal-sha256`,
+  `original|carried`) in v4 pass/complete markers. Raw text stays private.
+- **Carried suppression:** Each `(engine, lens)` refusal carries across any
+  model change for the remainder of the run. Later passes by that engine
+  suppress repeat asks and reject completion claims for that lens. Never reword
+  prompts to evade a refusal.
+- **Final-head cover:** One shared evaluator (`evaluate-lenses`) governs
+  `next-pass`, `verify-coverage`, and `finish-run`. A declined lens is covered
+  only by a v4 `clean` pass at the final head from another roster reviewer.
+  Always exclude the last material fixer. Exclude the author when the roster
+  requires strict exclusion. Use each eligible engine's latest pass at that head.
+  Solo acknowledgement,
+  blocked, recovery-only, `changed`, and v3 records cannot cover.
+- **Owed lenses and exhaustion:** `next-pass` reports `owed_lenses` and
+  `suppressed_lenses` for the due engine; briefs include them, overriding Lean
+  and convergence lens omissions while keeping convergence fix rules. When
+  lenses remain uncovered at the cap — or once ordinary obligations finish and
+  no eligible engine opportunity remains — the run ends `exhausted` with
+  `uncovered-lenses=...`, leaves the PR draft, and refuses automatic/policy
+  restart even after head movement (explicit user approval required; no waiver
+  flag). A new authorized run may ask again.
 
 ## Converge
 

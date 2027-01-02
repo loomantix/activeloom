@@ -19,7 +19,8 @@
     "on_ship": "label",
     "label": "status: on-staging",
     "checks": "all-runs",
-    "post_ship_checks": [["pnpm", "smoke"]]
+    "post_ship_checks": [["pnpm", "smoke"]],
+    "merge_methods": ["merge"]
   },
   "builds": { "engines": ["claude", "codex", "gemini"] },
   "grill": {

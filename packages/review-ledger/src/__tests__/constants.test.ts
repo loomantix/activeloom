@@ -15,8 +15,8 @@ import {
 } from '../constants.js';
 
 describe('constants and protocol regexes', () => {
-  it('has protocol version 3', () => {
-    expect(PROTOCOL_VERSION).toBe(3);
+  it('has protocol version 4', () => {
+    expect(PROTOCOL_VERSION).toBe(4);
   });
 
   it('supports codex, claude, gemini, antigravity', () => {

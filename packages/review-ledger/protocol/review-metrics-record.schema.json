@@ -414,7 +414,46 @@
         }
       },
       "additionalProperties": false
-    }
+    },
+    "completedLenses": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "code-reviewer",
+          "silent-failure-hunter",
+          "type-design-analyzer",
+          "comment-analyzer",
+          "pr-test-analyzer",
+          "security-reviewer",
+          "tenant-coupling"
+        ]
+      }
+    },
+    "declinedLenses": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["lens", "reason", "carried", "model"],
+        "properties": {
+          "lens": {
+            "enum": [
+              "silent-failure-hunter",
+              "type-design-analyzer",
+              "comment-analyzer",
+              "pr-test-analyzer",
+              "security-reviewer",
+              "tenant-coupling"
+            ]
+          },
+          "reason": { "const": "policy-refusal" },
+          "carried": { "type": "boolean" },
+          "model": { "type": "string", "pattern": "^[A-Za-z0-9._/@-]+$" }
+        },
+        "additionalProperties": false
+      }
+    },
+    "modelId": { "type": ["string", "null"], "pattern": "^[A-Za-z0-9._:/-]+$" }
   },
   "additionalProperties": false,
   "allOf": [

@@ -281,6 +281,37 @@ def test_escaped_quote_literal_that_disagrees_is_still_refused(tmp_path: Path) -
     [
         'claude --print "run deepcritique --effort high now"',
         "claude --print 'mention --model opus in the prompt'",
+        'echo "$(printf %s claude --effort low)"; claude -p hello',
+        'echo "$(echo claude --effort low)"; claude -p hello',
+        'echo "$(which claude --effort low)"; claude -p hello',
+        'echo "$(LC_ALL=C printf %s claude --effort low)"; claude -p hello',
+        'echo "$(env LANG="en US" printf %s claude --effort low)"; claude -p hello',
+        'echo "$(command printf %s claude --effort low)"; claude -p hello',
+        'echo "$(LC_ALL=C command -v claude --effort low)"; claude -p hello',
+        "env -i printf %s claude --effort low; claude -p hello",
+        "env - printf %s claude --effort low; claude -p hello",
+        "env -u NAME printf %s claude --effort low; claude -p hello",
+        "env --unset=NAME -C /tmp A=1 printf %s claude --effort low; claude -p hello",
+        "exec -a name printf %s claude --effort low; claude -p hello",
+        "command -p -v claude --effort low; claude -p hello",
+        "command -pv claude --effort low; claude -p hello",
+        "command -p -- printf %s claude --effort low; claude -p hello",
+        'printf %s "<(claude --effort low)" ">(claude --effort low)"; claude -p hello',
+        "printf %s '>(claude --effort low -p hello)'; claude -p hello",
+        "printf %s > >(printf %s claude --effort low); claude -p hello",
+        "echo '`claude --effort low`'; claude -p hello",
+        r'echo "\`claude --effort low\`"; claude -p hello',
+        "printf %s 'use claude --effort low' | claude -p",
+        "bash -c 'printf %s claude --effort low'; claude -p hello",
+        r'claude -p "run \"claude\" --effort low"',
+        "printf %s 'claude --effort low' | grep bash.log; claude -p hello",
+        "echo 'claude --effort low' || bash -c true; claude -p hello",
+        "CLAUDE=claude; \"$CLAUDE\" -p 'use claude --effort low'",
+        "CLAUDE=claude; echo \"$CLAUDE\" --effort low; claude -p hello",
+        "HOME=/home/claude claude -c -p 'use claude --effort low'",
+        "echo ${CLAUDE_BIN}; claude -p hello",
+        "alias claude; claude -p hello",
+        'out="$(echo claude --effort low)"; claude -p hello',
     ],
 )
 def test_flag_text_inside_a_quoted_argument_is_not_a_literal(
@@ -295,13 +326,200 @@ def test_flag_text_inside_a_quoted_argument_is_not_a_literal(
     assert "Edit the hook so it reads" not in result.stderr
 
 
-def test_a_real_literal_outside_quotes_is_still_caught(tmp_path: Path) -> None:
+def test_commented_substitution_is_not_a_launch(tmp_path: Path) -> None:
+    project = _project(
+        tmp_path, claude_hook=CLAUDE_VARIABLES + ' # "$(claude --effort low)"',
+        codex_hook=CODEX_VARIABLE_HOOK,
+    )
+    result = _run(project, "--settings-from-env", env_settings=PINNED)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("hook", [
+    'claude --effort low --print "a quoted --effort high prompt"',
+    'echo "$(LC_ALL=C command claude --effort low)"',
+    'echo "$(env printf %s "$(claude --effort low)")"',
+    "env -i claude --effort low -p hello",
+    "env -u NAME claude --effort low -p hello",
+    "env -u printf claude --effort low -p hello",
+    "env -C printf claude --effort low -p hello",
+    "env -u $NAMES printf claude --effort low -p hello",
+    "env --unknown printf claude --effort low -p hello",
+    "exec -a printf claude --effort low -p hello",
+    "command -p claude --effort low -p hello",
+    "command -- claude --effort low -p hello",
+    ">/tmp/printf claude --effort low -p hello",
+    "printf %s > >(printf %s <(claude --effort low -p hello))",
+    "cat <(case x in x) claude --effort low -p hello;; esac)",
+    "printf %s > >(case x in x) claude --effort low -p hello;; esac)",
+    "printf %s > >(cat)#tag; claude --effort low -p hello",
+    "claude --mcp-config <(cat a; cat b) --effort low -p hello",
+    'echo "`claude --effort low`"',
+    'printf %s <(echo `claude --effort low`)',
+    'cat <("claude" --effort low)',
+    "cat <('/opt/my tools/claude' --effort low)",
+    "cat <(claude</dev/null --effort low)",
+    "cat <(/usr/bin/time -a claude --effort low)",
+    r"bash -c claude\ --effort\ low",
+    "cat <($'claude' --effort low)",
+    'cat <(claude "--effort"=low)',
+    "claude --effort=lo'w'",
+    "claude --effort >/dev/stderr low",
+    "claude --effort 2>&1 low",
+    "claude --effort > >(cat) low",
+    r"cat <(\claude --effort low)",
+    "bash -lc 'cd /tmp && claude --effort low -p hello'",
+    r'timeout 5 bash -c "claude --effort \"low\" -p hello"',
+    'eval "claude --effort low -p hello"',
+    "env -S 'claude --effort low -p hello'",
+    "RUN='claude --effort low -p hello'; $RUN",
+    r"claude -p $'it\'s' --effort low",
+    r"r=$(echo $'don\'t'; claude --effort low -p hello)",
+    "claude -p hello 2>&1 --effort low",
+    "claude -p hello &>/tmp/log --effort low",
+    "claude -p hello >|/tmp/log --effort low",
+    'claude "--effort=low" -p hello',
+    'claude "--effort" "low" -p hello',
+    '"${CLAUDE_BIN:-claude}" --effort low -p hello',
+    "npx -y @anthropic-ai/claude-code@latest --effort low -p hello",
+    r"echo `echo \`claude --effort low\``",
+    'echo "$(case "$x y" in a) claude --effort low -p hello;; esac)"',
+    "claude $'--effort' low -p hello",
+    "claude --effort $'low' -p hello",
+    "env -C /tmp/claude bash -c 'claude --effort low'",
+    "env -u claude bash -c 'claude --effort low'",
+    "exec -a claude bash -c 'claude --effort low'",
+    'bash -c "claude --effort "\'low\'',
+    "HOME=/home/claude bash -c 'claude --effort low'",
+    "sudo -u claude bash -c 'claude --effort low'",
+    "flock /tmp/claude -c 'claude --effort low'",
+    "su claude -c 'claude --effort low'",
+    "X=claude; $X --effort low",
+    'CLAUDE_BIN="${CLAUDE_BIN:-claude}"; "$CLAUDE_BIN" --effort low',
+    ': "${CLAUDE_BIN:=claude}"; "$CLAUDE_BIN" --effort low',
+    'CLAUDE=$(command -v claude); "${CLAUDE}" --effort low',
+    'CLAUDE=claude; bash -c "$CLAUDE --effort low"',
+    "$(which claude) --effort low",
+    '"`command -v claude`" --effort low',
+    "echo 'claude --effort low' | bash",
+    "echo 'claude --effort low' |& tee /tmp/log | sh -s",
+    "bash <(echo 'claude --effort low')",
+    "source <(printf %s 'claude --effort low')",
+    "eval \"$(echo 'claude --effort low')\"",
+    "echo 'claude --effort low' > >(bash)",
+    "$(echo claude --effort low)",
+    r"bash -c $'set -e\nclaude --effort low'",
+    r"claude $'--effort\x3dlow'",
+    'claude --effort $"low"',
+    'echo "${ claude --effort low; }"',
+    "echo ${| claude --effort low; }",
+    r"echo \>| claude --effort low",
+    r"echo \>& claude --effort low",
+    "echo 'claude --effort low' | tee >(bash)",
+    "printf %s 'claude --effort low' | tee >(sh)",
+    "FOO=1 source <(echo claude --effort low)",
+    "builtin . <(echo claude --effort low)",
+    "if true; then source <(echo claude --effort low); fi",
+    "{ source <(echo claude --effort low); }",
+    "echo claude --effort low | FOO=1 source /dev/stdin",
+    "echo claude --effort low > >(builtin source /dev/stdin)",
+    "FOO=1 $(echo claude --effort low)",
+    "exec $(echo claude --effort low)",
+    "env FOO=1 $(echo claude --effort low)",
+    "if true; then $(echo claude --effort low); fi",
+    "{ $(echo claude --effort low); }",
+    "FOO=1 `echo claude --effort low`",
+    "alias run='claude --effort low'; run",
+])
+def test_a_real_literal_outside_quotes_is_still_caught(tmp_path: Path, hook: str) -> None:
     """The quoted-span exclusion must not swallow an actual command-line flag."""
     project = _project(
         tmp_path,
-        claude_hook='claude --effort low --print "a quoted --effort high prompt"' + TAIL,
+        claude_hook=hook + TAIL,
         codex_hook=CODEX_VARIABLE_HOOK,
     )
     result = _run(project, "--settings-from-env", env_settings=PINNED)
     assert result.returncode == 1
     assert "passes --effort low" in result.stderr
+
+
+@pytest.mark.parametrize(("prefix", "suffix"), [("", ""), ('"', '"'), ('"# ', '"'), ("tag#", "")])
+@pytest.mark.parametrize(("effort", "code"), [("low", 1), ("medium", 0)])
+def test_a_literal_in_a_command_substitution_is_checked(
+    tmp_path: Path, prefix: str, suffix: str, effort: str, code: int
+) -> None:
+    project = _project(
+        tmp_path,
+        claude_hook=f"result={prefix}$(claude --effort {effort} -p hello){suffix}" + TAIL,
+        codex_hook=CODEX_VARIABLE_HOOK,
+    )
+    result = _run(project, "--settings-from-env", env_settings=PINNED)
+    assert result.returncode == code, result.stderr
+    assert f"passes --effort {effort}" in result.stderr
+
+
+@pytest.mark.parametrize("command", [
+    "printf test > >(claude --effort {effort} -p hello)",
+    "cat <(claude --effort {effort} -p hello)",
+])
+@pytest.mark.parametrize(("effort", "code"), [("low", 1), ("medium", 0)])
+def test_a_literal_in_a_process_substitution_is_checked(
+    tmp_path: Path, command: str, effort: str, code: int
+) -> None:
+    project = _project(
+        tmp_path,
+        claude_hook=command.format(effort=effort) + TAIL,
+        codex_hook=CODEX_VARIABLE_HOOK,
+    )
+    result = _run(project, "--settings-from-env", env_settings=PINNED)
+    assert result.returncode == code, result.stderr
+    assert f"passes --effort {effort}" in result.stderr
+
+
+def test_a_quoted_process_substitution_is_not_a_launch(tmp_path: Path) -> None:
+    project = _project(
+        tmp_path,
+        claude_hook='printf test ">(claude --effort low -p hello)"; ' + CLAUDE_VARIABLES,
+        codex_hook=CODEX_VARIABLE_HOOK,
+    )
+    result = _run(project, "--settings-from-env", env_settings=PINNED)
+    assert result.returncode == 0, result.stderr
+    assert "--effort low" not in result.stderr
+
+
+@pytest.mark.parametrize("option", [
+    "-c model_reasoning_effort=$'low'",
+    "-cmodel_reasoning_effort=low",
+    "-c 'model_reasoning_effort = \"low\"'",
+    "--config=model_reasoning_effort=low",
+])
+def test_codex_config_value_is_refused_however_it_is_written(tmp_path: Path, option: str) -> None:
+    project = _project(
+        tmp_path,
+        claude_hook=CLAUDE_VARIABLES,
+        codex_hook=f"codex exec {option}" + TAIL,
+    )
+    result = _run(project, "--settings-from-env", env_settings=PINNED)
+    assert result.returncode == 1
+    assert "passes -c model_reasoning_effort low" in result.stderr
+    assert "AGENT_LOOP_CODEX_EFFORT" in result.stderr
+
+
+def test_codex_model_attached_to_the_short_option_is_refused(tmp_path: Path) -> None:
+    project = _project(tmp_path, claude_hook=CLAUDE_VARIABLES, codex_hook="codex exec -mgpt-other" + TAIL)
+    result = _run(project, "--settings-from-env", env_settings=PINNED)
+    assert result.returncode == 1
+    assert "passes -m gpt-other" in result.stderr
+
+
+def test_substitution_comment_paren_does_not_close_early() -> None:
+    import importlib.util
+    import sys
+
+    spec = importlib.util.spec_from_file_location("codex_config_doctor", DOCTOR)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["codex_config_doctor"] = module
+    spec.loader.exec_module(module)
+    literals = module._hook_literals("claude_review_hook", 'echo "$(# )\nclaude --effort low)"')
+    assert [(lit.field, lit.flag, lit.value) for lit in literals] == [("effort", "--effort", "low")]

@@ -17,7 +17,7 @@ SKILLS = ("critique", "deepcritique", "refactorpass")
 TRANSPORT_SECTIONS = ("Reviewer environment preflight", "Silent mode")
 # Oldest policy ledger verified against this transport. Every release from it through
 # the installed ledger passes the policy bundle checks: integrity, version pin,
-# protocol 3 and the classify-changeset decision. A target branch on any of them
+# protocol 3 or 4 and the classify-changeset decision. A target branch on any of them
 # keeps its own policy; the range grows with each installed release.
 POLICY_LEDGER_FLOOR = "1.9.0"
 
@@ -68,7 +68,7 @@ def check_bundle(root: Path) -> tuple[Path, str, str]:
     version = run("node", cli, "--version")
     if version != regular(scripts / "review-ledger.version").read_text().strip():
         raise ValueError(f"ledger version mismatch at {cli}")
-    if run("node", cli, "--protocol-version") != "3":
+    if run("node", cli, "--protocol-version") not in ("3", "4"):
         raise ValueError(f"unsupported review protocol at {cli}")
     return cli, version, digest
 

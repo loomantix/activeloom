@@ -468,7 +468,8 @@ into every harness root. Invoke this root's copy:
 
 Every root's copy is the same bytes, so an engine reviewing from another root
 runs the same controller against the same markers. Its commands are `start-run`, `next-pass`,
-`authorize-pass`, `finish-run`, `post-handoff`, `show-handoff`, and the read-only `run-state`
+`authorize-pass`, `recover-pass`, `decline-pass`, `finish-run`, `transition-run`, `post-handoff`, `show-handoff`,
+and the read-only `authorize-fix`, `user-handoff`, `user-pass-status`, and `run-state`
 (latest run state, restart and scope-decision requirements). It implements neither `status` nor `resume-run`. For legacy unsequenced runs, select one past this engine's highest completed round inside
 the active run (1 when it has none), then confirm it with `authorize-pass`.
 An aborted run is terminal in this controller. Preserve its evidence; a new
@@ -494,6 +495,10 @@ round trip. List the initiating engine first. A clean first cycle can converge
 without a return pass when every participant holds evidence at the exact
 current head. For literal
 repeated steps, use the runner's finite `--chain` instead of `--cycle`.
+
+`next-pass` can also return `owed_lenses` and `suppressed_lenses`. Put both in
+the pass brief: the pass runs every owed lens, even in a Lean or convergence
+round that would drop it, and does not ask for a suppressed lens again.
 
 Convergence requires every participant's latest attestation on the current
 head. Any material fix requires a later clean or minor pass by a different
@@ -628,7 +633,7 @@ de-escalates only through the lens that owns it:
 
 | Trigger                          | Owning lens                                 |
 | -------------------------------- | ------------------------------------------- |
-| 1 sensitive path                 | `security-review`                           |
+| 1 sensitive path                 | `security-reviewer`                         |
 | 2 irreversible data or artifact  | `code-reviewer` (migration/compat pass)     |
 | 3 fans out past this repo        | `code-reviewer` on the consumed contract    |
 | 4 non-obvious deployed behaviour | `silent-failure-hunter` + `code-reviewer`   |
@@ -657,8 +662,9 @@ review is permitted but must be declared with a reason; see step 2.
 
 1. Make the change, validate it, create a clean commit, and open a draft PR.
 2. Declare the roster with the ledger helper's `post-roster`, naming the author
-   engine and the reviewer engines for this PR. Participation is declared, never
-   inferred: an engine that has not attested is otherwise indistinguishable from
+   engine and the reviewer engines for this PR. List the author among the
+   reviewers when it takes part; otherwise pass `--exclude-author`.
+   Participation is declared, never inferred: an engine that has not attested is otherwise indistinguishable from
    one that was never going to run, so nothing downstream can tell an incomplete
    round from a finished one. A solo relay is `--reviewers none` with the reason
    in the content file, which puts the choice on the PR rather than in a
@@ -808,11 +814,16 @@ persistence is prohibited.
 The `agent-loop` wrapper drives its own fixed engine slots and is not part of
 this lane.
 
-The author engine's own adversarial pass never counts toward coverage. It
-re-reads the change while still holding the rationale that produced it, which is
-the opposite of the cold read the relay exists to obtain. `coverage` reports it
-as `authorAttested` so the fact stays visible, but the tier counts distinct
-non-author engines only.
+By default (`review.exclude_author: false`), a fresh independent review session
+by the PR author engine participates in the roster and can cover declined lenses
+as long as it was not the `lastMaterialFixer`. When strict author exclusion is
+enabled (`review.exclude_author: true`, or on legacy rosters without
+`exclude-author=`), the author engine is excluded from the roster and cannot
+cover declined lenses. Only `hreview` reads that setting, for a PR without a
+roster; an existing roster keeps its mode, and a manual `post-roster` needs
+`--exclude-author`. In both modes, `coverage` reports the author's own
+attestation as `authorAttested` and reports `nonAuthorAttested` separately so
+cross-engine coverage stays visible.
 
 ## Recover a blocked pass
 
@@ -1262,6 +1273,12 @@ node <ledger-helper> emit-telemetry \
   --repo-instructions-sha256 <from hash helper> \
   --findings-file <path>
 ```
+
+For a finished v4 result, also pass `--completed-lens <id>` for each entry of its
+`completedLenses`, `--model-id <id>` when the model is known, and
+`--declined-lenses-file <file>` holding its `declinedLenses` array as JSON
+(`jq .declinedLenses <result-file>`). Omit all three for a cleanup, a blocked
+pass or a v3 result.
 
 Omit `--review-tier`, `--engine-version`, `--duration-seconds`, `--tokens-file`,
 `--lanes-file`, `--prompt-stack-sha256`, `--prompt-stack-version`, and

@@ -78,9 +78,11 @@ unverified, and callers say so wherever they report it.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.util
 import fcntl
 import hashlib
+import io
 import itertools
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
@@ -106,11 +108,22 @@ USER_ENV = "ACTIVELOOM_HERD_USER_CONFIG"
 ENGINES = ("claude", "codex", "gemini")
 ON_SHIP = ("label", "close", "none")
 CHECKS = ("required", "all-runs")
+MERGE_METHODS = ("merge", "squash", "rebase")
 TELEMETRY_STORES = ("pr", "issue")
 DEPLOY_TRIGGERS = ("merge", "manual")
 # The review ledger reads its metrics destination from this variable. Herd sets
 # it on every pane it opens, so the repository decides, not the engine harness.
 TELEMETRY_STORE_ENV = "LOOM_REVIEW_TELEMETRY_STORE"
+TELEMETRY_FILE_VALUES = {
+    TELEMETRY_STORE_ENV: TELEMETRY_STORES,
+    "LOOM_REVIEW_TELEMETRY": ("on", "off"),
+    "LOOM_REVIEW_TELEMETRY_EXTRACT": ("on", "off"),
+}
+TELEMETRY_CONFIG_PATHS = (
+    ".claude/skills/critique/scripts/review-telemetry.json",
+    ".codex/skills/critique/scripts/review-telemetry.json",
+    ".agents/skills/critique/scripts/review-telemetry.json",
+)
 DEFAULT_HOLD_LABEL = "agent-bail: grill-review"
 # The generic recipe-driven skill; a repository may name its own instead.
 DEFAULT_PROMOTION_SKILL = "promote"
@@ -121,6 +134,7 @@ REPO_SECTIONS = (
     "worktree",
     "gate_fix",
     "glance",
+    "review",
     "ship",
     "builds",
     "grill",
@@ -318,6 +332,14 @@ def validate_repo(config: Any) -> dict[str, Any]:
         auto = False
     effective["glance"] = {"auto": auto}
 
+    review = _section(config, "review", errors) or {}
+    _check_keys(review, ("exclude_author",), "review", errors)
+    exclude_author = review.get("exclude_author", False)
+    if not isinstance(exclude_author, bool):
+        errors.append("review.exclude_author: must be true or false")
+        exclude_author = False
+    effective["review"] = {"exclude_author": exclude_author}
+
     ship = _section(config, "ship", errors)
     if ship is None:
         effective["ship"] = {
@@ -326,9 +348,10 @@ def validate_repo(config: Any) -> dict[str, Any]:
             "label": None,
             "checks": "all-runs",
             "post_ship_checks": [],
+            "merge_methods": None,
         }
     else:
-        _check_keys(ship, ("on_ship", "label", "checks", "post_ship_checks"), "ship", errors)
+        _check_keys(ship, ("on_ship", "label", "checks", "post_ship_checks", "merge_methods"), "ship", errors)
         on_ship = ship.get("on_ship", "none")
         if on_ship not in ON_SHIP:
             errors.append(f"ship.on_ship: must be one of {', '.join(ON_SHIP)}")
@@ -338,12 +361,18 @@ def validate_repo(config: Any) -> dict[str, Any]:
         checks = ship.get("checks", "all-runs")
         if checks not in CHECKS:
             errors.append(f"ship.checks: must be one of {', '.join(CHECKS)}")
+        methods = None
+        if "merge_methods" in ship:
+            methods = _string_list(ship["merge_methods"], "ship.merge_methods", errors, unique=True)
+            if not methods or not set(methods) <= set(MERGE_METHODS):
+                errors.append(f"ship.merge_methods: must list one or more of {', '.join(MERGE_METHODS)}")
         effective["ship"] = {
             "enabled": True,
             "on_ship": on_ship,
             "label": label,
             "checks": checks,
             "post_ship_checks": _argv_list(ship.get("post_ship_checks", []), "ship.post_ship_checks", errors),
+            "merge_methods": methods,
         }
 
     builds = _section(config, "builds", errors) or {}
@@ -478,9 +507,47 @@ def validate_repo(config: Any) -> dict[str, Any]:
     return effective
 
 
-def pane_env(config: dict[str, Any]) -> list[str]:
+def _read_telemetry_store(repo_dir: Path, commit: str, ref: str) -> str | None:
+    """Resolve LOOM_REVIEW_TELEMETRY_STORE from synced review-telemetry.json on the integration commit."""
+    found: list[tuple[str, str]] = []
+    for rel_path in TELEMETRY_CONFIG_PATHS:
+        # `git show` fails alike for an absent path and an unreadable blob; only absence may be skipped.
+        if not _git(repo_dir, "ls-tree", "--full-tree", commit, "--", rel_path).stdout:
+            continue
+        shown = _git(repo_dir, "show", f"{commit}:{rel_path}")
+        where = f"{ref}:{rel_path}"
+        parsed = parse_json(shown.stdout, where)
+        if not isinstance(parsed, dict):
+            raise ConfigError([f"{where}: must be a JSON object"])
+        # Like review-telemetry-gates.js, reject the whole file if any gate is invalid.
+        for key, raw in parsed.items():
+            allowed = TELEMETRY_FILE_VALUES.get(key)
+            if allowed is None:
+                raise ConfigError([f"{where}: unknown telemetry key {key!r}"])
+            if not isinstance(raw, str) or raw.strip().lower() not in allowed:
+                raise ConfigError([f"{where}: {key}: must be one of {', '.join(allowed)}"])
+            if key == TELEMETRY_STORE_ENV:
+                found.append((rel_path, raw.strip().lower()))
+    if not found:
+        return None
+    stores = {value for _, value in found}
+    if len(stores) > 1:
+        detail = ", ".join(f"{path}={value}" for path, value in found)
+        raise ConfigError([f"{ref}: conflicting {TELEMETRY_STORE_ENV} across review-telemetry.json files: {detail}"])
+    return found[0][1]
+
+
+def pane_env(
+    config: dict[str, Any],
+    *,
+    repo_dir: Path | None = None,
+    commit: str | None = None,
+    ref: str | None = None,
+) -> list[str]:
     """`KEY=VALUE` entries herd passes as `--env` to every pane it opens, any engine."""
     store = config["telemetry"]["store"]
+    if store is None and repo_dir is not None and commit is not None:
+        store = _read_telemetry_store(repo_dir, commit, ref or commit)
     return [] if store is None else [f"{TELEMETRY_STORE_ENV}={store}"]
 
 
@@ -1494,9 +1561,20 @@ def _resolved(path: Path) -> Path:
 
 SNAPSHOT_LOCK_REASON = "activeloom-herd snapshot"
 
+# A user's hook that writes a file would make a new snapshot fail its clean check.
+# `core.hooksPath` covers hook files; hooks defined in Git config need the per-event
+# switch, which Git older than 2.55 ignores.
+NO_HOOKS = ("-c", "core.hooksPath=/dev/null", *(
+    arg for event in ("post-checkout", "post-index-change", "reference-transaction")
+    for arg in ("-c", f"hook.{event}.enabled=false")
+))
+
 
 def _store_git(*args: str | Path, cwd: Path | None = None) -> str:
-    result = subprocess.run(["git", *map(str, args)], cwd=cwd, capture_output=True, text=True, check=False)
+    result = subprocess.run(
+        ["git", *NO_HOOKS, *map(str, args)],
+        cwd=cwd, capture_output=True, text=True, check=False,
+    )
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip().splitlines()
         raise UsageError(f"git {args[0]} failed: {detail[-1] if detail else result.returncode}")
@@ -2474,7 +2552,11 @@ def _restart_inventory(repo: str, pr: int, head: str | None = None) -> dict[str,
         if (lifecycle.get("run") or {}).get("id") != (latest["run_id"] if latest else None):
             raise ApprovalError("restart inventory changed or is incomplete")
         end = controller._run_end(rows, latest["run_id"]) if latest else None
-        return {"budget_used": used, "actor": actor, "latest": latest, "end": end, "state": lifecycle["state"]}
+        declined = controller._declined_pass(rows, latest) if latest else None
+        if declined is not None:
+            controller._sequence_decision(rows, latest, declined["head"])
+        return {"budget_used": used, "actor": actor, "latest": latest, "end": end, "state": lifecycle["state"],
+                "declined": declined}
     except controller.HandoffError as exc:
         raise ApprovalError(f"restart inventory unavailable: {exc}") from exc
 
@@ -2494,8 +2576,51 @@ def policy_report(repo: str | None = None, prs: list[int] | None = None) -> dict
     return report
 
 
+def _independent_engines(repo: str, pr: int, plan: list[str], declined: str) -> list[str]:
+    """The plan's other engines that the PR's roster lists as reviewers, author excluded."""
+    controller = _review_controller()
+    try:
+        roster = controller._ledger_json(["read-roster", "--repo", repo, "--pr", str(pr)])
+    except controller.HandoffError as exc:
+        raise ApprovalError(f"cannot read the reviewer roster: {exc}") from exc
+    if not isinstance(roster, dict) or not roster.get("present") or not roster.get("author"):
+        raise ApprovalError("automatic restart denied: no roster names the author, so no engine's independence is known")
+    names = {"antigravity": "gemini"}
+    author = names.get(roster["author"], roster["author"])
+    reviewers = {names.get(engine, engine) for engine in roster["reviewers"]}
+    return [engine for engine in dict.fromkeys(plan)
+            if engine != declined and engine != author and engine in reviewers]
+
+
+def _declined_gate(repo: str, pr: int, head: str, inventory: dict[str, Any], engine: str | None) -> None:
+    """Tie a restart to the latest run's recorded policy refusal, in both directions."""
+    declined = inventory.get("declined")
+    if engine is None:
+        if declined is not None:
+            raise ApprovalError(f"{declined['engine']} declined its pass in the latest run; "
+                                f"restart without it (--declined-engine {declined['engine']})")
+        return
+    if declined is None or declined["engine"] != engine:
+        raise ApprovalError(f"automatic restart denied: the latest run records no policy refusal by {engine}")
+    if declined["head"] != head:
+        raise ApprovalError("automatic restart denied: the head moved since the engine declined")
+    if not _independent_engines(repo, pr, inventory["latest"]["sequence"], engine):
+        raise ApprovalError(f"automatic restart denied: without {engine}, no engine independent of the author remains")
+
+
+def _end_declined_run(repo: str, pr: int, head: str, run_id: str) -> None:
+    controller = _review_controller()
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            controller._finish_run(argparse.Namespace(repo=repo, pr=pr, head=head, outcome="aborted", run_id=run_id))
+    except controller.HandoffError as exc:
+        raise ApprovalError(f"cannot end the declined run: {exc}; rerun the same command") from exc
+
+
 def _automatic_restart_gate(repo: str, pr: int, head: str, record: dict[str, Any] | None = None,
-                            scope_decision: str | None = None) -> dict[str, Any]:
+                            scope_decision: str | None = None, declined_engine: str | None = None,
+                            ending: bool = False) -> dict[str, Any]:
+    """Check every automatic-restart guard; `ending` also admits the still-active declined run."""
     policy = _policy_report()
     if not policy["protected"] or policy["mode"] != "full" or policy["launch_blocked"]:
         raise ApprovalError(f"automatic restart denied: {policy['reason']}")
@@ -2503,6 +2628,7 @@ def _automatic_restart_gate(repo: str, pr: int, head: str, record: dict[str, Any
         raise ApprovalError("automatic restart denied: restart stop")
     if record is not None:
         scope_decision = record.get("scope_decision")
+        declined_engine = record.get("declined_engine")
     if scope_decision is not None and "scope-decision" in policy["stops"]:
         raise ApprovalError("automatic restart denied: scope-decision stop; the user decides this PR's scope")
     if record is not None and record["policy_sha256"] != policy["policy_sha256"]:
@@ -2515,9 +2641,19 @@ def _automatic_restart_gate(repo: str, pr: int, head: str, record: dict[str, Any
         raise ApprovalError(f"{repo}#{pr} has a scope split record; resume the split instead of restarting the original")
     inventory = _restart_inventory(repo, pr, head)
     latest, end = inventory["latest"], inventory["end"]
-    if inventory["state"] != "ended" or latest is None or end is None:
+    if ending and declined_engine is not None and inventory["state"] == "active" and latest is not None and end is None:
+        end = {"outcome": "aborted", "head": head}
+    elif inventory["state"] != "ended" or latest is None or end is None:
         raise ApprovalError("automatic restart needs an authenticated ended run")
+    _declined_gate(repo, pr, head, inventory, declined_engine)
+    if declined_engine is not None and end["outcome"] != "aborted":
+        raise ApprovalError("automatic restart denied: the declined run did not end as aborted")
     if end["outcome"] == "exhausted":
+        if end.get("uncovered_lenses"):
+            lenses = ", ".join(end["uncovered_lenses"])
+            raise ApprovalError(
+                f"automatic restart denied: the ended run exhausted with uncovered declined lenses ({lenses}); explicit user approval is required"
+            )
         if end["head"] == head:
             raise ApprovalError("exhausted head is unchanged")
         if "restart-after-exhausted" in policy["stops"]:
@@ -2529,6 +2665,8 @@ def _automatic_restart_gate(repo: str, pr: int, head: str, record: dict[str, Any
         raise ApprovalError(f"automatic restart budget spent for {repo}#{pr}: {pooled}/{policy['restart_budget']} used{shared}; use approve-restart in your terminal or ask horch to raise restart_budget")
     values = {"source": "autonomy-policy", "policy_sha256": policy["policy_sha256"],
               "ended_run_id": latest["run_id"], "ended_outcome": end["outcome"], "budget_used": used + 1}
+    if declined_engine is not None:
+        values["declined_engine"] = declined_engine
     if record is not None and any(record[key] != value for key, value in values.items()):
         raise ApprovalError("restart inventory changed since the record was created")
     return values
@@ -2625,12 +2763,16 @@ def _resolves_as_worker(engine: str, repo: str) -> bool:
 
 
 def resolve_author(repo: str, author: str | None, trailer_engines: list[str], tier: str,
-                   builds_engines: Callable[[], list[str] | None]) -> dict[str, Any]:
-    """Decide the PR's author engine and its reviewers (order minus author).
+                   builds_engines: Callable[[], list[str] | None],
+                   *, exclude_author: bool | Callable[[], bool] = False) -> dict[str, Any]:
+    """Decide the PR's author engine and its reviewers.
 
     Explicit `--author` wins, then exactly one trailer engine. Without either,
     only protected full auto without the `author` stop infers one; otherwise the
-    caller asks for `--author` exactly as before.
+    caller asks for `--author` exactly as before. By default (`exclude_author`
+    false) all configured engines remain in `reviewers`; when `exclude_author`
+    is true, the author engine is omitted. An order without a non-author
+    engine refuses in both modes.
     """
     flat_repo(repo)
     named = sorted(set(trailer_engines))
@@ -2664,15 +2806,24 @@ def resolve_author(repo: str, author: str | None, trailer_engines: list[str], ti
         result.update(author=inferred, author_source="inferred", independence="unverified",
                       inferred_from=basis, policy_sha256=policy.get("policy_sha256"),
                       evidence=f"the commit trailers name {evidence}")
-    reviewers = [engine for engine in _profile_order(tier, repo) if engine != result["author"]]
-    if not reviewers:
-        raise AuthorError("no-reviewer", f"no engine in the {tier} review order remains after excluding"
+    should_exclude = exclude_author() if callable(exclude_author) else bool(exclude_author)
+    order = _profile_order(tier, repo)
+    reviewers = [engine for engine in order if engine != result["author"]] if should_exclude else list(order)
+    if all(engine == result["author"] for engine in order):
+        raise AuthorError("no-reviewer", f"no engine in the {tier} review order is independent of"
                           f" the author {result['author']} ({result['author_source']})")
+    result["exclude_author"] = should_exclude
     result["reviewers"] = reviewers
     return result
 
 
-def record_policy_restart(repo: str, pr: int, head: str, scope_decision: str | None = None) -> dict[str, Any]:
+def record_policy_restart(repo: str, pr: int, head: str, scope_decision: str | None = None,
+                          declined_engine: str | None = None) -> dict[str, Any]:
+    """Record one automatic restart. With `declined_engine`, first end the active run it declined.
+
+    Every guard passes before the run ends, then again on the ended run, so a
+    refusal leaves the run active and blocked. A retry resumes after either step.
+    """
     target = _approval_target(repo, pr, head)
     if scope_decision not in (None, "keep"):
         raise UsageError("split must finish before starting replacement PR runs")
@@ -2682,7 +2833,14 @@ def record_policy_restart(repo: str, pr: int, head: str, scope_decision: str | N
             prior = _load_approval(target, repo, pr, head, transaction=True)
             if prior.get("used") is None:
                 raise ApprovalError("restart record already exists; resume it instead of replacing it")
-        values = _automatic_restart_gate(repo, pr, head, scope_decision=scope_decision)
+        if declined_engine is not None:
+            planned = _automatic_restart_gate(repo, pr, head, scope_decision=scope_decision,
+                                              declined_engine=declined_engine, ending=True)
+            _end_declined_run(repo, pr, head, planned["ended_run_id"])
+        values = _automatic_restart_gate(repo, pr, head, scope_decision=scope_decision,
+                                         declined_engine=declined_engine)
+        if declined_engine is not None and values != planned:
+            raise ApprovalError("policy or run changed while the declined run was ending")
         if prior is not None:
             archive = target.with_name(f"{target.stem}.{prior['id']}.used.json")
             _write_approval(archive, prior)
@@ -2721,6 +2879,69 @@ def _iso(moment: datetime) -> str:
     return moment.isoformat().replace("+00:00", "Z")
 
 
+def _horch_event_inboxes(repo: str) -> list[Path]:
+    """Return existing private `events/` inbox directories under horch state for `repo`."""
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    horch_root = cache / "activeloom-herd" / flat_repo(repo) / "horch"
+    try:
+        if not horch_root.is_dir() or horch_root.is_symlink():
+            return []
+        entries = sorted(horch_root.iterdir())
+    except OSError:
+        return []
+    inboxes: list[Path] = []
+    for workspace_dir in entries:
+        inbox = workspace_dir / "events"
+        # Before Python 3.14, is_dir() and is_symlink() raise on an unreadable parent.
+        try:
+            if workspace_dir.is_symlink() or not workspace_dir.is_dir():
+                continue
+            info = inbox.lstat()
+        except OSError:
+            continue
+        if stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not (info.st_mode & 0o077):
+            inboxes.append(inbox)
+    return inboxes
+
+
+def _emit_approval_event(repo: str, pr: int, head: str, approval_id: str, outcome: str) -> list[str]:
+    """Best-effort wakeable event to every active horch completion-events inbox for `repo`."""
+    inboxes = _horch_event_inboxes(repo)
+    if not inboxes:
+        return []
+    helper_path = Path(__file__).resolve().parents[2] / "horch" / "scripts" / "completion-events.py"
+    try:
+        ce = _load_helper(helper_path)
+        event = ce.build_event(
+            kind="approval",
+            repo=repo,
+            outcome=outcome,
+            pr=pr,
+            head=head,
+            run_id=approval_id,
+            source="herd-config",
+        )
+    except Exception as exc:
+        _warn_not_notified(len(inboxes), len(inboxes), exc)
+        return []
+    notified: list[str] = []
+    failure: Exception | None = None
+    for inbox_path in inboxes:
+        try:
+            ce.Inbox(inbox_path).record(event)
+            notified.append(str(inbox_path))
+        except Exception as exc:
+            failure = exc
+    if failure is not None:
+        _warn_not_notified(len(inboxes) - len(notified), len(inboxes), failure)
+    return notified
+
+
+def _warn_not_notified(missed: int, total: int, cause: Exception) -> None:
+    print(f"warning: approval recorded, but {missed} of {total} horch inboxes were not notified "
+          f"({type(cause).__name__}: {cause}); a running horch checks for it at its next poll", file=sys.stderr)
+
+
 def approve_restart(
     repo: str,
     pr: int,
@@ -2737,7 +2958,9 @@ def approve_restart(
     if confirm.strip() != f"restart {pr}":
         raise UsageError("confirmation did not match; nothing written")
     with _approval_lock(_approval_target(repo, pr, head)):
-        return _approve_restart_locked(repo, pr, head, ttl_hours, deep, scope_decision, confirm)
+        result = _approve_restart_locked(repo, pr, head, ttl_hours, deep, scope_decision, confirm)
+    _emit_approval_event(repo, pr, head, result["id"], "restart-approved")
+    return result
 
 
 def _approve_restart_locked(
@@ -2799,6 +3022,10 @@ def _load_approval(path: Path, repo: str, pr: int, head: str | None, *, transact
         or record.get("deep") is not False
     ):
         raise ApprovalError("malformed policy restart record")
+    if record.get("declined_engine") is not None and (
+        source != "autonomy-policy" or record["declined_engine"] not in ENGINES or record["ended_outcome"] != "aborted"
+    ):
+        raise ApprovalError("malformed declined-engine restart record")
     if head is None:
         head = record.get("head")
         if not isinstance(head, str) or not SHA_RE.fullmatch(head):
@@ -2969,6 +3196,20 @@ def transition_phrase(pr: int, run_comment_id: int, from_actor: str, to_actor: s
     return phrase if supersedes is None else f"{phrase} superseding {supersedes}"
 
 
+def _transition_login_pattern() -> str:
+    try:
+        on_gitlab = _review_controller()._on_gitlab()
+    except (OSError, subprocess.SubprocessError, ImportError, ApprovalError, RuntimeError):
+        on_gitlab = False
+    return r"[A-Za-z0-9_.][A-Za-z0-9_.-]{0,254}" if on_gitlab else r"[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:\[bot\])?"
+
+
+def _valid_transition_identity(login: str, run_id: Any, from_actor: Any, to_actor: Any) -> bool:
+    return (isinstance(run_id, str) and re.fullmatch(r"[0-9a-f]{64}", run_id) is not None
+            and all(isinstance(value, str) and re.fullmatch(login, value) for value in (from_actor, to_actor))
+            and from_actor != to_actor)
+
+
 def approve_transition(repo: str, pr: int, head: str, run_id: str, run_comment_id: int,
                        from_actor: str, to_actor: str, ttl_hours: int, confirm: str,
                        supersedes: str | None = None) -> dict[str, Any]:
@@ -2979,13 +3220,7 @@ def approve_transition(repo: str, pr: int, head: str, run_id: str, run_comment_i
     for that pending transition, its source run and its new owner.
     """
     target = _transition_target(repo, pr, head, run_comment_id, supersedes)
-    on_gitlab = False
-    try:
-        on_gitlab = _review_controller()._on_gitlab()
-    except (OSError, subprocess.SubprocessError, ImportError, ApprovalError, RuntimeError):
-        on_gitlab = False
-    login = r"[A-Za-z0-9_.][A-Za-z0-9_.-]{0,254}" if on_gitlab else r"[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:\[bot\])?"
-    if not re.fullmatch(r"[0-9a-f]{64}", run_id) or not all(re.fullmatch(login, value) for value in (from_actor, to_actor)) or from_actor == to_actor:
+    if not _valid_transition_identity(_transition_login_pattern(), run_id, from_actor, to_actor):
         raise UsageError("invalid transition run or actors")
     if not 1 <= ttl_hours <= APPROVAL_MAX_TTL_HOURS:
         raise UsageError("transition TTL out of range")
@@ -3008,6 +3243,56 @@ def approve_transition(repo: str, pr: int, head: str, run_id: str, run_comment_i
                 raise ApprovalError("transition approval already exists; reconcile it instead of replacing it")
         record = dict(version=1, id=identifier, binding=binding, intent=None, used=None)
         _write_approval(target, record)
+    _emit_approval_event(repo, pr, head, identifier, "transition-approved")
+    return {"path": str(target), **record}
+
+
+def check_transition(repo: str, pr: int, head: str, approval_id: str | None = None,
+                     run_comment_id: int | None = None) -> dict[str, Any]:
+    """Read-only: return a valid, unused, unexpired transition approval for `(repo, pr, head)`."""
+    _approval_target(repo, pr, head)
+    if approval_id is not None and not APPROVAL_ID_RE.fullmatch(approval_id):
+        raise UsageError("invalid approval ID")
+    if run_comment_id is not None and (
+        isinstance(run_comment_id, bool) or not isinstance(run_comment_id, int) or run_comment_id < 1
+    ):
+        raise UsageError("--run-comment-id must be positive")
+    directory = approvals_dir(repo)
+    if not directory.is_dir() or directory.is_symlink():
+        raise ApprovalError(f"no valid transition approval for {repo}#{pr} at {head[:12]}")
+    matches: list[tuple[str, Path, dict[str, Any]]] = []
+    pending_ids: list[str] = []
+    scope = {"repo": repo, "pr": pr, "head": head}
+    if run_comment_id is not None:
+        scope["run_comment_id"] = run_comment_id
+    login = _transition_login_pattern()
+    for path in sorted(directory.glob(f"transition-{pr}-*-{head}*.json")):
+        try:
+            record = _load_transition(path, scope, approval_id)
+        except ApprovalError:
+            continue
+        binding = record["binding"]
+        if record["used"] is not None:
+            continue
+        if not _valid_transition_identity(login, binding["run_id"], binding["from_actor"], binding["to_actor"]):
+            continue
+        comment = binding["run_comment_id"]
+        if isinstance(comment, bool) or not isinstance(comment, int) or comment < 1:
+            continue
+        if path != _transition_target(repo, pr, head, comment, binding.get("supersedes")):
+            continue
+        if record["intent"] is not None:
+            pending_ids.append(record["id"])
+            continue
+        matches.append((binding["created"], path, record))
+    if not matches:
+        if pending_ids:
+            raise ApprovalError(
+                f"transition transaction pending ({', '.join(pending_ids)}); reconcile transition-run with its original approval ID"
+            )
+        raise ApprovalError(f"no valid transition approval for {repo}#{pr} at {head[:12]}")
+    matches.sort(key=lambda entry: (entry[0], entry[1].name))
+    _, target, record = matches[-1]
     return {"path": str(target), **record}
 
 
@@ -3435,6 +3720,10 @@ def _split_charge(repo: str, pr: int, head: str, inventory: dict[str, Any], chos
     if latest is None or not isinstance(end, dict):
         raise SplitError(f"full auto cannot split {repo}#{pr}: it needs an authenticated ended run", "policy-denied")
     if end.get("outcome") == "exhausted":
+        if end.get("uncovered_lenses"):
+            lenses = ", ".join(end["uncovered_lenses"])
+            raise SplitError(f"full auto cannot split {repo}#{pr}: the ended run exhausted with uncovered declined"
+                             f" lenses ({lenses}); explicit user approval is required", "policy-denied")
         if end.get("head") == head:
             raise SplitError(f"full auto cannot split {repo}#{pr}: exhausted head is unchanged", "policy-denied")
         if "restart-after-exhausted" in stops:
@@ -3940,6 +4229,8 @@ def main(argv: list[str] | None = None) -> int:
     automatic.add_argument("--pr", type=int, required=True)
     automatic.add_argument("--head", required=True)
     automatic.add_argument("--scope-decision", choices=("keep",))
+    automatic.add_argument("--declined-engine", choices=ENGINES,
+                           help="end the active run this engine declined on policy grounds and restart without it")
 
     author = commands.add_parser("resolve-author", help="decide a PR's author engine: flag, trailer or inferred")
     author.add_argument("--repo", required=True)
@@ -3947,6 +4238,8 @@ def main(argv: list[str] | None = None) -> int:
     author.add_argument("--trailer-engine", choices=ENGINES, action="append", default=[],
                         help="an engine the PR commits' Co-Authored-By trailers name; repeat for each")
     author.add_argument("--tier", choices=("lean", "deep"), default="lean")
+    author.add_argument("--exclude-author", action=argparse.BooleanOptionalAction, default=None,
+                        help="override review.exclude_author from repository config")
 
     validate = commands.add_parser("validate", help="validate a working-tree .activeloom-herd.json")
     validate.add_argument("file", nargs="?", default=REPO_FILE)
@@ -4103,6 +4396,13 @@ def main(argv: list[str] | None = None) -> int:
     transition.add_argument("--ttl-hours", type=int, default=4)
     transition.add_argument("--supersedes", help="the pending, unconsumed transition digest a moved head replaces")
 
+    check_tr = commands.add_parser("check-transition", help="read-only: is there a valid transition approval")
+    check_tr.add_argument("--repo", required=True)
+    check_tr.add_argument("--pr", required=True, type=int)
+    check_tr.add_argument("--head", required=True)
+    check_tr.add_argument("--approval-id", help="optional specific transition approval ID")
+    check_tr.add_argument("--run-comment-id", type=int, help="restrict discovery to this source run comment")
+
     plan = commands.add_parser("split-plan", help="persist a scope split's partition plan (identical replan resumes)")
     plan.add_argument("--plan-file", required=True, type=Path,
                       help='JSON {"paths": [original PR paths], "partitions": [{"id": slug, "paths": [...]}]}')
@@ -4134,17 +4434,35 @@ def main(argv: list[str] | None = None) -> int:
                                      args.from_actor, args.to_actor, args.ttl_hours, sys.stdin.readline(),
                                      args.supersedes))
             return 0
+        if args.command == "check-transition":
+            _emit(check_transition(args.repo, args.pr, args.head, args.approval_id, args.run_comment_id))
+            return 0
         if args.command == "policy":
             _emit(policy_report(args.repo, args.pr))
         elif args.command == "resolve-author":
+            loaded_repo: list[dict[str, Any]] = []
+
+            def load_repo() -> dict[str, Any]:
+                if not loaded_repo:
+                    loaded_repo.append(read_repo(args.repo_dir, args.remote, args.default_branch, not args.no_fetch))
+                return loaded_repo[0]
+
             def builds() -> list[str] | None:
-                loaded = read_repo(args.repo_dir, args.remote, args.default_branch, not args.no_fetch)
-                engines: list[str] | None = loaded["config"]["builds"]["engines"]
+                engines: list[str] | None = load_repo()["config"]["builds"]["engines"]
                 return engines
 
-            _emit(resolve_author(args.repo, args.author, args.trailer_engine, args.tier, builds))
+            def exclude_author_policy() -> bool:
+                if args.exclude_author is not None:
+                    return bool(args.exclude_author)
+                review_cfg = load_repo()["config"].get("review") or {}
+                return bool(review_cfg.get("exclude_author", False))
+
+            _emit(resolve_author(
+                args.repo, args.author, args.trailer_engine, args.tier,
+                builds, exclude_author=exclude_author_policy,
+            ))
         elif args.command == "record-policy-restart":
-            _emit(record_policy_restart(args.repo, args.pr, args.head, args.scope_decision))
+            _emit(record_policy_restart(args.repo, args.pr, args.head, args.scope_decision, args.declined_engine))
         elif args.command == "split-plan":
             try:
                 plan_value = json.loads(args.plan_file.read_text(encoding="utf-8"))
@@ -4176,7 +4494,9 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "grill-complete":
             _emit(grill_complete(args.repo, args.issue, args.pass_url, args.abandoned))
         elif args.command == "pane-env":
-            _emit(pane_env(read_repo(args.repo_dir, args.remote, args.default_branch, not args.no_fetch)["config"]))
+            loaded = read_repo(args.repo_dir, args.remote, args.default_branch, not args.no_fetch)
+            source = loaded["source"]
+            _emit(pane_env(loaded["config"], repo_dir=args.repo_dir, commit=source["commit"], ref=source["ref"]))
         elif args.command == "gate-fix-paths":
             loaded = read_repo(args.repo_dir, args.remote, args.default_branch, not args.no_fetch)
             result = classify_paths(loaded["config"]["gate_fix"], changed_paths(args.repo_dir, args.base, args.head))

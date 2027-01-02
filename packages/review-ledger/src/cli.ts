@@ -91,6 +91,7 @@ import {
   readRoster,
   verifyCoverage,
 } from './roster.js';
+import { evaluateLensCoverage } from './lens-coverage.js';
 import {
   exportTelemetry,
   parseAllowedLogins,
@@ -128,8 +129,11 @@ import { postSummary, renderSummary } from './silent-summary.js';
 import type {
   Changeset,
   ChangesetReport,
+  DeclinedLensInput,
   EmitTelemetryResult,
+  LensCoverageInput,
   ReviewFinding,
+  TelemetryDeclinedLens,
   TelemetryLaneInput,
   TelemetryPassType,
   TelemetryReviewTier,
@@ -140,6 +144,7 @@ import type {
   TelemetryTrigger,
   SupportedClassification,
   SupportedEngine,
+  SupportedLens,
   SupportedOutcome,
   SupportedSeverity,
   SupportedSide,
@@ -184,6 +189,7 @@ interface CliArgs {
   jsonFile?: string | undefined;
   author?: SupportedEngine | undefined;
   reviewers?: string | undefined;
+  excludeAuthor?: boolean | undefined;
   file?: string | undefined;
   /**
    * The raw `--engine` value.
@@ -231,6 +237,16 @@ interface CliArgs {
   draftState?: 'draft' | 'ready' | undefined;
   /** `pipeline-gate --job`, repeatable. */
   jobs?: string[] | undefined;
+  /** `write-result` / `emit-telemetry` `--completed-lens`, repeatable or comma-separated. */
+  completedLenses?: string[] | undefined;
+  /** `write-result` `--declined-lens <lens>=<refusal-file>`, repeatable. */
+  declinedLenses?: DeclinedLensInput[] | undefined;
+  /** `write-result` `--model <id>` (defaults to `unknown`). */
+  model?: string | undefined;
+  /** `emit-telemetry` `--declined-lenses-file <file>`. */
+  declinedLensesFile?: string | undefined;
+  /** `emit-telemetry` `--model-id <id>`. */
+  modelId?: string | undefined;
 }
 
 function writeSortedJson(value: unknown): void {
@@ -433,6 +449,18 @@ export function parseCliArgs(argv: string[]): CliArgs {
       continue;
     }
 
+    if (arg === '--exclude-author') {
+      args.excludeAuthor = true;
+      i++;
+      continue;
+    }
+
+    if (arg === '--no-exclude-author') {
+      args.excludeAuthor = false;
+      i++;
+      continue;
+    }
+
     if (arg === '--truncated') {
       args.truncated = true;
       i++;
@@ -628,6 +656,44 @@ export function parseCliArgs(argv: string[]): CliArgs {
           parseVal(arg),
           SUPPORTED_CLASSIFICATIONS,
         );
+        break;
+      case '--completed-lens':
+      case '--completed-lenses': {
+        const raw = parseVal(arg);
+        const parts = raw
+          .split(',')
+          .map((item) => item.trim())
+          .filter(Boolean);
+        if (parts.length === 0) {
+          failUsage(`${arg} requires at least one canonical lens ID`);
+        }
+        args.completedLenses = [...(args.completedLenses ?? []), ...parts];
+        break;
+      }
+      case '--declined-lens': {
+        const raw = parseVal(arg);
+        const sep = raw.indexOf('=');
+        if (sep <= 0 || sep === raw.length - 1) {
+          failUsage(
+            '--declined-lens must be formatted as <lens>=<refusal-file>',
+          );
+        }
+        const lens = raw.slice(0, sep);
+        const refusalFile = raw.slice(sep + 1);
+        args.declinedLenses = [
+          ...(args.declinedLenses ?? []),
+          { lens, refusalFile },
+        ];
+        break;
+      }
+      case '--model':
+        args.model = parseVal(arg);
+        break;
+      case '--declined-lenses-file':
+        args.declinedLensesFile = parseVal(arg);
+        break;
+      case '--model-id':
+        args.modelId = parseVal(arg);
         break;
       case '--file':
         args.file = parseVal(arg);
@@ -1243,6 +1309,9 @@ function runCliCommand(argv: string[]): number | Promise<number> {
         actor: args.actor,
         historicalCommentIdsFile: args.historicalCommentIdsFile,
         classification: args.classification,
+        completedLenses: args.completedLenses,
+        declinedLenses: args.declinedLenses,
+        model: args.model,
       };
       if (
         args.command === 'recover-result' &&
@@ -1450,13 +1519,17 @@ function runCliCommand(argv: string[]): number | Promise<number> {
           'post-roster requires --repo, --pr, --head, --author, --reviewers, and --content-file',
         );
       }
+      const excludeAuthor = args.excludeAuthor;
       const out = postRoster({
         repo: args.repo,
         pr: args.pr,
         head: args.head,
         actor: args.actor,
         author: args.author,
-        reviewers: parseReviewers(args.reviewers, args.author),
+        reviewers: parseReviewers(args.reviewers, args.author, {
+          excludeAuthor,
+        }),
+        excludeAuthor,
         content: readContent(args.contentFile),
       });
       writeSortedJson(out);
@@ -1486,6 +1559,18 @@ function runCliCommand(argv: string[]): number | Promise<number> {
         head: args.head,
         actor: args.actor,
       });
+      writeSortedJson(out);
+      break;
+    }
+    case 'evaluate-lenses': {
+      if (!args.jsonFile) {
+        failUsage('evaluate-lenses requires --json-file');
+      }
+      const input = readJsonFile(
+        args.jsonFile,
+        'lens evaluation input',
+      ) as LensCoverageInput;
+      const out = evaluateLensCoverage(input);
       writeSortedJson(out);
       break;
     }
@@ -1658,6 +1743,16 @@ function runCliCommand(argv: string[]): number | Promise<number> {
                 'lanes file',
               ) as TelemetryLaneInput[])
             : undefined,
+          completedLenses: args.completedLenses
+            ? (args.completedLenses as SupportedLens[])
+            : undefined,
+          declinedLenses: args.declinedLensesFile
+            ? (readJsonArray(
+                args.declinedLensesFile,
+                'declined lenses file',
+              ) as TelemetryDeclinedLens[])
+            : undefined,
+          modelId: args.modelId,
           truncated: args.truncated === true,
           durationSeconds: parseDurationSeconds(args.durationSeconds),
           changeset: normalizeChangesetInput(changeset),

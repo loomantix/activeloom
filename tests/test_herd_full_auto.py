@@ -500,6 +500,8 @@ def test_a_policy_split_fails_closed_when_the_policy_report_is_empty(monkeypatch
 @pytest.mark.parametrize("end, stops, message", [
     ({"outcome": "exhausted", "head": HEAD}, [], "exhausted head is unchanged"),
     ({"outcome": "exhausted", "head": "b" * 40}, ["restart-after-exhausted"], "restart-after-exhausted stop"),
+    ({"outcome": "exhausted", "head": "b" * 40, "uncovered_lenses": ["security-reviewer"]}, [],
+     "uncovered declined lenses"),
     (None, [], "authenticated ended run"),
 ])
 def test_a_policy_split_after_an_exhausted_run_follows_the_restart_rules(

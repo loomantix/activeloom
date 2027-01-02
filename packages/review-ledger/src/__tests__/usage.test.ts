@@ -16,6 +16,8 @@ const protocol = readFileSync(
 
 const BOOLEAN_FLAGS = new Set([
   '--file-level',
+  '--exclude-author',
+  '--no-exclude-author',
   '--truncated',
   '--dry-run',
   '--force-review',
@@ -75,6 +77,23 @@ describe('CLI usage', () => {
       expect(() => parseCliArgs(argv)).not.toThrowError(/unknown argument/);
     },
   );
+
+  it('documents the lens flags a v4 pass must supply', () => {
+    expect(flagsOf('write-result')).toEqual(
+      expect.arrayContaining([
+        '--completed-lens',
+        '--declined-lens',
+        '--model',
+      ]),
+    );
+    expect(flagsOf('emit-telemetry')).toEqual(
+      expect.arrayContaining([
+        '--completed-lens',
+        '--declined-lenses-file',
+        '--model-id',
+      ]),
+    );
+  });
 
   it('lists every subcommand on bare --help', () => {
     const { code, out } = captureStdout(() => runCli(['--help']));

@@ -1,3 +1,4 @@
+import { LENS_PROTOCOL_V4_MARKER } from './constants.js';
 import { fail } from './errors.js';
 import { sha256Text } from './hash.js';
 
@@ -8,8 +9,29 @@ export interface ReviewRun {
   base: string;
   tier: 'lean' | 'deep';
   maxRounds: number;
+  /** Structured lens protocol pinned at run creation: 4 for new runs, 3 for legacy. */
+  lensProtocolVersion: 3 | 4;
   /** When GitHub reports it, the time the run comment was posted. */
   startedAt?: string | undefined;
+}
+
+const LENS_MARKER_PREFIX = '<!-- local-review-lenses:';
+
+/** Parse the optional v4 lens protocol pin inside run content. */
+function parseRunLensProtocol(content: string): 3 | 4 {
+  if (!content.includes(LENS_MARKER_PREFIX)) {
+    return 3;
+  }
+  const matches = content.match(/^<!-- local-review-lenses:v4 -->$/gm) ?? [];
+  const totalPrefixes = (content.match(/<!-- local-review-lenses:/g) ?? [])
+    .length;
+  if (matches.length !== 1 || totalPrefixes !== 1) {
+    fail('local-review lens protocol marker is malformed or duplicated');
+  }
+  if (!content.includes(LENS_PROTOCOL_V4_MARKER)) {
+    fail('local-review lens protocol marker is unsupported');
+  }
+  return 4;
 }
 
 /** A GitHub issue-comment ID: a positive safe integer. */
@@ -81,12 +103,15 @@ export function reviewRuns(rows: Array<Record<string, unknown>>): ReviewRun[] {
     }
     seen.set(id!, { body, commentId });
     const createdAt = row['created_at'];
+    const runContent = body.slice(match[0].length);
+    const lensProtocolVersion = parseRunLensProtocol(runContent);
     runs.push({
       id: id!,
       commentId,
       base: base!,
       tier: tier as ReviewRun['tier'],
       maxRounds,
+      lensProtocolVersion,
       ...(typeof createdAt === 'string' ? { startedAt: createdAt } : {}),
     });
   }

@@ -273,8 +273,9 @@ engine in a fresh terminal.
    budget-preserving resume.
 
 3. Declare the roster with the ledger helper's `post-roster`, naming the author
-   engine and this PR's reviewer engines. Participation is declared, never
-   inferred: an engine that has not attested is otherwise indistinguishable from
+   engine and this PR's reviewer engines. List the author among the
+   reviewers when it takes part; otherwise pass `--exclude-author`.
+   Participation is declared, never inferred: an engine that has not attested is otherwise indistinguishable from
    one that was never going to run, so nothing downstream can tell an incomplete
    round from a finished one. A solo relay is `--reviewers none` with the reason
    in the content file.
@@ -361,9 +362,16 @@ launcher paths before spending a pass. Preserve a user-specified sequence.
 For a repeating Codex → Claude Code cycle, start with `--order-source explicit --cycle codex,claude`.
 A clean first cycle can converge. For a literal Codex → Claude Code → Codex
 plan, use the runner's finite `--chain codex,claude,codex`.
-The author engine is a required participant when named in the sequence, even
-though it does not count as an independent reviewer in the roster. Do not
-change authorship or shrink the roster to make coverage pass.
+`hreview` includes the author engine in the review roster by default (running in
+a fresh independent session). Repositories that require strict cross-engine
+author exclusion opt in via `review.exclude_author: true` in
+`.activeloom-herd.json` (recorded on the roster via `post-roster
+--exclude-author`). The chain runner keeps the mode of a roster that is already
+declared; a roster it posts itself excludes the author. In both modes, the
+engine that made the last material fix keeps a valid attestation at its fix
+head, but convergence also needs a later clean or minor pass by a different
+engine, and that fixing engine never covers a declined lens. Do not change
+authorship or shrink the roster to make coverage pass.
 
 Before each leg, run:
 
@@ -378,6 +386,10 @@ only with `.codex/skills/critique/scripts/run-claude-review.sh`. Same-engine
 subagents are lanes, not another engine. A missing or failed tested launcher
 blocks that leg; preserve the requested chain and report the gap. A launcher
 return is not evidence: require its authenticated attestation before advancing.
+
+`next-pass` can also return `owed_lenses` and `suppressed_lenses`. Put both in
+the pass brief: the pass runs every owed lens, even in a Lean or convergence
+round that would drop it, and does not ask for a suppressed lens again.
 
 In handoff mode, use the returned next engine as `post-handoff --to-engine`,
 not necessarily the author. Supply the last completed pass as the handoff's
@@ -419,11 +431,14 @@ and aborts the pass mid-fix.
 A `preflight-publish` refusal of the publish-fixes manifest publishes nothing
 and does not spend that publication: correct the named findings and call again.
 
-The author engine's own adversarial pass never counts toward coverage. It
-re-reads the change while still holding the rationale that produced it, which is
-the opposite of the cold read the relay exists to obtain. `coverage` reports it
-as `authorAttested` so the fact stays visible, but the tier counts distinct
-non-author engines only.
+By default (`review.exclude_author: false`), a fresh independent review session
+by the PR author engine participates in the roster and can cover declined lenses
+as long as it was not the `lastMaterialFixer`. When strict author exclusion is
+enabled (`review.exclude_author: true`, or on legacy rosters without
+`exclude-author=`), the author engine is excluded from the roster and cannot
+cover declined lenses. In both modes, `coverage` reports the author's own
+attestation as `authorAttested` and reports `nonAuthorAttested` separately so
+cross-engine coverage stays visible.
 
 The `agent-loop` skill automates a two-engine instance of this relay with a
 required non-mutating validation hook plus `review_max_rounds`,
@@ -481,7 +496,7 @@ cold re-derives findings another engine already posted inline, which is the
 expensive failure this read exists to prevent.
 
 **The ledger attestation is the authority.** Every
-`local-review-pass:v3` / `local-review-complete:v3` marker on the PR carries the
+`local-review-pass` / `local-review-complete` (v3 or v4) marker on the PR carries the
 engine, round, base, before and final head, the classification, and the full
 finding-fingerprint set of the pass that produced it. Read those markers, their
 bodies, and the inline v3 threads they name. Do not re-litigate a fingerprint
@@ -1390,6 +1405,12 @@ node <ledger-helper> emit-telemetry \
   --repo-instructions-sha256 <from hash helper> \
   --findings-file <path>
 ```
+
+For a finished v4 result, also pass `--completed-lens <id>` for each entry of its
+`completedLenses`, `--model-id <id>` when the model is known, and
+`--declined-lenses-file <file>` holding its `declinedLenses` array as JSON
+(`jq .declinedLenses <result-file>`). Omit all three for a cleanup, a blocked
+pass or a v3 result.
 
 **Skip this step entirely when the helper reports `emit: false`.** A pass that
 emitted anyway would post a telemetry record on a repository that opted out.
