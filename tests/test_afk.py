@@ -2079,6 +2079,8 @@ def test_trust_refuses_when_gh_would_read_another_repository(
         ((99, ""), "did not answer in time"),
         ((1, "gh: API rate limit exceeded PAYLOAD (HTTP 403)"), "GitHub rate limit"),
         ((4, "To get started with GitHub CLI, please run:  gh auth login"), "not signed in"),
+        ((4, "gh: To use GitHub CLI in a GitHub Actions workflow, set the GH_TOKEN environment variable."), "not signed in"),
+        ((4, "gh: To use GitHub CLI in automation, set the GH_TOKEN environment variable."), "not signed in"),
         ((1, "gh: PAYLOAD (HTTP 404)"), "HTTP 404"),
         ((1, "PAYLOAD"), "gh failed"),
         ((0, "PAYLOAD"), "unexpected reply"),
@@ -2274,6 +2276,8 @@ def test_trust_refuses_a_repository_it_cannot_identify(world: World, monkeypatch
         (None, (0, "https://ghe.example/example/app"), None),
         ("ghe.example/example/app", (1, "no git remotes found"), None),
         (None, (4, "To get started with GitHub CLI, please run:  gh auth login"), None),
+        (None, (4, "gh: To use GitHub CLI in a GitHub Actions workflow, set the GH_TOKEN environment variable."), None),
+        (None, (4, "gh: To use GitHub CLI in automation, set the GH_TOKEN environment variable."), None),
         (None, None, None),
     ],
 )

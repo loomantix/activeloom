@@ -1388,7 +1388,7 @@ def gh_failure(code: int, error: str) -> str:
         return "gh is missing or did not answer in time"
     if "rate limit" in error.lower():
         return "GitHub rate limit"
-    if "get started with GitHub CLI" in error:
+    if code == 4 or "get started with GitHub CLI" in error or "set the GH_TOKEN environment variable" in error:
         return "gh is not signed in"
     status = re.search(r"\(HTTP ([0-9]{3})\)", error)
     return f"HTTP {status.group(1)}" if status else "gh failed"
@@ -1438,7 +1438,12 @@ def require_no_github_reads() -> None:
             "other-repository",
             "gh reads a github.com repository here but origin is not on GitHub; the owner can point origin at it or unset GH_REPO",
         )
-    nothing_to_read = ("no git remotes found", "known GitHub host", "get started with GitHub CLI")
+    nothing_to_read = (
+        "no git remotes found",
+        "known GitHub host",
+        "get started with GitHub CLI",
+        "set the GH_TOKEN environment variable",
+    )
     if not url or (code and not any(text in url for text in nothing_to_read)):
         raise Refused("trust-check-failed", f"cannot tell which repository gh reads here: {gh_failure(code, url)}")
 
