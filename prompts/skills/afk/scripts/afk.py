@@ -54,6 +54,14 @@ MAX_ACTIVE = 40
 MAX_LOADED_BYTES = 8 * 1024
 RETIRE_AFTER = 10
 LOCK_SECONDS = 10.0
+HERDR_TIMEOUT_SECONDS = 5.0
+HERDR_SOURCE = "activeloom.afk"
+HERDR_STATE_TOKEN = "afk_state"
+HERDR_REMAINING_TOKEN = "afk_remaining"
+TAB_RUNNING_PREFIX = "\U0001f319 "
+TAB_DONE_PREFIX = "\u2b50 "
+TAB_PREFIXES = (TAB_RUNNING_PREFIX, TAB_DONE_PREFIX)
+ACTIVE_RUN_INDICATOR = {"tab": "active-run", "pane": "active-run"}  # left alone: a run still holds this tab
 
 # Outside actions a plan may approve. Merging to production, promoting,
 # deploying, publishing and releasing are absent on purpose: afk never does them.
@@ -428,6 +436,226 @@ def session_state(session: dict[str, Any]) -> str:
         return "unknown"  # ps does not work here, so an absent process proves nothing
     facts = process_facts(session["pid"])
     return "live" if facts and facts[1] == session["since"] else "gone"
+
+
+# --- herdr display indicators (best-effort) -----------------------------------
+
+
+def herdr_binary() -> str | None:
+    binary = shutil.which("herdr")
+    if binary:
+        return binary
+    candidate = os.environ.get("HERDR_BIN_PATH", "")
+    return candidate if candidate and os.access(candidate, os.X_OK) else None
+
+
+def _herdr_run(binary: str, *argv: str) -> subprocess.CompletedProcess[str] | None:
+    try:
+        return subprocess.run(
+            [binary, *argv],
+            capture_output=True,
+            text=True,
+            timeout=HERDR_TIMEOUT_SECONDS,
+            stdin=subprocess.DEVNULL,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError, ValueError):  # ValueError: undecodable output or a NUL
+        return None
+
+
+def strip_tab_prefix(label: str) -> str:
+    """Remove any leading afk status prefix so repeated starts never double-prefix."""
+    while True:
+        for prefix in TAB_PREFIXES:
+            if label.startswith(prefix):
+                label = label[len(prefix) :]
+                break
+            if label == prefix.rstrip():
+                return ""
+        else:
+            return label
+
+
+def has_tab_prefix(label: str) -> bool:
+    return any(label.startswith(prefix) or label == prefix.rstrip() for prefix in TAB_PREFIXES)
+
+
+def format_tab_label(prefix: str, label: str) -> str:
+    return f"{prefix}{label}" if label else prefix.rstrip()
+
+
+def herdr_tab_get(binary: str, tab_id: str) -> str | None:
+    done = _herdr_run(binary, "tab", "get", tab_id)
+    if done is None or done.returncode != 0:
+        return None
+    try:
+        label = json.loads(done.stdout)["result"]["tab"]["label"]
+        if not isinstance(label, str):
+            return None
+        label.encode("utf-8")  # JSON can decode lone surrogates that the session journal cannot store.
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return None
+    return label
+
+
+def herdr_tab_rename(binary: str, tab_id: str, label: str) -> bool:
+    argv = ["tab", "rename", "--", tab_id, label] if label.startswith("-") else ["tab", "rename", tab_id, label]
+    done = _herdr_run(binary, *argv)
+    return done is not None and done.returncode == 0
+
+
+def herdr_report_pane(binary: str, pane_id: str, *tokens: str) -> bool:
+    done = _herdr_run(binary, "pane", "report-metadata", pane_id, "--source", HERDR_SOURCE, *tokens)
+    return done is not None and done.returncode == 0
+
+
+def herdr_tab_id() -> str:
+    """The controlling tab's ID, or "" outside herdr."""
+    return os.environ.get("HERDR_TAB_ID", "") if os.environ.get("HERDR_ENV") == "1" else ""
+
+
+def _herdr_env() -> tuple[str | None, str, str]:
+    if os.environ.get("HERDR_ENV") != "1":
+        return None, "", ""
+    return herdr_binary(), herdr_tab_id(), os.environ.get("HERDR_PANE_ID", "")
+
+
+def capture_tab_label() -> tuple[str, str] | None:
+    """Read and strip the controlling tab's label when inside herdr, else None."""
+    binary, tab_id, _ = _herdr_env()
+    if not binary or not tab_id:
+        return None
+    current = herdr_tab_get(binary, tab_id)
+    return (tab_id, strip_tab_prefix(current)) if current is not None else None
+
+
+def saved_tab_label(run: Run, tab_id: str) -> str | None:
+    for event in reversed(run.all("session")):
+        meta = event.get("herdr")
+        if isinstance(meta, dict) and meta.get("tab_id") == tab_id and isinstance(meta.get("tab_label"), str):
+            return meta["tab_label"]
+    return None
+
+
+def latest_saved_tab_label(runs: list[Run], checkout_path: str, tab_id: str) -> str | None:
+    runs = [item for item in runs if item.events[0]["checkout"] == checkout_path]
+    runs.sort(key=lambda item: (parse_time(item.events[0]["at"], "event time"), item.id), reverse=True)
+    for run in runs:
+        label = saved_tab_label(run, tab_id)
+        if label is not None:
+            return label
+    return None
+
+
+def tab_has_active_run(runs: list[Run], tab_id: str) -> bool:
+    """Whether an open run was last started in this tab by a session not known to be gone."""
+    for run in runs:
+        session = None if run.closed else run.last("session")
+        meta = session.get("herdr") if session else None
+        if session and isinstance(meta, dict) and meta.get("tab_id") == tab_id:
+            if session_state(session["session"]) != "gone":
+                return True
+    return False
+
+
+def remaining_items(run: Run) -> int:
+    return sum(1 for item in run.items().values() if item["state"] in ("not-started", "started"))
+
+
+def herdr_set_running(original_label: str | None, remaining: int) -> dict[str, str]:
+    binary, tab_id, pane_id = _herdr_env()
+    if not binary:
+        return {"tab": "unavailable", "pane": "unavailable"}
+    if not tab_id:
+        tab_status = "unavailable"
+    elif original_label is None:
+        tab_status = "failed"
+    else:
+        target = format_tab_label(TAB_RUNNING_PREFIX, strip_tab_prefix(original_label))
+        tab_status = "set" if herdr_tab_rename(binary, tab_id, target) else "failed"
+    if not pane_id:
+        pane_status = "unavailable"
+    else:
+        ok = herdr_report_pane(
+            binary, pane_id,
+            "--token", f"{HERDR_STATE_TOKEN}=running",
+            "--token", f"{HERDR_REMAINING_TOKEN}={remaining}",
+        )
+        pane_status = "set" if ok else "failed"
+    return {"tab": tab_status, "pane": pane_status}
+
+
+def herdr_update_remaining(remaining: int) -> dict[str, str]:
+    binary, _, pane_id = _herdr_env()
+    if not binary or not pane_id:
+        return {"pane": "unavailable"}
+    ok = herdr_report_pane(
+        binary, pane_id,
+        "--token", f"{HERDR_STATE_TOKEN}=running",
+        "--token", f"{HERDR_REMAINING_TOKEN}={remaining}",
+    )
+    return {"pane": "set" if ok else "failed"}
+
+
+def herdr_set_done(original_label: str | None, *, tab_still_active: bool) -> dict[str, str]:
+    binary, tab_id, pane_id = _herdr_env()
+    if not binary:
+        return {"tab": "unavailable", "pane": "unavailable"}
+    if tab_still_active:
+        tab_status = "active-run"
+    elif not tab_id:
+        tab_status = "unavailable"
+    else:
+        # The owner or a skill may have renamed the tab mid-run, so the live label wins.
+        current = herdr_tab_get(binary, tab_id)
+        label = strip_tab_prefix(current) if current is not None else None
+        if not label and original_label is not None:
+            label = original_label
+        if label is None:
+            tab_status = "failed"
+        else:
+            target = format_tab_label(TAB_DONE_PREFIX, strip_tab_prefix(label))
+            tab_status = "set" if herdr_tab_rename(binary, tab_id, target) else "failed"
+    if not pane_id:
+        pane_status = "unavailable"
+    else:
+        ok = herdr_report_pane(
+            binary, pane_id,
+            "--token", f"{HERDR_STATE_TOKEN}=done",
+            "--clear-token", HERDR_REMAINING_TOKEN,
+        )
+        pane_status = "set" if ok else "failed"
+    return {"tab": tab_status, "pane": pane_status}
+
+
+def herdr_clear_indicator(saved_label: str | None = None) -> dict[str, str]:
+    binary, tab_id, pane_id = _herdr_env()
+    if not binary:
+        return {"tab": "unavailable", "pane": "unavailable"}
+    if not tab_id:
+        tab_status = "unavailable"
+    else:
+        current = herdr_tab_get(binary, tab_id)
+        if current is None:
+            tab_status = "failed"
+        elif not has_tab_prefix(current):
+            tab_status = "unchanged"
+        else:
+            restored = strip_tab_prefix(current) or (saved_label or "")
+            if not restored:
+                tab_status = "unchanged"
+            else:
+                tab_status = "restored" if herdr_tab_rename(binary, tab_id, restored) else "failed"
+    if not pane_id:
+        pane_status = "unavailable"
+    else:
+        ok = herdr_report_pane(
+            binary, pane_id,
+            "--clear-token", HERDR_STATE_TOKEN,
+            "--clear-token", HERDR_REMAINING_TOKEN,
+        )
+        pane_status = "cleared" if ok else "failed"
+    return {"tab": tab_status, "pane": pane_status}
 
 
 # --- lessons ------------------------------------------------------------------
@@ -1085,7 +1313,14 @@ def cmd_plan(args: argparse.Namespace) -> dict[str, Any]:
         check_ship_integration()
     here = checkout()
     run_id = f"{datetime.now():%Y%m%d-%H%M}-{secrets.token_hex(3)}"
+    saved_label: str | None = None
+    active = False
     with locked(state_dir()):
+        tab_id = herdr_tab_id()
+        if tab_id:
+            runs = every_run()[0]
+            saved_label = latest_saved_tab_label(runs, here["checkout"], tab_id)
+            active = tab_has_active_run(runs, tab_id)
         target = private_dir(state_dir() / "runs") / run_id
         target.mkdir(mode=0o700)
         write_private(target / "handoff.json", plan)
@@ -1096,7 +1331,8 @@ def cmd_plan(args: argparse.Namespace) -> dict[str, Any]:
             handle.flush()
             os.fsync(handle.fileno())
         sync_dir(target)
-    return {"run": run_id, "notice": notice(end), "handoff": str(target / "handoff.json")}
+    indicator = dict(ACTIVE_RUN_INDICATOR) if active else herdr_clear_indicator(saved_label)
+    return {"run": run_id, "notice": notice(end), "handoff": str(target / "handoff.json"), "herdr": indicator}
 
 
 # --- commands: the run --------------------------------------------------------
@@ -1104,6 +1340,7 @@ def cmd_plan(args: argparse.Namespace) -> dict[str, Any]:
 
 def cmd_start(args: argparse.Namespace) -> dict[str, Any]:
     where, here = context(args.engine), checkout()
+    captured = capture_tab_label()
     with locked(state_dir()), locked(config_dir()):
         store = load_store()
         excess = over_budget(store, where)
@@ -1132,8 +1369,19 @@ def cmd_start(args: argparse.Namespace) -> dict[str, Any]:
             raise Refused("too-many-runs", f"{len(busy)} other runs count as active on this machine (limit {limit})")
         loaded = loaded_lessons(store, where)
         resumed = run.started
-        run.append("session", session=mine, engine=args.engine, lessons=[item["id"] for item in loaded])
-        return {**overview(run), "resumed": resumed, "lessons": loaded, "settings": effective_settings(store, where)}
+        tab_id = herdr_tab_id()
+        original_label = captured[1] if captured is not None and captured[0] == tab_id else None
+        if not original_label and tab_id:
+            saved = saved_tab_label(run, tab_id)
+            original_label = saved if saved is not None else original_label
+        extra: dict[str, Any] = {}
+        if tab_id:
+            extra["herdr"] = {"tab_id": tab_id, "tab_label": original_label}
+        run.append("session", session=mine, engine=args.engine, lessons=[item["id"] for item in loaded], **extra)
+        remaining = remaining_items(run)
+        result = {**overview(run), "resumed": resumed, "lessons": loaded, "settings": effective_settings(store, where)}
+    result["herdr"] = herdr_set_running(original_label, remaining)
+    return result
 
 
 def overview(run: Run) -> dict[str, Any]:
@@ -1188,7 +1436,9 @@ def cmd_item(args: argparse.Namespace) -> dict[str, Any]:
             raise Refused("unfinished-action", f"record how {args.item}'s last outside action ended first")
         facts = {key: value for key, value in (("ref", args.ref), ("needs", args.needs)) if value}
         run.append("item", item=args.item, state=args.state, **facts)
-        return {"item": args.item, "state": args.state, "phase": run.phase}
+        remaining = remaining_items(run)
+        phase = run.phase
+    return {"item": args.item, "state": args.state, "phase": phase, "herdr": herdr_update_remaining(remaining)}
 
 
 def default_branch() -> str | None:
@@ -1364,7 +1614,13 @@ def cmd_done(args: argparse.Namespace) -> dict[str, Any]:
             if action.get("ref") != args.ref:
                 raise Invalid(f"review action {args.action} started for {action.get('ref')}")
         run.append("action-done", action=args.action, outcome=args.outcome, **facts)
-        return {"action": args.action, "outcome": args.outcome, "item": item, "state": run.items()[item]["state"]}
+        remaining = remaining_items(run)
+        result: dict[str, Any] = {
+            "action": args.action, "outcome": args.outcome, "item": item, "state": run.items()[item]["state"]
+        }
+    if args.outcome == "unclear":  # it parked the item
+        result["herdr"] = herdr_update_remaining(remaining)
+    return result
 
 
 def cmd_blocker(args: argparse.Namespace) -> dict[str, Any]:
@@ -1401,9 +1657,15 @@ def cmd_close(args: argparse.Namespace) -> dict[str, Any]:
             raise Refused("work-left", f"not finished or parked: {', '.join(left)}")
         if args.reason == "end_time" and not run.expired:
             raise Refused("end-time-not-reached", "the end time has not passed")
+        tab_id = herdr_tab_id()
+        # Runs in different checkouts can share a tab while each pane reports its own status.
+        active = bool(tab_id) and tab_has_active_run([other for other in every_run()[0] if other.id != run.id], tab_id)
+        original_label = saved_tab_label(run, tab_id) if tab_id else None
         run.append("closed", reason=args.reason)
         run.redact_plan()
-        return {"run": run.id, "closed": args.reason, "not_reached": left}
+        run_id = run.id
+    indicator = herdr_set_done(original_label, tab_still_active=active)
+    return {"run": run_id, "closed": args.reason, "not_reached": left, "herdr": indicator}
 
 
 def latest_run() -> Run:
@@ -1426,7 +1688,13 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
             until = round(gap.total_seconds() / 60, 1)
         closed = run.last("closed")
         start = parse_time(first["at"], "event time") if first else None
-        return {
+        tab_id = herdr_tab_id()
+        original_label: str | None = None
+        active = False
+        if args.clear_indicator and tab_id:
+            original_label = saved_tab_label(run, tab_id)
+            active = tab_has_active_run(every_run()[0], tab_id)
+        result = {
             "run": run.id,
             "phase": run.phase,
             "close_reason": closed["reason"] if closed else None,
@@ -1446,6 +1714,9 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
             "sessions": len(run.all("session")),
             "learned": run.last("learned") is not None,
         }
+    if args.clear_indicator:
+        result["herdr"] = dict(ACTIVE_RUN_INDICATOR) if active else herdr_clear_indicator(original_label)
+    return result
 
 
 # --- commands: learning -------------------------------------------------------
@@ -1853,6 +2124,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("reason", choices=CLOSE_REASONS)
     sub = add("report", cmd_report, "the facts for the report", run=False)
     sub.add_argument("run", nargs="?")
+    sub.add_argument("--clear-indicator", action="store_true", help="restore any herdr tab label and clear pane metadata")
     sub = add("learn", cmd_learn, "blockers to turn into lessons, and lessons to judge", run=False)
     sub.add_argument("run", nargs="?")
     sub = add("match", cmd_match, "count a blocker against an existing lesson")

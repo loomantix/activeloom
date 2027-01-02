@@ -150,6 +150,10 @@ def test_manifest_declares_id_version_platforms_and_events() -> None:
         ("", "horch_2", True),
         ("", "horchestra", False),
         ("", "my horch", False),
+        ("claude", "\U0001f319 horch", True),
+        ("claude", "\u2b50 horch-2", True),
+        ("claude", "\U0001f319 horchestra", False),
+        ("pr12-herder", "\U0001f319 horch", False),
         ("claude", "work", False),
         # Workers, including workspace-prefixed and mt<n>, never pin automatically.
         ("pr12-herder", "horch", False),
@@ -173,6 +177,16 @@ def test_manifest_declares_id_version_platforms_and_events() -> None:
 )
 def test_auto_recognition(name: str, tab: str, expected: bool) -> None:
     assert pin.auto_pinned(name, tab) is expected
+
+
+def test_every_afk_tab_mark_keeps_the_orchestrator_pinned() -> None:
+    spec = importlib.util.spec_from_file_location("afk_marks", ROOT / "prompts/skills/afk/scripts/afk.py")
+    assert spec and spec.loader
+    afk = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(afk)
+    assert afk.TAB_PREFIXES
+    for prefix in afk.TAB_PREFIXES:
+        assert pin.auto_pinned("claude", afk.format_tab_label(prefix, "horch")) is True
 
 
 def test_manual_override_wins_over_worker_exclusion_and_recognition() -> None:
