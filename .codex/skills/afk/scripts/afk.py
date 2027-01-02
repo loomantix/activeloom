@@ -597,11 +597,13 @@ def herdr_update_remaining(remaining: int) -> dict[str, str]:
     return {"pane": "set" if ok else "failed"}
 
 
-def herdr_set_done(original_label: str | None) -> dict[str, str]:
+def herdr_set_done(original_label: str | None, *, tab_still_active: bool) -> dict[str, str]:
     binary, tab_id, pane_id = _herdr_env()
     if not binary:
         return {"tab": "unavailable", "pane": "unavailable"}
-    if not tab_id:
+    if tab_still_active:
+        tab_status = "active-run"
+    elif not tab_id:
         tab_status = "unavailable"
     else:
         # The owner or a skill may have renamed the tab mid-run, so the live label wins.
@@ -1655,12 +1657,15 @@ def cmd_close(args: argparse.Namespace) -> dict[str, Any]:
             raise Refused("work-left", f"not finished or parked: {', '.join(left)}")
         if args.reason == "end_time" and not run.expired:
             raise Refused("end-time-not-reached", "the end time has not passed")
+        tab_id = herdr_tab_id()
+        # Runs in different checkouts can share a tab while each pane reports its own status.
+        active = bool(tab_id) and tab_has_active_run([other for other in every_run()[0] if other.id != run.id], tab_id)
+        original_label = saved_tab_label(run, tab_id) if tab_id else None
         run.append("closed", reason=args.reason)
         run.redact_plan()
-        tab_id = herdr_tab_id()
-        original_label = saved_tab_label(run, tab_id) if tab_id else None
         run_id = run.id
-    return {"run": run_id, "closed": args.reason, "not_reached": left, "herdr": herdr_set_done(original_label)}
+    indicator = herdr_set_done(original_label, tab_still_active=active)
+    return {"run": run_id, "closed": args.reason, "not_reached": left, "herdr": indicator}
 
 
 def latest_run() -> Run:

@@ -1666,6 +1666,28 @@ def test_herdr_saved_label_is_used_when_the_live_one_is_unusable(world: World, m
     assert herdr.label == "horch"
 
 
+def test_herdr_only_the_last_run_marks_a_shared_tab_done(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    herdr = FakeHerdr(monkeypatch)
+    first = world.started()
+    first_checkout, first_session = world.here, world.session
+    world.here = {"checkout": "/work/other/.git", "repo": "github.com/example/other"}
+    world.session = {**LIVE, "pid": 101}
+    monkeypatch.setenv("HERDR_PANE_ID", "w1:p2")
+    second = world.started()
+
+    assert world.ok("close", second, "owner_stop")["herdr"] == {"tab": "active-run", "pane": "set"}
+    assert herdr.label == "\U0001f319 horch"
+    assert herdr.pane_calls()[-1][2] == "w1:p2"
+    assert "afk_state=done" in herdr.pane_calls()[-1]
+
+    world.here, world.session = first_checkout, first_session
+    monkeypatch.setenv("HERDR_PANE_ID", herdr.pane_id)
+    assert world.ok("close", first, "owner_stop")["herdr"] == {"tab": "set", "pane": "set"}
+    assert herdr.label == "\u2b50 horch"
+    assert herdr.pane_calls()[-1][2] == herdr.pane_id
+    assert "afk_state=done" in herdr.pane_calls()[-1]
+
+
 def test_herdr_plan_leaves_an_active_runs_indicator_alone(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     herdr = FakeHerdr(monkeypatch, label="horch")
     world.started()
